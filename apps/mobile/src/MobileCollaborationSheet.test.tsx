@@ -6,6 +6,7 @@ import { CollaborationGoalTreeSchema, CollaborationGoalStatus, CollaborationWork
 import { assertExecutionSelection, mobileExecutionTargets, pairedWorkerOpen } from "./mobile-paired-workers";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MobileCollaborationApi, MobileCollaborationView } from "./mobile-collaboration";
+import { MobileWorkerStorage } from "./mobile-worker-storage";
 import { Platform } from "react-native";
 vi.mock("./MobileCollaborationNativeSheet", () => import("./MobileCollaborationNativeSheet.ios"));
 vi.mock("@expo/ui", () => ({ Host: ({ children }: { children: ReactNode }) => children }));
@@ -16,7 +17,8 @@ vi.mock("@expo/ui/swift-ui/modifiers", () => Object.fromEntries([
 vi.mock("@expo/ui/swift-ui", async () => {
   const React = await import("react");
   const content = ({ children }: { children: ReactNode }) => children;
-  return { BottomSheet: content, Form: content, Group: content, Section: content, Text: content,
+  return { BottomSheet: content, Form: content, Group: content, Text: content,
+    Section: ({ children, title }: { children: ReactNode; title?: string }) => React.createElement("section", null, title, children),
     ProgressView: () => null,
     useNativeState: (initial: string) => {
       const [current, set] = React.useState(initial);
@@ -57,10 +59,80 @@ function api(view: MobileCollaborationView = { role: "ordinary" }, ownerKey = "o
     targets: [{ id: "target", name: "Project", backendId: "backend", backendName: "Backend", models: [], permissionModes: [PermissionMode.AUTO, PermissionMode.ASK, PermissionMode.BYPASS_PERMISSIONS], canSetEffort: false, canSetFastMode: false }],
     restore: vi.fn(async () => undefined), load: vi.fn(async () => view), enable: vi.fn(async (): Promise<MobileCollaborationView> => ({ role: "lead" })), create: vi.fn(), archive: vi.fn(async () => view), end: vi.fn(), openWorker: vi.fn(), openLead: vi.fn(), resolveReport: vi.fn() };
 }
-async function render(value: MobileCollaborationApi) { await act(async () => root.render(createElement(MobileCollaborationSheet, { visible: true, api: value, colors, locale: "en", disabled: false, onClose() {} }))); }
+async function render(value: MobileCollaborationApi, storage?: MobileWorkerStorage) { await act(async () => root.render(createElement(MobileCollaborationSheet, { visible: true, api: value, storage, colors, locale: "en", disabled: false, onClose() {} }))); }
 async function press(label: string) { const button = Array.from(host.querySelectorAll<HTMLButtonElement>("button")).find(value => value.getAttribute("aria-label") === label);
   expect(button, label).toBeDefined(); await act(async () => button!.click()); }
 describe("mobile collaboration native form controller", () => {
+  it.each(["android", "ios"] as const)("waits for the selected project's saved model and permissions while the role stays editable on %s", async platform => {
+    vi.spyOn(Platform, "OS", "get").mockReturnValue(platform);
+    const value = api(), read = Promise.withResolvers<string | null>();
+    const storage = new MobileWorkerStorage({ getItem: () => read.promise, setItem: vi.fn(), removeItem: vi.fn() });
+    const model = { providerId: "provider", modelId: "selected", fastMode: false };
+    const second = { ...value.targets[0]!, id: "review", backendId: "selected", backendName: "Secondary",
+      models: [{ ...model, key: "key", displayName: "Selected", providerName: "Provider", efforts: [], supportsFastMode: false }] };
+    await render({ ...value, targets: [...value.targets, second], restore: async () => ({
+      role: "developer", initialTask: "Keep my assignment", targetId: "target", permissionMode: PermissionMode.AUTO
+    }) }, storage);
+    if (platform === "ios") {
+      for (const [label, id] of [["Project and backend", "review"], ["Role", "reviewer"]] as const) {
+        await act(async () => {
+          const picker = host.querySelector<HTMLSelectElement>('select[aria-label="' + label + '"]')!;
+          picker.value = id; picker.dispatchEvent(new Event("change", { bubbles: true }));
+        });
+      }
+    } else {
+      await press("Backend · Project"); await press("Secondary · Project");
+      await press("Developer"); await press("Reviewer");
+    }
+    await press("Enable collaboration");
+    expect(value.enable).not.toHaveBeenCalled();
+    await act(async () => read.resolve(JSON.stringify({ version: 1, backendId: "selected", selections: {
+      selected: { model, permissionMode: PermissionMode.BYPASS_PERMISSIONS }
+    } })));
+    await press("Enable collaboration");
+    expect(host.textContent).toContain("Allow full permissions?");
+    expect(value.enable).not.toHaveBeenCalled();
+    await press("Confirm");
+    expect(value.enable).toHaveBeenCalledExactlyOnceWith({ role: "reviewer", initialTask: "Keep my assignment",
+      permissionMode: PermissionMode.BYPASS_PERMISSIONS, targetId: "review", model }, expect.any(AbortSignal));
+  });
+
+  it("retires a failed preference read after the user returns to the first project", async () => {
+    const value = api(), read = Promise.withResolvers<string | null>();
+    const storage = new MobileWorkerStorage({ getItem: vi.fn(async (): Promise<string | null> => null).mockReturnValueOnce(read.promise),
+      setItem: vi.fn(), removeItem: vi.fn() });
+    const second = { ...value.targets[0]!, id: "review", backendId: "selected", backendName: "Secondary" };
+    await render({ ...value, targets: [...value.targets, second], restore: async () => ({
+      role: "reviewer", initialTask: "Original", targetId: "target", permissionMode: PermissionMode.AUTO
+    }) }, storage);
+    await press("Backend · Project"); await press("Secondary · Project");
+    await press("Secondary · Project"); await press("Backend · Project");
+    await act(async () => read.reject(new Error("Unavailable secondary preferences")));
+    expect(host.textContent).not.toContain("Unavailable secondary preferences");
+    await press("Enable collaboration");
+    expect(value.enable).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ targetId: "target", initialTask: "Original" }), expect.any(AbortSignal));
+  });
+
+  it("keeps the previous complete route on read failure and accepts only the new selection after retry", async () => {
+    const value = api();
+    const storage = new MobileWorkerStorage({ getItem: vi.fn(async () => JSON.stringify({ version: 1, backendId: "selected",
+      selections: { selected: { permissionMode: PermissionMode.AUTO } } })).mockRejectedValueOnce(new Error("Cannot read choices")),
+      setItem: vi.fn(), removeItem: vi.fn() });
+    const second = { ...value.targets[0]!, id: "review", backendId: "selected", backendName: "Secondary" };
+    await render({ ...value, targets: [...value.targets, second], restore: async () => ({
+      role: "reviewer", initialTask: "Original", targetId: "target", permissionMode: PermissionMode.ASK
+    }) }, storage);
+    await press("Backend · Project"); await press("Secondary · Project");
+    expect(host.textContent).toContain("Cannot read choices");
+    expect(host.textContent).toContain("Backend · Project");
+    expect(value.enable).not.toHaveBeenCalled();
+    await press("Backend · Project"); await press("Secondary · Project");
+    expect(host.textContent).not.toContain("Cannot read choices");
+    await press("Enable collaboration");
+    expect(value.enable).toHaveBeenCalledExactlyOnceWith({ targetId: "review", initialTask: "Original", role: "reviewer",
+      permissionMode: PermissionMode.AUTO }, expect.any(AbortSignal));
+  });
+
   it.each(["android", "ios"] as const)("keeps Worker edits made while discovering projects on %s and submits only the selected computer", async platform => {
     vi.spyOn(Platform, "OS", "get").mockReturnValue(platform);
     const value = api();

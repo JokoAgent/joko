@@ -33,6 +33,7 @@ export function MobileCollaborationSheet(props: {
   const [view, setView] = useState<MobileCollaborationView>(), [draft, setForm] = useState<MobileWorkerForm>();
   const [devices, setDevices] = useState<readonly DevicePeerDescriptor[]>([]);
   const [execution, setExecution] = useState<{ device: string; targets: readonly MobileWorkerTarget[]; leadForm?: MobileWorkerForm }>();
+  const [pendingTargetId, setPendingTargetId] = useState<string>();
   const routing = useRef(0);
   const [loading, setLoading] = useState(true), [busy, setBusy] = useState(false), [error, setError] = useState<string>();
   const [showForm, setShowForm] = useState(false);
@@ -44,7 +45,7 @@ export function MobileCollaborationSheet(props: {
   useEffect(() => {
     const controller = new AbortController(); request.current = controller; readEpoch.current += 1; let readActive = true;
     setView(undefined); setForm(undefined); setLoading(true); setBusy(false); setError(undefined); setConfirmation(undefined); flight.current = false;
-    routing.current += 1; setDevices([]); setExecution(undefined);
+    routing.current += 1; setPendingTargetId(undefined); setDevices([]); setExecution(undefined);
     if (!props.visible || !owner) return () => controller.abort();
     const current = () => mounted.current && !controller.signal.aborted && context.current.owner === owner && context.current.props.visible;
     void (async () => {
@@ -117,38 +118,40 @@ export function MobileCollaborationSheet(props: {
     }).catch(() => { if (!request.signal.aborted) setCatalog(undefined); });
     return () => request.abort();
   }, [groupKey]);
+  // Only the route, model and permissions belong to the incoming selection.
+  const replaceTarget = (selection: MobileWorkerForm) => setForm(draft => draft
+    ? { ...selection, role: draft.role, initialTask: draft.initialTask } : selection);
+  const startSelection = (signal: AbortSignal, pendingId?: string) => {
+    const token = ++routing.current;
+    setPendingTargetId(pendingId); setError(undefined); setConfirmation(undefined);
+    return () => token === routing.current && mounted.current && context.current.owner === owner
+      && context.current.props.visible && !signal.aborted;
+  };
   const onDevice = async (id: string): Promise<void> => {
-    const api = props.api, configure = props.configure, signal = request.current?.signal, token = ++routing.current;
+    const api = props.api, configure = props.configure, signal = request.current?.signal;
     const projectsFor = configure?.execution?.projects ?? (view && api?.projects ? (device: ReturnType<typeof placementRoute>, active: AbortSignal) => api.projects!(view, device, active) : undefined);
     if (!projectsFor || !signal || props.disabled || busy || signal.aborted) return;
-    const original = owner;
-    const current = () => token === routing.current && mounted.current && context.current.owner === original
-      && context.current.props.visible && !signal.aborted;
-    // The role and task stay editable while the selected computer lists its projects.
-    const replace = (selection: MobileWorkerForm) => setForm(draft => draft
-      ? { ...selection, role: draft.role, initialTask: draft.initialTask } : selection);
-    setError(undefined);
     if (!id) {
       if (!execution) return;
-      setConfirmation(undefined);
+      startSelection(signal);
       setExecution(undefined);
-      if (execution.leadForm) replace(execution.leadForm);
+      if (execution.leadForm) replaceTarget(execution.leadForm);
       else {
         const local = api ?? configure!;
         const target = local.targets.find(item => item.id === local.initialTargetId) ?? local.targets[0];
-        if (target) replace(defaultForm(target, view?.settings));
+        if (target) replaceTarget(defaultForm(target, view?.settings));
       }
       return;
     }
     const device = devices.find(item => item.route?.targetDeviceId === id);
     if (!device?.route) return;
     const leadForm = execution ? execution.leadForm : form;
-    setConfirmation(undefined);
+    const current = startSelection(signal);
     setExecution({ device: id, targets: [], leadForm });
     try { const projects = await projectsFor(device.route, signal);
       if (current()) {
         setExecution({ device: id, targets: projects, leadForm });
-        if (projects[0]) replace(defaultForm(projects[0], view?.settings));
+        if (projects[0]) replaceTarget(defaultForm(projects[0], view?.settings));
       }
     } catch (failure) { if (current()) setError(errorText(failure, props.locale)); }
   };
@@ -157,7 +160,7 @@ export function MobileCollaborationSheet(props: {
     if (confirmation === "fullAccess" && !fullAccess) setConfirmation(undefined);
   }, [confirmation, fullAccess]);
   const submit = (): void => {
-    if (!mobileWorkerFormValid(form, targets, modelGroups) || props.disabled || busy || loading) return;
+    if (pendingTargetId || !mobileWorkerFormValid(form, targets, modelGroups) || props.disabled || busy || loading) return;
     if (confirmation === "fullAccess" && !fullAccess) return;
     if (fullAccess && confirmation !== "fullAccess") { setConfirmation("fullAccess"); return; }
     const exact = normalizeMobileWorkerForm(form!);
@@ -182,16 +185,21 @@ export function MobileCollaborationSheet(props: {
   };
   const onTarget = (id: string): void => {
     const target = targets.find(value => value.id === id);
-    if (!target || !form || props.disabled || busy) return;
-    const original = owner, profileId = props.api?.profileId ?? props.configure?.profileId, before = form;
-    const pendingForm = { ...defaultForm(target, view?.settings), role: form.role, initialTask: form.initialTask }; setForm(pendingForm);
-    if (profileId && !target.placement) void props.storage?.defaults(profileId, [target], id, view?.settings).then(value => {
-      if (value && mounted.current && context.current.owner === original && context.current.props.visible) setForm(current => current === pendingForm
-        ? { ...value, role: current.role, initialTask: current.initialTask } : current);
-    }).catch(failure => { if (mounted.current && context.current.owner === original && context.current.props.visible) setError(errorText(failure, props.locale)); });
+    const signal = request.current?.signal;
+    if (!target || !form || props.disabled || busy || !signal || signal.aborted) return;
+    const profileId = props.api?.profileId ?? props.configure?.profileId;
+    if (!profileId || !props.storage || target.placement) {
+      startSelection(signal); replaceTarget(defaultForm(target, view?.settings)); return;
+    }
+    // Keep the last complete route until this project's saved choices are ready.
+    const current = startSelection(signal, id);
+    void props.storage.defaults(profileId, [target], id, view?.settings).then(value => {
+      if (current()) replaceTarget(value ?? defaultForm(target, view?.settings));
+    }).catch(failure => { if (current()) setError(errorText(failure, props.locale)); })
+      .finally(() => { if (current()) setPendingTargetId(undefined); });
   };
   const content: MobileCollaborationViewProps = { colors: props.colors, locale: props.locale, view, targets, form,
-    modelGroups,
+    modelGroups, pendingTargetId,
     devices, selectedDevice: execution?.device, onDevice: id => { void onDevice(id); },
     onPaired: props.api?.controlPaired && (async (worker, action) => {
       if (!view || props.disabled || busy) return false;

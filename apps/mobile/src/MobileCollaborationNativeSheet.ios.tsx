@@ -148,10 +148,11 @@ function WorkerForm(props: MobileCollaborationNativeSheetProps & { readonly form
       modifiers={[pickerStyle("menu"), disabled(block)]}>
       {mobileWorkerRoles.map(value => <Text key={value} modifiers={[tag(value)]}>{copy[value]}</Text>)}<Text modifiers={[tag("custom")]}>{copy.custom}</Text>
     </Picker>{!preset && <NativeField key="custom" label={copy.custom} value={form.role} disabled={block} onChange={role => patch({ role: role.slice(0, 32) })} />}</Section>
-    <Section title={copy.target}><Picker label={copy.target} selection={form.targetId} onSelectionChange={props.onTarget} modifiers={[pickerStyle("menu"), disabled(block)]}>
+    <Section title={copy.target}><Picker label={copy.target} selection={props.pendingTargetId ?? form.targetId} onSelectionChange={props.onTarget} modifiers={[pickerStyle("menu"), disabled(block)]}>
       {!target && <Text modifiers={[tag(form.targetId)]}>{form.targetId}</Text>}
       {props.targets.map(value => <Text key={value.id} modifiers={[tag(value.id)]}>{value.backendName} · {value.name}</Text>)}
     </Picker></Section>
+    {props.pendingTargetId ? <Section><ProgressView /><Text>{copy.loading}</Text></Section> : <>
     {target?.placement?.supportsWorkingDirectory && <Section title={copy.workingDirectory}><NativeField key={target.placement.deviceId + form.targetId}
       label={copy.workingDirectory} value={form.workingDirectory ?? ""} disabled={block} maxLength={4096} onChange={workingDirectory => patch({ workingDirectory })} /></Section>}
     {!!target?.partners?.length && <Section title={copy.partner}><Picker label={copy.partner} selection={form.partner?.partnerId ?? ""} onSelectionChange={value => {
@@ -193,13 +194,14 @@ function WorkerForm(props: MobileCollaborationNativeSheetProps & { readonly form
       onSelectionChange={value => permissions.options.find(option => option.id === value)?.select()} modifiers={[pickerStyle("menu"), disabled(block)]}>
       {permissions.options.map(option => <Text key={option.id} modifiers={[tag(option.id)]}>{option.label}</Text>)}
     </Picker></Section>
-    <Section title={copy.initialTask}><NativeField key={`${form.targetId}-task`} label={copy.initialTask} value={form.initialTask} disabled={block}
+    </>}
+    <Section title={copy.initialTask}><NativeField label={copy.initialTask} value={form.initialTask} disabled={block}
       onChange={initialTask => patch({ initialTask: initialTask.slice(0, 32_000) })} multiline />
       <Text modifiers={[font({ textStyle: "footnote" }), foregroundStyle(props.colors.muted)]}>{copy.taskHint}</Text>
     </Section>
     <Section><Button label={props.configure ? copy.confirm : props.view?.role === "lead" ? copy.create : copy.enable} onPress={props.onSubmit}
       modifiers={[buttonStyle("borderedProminent"), buttonBorderShape("roundedRectangle", mobileRadius.control),
-        foregroundStyle(mobileAccentInk), disabled(block || !mobileWorkerFormValid(form, props.targets, props.modelGroups)), frame({ minHeight: 44 })]} />
+        foregroundStyle(mobileAccentInk), disabled(block || !!props.pendingTargetId || !mobileWorkerFormValid(form, props.targets, props.modelGroups)), frame({ minHeight: 44 })]} />
       {props.view?.role === "lead" && <Button label={copy.cancel} onPress={props.onCancel} modifiers={[disabled(block)]} />}
     </Section>
   </>;

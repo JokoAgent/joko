@@ -17,6 +17,7 @@ export interface MobileCollaborationViewProps {
   readonly modelGroups?: MobileTaskModelGroupCatalog;
   readonly devices?: readonly DevicePeerDescriptor[];
   readonly selectedDevice?: string;
+  readonly pendingTargetId?: string;
   readonly onDevice?: (id: string) => void;
   readonly onPaired?: (worker: PairedWorker, action: MobilePairedAction) => Promise<boolean>;
   readonly colors: MobileInteractionSheetColors;
@@ -191,10 +192,10 @@ export function workerPermissionChoices(props: MobileCollaborationViewProps & { 
 
 function WorkerForm(props: MobileCollaborationViewProps & { readonly form: MobileWorkerForm }) {
   const { form, targets, colors, locale } = props, copy = mobileCollaborationCopy(locale), [picker, setPicker] = useState<string>();
-  const disabled = props.busy || props.disabled, target = targets.find(value => value.id === form.targetId);
+  const disabled = props.busy || props.disabled, target = targets.find(value => value.id === (props.pendingTargetId ?? form.targetId));
   const model = target?.models.find(value => value.providerId === form.model?.providerId && value.modelId === form.model?.modelId);
   const permissions = workerPermissionChoices(props, target);
-  const canSubmit = !disabled && mobileWorkerFormValid(form, targets, props.modelGroups);
+  const canSubmit = !disabled && !props.pendingTargetId && mobileWorkerFormValid(form, targets, props.modelGroups);
   const patch = (value: Partial<MobileWorkerForm>) => props.onForm({ ...form, ...value });
   const choices = (id: string, label: string, options: readonly { readonly id: string; readonly label: string; readonly select: () => void }[]) => <View style={styles.stack}>
     <Pressable accessibilityRole="button" accessibilityLabel={label} disabled={disabled} onPress={() => setPicker(picker === id ? undefined : id)} style={styles.button}>
@@ -213,6 +214,7 @@ function WorkerForm(props: MobileCollaborationViewProps & { readonly form: Mobil
       onChangeText={role => patch({ role })} style={[styles.input, { color: colors.ink, borderColor: colors.border }]} />}
     <Text style={[styles.label, { color: colors.ink }]}>{copy.target}</Text>
     {choices("target", target ? `${target.backendName} · ${target.name}` : form.targetId, targets.map(value => ({ id: value.id, label: `${value.backendName} · ${value.name}`, select: () => props.onTarget(value.id) })))}
+    {props.pendingTargetId ? <Text style={{ color: colors.muted }}>{copy.loading}</Text> : <>
     {!!target?.partners?.length && <>
       <Text style={[styles.label, { color: colors.ink }]}>{copy.partner}</Text>
       {choices("partner", form.partner ? form.partner.displayName : copy.noPartner, [
@@ -234,6 +236,7 @@ function WorkerForm(props: MobileCollaborationViewProps & { readonly form: Mobil
         disabled={disabled} colors={colors} locale={locale} onChange={fastMode => patch({ model: { ...form.model!, fastMode } })} />}
     <Text style={[styles.label, { color: colors.ink }]}>{copy.permission}</Text>
     {choices("permission", permissions.label, permissions.options)}
+    </>}
     <Text style={[styles.label, { color: colors.ink }]}>{copy.initialTask}</Text><TextInput accessibilityLabel={copy.initialTask} value={form.initialTask} multiline maxLength={32_000}
       editable={!disabled} onChangeText={initialTask => patch({ initialTask })} style={[styles.input, styles.taskInput, { color: colors.ink, borderColor: colors.border }]} />
     <Text style={{ color: colors.muted }}>{copy.taskHint}</Text>
