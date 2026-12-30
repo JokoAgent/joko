@@ -1227,8 +1227,31 @@ test("Collaboration exposes exact Goal, worker, lifecycle, and Queue CAS authori
   assert.deepEqual([...fieldNames(contract.PreviewCollaborationWorkerProjectRequestSchema)], ["lead", "target_id", "workspace"]);
   assert.deepEqual([...fieldNames(contract.PreviewCollaborationWorkerProjectResponseSchema)], [
     "target_id", "target_revision", "backend_id", "backend_generation", "working_directory",
-    "source_commit", "default_permission_mode", "project_fingerprint"
+    "source_commit", "default_permission_mode", "project_fingerprint", "source_ref", "source_kind"
   ]);
+  assert.deepEqual([...fieldNames(contract.CollaborationWorkerWorkspaceRequestSchema)], [
+    "working_directory", "create_worktree", "source_ref"
+  ]);
+  assert.deepEqual([...fieldNames(contract.CollaborationWorkerWorkspaceSchema)], [
+    "working_directory", "worktree_path", "source_ref", "source_kind"
+  ]);
+  for (const [schema, refNumber, kindNumber] of [
+    [contract.PreviewCollaborationWorkerProjectResponseSchema, 9, 10],
+    [contract.CollaborationWorkerWorkspaceSchema, 3, 4]
+  ]) {
+    assert.equal(schema.fields.find(field => field.name === "source_ref").number, refNumber);
+    assert.equal(schema.fields.find(field => field.name === "source_kind").number, kindNumber);
+    const kind = contract.CollaborationWorkerSourceKind;
+    for (const selection of [
+      { sourceKind: kind.REMEMBERED, sourceRef: "refs/heads/topic" },
+      { sourceKind: kind.EXPLICIT, sourceRef: "refs/remotes/origin/review" },
+      { sourceKind: kind.CURRENT }, { sourceKind: kind.NO_PREFERENCE }, { sourceKind: kind.UNAVAILABLE_PREFERENCE }
+    ]) {
+      const result = fromBinary(schema, toBinary(schema, create(schema, selection)));
+      assert.equal(result.sourceRef, selection.sourceRef);
+      assert.equal(result.sourceKind, selection.sourceKind);
+    }
+  }
   assert.deepEqual([...methodNames(contract.CollaborationService)], [
     "listCollaborationPartners",
     "listCollaborationExecutionTargets",
