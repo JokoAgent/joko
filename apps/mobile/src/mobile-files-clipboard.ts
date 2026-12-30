@@ -1,6 +1,6 @@
 export interface MobileFilesClipboardLease {
   readonly text: string;
-  readonly kind: "path" | "file-name" | "source";
+  readonly kind: "path" | "file-name" | "source" | "website-address";
   assertCurrent(signal?: AbortSignal): void;
 }
 export type MobileFilesClipboardResult = "copied" | "failed" | "retired" | "unknown" | "busy";

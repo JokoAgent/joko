@@ -19169,7 +19169,9 @@ describe("native current-task Files ownership", () => {
     const observed = { file: { $typeName: "joko.v1.WorkspaceHtmlReference" as const, workspaceId: "workspace",
       relativePath: page.entry.relativePath, expectedRevision: "workspace-html-source:" + "a".repeat(64) }, html: "" };
     const inspect = vi.mocked(network.readWorkspaceHtmlSnapshot).mockResolvedValue(observed);
-    const startup = vi.spyOn(workspaceHtml, "startWorkspaceHtmlSnapshot").mockResolvedValue("http://127.0.0.1:55320/__joko/" + "a".repeat(48));
+    const startup = vi.spyOn(workspaceHtml, "startWorkspaceHtmlSnapshot").mockResolvedValue({
+      uri: "http://127.0.0.1:55320/__joko/" + "a".repeat(48), close: async () => {}
+    });
     try {
       const app = client(network, memoryStorage(credential).storage);
       await app.start(); await app.openFiles(); await app.openFilesDirectory("docs");
@@ -19245,7 +19247,7 @@ describe("native current-task Files ownership", () => {
     const preview = app.state.files.preview; if (preview?.kind !== "text") throw new Error("HTML fixture missing");
     const startup = vi.spyOn(workspaceHtml, "startWorkspaceHtmlSnapshot").mockImplementation(async (source, signal) => {
       await source.revalidate(signal);
-      return "http://127.0.0.1:55320/__joko/" + "a".repeat(48);
+      return { uri: "http://127.0.0.1:55320/__joko/" + "a".repeat(48), close: async () => {} };
     });
     const load = () => app.prepareFilesHtmlSnapshot(preview, new AbortController().signal, vi.fn());
     const resources = vi.spyOn(app, "prepareFilesHtmlResources");

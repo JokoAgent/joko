@@ -54,9 +54,15 @@ export function snapshotDocumentAddress(url: string, bootstrap: string): string 
   } catch { /* Invalid percent escapes or an unrelated URL. */ }
 }
 
+export interface WorkspaceHtmlSnapshot {
+  readonly uri: string;
+  /** Resolves after the listener, in-flight reads and private files have retired. */
+  close(): Promise<void>;
+}
+
 /** The native listener accepts a numeric filename, never a Workspace path. */
 export async function startWorkspaceHtmlSnapshot(source: WorkspaceHtmlSnapshotSource, signal: AbortSignal,
-  onFailure: () => void): Promise<string> {
+  onFailure: () => void): Promise<WorkspaceHtmlSnapshot> {
   const { entry } = source;
   source.assertCurrent(signal);
   if (entry.name.includes("/") || !documentType(snapshotType(entry.name)) || entry.mediaType !== snapshotType(entry.name)) {
@@ -214,7 +220,7 @@ export async function startWorkspaceHtmlSnapshot(source: WorkspaceHtmlSnapshotSo
     source.assertCurrent(signal);
     const match = /^http:\/\/127\.0\.0\.1:([1-9]\d{0,4})\/__joko\/([a-f0-9]{48})$/u.exec(uri);
     if (!match || Number(match[1]) > 65_535 || match[2] !== token) throw new Error("Invalid HTML preview endpoint.");
-    return uri;
+    return { uri, close };
   } catch (error) {
     await close().catch(() => undefined);
     throw error;

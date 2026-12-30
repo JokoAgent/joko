@@ -116,7 +116,7 @@ type EvidenceScreenshot = "header" | "device-terminal" | "actions" | "timeline" 
   | "html-guide-link" | "html-guide-chapter" | "html-guide-back" | "html-guide-forward" | "task-model-favorites" | "new-task-model-favorites"
   | "diagram-original" | "diagram-zoomed" | "diagram-source" | "diagram-restored"
   | "model-favorites-error"
-  | "html-guide-returned" | "html-guide-refresh-error" | "html-website-address-error" | "html-website-render-error"
+  | "html-guide-returned" | "html-guide-refresh-error" | "html-website-address-error" | "html-website-render-error" | "html-website-copied"
   | "html-large-link" | "html-large-chapter" | "html-large-back"
   | "cross-project-import-progress" | "cross-project-import-result" | "cross-project-import-error" | "recovery-anchor-error" | "persisted-accepted-input" | "recovered-accepted-input" | "recovered-canonical-input"
   | "persisted-accepted-input-error" | "recovered-accepted-input-error" | "original-runtime-handoff"
@@ -175,7 +175,7 @@ type AndroidEvidence = {
     source: { commit: string; tree: "clean"; productionGate: "passed" | "bypassed" | "unavailable" };
     installedSha256?: string;
   };
-  website?: { addressEntered: boolean; requestCount: number; requestsWithCredentials: number };
+  website?: { addressEntered: boolean; copiedAddressVerified: boolean; requestCount: number; requestsWithCredentials: number };
   groupHtml?: { files: Array<{ name: string; size: number; sha256Hex: string }>; pixelRequests: number; sameProcess: boolean };
   workspacePdf?: { name: string; originalSha256: string; revisedSha256: string };
   terminalReader?: { sha256: string; installedSha256: string; exactRow: boolean };
@@ -893,13 +893,13 @@ async function runNativeScenario(): Promise<void> {
   expect(current.application.store.listRuns({ sessionId })).toHaveLength(1);
   await completeStep();
 
+  const action = (label: string) => (node: AndroidUiNode) => node.enabled && node.clickable && shows(node, label);
   await beginStep("share-login-qr");
   if (!readerInstalled) throw new Error("Missing the test-signed QR receiver on the isolated AVD.");
   const receiver = readerPackage + "/.QrReceiver";
   await adb("shell", "pm", "enable", receiver);
   try {
     const finish = await login.open(current, sessionId);
-    const action = (label: string) => (node: AndroidUiNode) => node.enabled && node.clickable && shows(node, label);
     await waitNode(action("View sign-in QR code"), "the ordinary login code on the original task");
     await tap("View sign-in QR code");
     await waitFor(nodes, items => items.some(action("Share QR image")) && items.some(action("Copy QR image"))
@@ -991,7 +991,7 @@ async function runNativeScenario(): Promise<void> {
   await completeStep();
 
   await beginStep("open-isolated-html-website");
-  const websiteEvidence = { addressEntered: false, requestCount: 0, requestsWithCredentials: 0 };
+  const websiteEvidence = { addressEntered: false, copiedAddressVerified: false, requestCount: 0, requestsWithCredentials: 0 };
   evidence!.website = websiteEvidence;
   const site = createServer((request, response) => {
     if (request.url !== "/viewer") { response.writeHead(404).end(); return; }
@@ -1045,8 +1045,25 @@ async function runNativeScenario(): Promise<void> {
       await waitFor(async () => websiteEvidence.requestCount, (count) => count > 0, "request to the isolated website fixture", 25_000);
       await assertAndroidWebViewText("Isolated website fixture", "html-website");
       expect(websiteEvidence.requestsWithCredentials).toBe(0);
+      const actions = await waitFor(nodes, items => ["Copy address", "Share address", "Back to file"].every(label => items.some(action(label))),
+        "website address actions and a direct return to the original document", 15_000);
+      for (const label of ["Copy path", "Source", "Share index.html", "Add index.html to composer"]) {
+        expect(actions.some(node => shows(node, label))).toBe(false);
+      }
+      await tap("Copy address");
+      await interaction("text-entry", async () => {
+        await tapNode(await waitAddress(url));
+        await adb("shell", "input", "keycombination", "KEYCODE_CTRL_LEFT", "KEYCODE_A");
+        await adb("shell", "input", "keyevent", "KEYCODE_DEL");
+        await waitAddress("");
+        await adb("shell", "input", "keyevent", "KEYCODE_PASTE");
+        await waitAddress(url);
+        websiteEvidence.copiedAddressVerified = true;
+      });
+      await screenshot("html-website-copied");
       await tap("Previous page");
       await verifyPage(detailsAddress, refreshedChapter, "html-guide-returned");
+      expect(websiteEvidence.requestsWithCredentials).toBe(0);
     } catch (error) {
       await screenshot("html-website-render-error").catch(() => undefined);
       const observed = await nodes(Date.now() + 5_000).catch(() => []);

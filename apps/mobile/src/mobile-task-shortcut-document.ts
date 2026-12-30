@@ -70,7 +70,7 @@ export async function openShortcutDocument(access: TaskShortcutPreview, response
   const game = play ? await gameInfo(files, file => read(file, signal), locale) : undefined;
   const common = { revision, extensionName, immersive, game };
   if (!files.size) return { ...common, source: { baseUrl: "about:blank", html: withHtmlPreviewCsp(documentBootstrap + html) } };
-  const uri = await startWorkspaceHtmlSnapshot({
+  const { uri } = await startWorkspaceHtmlSnapshot({
     entry: { name: "index.html", mediaType: "text/html", byteSize: BigInt(entry.length), sha256Hex: entrySha256, content: html },
     assertCurrent, revalidate, documentBootstrap,
     async resolve(path, budget, current) {

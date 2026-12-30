@@ -113,7 +113,7 @@ it("keeps the active loopback origin and only admits HTML document and directory
 
 it("publishes complete guarded pages, fetches only requested resources, revalidates reuse and retires the private snapshot", async () => {
   const f = await fixture();
-  expect(await f.start()).toBe(bootstrap);
+  expect((await f.start()).uri).toBe(bootstrap);
   expect(native.startOnDemand).toHaveBeenCalledWith("/private/our cache/joko-workspace-html/" + token, "index.html", token,
     expect.stringContaining("worker-src 'none'"));
   const loaded = await f.request("index.html");
@@ -234,6 +234,22 @@ it("does not start a foreign origin, publish an altered entry or write beyond av
   await expect(f.start()).rejects.toThrow("endpoint");
   expect(native.stop).toHaveBeenCalledExactlyOnceWith(token);
   expect(native.listeners.size).toBe(0);
+});
+
+it("joins explicit closure and lease cancellation until the native listener and private cache are gone", async () => {
+  const f = await fixture();
+  const stopping = Promise.withResolvers<void>();
+  native.stop.mockImplementationOnce(() => stopping.promise);
+  const snapshot = await f.start();
+  f.controller.abort();
+  const closed = snapshot.close();
+  expect(snapshot.close()).toBe(closed);
+  expect(native.listeners.size).toBe(0);
+  expect(native.remove).not.toHaveBeenCalled();
+  stopping.resolve();
+  await closed;
+  expect(native.stop).toHaveBeenCalledExactlyOnceWith(token);
+  expect(native.remove).toHaveBeenCalledExactlyOnceWith(token);
 });
 
 it("closes a pending native startup when its original page is released", async () => {

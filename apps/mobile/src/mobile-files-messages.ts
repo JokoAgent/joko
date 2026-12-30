@@ -1,6 +1,9 @@
 import type { MobileSupportedLocale } from "./mobile-locale-preference";
 
 const pageLabels = {
+  "files.preview.browserReturn": "Back to file", "files.preview.browserCopyAddress": "Copy address",
+  "files.preview.browserCopiedAddress": "Address copied.", "files.preview.browserShareAddress": "Share address",
+  "files.preview.browserShareFailed": "Could not share the address.", "files.preview.browserCloseFailed": "Could not close the file preview. Return to the file.",
   "files.preview.nextPage": "Next page", "files.preview.previousPage": "Previous page",
   "files.preview.copyPage": "Copy this page", "files.preview.copiedPage": "Copied page {page} of {count}."
 } as const;
@@ -42,6 +45,9 @@ type Catalog = { readonly [K in keyof typeof en]: string };
 export const mobileFilesMessages: Readonly<Record<MobileSupportedLocale, Catalog>> = {
   en,
   "zh-CN": {
+    "files.preview.browserReturn": "返回文件", "files.preview.browserCopyAddress": "复制网址",
+    "files.preview.browserCopiedAddress": "网址已复制。", "files.preview.browserShareAddress": "分享网址",
+    "files.preview.browserShareFailed": "无法分享网址。", "files.preview.browserCloseFailed": "无法关闭文件预览，请返回文件。",
     "files.preview.nextPage": "下一页", "files.preview.previousPage": "上一页",
     "files.preview.copyPage": "复制当前页", "files.preview.copiedPage": "已复制第 {page} 页，共 {count} 页。",
     "files.preview.rendered": "渲染",

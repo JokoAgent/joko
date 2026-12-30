@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Pressable, StyleSheet, Text, TextInput, View } from "react-native";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Platform, Pressable, Share, StyleSheet, Text, TextInput, View } from "react-native";
 import { AppState } from "./mobile-app-state";
 import { WebView } from "react-native-webview";
 import type { WebViewNavigation } from "react-native-webview/lib/WebViewTypes";
@@ -9,6 +9,7 @@ import { workspaceParentPath } from "./workspace-files";
 import type { MobileSupportedLocale } from "./mobile-locale-preference";
 import type { MobileMarkdownColors } from "./mobile-markdown-rich-html";
 import { mobileMessage } from "./mobile-messages";
+import type { MobileFilesClipboard } from "./mobile-files-clipboard";
 import { allowMobileHtmlNavigation, allowMobileHtmlWebsiteNavigation, isMobileHtmlDocumentPath, mobileFileHtmlComplete,
   mobileHtmlWebsiteAddress, withHtmlPreviewCsp } from "./mobile-file-html";
 import { collectHtmlLocalResourceRefs, planHtmlResourceFetches } from "./mobile-file-html-resources";
@@ -19,22 +20,31 @@ import { mobileRadius } from "./mobile-surface-style";
 
 export type MobileFileHtmlClient = Pick<MobileClient, "filesHtmlResourceOwnerKey" | "prepareFilesHtmlResources" | "prepareFilesHtmlSnapshot"
   | "assertFilesHtmlResourcesCurrent" | "releaseFilesHtmlResources" | "subscribe">;
+export interface MobileWorkspaceBrowser { readonly clipboard: MobileFilesClipboard }
 interface Props {
   readonly preview: Extract<MobileFilePreview, { kind: "text" }>;
   readonly client?: MobileFileHtmlClient; readonly colors: MobileMarkdownColors; readonly locale: MobileSupportedLocale;
-  readonly workspaceNavigation?: boolean; readonly actionsDisabled?: boolean;
+  readonly workspaceBrowser?: MobileWorkspaceBrowser; readonly actionsDisabled?: boolean;
+  readonly onWebsiteChange?: (active: boolean) => void;
 }
 
-export function MobileFileHtmlPreview({ preview, client, colors, locale, workspaceNavigation, actionsDisabled }: Props) {
-  const sourcePath = workspaceNavigation && client && preview.workspaceEntry && isMobileHtmlDocumentPath(preview.workspaceEntry.relativePath)
+interface WebsiteVisit {
+  readonly url: string;
+  readonly owner: string;
+  readonly closed: Promise<void>;
+}
+
+export function MobileFileHtmlPreview({ preview, client, colors, locale, workspaceBrowser, actionsDisabled, onWebsiteChange }: Props) {
+  const sourcePath = workspaceBrowser && client && preview.workspaceEntry && isMobileHtmlDocumentPath(preview.workspaceEntry.relativePath)
     ? preview.workspaceEntry.relativePath : undefined;
   const complete = !!sourcePath && preview.pages?.byteSize === preview.byteSize && preview.startByte === 0n || mobileFileHtmlComplete(preview);
   const web = useRef<WebView>(null);
   const returnPath = useRef<{ preview: Props["preview"]; owner: string; href: string } | undefined>(undefined);
   const [navigation, setNavigation] = useState<{ address: string; back: boolean; forward: boolean }>();
   const [reload, setReload] = useState(0);
-  const [website, setWebsite] = useState<string>();
+  const [website, setWebsite] = useState<WebsiteVisit>();
   const currentWebsite = useRef(website); currentWebsite.current = website;
+  useLayoutEffect(() => { onWebsiteChange?.(!!website); }, [onWebsiteChange, website]);
   const plan = useMemo(() => planHtmlResourceFetches(sourcePath ? [] : collectHtmlLocalResourceRefs(preview.text,
     preview.workspaceEntry ? workspaceParentPath(preview.workspaceEntry.relativePath) : "")), [preview, sourcePath]);
   const [loaded, setLoaded] = useState<{ token: string; descriptor: MobileFileHtmlDescriptor }>();
@@ -79,11 +89,14 @@ export function MobileFileHtmlPreview({ preview, client, colors, locale, workspa
   }, [client, complete, lifecycle.rendererMounted, preview, sourcePath, stop, token, website]);
   useEffect(() => {
     if (!website || !client) return;
-    return client.subscribe(() => {
-      if (!client.filesHtmlResourceOwnerKey(preview)) setWebsite(undefined);
-    });
+    const check = () => {
+      if (client.filesHtmlResourceOwnerKey(preview) !== website.owner) setWebsite(undefined);
+    };
+    const unsubscribe = client.subscribe(check);
+    check();
+    return unsubscribe;
   }, [client, preview, website]);
-  const snapshotUrl = prepared?.snapshotUrl;
+  const snapshotUrl = prepared?.snapshot?.uri;
   const rawHtml = sourcePath ? undefined : !plan.targets.length ? preview.text : prepared?.html ?? (!client ? preview.text : undefined);
   const html = useMemo(() => rawHtml === undefined ? undefined : withHtmlPreviewCsp(rawHtml), [rawHtml]);
   // Keep the bootstrap stable as navigation updates the native address field.
@@ -92,9 +105,11 @@ export function MobileFileHtmlPreview({ preview, client, colors, locale, workspa
   const documentState = useRef({ html, token, settled: false });
   if (documentState.current.html !== html || documentState.current.token !== token) documentState.current = { html, token, settled: false };
   if (!complete) return <Text accessibilityRole="alert" style={[styles.notice, { color: colors.negative }]}>{mobileMessage(locale, "files.preview.htmlCompleteRequired")}</Text>;
-  if (website && lifecycle.rendererMounted && ownsPreview()) {
-    return <MobileHtmlWebsitePreview startUrl={website} colors={colors} locale={locale}
-      ownsSurface={() => currentWebsite.current === website && ownsPreview() && lifecycle.ownsRenderer(token)}
+  if (website && workspaceBrowser) {
+    return <MobileHtmlWebsitePreview visit={website} clipboard={workspaceBrowser.clipboard} colors={colors} locale={locale} disabled={actionsDisabled}
+      mounted={lifecycle.rendererMounted && ownsPreview() && client?.filesHtmlResourceOwnerKey(preview) === website.owner}
+      ownsSurface={() => currentWebsite.current === website && ownsPreview() && lifecycle.ownsRenderer(token)
+        && client?.filesHtmlResourceOwnerKey(preview) === website.owner}
       onReady={() => lifecycle.onRendererReady(token)} onReturn={() => {
         currentWebsite.current = undefined; setFailed(false); setWebsite(undefined);
       }} />;
@@ -104,7 +119,7 @@ export function MobileFileHtmlPreview({ preview, client, colors, locale, workspa
   const address = navigation?.address ?? sourcePath ?? "";
   return <View style={styles.fill}>
     {sourcePath && <MobileHtmlBrowserControls address={address} colors={colors} locale={locale}
-      disabled={actionsDisabled || lifecycle.phase === "suspended"}
+      disabled={actionsDisabled || lifecycle.phase === "suspended"} addressDisabled={!snapshotUrl}
       onBack={navigation?.back ? () => { if (ownsRenderer()) web.current?.goBack(); } : undefined}
       onForward={navigation?.forward ? () => { if (ownsRenderer()) web.current?.goForward(); } : undefined}
       onReload={() => {
@@ -113,11 +128,17 @@ export function MobileFileHtmlPreview({ preview, client, colors, locale, workspa
         stop(); setFailed(false); setReload((value) => value + 1);
       }}
       onNavigate={(input) => {
-        if (!ownsPreview()) return false;
+        if (!ownsPreview() || actionsDisabled) return false;
         if (input.trim() === address) return true;
         const url = mobileHtmlWebsiteAddress(input);
-        if (!url) return false;
-        stop(); setFailed(false); setWebsite(url); return true;
+        const owner = client?.filesHtmlResourceOwnerKey(preview);
+        if (!url || !owner || !prepared?.snapshot || !ownsRenderer()) return false;
+        // Aborting revokes reads synchronously. Wait for the same native close
+        // before letting a separate, untrusted website load in another WebView.
+        stop();
+        setFailed(false);
+        setWebsite({ url, owner, closed: prepared.snapshot.close() });
+        return true;
       }} />}
     {failed ? <Text accessibilityRole="alert" style={[styles.notice, { color: colors.negative }]}>{mobileMessage(locale, "files.preview.renderFailed")}</Text>
       : !lifecycle.rendererMounted ? <View style={styles.fill} />
@@ -172,15 +193,51 @@ export function MobileFileHtmlPreview({ preview, client, colors, locale, workspa
 
 type BrowserColors = { readonly colors: MobileMarkdownColors; readonly locale: MobileSupportedLocale };
 
-function MobileHtmlWebsitePreview({ startUrl, colors, locale, ownsSurface, onReady, onReturn }: BrowserColors & {
-  readonly startUrl: string; ownsSurface(): boolean; onReady(): void; onReturn(): void;
+function MobileHtmlWebsitePreview({ visit, clipboard, colors, locale, ownsSurface, mounted, disabled, onReady, onReturn }: BrowserColors & MobileWorkspaceBrowser & {
+  readonly visit: WebsiteVisit; readonly mounted: boolean; readonly disabled?: boolean;
+  ownsSurface(): boolean; onReady(): void; onReturn(): void;
 }) {
   const web = useRef<WebView>(null);
-  const [source, setSource] = useState({ uri: startUrl });
+  const [closure, setClosure] = useState<"closing" | "ready" | "failed">("closing");
+  const [source, setSource] = useState({ uri: visit.url });
   const [navigation, setNavigation] = useState<WebViewNavigation>();
   const [failed, setFailed] = useState(false);
   const pending = useRef<{ uri: string; previousUrl: string } | undefined>(undefined);
   const address = navigation?.url ?? source.uri;
+  const [notice, setNotice] = useState<string>();
+  const [sharing, setSharing] = useState(false);
+  const sharingNow = useRef(false);
+  const page = useMemo(() => ({ address }), [address, mounted]);
+  const currentPage = useRef(page); currentPage.current = page;
+  const ownsPage = () => currentPage.current === page && ownsSurface();
+  useEffect(() => {
+    let active = true;
+    void visit.closed.then(() => { if (active) setClosure("ready"); }, () => { if (active) setClosure("failed"); });
+    return () => { active = false; };
+  }, [visit]);
+  useEffect(() => { setNotice(undefined); }, [page]);
+  useEffect(() => {
+    if (!notice) return;
+    const timer = setTimeout(() => setNotice(undefined), 2500);
+    return () => clearTimeout(timer);
+  }, [notice]);
+  const copy = async () => {
+    if (disabled || !ownsPage()) return;
+    const result = await clipboard.copy({ kind: "website-address", text: address, assertCurrent() {
+      if (!ownsPage()) throw new Error("The website address changed.");
+    } });
+    if (result === "retired" || !ownsPage()) return;
+    setNotice(mobileMessage(locale, result === "copied" ? "files.preview.browserCopiedAddress"
+      : result === "busy" ? "files.presentation.copyBusy" : result === "unknown" ? "files.presentation.copyUnknown" : "files.presentation.copyFailed"));
+  };
+  const share = async () => {
+    if (disabled || sharingNow.current || !ownsPage()) return;
+    sharingNow.current = true;
+    setSharing(true);
+    try { await Share.share(Platform.OS === "ios" ? { url: address } : { message: address }); }
+    catch { if (ownsPage()) setNotice(mobileMessage(locale, "files.preview.browserShareFailed")); }
+    finally { sharingNow.current = false; setSharing(false); }
+  };
   const reloadPage = () => {
     if (!ownsSurface()) return;
     if (failed) { setNavigation(undefined); setSource({ uri: address }); }
@@ -188,9 +245,11 @@ function MobileHtmlWebsitePreview({ startUrl, colors, locale, ownsSurface, onRea
     setFailed(false);
   };
   const fail = () => { if (ownsSurface()) setFailed(true); };
+  const leave = () => { if (ownsSurface()) onReturn(); };
   return <View style={styles.fill}>
-    <MobileHtmlBrowserControls address={address} colors={colors} locale={locale}
-      onBack={() => { if (ownsSurface()) { if (navigation?.canGoBack && !failed) web.current?.goBack(); else onReturn(); } }}
+    {closure === "ready" && <MobileHtmlBrowserControls address={address} colors={colors} locale={locale}
+      disabled={disabled || !mounted}
+      onBack={() => { if (ownsSurface()) { if (navigation?.canGoBack && !failed) web.current?.goBack(); else leave(); } }}
       onForward={navigation?.canGoForward && !failed ? () => { if (ownsSurface()) web.current?.goForward(); } : undefined}
       onReload={reloadPage} onNavigate={(input) => {
         const uri = mobileHtmlWebsiteAddress(input);
@@ -201,9 +260,28 @@ function MobileHtmlWebsitePreview({ startUrl, colors, locale, ownsSurface, onRea
           setFailed(false); setNavigation(undefined); setSource({ uri });
         }
         return true;
-      }} />
+      }} />}
+    <View style={[styles.row, styles.websiteActions, { backgroundColor: colors.surface }]}>
+      <Pressable accessibilityRole="button" accessibilityLabel={mobileMessage(locale, "files.preview.browserReturn")}
+        disabled={!mounted} style={styles.button} onPress={leave}>
+        <Text style={{ color: colors.accent }}>{mobileMessage(locale, "files.preview.browserReturn")}</Text>
+      </Pressable>
+      {closure === "ready" && <>
+        <Pressable accessibilityRole="button" accessibilityLabel={mobileMessage(locale, "files.preview.browserCopyAddress")}
+          disabled={disabled || !mounted} style={styles.button} onPress={() => void copy()}>
+          <Text style={{ color: colors.accent }}>{mobileMessage(locale, "files.preview.browserCopyAddress")}</Text>
+        </Pressable>
+        <Pressable accessibilityRole="button" accessibilityLabel={mobileMessage(locale, "files.preview.browserShareAddress")}
+          disabled={disabled || sharing || !mounted} style={styles.button} onPress={() => void share()}>
+          <Text style={{ color: sharing ? colors.muted : colors.accent }}>{mobileMessage(locale, "files.preview.browserShareAddress")}</Text>
+        </Pressable>
+      </>}
+    </View>
+    {notice && <Text accessibilityLiveRegion="polite" style={[styles.notice, { color: colors.muted }]}>{notice}</Text>}
+    {closure === "closing" && <Text accessibilityRole="progressbar" style={[styles.notice, { color: colors.muted }]}>{mobileMessage(locale, "files.preview.htmlResourcesLoading")}</Text>}
+    {closure === "failed" && <Text accessibilityRole="alert" style={[styles.notice, { color: colors.negative }]}>{mobileMessage(locale, "files.preview.browserCloseFailed")}</Text>}
     {failed ? <Text accessibilityRole="alert" style={[styles.notice, { color: colors.negative }]}>{mobileMessage(locale, "files.preview.websiteFailed")}</Text>
-    : <WebView ref={web} source={source} incognito originWhitelist={["*"]} style={styles.fill}
+    : closure === "ready" && mounted && <WebView ref={web} source={source} incognito originWhitelist={["*"]} style={styles.fill}
       allowFileAccess={false} allowFileAccessFromFileURLs={false} allowUniversalAccessFromFileURLs={false}
       sharedCookiesEnabled={false} thirdPartyCookiesEnabled={false} cacheEnabled={false} mediaCapturePermissionGrantType="deny"
       javaScriptCanOpenWindowsAutomatically={false} setSupportMultipleWindows={false}
@@ -220,8 +298,8 @@ function MobileHtmlWebsitePreview({ startUrl, colors, locale, ownsSurface, onRea
   </View>;
 }
 
-function MobileHtmlBrowserControls({ address, colors, locale, disabled, onBack, onForward, onReload, onNavigate }: BrowserColors & {
-  readonly address: string; readonly disabled?: boolean;
+function MobileHtmlBrowserControls({ address, colors, locale, disabled, addressDisabled, onBack, onForward, onReload, onNavigate }: BrowserColors & {
+  readonly address: string; readonly disabled?: boolean; readonly addressDisabled?: boolean;
   onBack?(): void; onForward?(): void; onReload(): void; onNavigate(address: string): boolean;
 }) {
   const input = useRef<TextInput>(null);
@@ -229,7 +307,7 @@ function MobileHtmlBrowserControls({ address, colors, locale, disabled, onBack, 
   const [invalid, setInvalid] = useState(false);
   useEffect(() => { setText(address); setInvalid(false); }, [address]);
   const submit = () => {
-    if (disabled) return;
+    if (disabled || addressDisabled) return;
     if (onNavigate(text)) { setInvalid(false); input.current?.blur(); }
     else setInvalid(true);
   };
@@ -246,10 +324,10 @@ function MobileHtmlBrowserControls({ address, colors, locale, disabled, onBack, 
     </View>
     <View style={styles.row}>
       <TextInput ref={input} value={text} onChangeText={(value) => { setText(value); setInvalid(false); }}
-        accessibilityLabel={mobileMessage(locale, "files.preview.browserAddress")} editable={!disabled}
+        accessibilityLabel={mobileMessage(locale, "files.preview.browserAddress")} editable={!disabled && !addressDisabled}
         keyboardType="url" returnKeyType="go" maxLength={4096} autoCorrect={false} autoCapitalize="none" onSubmitEditing={submit}
         style={[styles.address, { color: colors.ink, backgroundColor: colors.background, borderColor: colors.border }]} />
-      {button(mobileMessage(locale, "common.open"), submit)}
+      {button(mobileMessage(locale, "common.open"), addressDisabled ? undefined : submit)}
     </View>
     {invalid && <Text accessibilityRole="alert" style={[styles.notice, { color: colors.negative }]}>{mobileMessage(locale, "files.preview.browserInvalidAddress")}</Text>}
   </View>;
@@ -259,6 +337,7 @@ const styles = StyleSheet.create({
   fill: { flex: 1 }, notice: { paddingHorizontal: 16, paddingVertical: 6 },
   controls: { paddingHorizontal: 10, paddingBottom: 6, borderBottomWidth: 1 },
   row: { flexDirection: "row", alignItems: "center", gap: 4 },
+  websiteActions: { flexWrap: "wrap", justifyContent: "space-around" },
   address: { flex: 1, minHeight: 44, borderRadius: mobileRadius.control, borderWidth: 1, paddingHorizontal: 10 },
   button: { minHeight: 44, justifyContent: "center", paddingHorizontal: 8 }
 });

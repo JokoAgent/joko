@@ -19,6 +19,7 @@ import { workspaceEntryRevisionKey, type MobileFilePreview } from "./workspace-f
 const native = vi.hoisted(() => ({
   staticHtml: vi.fn<typeof import("./mobile-static-html").startStaticHtml>(),
   goBack: vi.fn(), goForward: vi.fn(), reload: vi.fn(),
+  write: vi.fn(async (_text: string) => true), share: vi.fn(async (_value: unknown) => undefined),
   scrollToIndex: vi.fn(), scrollToOffset: vi.fn(), inject: vi.fn(), openURL: vi.fn(async (_url: string) => undefined), canOpenURL: vi.fn(async () => true),
   platform: "android", currentState: "active", appListeners: new Set<(value: string) => void>(), pressureListeners: new Set<() => void>(),
   layout: undefined as ((event: { nativeEvent: { lines: { text: string; y: number }[] } }) => void) | undefined,
@@ -37,13 +38,14 @@ vi.mock("./drawio-viewer-runtime.drawiojs", () => ({ default: { script: "", scri
 vi.mock("./mobile-resource-pressure", () => ({ mobileResourcePressureSupported: () => true, subscribeMobileResourcePressure: (listener: () => void) => {
   native.pressureListeners.add(listener); return { remove: () => native.pressureListeners.delete(listener) };
 } }));
+const workspaceBrowser = { clipboard: new MobileFilesClipboard(native.write) };
 vi.mock("react-native-webview", () => ({ WebView: forwardRef((props: NonNullable<typeof native.web>, ref) => {
   useImperativeHandle(ref, () => ({ injectJavaScript: native.inject, goBack: native.goBack, goForward: native.goForward, reload: native.reload })); native.web = props;
-  return createElement("div", { "data-document": props.source.html });
+  return createElement("div", { "data-document": props.source.html, "data-uri": props.source.uri });
 }) }));
 vi.mock("react-native", () => {
   const box = ({ children }: { children?: ReactNode }) => createElement("div", {}, children);
-  return { View: box,
+  return { View: box, Share: { share: native.share },
     ScrollView: ({ children, horizontal }: { children?: ReactNode; horizontal?: boolean }) =>
       createElement("div", { "data-horizontal": horizontal }, children),
     FlatList: forwardRef((props: { data: readonly string[]; initialNumToRender?: number; renderItem(value: { item: string; index: number }): ReactNode;
@@ -712,6 +714,90 @@ describe("native file reading", () => {
     await act(async () => { root.unmount(); });
   });
 
+  it.each(["ios", "android"])("retires the private snapshot before visiting a website and acts on its current address on %s", async platform => {
+    native.platform = platform; native.share.mockClear(); native.write.mockClear();
+    const host = document.createElement("div"), root = createRoot(host);
+    const { props } = diagram("index.html", "<p>Private file</p>");
+    const preview = { ...props.preview, mediaType: "text/html" };
+    const snapshotUrl = "http://127.0.0.1:58431/__joko/" + "a".repeat(48);
+    const stopping = Promise.withResolvers<void>();
+    const close = vi.fn(() => stopping.promise);
+    const descriptor = { leaseId: "private", snapshot: { uri: snapshotUrl, close }, html: "", failed: 0, total: 0, overBudget: 0, overLimit: 0 };
+    const prepareFilesHtmlSnapshot = vi.fn<MobileClient["prepareFilesHtmlSnapshot"]>().mockResolvedValue(descriptor);
+    const client = { ...props.client, prepareFilesHtmlSnapshot };
+    client.filesHtmlResourceOwnerKey.mockReturnValue("current");
+    const view = vi.fn();
+    const button = (label: string) => host.querySelector<HTMLButtonElement>('[aria-label="' + label + '"]');
+    const click = (name: string) => act(async () => button(name)!.click());
+    const visit = "https://example.invalid/start", redirected = "https://example.invalid/final?q=1#article";
+    try {
+      await act(async () => root.render(createElement(MobileFileTextPreview, { ...props, preview, client, workspaceBrowser, onViewChange: view })));
+      expect(host.querySelector("[data-uri]")?.getAttribute("data-uri")).toBe(snapshotUrl);
+      await act(async () => native.address!.onChangeText(visit));
+      await click("Open");
+      expect(prepareFilesHtmlSnapshot.mock.calls[0]![1].aborted).toBe(true);
+      expect(host.querySelector("[data-uri]")).toBeNull();
+      expect(close).toHaveBeenCalledOnce();
+      expect(view).toHaveBeenLastCalledWith("website");
+      expect(button("Source")).toBeNull();
+      await act(async () => stopping.resolve());
+      expect(native.web?.source).toEqual({ uri: visit });
+      await act(async () => native.web!.onNavigationStateChange!({ url: redirected, canGoBack: true, canGoForward: false }));
+      await act(async () => native.address!.onChangeText("https://unsent.invalid/"));
+      await click("Copy address");
+      expect(native.write).toHaveBeenCalledExactlyOnceWith(redirected);
+      expect(host.textContent).toContain("Address copied");
+      await click("Share address");
+      expect(native.share).toHaveBeenCalledExactlyOnceWith(platform === "ios" ? { url: redirected } : { message: redirected });
+      const late = Promise.withResolvers<boolean>();
+      native.write.mockImplementationOnce(() => late.promise);
+      await click("Copy address");
+      await act(async () => native.web!.onNavigationStateChange!({ url: visit, canGoBack: true, canGoForward: false }));
+      await act(async () => late.resolve(true));
+      expect(host.textContent).not.toContain("Address copied");
+      const website = native.web!;
+      await click("Back to file");
+      expect(native.goBack).not.toHaveBeenCalled();
+      expect(website.onShouldStartLoadWithRequest({ url: visit })).toBe(false);
+      expect(view).toHaveBeenLastCalledWith("rendered");
+      expect(button("Copy address")).toBeNull();
+      expect(host.textContent).not.toContain("Address copied");
+      expect(prepareFilesHtmlSnapshot).toHaveBeenCalledTimes(2);
+    } finally { await act(async () => root.unmount()); }
+  });
+
+  it.each(["close failure", "return", "owner change"])("never starts a deferred website after %s", async outcome => {
+    const host = document.createElement("div"), root = createRoot(host);
+    const { props, revoke } = diagram("index.html", "<p>Private file</p>");
+    const preview = { ...props.preview, mediaType: "text/html" };
+    const stopping = Promise.withResolvers<void>();
+    const snapshot = { uri: "http://127.0.0.1:58431/__joko/" + "a".repeat(48), close: () => stopping.promise };
+    const client = props.client;
+    client.prepareFilesHtmlSnapshot.mockResolvedValue({ leaseId: "private", snapshot, html: "", failed: 0, total: 0, overBudget: 0, overLimit: 0 });
+    client.filesHtmlResourceOwnerKey.mockReturnValue("current");
+    const click = (name: string) => act(async () => host.querySelector<HTMLButtonElement>('[aria-label="' + name + '"]')!.click());
+    try {
+      await act(async () => root.render(createElement(MobileFileTextPreview, { ...props, preview, workspaceBrowser })));
+      const visit = "https://example.invalid/start";
+      await act(async () => native.address!.onChangeText(visit));
+      await click("Open");
+      expect(host.querySelector("[data-uri]")).toBeNull();
+      if (outcome === "close failure") {
+        await act(async () => stopping.reject(new Error("Native close failed")));
+        expect(host.textContent).toContain("Could not close the file preview");
+        expect(host.querySelector('[aria-label="Open"]')).toBeNull();
+        expect(host.querySelector('[aria-label="Refresh"]')).toBeNull();
+      } else {
+        if (outcome === "return") await click("Back to file");
+        else await act(async () => { client.filesHtmlResourceOwnerKey.mockReturnValue(undefined); revoke(); });
+        await act(async () => stopping.resolve());
+      }
+      expect(host.querySelector('[aria-label="Share address"]')).toBeNull();
+      expect(native.web?.source.uri).not.toBe(visit);
+      expect(host.querySelector("[data-uri]")?.getAttribute("data-uri")).toBe(outcome === "return" ? snapshot.uri : undefined);
+    } finally { await act(async () => root.unmount()); }
+  });
+
   it.each([true, false])("opens a paged Workspace HTML or small page in the authenticated origin and retires native navigation on source switch (paged %s)", async paged => {
     const host = document.createElement("div"), root = createRoot(host);
     const body = paged ? "<!--" + "x".repeat(2_100_000) + "--><p>last page</p>" : '<a href="./examples/intro.htm#section">Details</a>';
@@ -720,13 +806,13 @@ describe("native file reading", () => {
     const preview = { ...props.preview, ...pages, mediaType: "text/html" };
     const origin = "http://127.0.0.1:58431", snapshotUrl = origin + "/__joko/" + "a".repeat(48);
     const prepareFilesHtmlSnapshot = vi.fn<MobileClient["prepareFilesHtmlSnapshot"]>().mockResolvedValue({
-      leaseId: "archive", snapshotUrl, html: "", failed: 0, total: 0, overBudget: 0, overLimit: 0
+      leaseId: "archive", snapshot: { uri: snapshotUrl, close: async () => {} }, html: "", failed: 0, total: 0, overBudget: 0, overLimit: 0
     });
     const client = { ...props.client, prepareFilesHtmlSnapshot };
     client.filesHtmlResourceOwnerKey.mockReturnValue("current");
     const click = (name: string) => act(async () => host.querySelector<HTMLButtonElement>('[aria-label="' + name + '"]')!.click());
     try {
-      await act(async () => root.render(createElement(MobileFileTextPreview, { ...props, preview, client, workspaceHtmlNavigation: true })));
+      await act(async () => root.render(createElement(MobileFileTextPreview, { ...props, preview, client, workspaceBrowser })));
       const reader = native.web!;
       expect(reader.source).toEqual({ uri: snapshotUrl });
       expect(reader).toMatchObject({ javaScriptEnabled: true, incognito: true, allowFileAccess: false, sharedCookiesEnabled: false,
@@ -757,7 +843,7 @@ describe("native file reading", () => {
       expect(prepareFilesHtmlSnapshot.mock.calls[0]![1].aborted).toBe(true);
       expect(native.inject).not.toHaveBeenCalled();
       const restored = "http://127.0.0.1:58432";
-      prepareFilesHtmlSnapshot.mockResolvedValueOnce({ snapshotUrl: restored + "/__joko/" + "b".repeat(48), leaseId: "restored",
+      prepareFilesHtmlSnapshot.mockResolvedValueOnce({ snapshot: { uri: restored + "/__joko/" + "b".repeat(48), close: async () => {} }, leaseId: "restored",
         html: "", failed: 0, total: 0, overBudget: 0, overLimit: 0 });
       await click("Previous page");
       const reloaded = native.web!;

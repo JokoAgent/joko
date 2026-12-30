@@ -6,7 +6,7 @@ import { ArtifactSchema, FileKind, WorkspaceEntrySchema } from "@joko/contracts"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MobileFilesPreviewPager } from "./MobileFilesPreviewPager";
 import { MobileFileNavigation } from "./mobile-file-navigation";
-import { MobileFileTextPreview } from "./MobileFileTextPreview";
+import { MobileFileTextPreview, type MobileFileTextView } from "./MobileFileTextPreview";
 import { mobileFilesPreviewCanSwipe, mobileGeneratedPreviewPages, mobileWorkspacePreviewPages, type MobileFilesPreviewPager as Pager } from "./mobile-files-preview-pager";
 import type { MobileFilePreview } from "./workspace-files";
 
@@ -68,6 +68,31 @@ describe("native Files preview paging", () => {
     vi.stubGlobal("cancelAnimationFrame", vi.fn());
   });
   afterEach(() => vi.unstubAllGlobals());
+
+  it("keeps the active reader mounted but retires file actions and swipes during a website visit", async () => {
+    const node = document.createElement("div"), root = createRoot(node);
+    const copy = vi.fn(), navigate = vi.fn();
+    const render = (hideControls: boolean) => createElement(MobileFilesPreviewPager, {
+      pager, colors, locale: "en", disabled: false, hideControls, canSwipe: true, copyLabel: "Copy path", copyStatus: "Copied.",
+      onCopy: copy, onNavigate: navigate, children: createElement("div", { "data-reader": true })
+    });
+    try {
+      await act(async () => root.render(render(false)));
+      const reader = node.querySelector("[data-reader]"), oldCopy = native.presses.get("Copy path")!;
+      expect(reader).toBeTruthy();
+      await act(async () => root.render(render(true)));
+      expect(node.querySelector("[data-reader]")).toBe(reader);
+      expect(node.querySelector("button")).toBeNull();
+      expect(node.textContent).not.toContain("Copied.");
+      expect(native.pager!.scrollEnabled).toBe(false);
+      await act(async () => { oldCopy(); momentum(native.pager!, 0, 360); });
+      expect(copy).not.toHaveBeenCalled();
+      expect(navigate).not.toHaveBeenCalled();
+      await act(async () => root.render(render(false)));
+      expect(node.querySelector("[data-reader]")).toBe(reader);
+      expect(node.querySelector('[aria-label="Copy path"]')).toBeTruthy();
+    } finally { await act(async () => root.unmount()); }
+  });
 
   it("mounts only the selected reader, synchronizes controls and anchors its source through layout, rotation and retired native callbacks", async () => {
     const node = document.createElement("div"); const root = createRoot(node); const navigate = vi.fn(); const copy = vi.fn();
@@ -140,7 +165,7 @@ describe("native Files preview paging", () => {
       leaseId: "pdf", profileId: "profile", uri: "file:///pdf/page.pdf", fileName: "page.pdf", localByteSize: 1, sha256Hex: "a".repeat(64) };
     const navigate = vi.fn(); const node = document.createElement("div"); const root = createRoot(node);
     function Reader({ preview }: { preview: MobileFilePreview }) {
-      const [mode, setMode] = useState<"rendered" | "source">("rendered");
+      const [mode, setMode] = useState<MobileFileTextView>("rendered");
       return createElement(MobileFilesPreviewPager, { pager, colors, locale: "en", disabled: false,
         canSwipe: mobileFilesPreviewCanSwipe(preview, mode === "source"), onNavigate: navigate,
         children: preview.kind === "text" ? createElement(MobileFileTextPreview, { preview, colors, locale: "en", onViewChange: setMode })

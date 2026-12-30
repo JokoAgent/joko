@@ -12,6 +12,7 @@ interface Props {
   readonly locale: MobileSupportedLocale;
   readonly disabled: boolean;
   readonly canSwipe: boolean;
+  readonly hideControls?: boolean;
   readonly copyLabel?: string;
   readonly copyStatus?: string;
   readonly onCopy?: () => void;
@@ -19,7 +20,7 @@ interface Props {
   readonly children: ReactNode;
 }
 
-export function MobileFilesPreviewPager({ pager, colors, locale, disabled, canSwipe, copyLabel, copyStatus, onCopy, onNavigate, children }: Props) {
+export function MobileFilesPreviewPager({ pager, colors, locale, disabled, canSwipe, hideControls, copyLabel, copyStatus, onCopy, onNavigate, children }: Props) {
   const viewport = useWindowDimensions();
   const [layout, setLayout] = useState({ windowWidth: viewport.width, width: viewport.width });
   const width = Math.max(1, layout.windowWidth === viewport.width ? layout.width : viewport.width);
@@ -34,7 +35,7 @@ export function MobileFilesPreviewPager({ pager, colors, locale, disabled, canSw
   }, [pager?.id, pager?.index, width]);
   useLayoutEffect(() => { current.current = frame; return () => { current.current = undefined; }; }, []);
   const navigate = (index: number, swipe = false) => {
-    if (current.current !== frame || disabled || (swipe && !canSwipe) || !pager || index === pager.index) return;
+    if (current.current !== frame || hideControls || disabled || (swipe && !canSwipe) || !pager || index === pager.index) return;
     const page = pager.pages[index]; if (page) onNavigate?.(pager.id, page.key);
   };
   const copy = () => {
@@ -51,19 +52,19 @@ export function MobileFilesPreviewPager({ pager, colors, locale, disabled, canSw
       keyExtractor={(page) => page.key} initialScrollIndex={pager.index}
       getItemLayout={(_data, index) => ({ length: width, offset: width * index, index })}
       extraData={pager.index} initialNumToRender={1} maxToRenderPerBatch={3} windowSize={3}
-      removeClippedSubviews={false} showsHorizontalScrollIndicator={false} scrollEnabled={!disabled && canSwipe && pager.pages.length > 1}
+      removeClippedSubviews={false} showsHorizontalScrollIndicator={false} scrollEnabled={!hideControls && !disabled && canSwipe && pager.pages.length > 1}
       onMomentumScrollEnd={(event) => {
         if (Math.abs(event.nativeEvent.layoutMeasurement.width - width) > 1) return;
         navigate(Math.round(event.nativeEvent.contentOffset.x / width), true);
       }} renderItem={({ item, index }) => <View style={[styles.fill, { width }]}>
         {index === pager.index ? <MobileFileNavigation.Provider
-          value={disabled || canSwipe || !onNavigate ? undefined : direction => navigate(index + (direction === "next" ? 1 : -1))}>
+          value={hideControls || disabled || canSwipe || !onNavigate ? undefined : direction => navigate(index + (direction === "next" ? 1 : -1))}>
           {children}
         </MobileFileNavigation.Provider> : <View style={styles.placeholder}>
           <Text style={{ color: colors.muted }} numberOfLines={1}>{item.title}</Text>
         </View>}
       </View>} />
-    <View style={[styles.controls, { borderColor: colors.border, backgroundColor: colors.background }]}>
+    {!hideControls && <View style={[styles.controls, { borderColor: colors.border, backgroundColor: colors.background }]}>
       {copyLabel && onCopy && <Pressable accessibilityRole="button" accessibilityLabel={copyLabel}
         accessibilityState={{ disabled }} disabled={disabled} onPress={copy}
         style={[styles.button, disabled && styles.disabled]}>
@@ -82,8 +83,8 @@ export function MobileFilesPreviewPager({ pager, colors, locale, disabled, canSw
         style={[styles.button, (disabled || pager.index === pager.pages.length - 1) && styles.disabled]}>
         <Text style={{ color: colors.accent }}>{next}</Text>
       </Pressable>
-    </View>
-    {copyStatus && <Text accessibilityLiveRegion="polite" style={[styles.status, { color: colors.muted, backgroundColor: colors.background }]}>
+    </View>}
+    {!hideControls && copyStatus && <Text accessibilityLiveRegion="polite" style={[styles.status, { color: colors.muted, backgroundColor: colors.background }]}>
       {copyStatus}
     </Text>}
   </View>;

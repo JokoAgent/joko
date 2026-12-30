@@ -3,7 +3,7 @@ import { bytesToHex } from "@noble/hashes/utils.js";
 import type { BlobRef } from "@joko/contracts";
 import { bytesToDataUri, normalizeMediaType } from "./workspace-files";
 import { awaitMobileMarkdownResourceRead } from "./mobile-markdown-resources";
-import { startWorkspaceHtmlSnapshot, type WorkspaceHtmlSnapshotSource } from "./mobile-file-html-snapshot";
+import { startWorkspaceHtmlSnapshot, type WorkspaceHtmlSnapshot, type WorkspaceHtmlSnapshotSource } from "./mobile-file-html-snapshot";
 import {
   applyHtmlResourceUrls, collectHtmlLocalResourceRefs, fetchHtmlResourceUrls, planHtmlResourceFetches,
   HtmlResourceBudgetError, type HtmlResourceFetchTarget
@@ -11,7 +11,7 @@ import {
 
 export interface MobileFileHtmlDescriptor {
   readonly leaseId: string; readonly html: string;
-  readonly snapshotUrl?: string;
+  readonly snapshot?: WorkspaceHtmlSnapshot;
   readonly total: number; readonly failed: number; readonly overLimit: number; readonly overBudget: number;
 }
 export interface MobileFileHtmlContext {
@@ -38,13 +38,13 @@ export class MobileFileHtmlReader {
     signal.addEventListener("abort", abort, { once: true });
     lease.controller.signal.addEventListener("abort", () => signal.removeEventListener("abort", abort), { once: true });
     try {
-      const snapshotUrl = await startWorkspaceHtmlSnapshot(source, lease.controller.signal, () => {
+      const snapshot = await startWorkspaceHtmlSnapshot(source, lease.controller.signal, () => {
         if (this.#leases.get(id) !== lease || lease.controller.signal.aborted) return;
         this.release(id);
         onFailure();
       });
       this.#assert(lease);
-      return { leaseId: id, snapshotUrl, html: "", total: 0, failed: 0, overLimit: 0, overBudget: 0 };
+      return { leaseId: id, snapshot, html: "", total: 0, failed: 0, overLimit: 0, overBudget: 0 };
     } catch (error) { this.release(id); throw error; }
   }
 

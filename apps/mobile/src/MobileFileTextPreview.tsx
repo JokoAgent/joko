@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { FileKind, isHtmlFilePath, isHtmlMediaType } from "@joko/contracts";
 import { FlatList, Linking, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View, type TextLayoutEvent } from "react-native";
 import { AppState } from "./mobile-app-state";
@@ -20,18 +20,19 @@ import { useMobileTextPage, type MobilePageCopy } from "./use-mobile-text-page";
 import { mobileFileTextLineCharacters, mobileFileTextSource } from "./mobile-file-text-source";
 import { mobileTextMatchOffset } from "./mobile-text-pages";
 import { MobileStaticHtmlPreview } from "./MobileStaticHtmlPreview";
-import { MobileFileHtmlPreview, type MobileFileHtmlClient } from "./MobileFileHtmlPreview";
+import { MobileFileHtmlPreview, type MobileFileHtmlClient, type MobileWorkspaceBrowser } from "./MobileFileHtmlPreview";
 import { mobileRadius } from "./mobile-surface-style";
 
+export type MobileFileTextView = "rendered" | "source" | "website";
 type TextPreview = Extract<MobileFilePreview, { kind: "text" }>;
 type ResourceClient = Pick<MobileClient, "filesMarkdownResourceOwnerKey" | "prepareFilesMarkdownResources" | "assertMarkdownResourcesCurrent" | "releaseMarkdownResources" | "subscribe"> & MobileFileHtmlClient;
 interface Props { readonly preview: TextPreview; readonly locale: MobileSupportedLocale; readonly colors: MobileMarkdownColors; readonly client?: ResourceClient;
   readonly themePreference?: "system" | "light" | "dark";
-  readonly workspaceHtmlNavigation?: boolean;
+  readonly workspaceBrowser?: MobileWorkspaceBrowser;
   readonly actions?: { readonly busy: boolean; quote(text: string): void; copySource(): void; cancel(): void };
   readonly copyPage?: MobilePageCopy;
   readonly groupAttachment?: boolean;
-  readonly onViewChange?: (view: "rendered" | "source") => void }
+  readonly onViewChange?: (view: MobileFileTextView) => void }
 
 export function MobileFileTextPreview(props: Props) {
   const p = props.preview;
@@ -57,7 +58,7 @@ function OwnedDocument(props: Props & { readonly diagram: boolean }) {
   return <FileTextPage key={owner} {...props} workspaceDiagramOwner={props.diagram ? owner : undefined} />;
 }
 
-function FileTextPage({ preview, locale, colors, client, themePreference, onViewChange, actions, copyPage, groupAttachment, workspaceHtmlNavigation, workspaceDiagramOwner }:
+function FileTextPage({ preview, locale, colors, client, themePreference, onViewChange, actions, copyPage, groupAttachment, workspaceBrowser, workspaceDiagramOwner }:
   Props & { readonly workspaceDiagramOwner?: string }) {
   const mermaid = isMobileWorkspaceMermaid(preview)
     || groupAttachment === true && !preview.workspaceEntry && /\.(?:mmd|mermaid)$/iu.test(preview.fileName ?? "");
@@ -67,7 +68,7 @@ function FileTextPage({ preview, locale, colors, client, themePreference, onView
   const markdown = !mermaid && !drawio && (/\.(?:md|mdx|markdown)$/iu.test(name) || /^text\/(?:markdown|x-markdown)(?:;|$)/iu.test(preview.mediaType));
   const paged = preview.pages !== undefined && preview.pages.byteSize === preview.byteSize && preview.startByte === 0n;
   const complete = preview.pages ? paged : !preview.truncated && preview.startByte === 0n && preview.endByte === preview.byteSize;
-  const workspaceSnapshot = !!(workspaceHtmlNavigation && entry && client && !groupAttachment);
+  const workspaceSnapshot = !!(workspaceBrowser && entry && client && !groupAttachment);
   const staticHtml = groupAttachment === true || (paged && preview.truncated && !workspaceSnapshot);
   const html = !mermaid && !drawio && (isHtmlFilePath(name) || isHtmlMediaType(preview.mediaType))
     && (staticHtml || workspaceSnapshot ? complete : !preview.pages || !preview.truncated);
@@ -83,7 +84,8 @@ function FileTextPage({ preview, locale, colors, client, themePreference, onView
   const diagramColors = useMobileRichDocumentColors(colors);
   const [selectedView, setView] = useState<"rendered" | "source">(renderable && !((mermaid || drawio) && preview.focusLine) ? "rendered" : "source");
   const view = renderable ? selectedView : "source";
-  useEffect(() => { onViewChange?.(view); }, [onViewChange, view]);
+  const [website, setWebsite] = useState(false);
+  useLayoutEffect(() => { onViewChange?.(website ? "website" : view); }, [onViewChange, view, website]);
   const [query, setQuery] = useState<string>();
   const [match, setMatch] = useState(0);
   const [wrap, setWrap] = useState(true);
@@ -151,7 +153,7 @@ function FileTextPage({ preview, locale, colors, client, themePreference, onView
       {mobileMessage(locale, "files.preview.longLines", { count: mobileFileTextLineCharacters })}</Text>}
     {preview.focusLine && !needle && (!page || focusIndex !== undefined || preview.focusLine > preview.totalLines) && <Text accessibilityRole={focusIndex === undefined ? "alert" : "text"} style={[styles.notice, { color: colors.muted }]}>
       {mobileMessage(locale, focusIndex === undefined ? "preview.lineOutsideWindow" : "preview.focusLine", { line: preview.focusLine })}</Text>}
-    {renderable && <View style={[styles.toolbar, { borderColor: colors.border }]}>
+    {renderable && !website && <View style={[styles.toolbar, { borderColor: colors.border }]}>
       {(["rendered", "source"] as const).map((mode) => <Pressable key={mode} accessibilityRole="button"
         accessibilityLabel={mobileMessage(locale, mode === "rendered" ? "files.preview.rendered" : "files.preview.source")} accessibilityState={{ selected: view === mode }} onPress={() => { actions?.cancel(); setView(mode); }}
         style={[styles.mode, { backgroundColor: view === mode ? colors.surface : colors.background }]}>
@@ -201,7 +203,7 @@ function FileTextPage({ preview, locale, colors, client, themePreference, onView
       : view === "rendered" && html && staticHtml ? <MobileStaticHtmlPreview preview={preview} colors={colors} locale={locale}
       client={client} showSource={() => setView("source")} />
     : view === "rendered" && html ? <MobileFileHtmlPreview preview={preview} locale={locale} colors={colors} client={client}
-      workspaceNavigation={workspaceHtmlNavigation} actionsDisabled={actions?.busy} /> : view === "rendered" ? <FileMarkdownReader key={page?.index} preview={preview} text={visibleSource.normalizedText} locale={locale} colors={colors} client={page && preview.truncated ? undefined : client}
+      workspaceBrowser={workspaceBrowser} actionsDisabled={actions?.busy} onWebsiteChange={setWebsite} /> : view === "rendered" ? <FileMarkdownReader key={page?.index} preview={preview} text={visibleSource.normalizedText} locale={locale} colors={colors} client={page && preview.truncated ? undefined : client}
       actions={actions}
       focusLine={focusIndex === undefined ? undefined : page ? page.markdownLine : preview.focusLine} /> : lines.length === 0 ? <Text style={[styles.notice, { color: colors.muted }]}>
         {mobileMessage(locale, "preview.emptyFile")}</Text> : wrap ? sourceList : <ScrollView horizontal style={styles.fill} contentContainerStyle={styles.unwrapped}

@@ -49,7 +49,7 @@ import { MobilePartnerLearningFooter } from "./MobilePartnerLearningFooter";
 import { MobileSharedConnectionScreen } from "./MobileSharedConnectionScreen";
 import { mobileEntrySupported, mobileEntryIrohMode } from './mobile-entry-capabilities';
 import { MobileLinkspanHost } from './MobileLinkspanHost';
-import { MobileFileTextPreview } from "./MobileFileTextPreview";
+import { MobileFileTextPreview, type MobileFileTextView } from "./MobileFileTextPreview";
 import { useMobileFileTextActions } from "./use-mobile-file-text-actions";
 import { MobileFilesPreviewPager } from "./MobileFilesPreviewPager";
 import { mobileFilesPreviewCanSwipe, type MobileFilesPreviewPager as FilesPreviewPager } from "./mobile-files-preview-pager";
@@ -10765,7 +10765,7 @@ function FilePreviewModal({ colors, preview, source, pager, onNavigate, busy, sh
   const [mediaStatus, setMediaStatus] = useState<MobileMediaPlayerStatus>();
   const [pdfStatus, setPdfStatus] = useState<MobilePdfViewerStatus>();
   const [modelStatus, setModelStatus] = useState<MobileModelViewerStatus>();
-  const [textView, setTextView] = useState<{ identity: string; view: "rendered" | "source" }>();
+  const [textView, setTextView] = useState<{ identity: string; view: MobileFileTextView }>();
   const closeRequestedForRef = useRef<string | undefined>(undefined);
   const exactBackLabel = backLabel ?? mobileMessage(locale, "preview.filesTitle");
   const exactLoadingLabel = loadingLabel ?? mobileMessage(locale, "preview.loadingExact");
@@ -10778,7 +10778,8 @@ function FilePreviewModal({ colors, preview, source, pager, onNavigate, busy, sh
   const blocked = busy || sharing || copying || textActions.busy;
   const previewIdentity = preview ? JSON.stringify([preview.kind, preview.sourceLabel, preview.revisionKey]) : undefined;
   const currentPreviewIdentity = useRef(previewIdentity); currentPreviewIdentity.current = previewIdentity;
-  const onTextViewChange = useCallback((view: "rendered" | "source") => {
+  const website = textView?.identity === previewIdentity && textView?.view === "website";
+  const onTextViewChange = useCallback((view: MobileFileTextView) => {
     if (previewIdentity && currentPreviewIdentity.current === previewIdentity) setTextView({ identity: previewIdentity, view });
   }, [previewIdentity]);
   useEffect(() => {
@@ -10806,10 +10807,10 @@ function FilePreviewModal({ colors, preview, source, pager, onNavigate, busy, sh
           {source && onOpenImage && preview.kind === "image" && <Action label={mobileMessage(locale, "preview.gallery")}
             accessibilityLabel={mobileMessage(locale, "preview.openGalleryFor", { title: preview.title })} compact colors={colors}
             disabled={blocked} onPress={() => onOpenImage(source)} />}
-          {source && onAdd && <Action label={busy ? mobileMessage(locale, "preview.adding") : mobileMessage(locale, "common.add")}
+          {!website && source && onAdd && <Action label={busy ? mobileMessage(locale, "preview.adding") : mobileMessage(locale, "common.add")}
             accessibilityLabel={mobileMessage(locale, "preview.addToComposer", { title: preview.title })} compact colors={colors}
             disabled={blocked || preview.kind === "loading"} onPress={() => onAdd(source)} />}
-          {onShare && <Action label={sharing ? mobileMessage(locale, "preview.sharing") : mobileMessage(locale, "common.share")}
+          {!website && onShare && <Action label={sharing ? mobileMessage(locale, "preview.sharing") : mobileMessage(locale, "common.share")}
             accessibilityLabel={mobileMessage(locale, "preview.shareTitle", { title: preview.title })} compact colors={colors}
             disabled={blocked || preview.kind === "loading"} onPress={onShare} />}
           {pager && <Action label={mobileMessage(locale, "files.preview.done")} compact colors={colors} disabled={blocked} onPress={requestClose} />}
@@ -10822,14 +10823,14 @@ function FilePreviewModal({ colors, preview, source, pager, onNavigate, busy, sh
           <ActivityIndicator color={colors.accent} />
           <Text style={[styles.caption, styles.fill, { color: colors.muted }]}>{formatMobileFileShareProgress(shareProgress, locale)}</Text>
         </View>}
-        {shareError && <Text accessibilityRole="alert" accessibilityLiveRegion="polite"
+        {!website && shareError && <Text accessibilityRole="alert" accessibilityLiveRegion="polite"
           style={[styles.warning, { color: colors.negative }]}>{shareError}</Text>}
-        {(textActions.error || textActions.copyResult || textActions.busy) && <Text accessibilityRole={textActions.error ? "alert" : "text"} accessibilityLiveRegion="polite"
+        {!website && (textActions.error || textActions.copyResult || textActions.busy) && <Text accessibilityRole={textActions.error ? "alert" : "text"} accessibilityLiveRegion="polite"
           style={[styles.caption, { padding: 12, color: textActions.error ? colors.negative : colors.muted }]}>{textActions.error || mobileMessage(locale,
             textActions.busy ? textActions.quoting ? "preview.adding" : "files.presentation.copying" : textActions.copyResult === "copied" ? "files.presentation.copied"
               : textActions.copyResult === "unknown" ? "files.presentation.copyUnknown" : textActions.copyResult === "busy" ? "files.presentation.copyBusy" : "files.presentation.copyFailed")}</Text>}
         {textActions.busy && <Action label={mobileMessage(locale, "common.cancel")} colors={colors} onPress={textActions.cancel} />}
-        <View style={[styles.previewMetadata, { borderColor: colors.border, backgroundColor: colors.surface }]}>
+        {!website && <View style={[styles.previewMetadata, { borderColor: colors.border, backgroundColor: colors.surface }]}>
           <Text selectable style={[styles.caption, { color: colors.muted }]}>{preview.mediaType} · {formatByteSize(preview.byteSize)}</Text>
           {preview.kind === "text" && <Text style={[styles.caption, { color: colors.muted }]}>
             {mobileMessage(locale, "preview.textMetadata", {
@@ -10854,8 +10855,8 @@ function FilePreviewModal({ colors, preview, source, pager, onNavigate, busy, sh
             style={[styles.caption, { color: modelStatus?.state === "error" ? colors.negative : colors.muted }]}>
             {formatMobileModelViewerStatus(modelStatus, locale)}
           </Text>}
-        </View>
-        <MobileFilesPreviewPager pager={pager} colors={colors} locale={locale} disabled={blocked}
+        </View>}
+        <MobileFilesPreviewPager pager={pager} colors={colors} locale={locale} disabled={blocked} hideControls={website}
           copyLabel={copying ? mobileMessage(locale, "files.presentation.copying") : copyLabel}
           copyStatus={copyStatus} onCopy={onCopy} onNavigate={onNavigate}
           canSwipe={mobileFilesPreviewCanSwipe(preview, textView?.identity === previewIdentity && textView?.view === "source")}>
@@ -10929,7 +10930,7 @@ function FilePreviewModal({ colors, preview, source, pager, onNavigate, busy, sh
             preview={preview} locale={locale} colors={colors} client={client} onViewChange={onTextViewChange}
             themePreference={mobileThemePreferences?.snapshot?.preference ?? "system"}
             copyPage={async (index, signal) => filesClipboard.copy(await client.prepareFileTextSourceCopy(preview, signal, index), signal)}
-            workspaceHtmlNavigation={workspaceHtmlNavigation} actions={{ ...textActions, busy: blocked || !textActions.available }} />
+            workspaceBrowser={workspaceHtmlNavigation ? { clipboard: filesClipboard } : undefined} actions={{ ...textActions, busy: blocked || !textActions.available }} />
           : <View style={styles.previewMessage}>
             <Text accessibilityRole="alert" style={[styles.label, { color: preview.kind === "error" ? colors.negative : colors.ink }]}>
               {mobileMessage(locale, preview.kind === "error" ? "preview.unavailable" : "preview.noInApp")}
