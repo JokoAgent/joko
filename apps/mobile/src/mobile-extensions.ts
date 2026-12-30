@@ -66,6 +66,8 @@ export type MobileExtensionOwner =
     };
 
 export interface MobileExtension {
+  readonly recentIndex?: number;
+  readonly addedAt?: number;
   readonly marketCategory?: string;
   readonly iconUrl?: string;
   readonly extensionId: string;
@@ -635,6 +637,7 @@ export function projectMobileExtension(value: ExtensionCatalogEntry): MobileExte
     if (owner.kind !== "resource") invalid("Extension package update owner");
   }
   const error = optionalLongText(value.error, 4_096, "Extension error");
+  const addedAt = timestampMilliseconds(value.addedAt);
 
   return {
     extensionId: value.extensionId,
@@ -644,6 +647,9 @@ export function projectMobileExtension(value: ExtensionCatalogEntry): MobileExte
     owner,
     source,
     installed: value.installed,
+    ...(value.installed && addedAt !== undefined && addedAt > 0 ? { addedAt } : {}),
+    ...(value.installed && value.recentIndex !== undefined && Number.isInteger(value.recentIndex)
+      && value.recentIndex >= 0 && value.recentIndex < 100 ? { recentIndex: value.recentIndex } : {}),
     installState,
     name,
     ...(version === undefined ? {} : { version }),

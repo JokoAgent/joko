@@ -820,6 +820,51 @@ function source(overrides: Partial<ExtensionSourceDescriptor> = {}): ExtensionSo
 }
 
 describe("ExtensionCatalogManager", () => {
+  it("keeps the original addition time and a bounded host order without invalidating plugin grants through restart", async () => {
+    const { store, credentials } = await fixture();
+    let now = NOW;
+    const start = () => {
+      const owner = new ExtensionCatalogManager({ store, credentials, now: () => now });
+      owner.initialize();
+      return owner;
+    };
+    try {
+      const owner = start();
+      const items = Array.from({ length: 102 }, (_, i) => resource({ id: "resource-" + i }));
+      const first = owner.reconcile([items[0]!], []).entries[0]!;
+      expect(first.addedAt).toBe(NOW);
+      now += 1_000;
+      const snapshot = owner.reconcile(items, []);
+      const others = snapshot.entries.filter(item => item.id !== first.id);
+      expect(others).toHaveLength(101);
+      expect(others[0]!.addedAt).toBe(now);
+      const changed = vi.fn();
+      owner.onAuthorityChanged(changed);
+      for (const entry of snapshot.entries) owner.recordSuggestionUse(entry.id, entry.revision);
+      owner.recordSuggestionUse(first.id, first.revision);
+      const ordered = owner.snapshot();
+      expect(ordered.entries.filter(item => item.recentIndex !== undefined)).toHaveLength(100);
+      expect(ordered.revision).toBeGreaterThan(snapshot.revision);
+      expect(owner.get(first.id)).toMatchObject({ addedAt: NOW, recentIndex: 0, revision: first.revision, setup: first.setup });
+      expect(changed).not.toHaveBeenCalled();
+      expect(() => owner.recordSuggestionUse(first.id, first.revision + 1n)).toThrow(/changed/u);
+      const fail = vi.spyOn(store, "recordExtensionCatalogChange").mockImplementationOnce(() => { throw new Error("write failed"); });
+      try {
+        expect(() => owner.recordSuggestionUse(others[0]!.id, others[0]!.revision)).toThrow("write failed");
+        expect(owner.snapshot()).toEqual(ordered);
+        expect(changed).not.toHaveBeenCalled();
+      } finally { fail.mockRestore(); }
+      const restarted = start();
+      expect(restarted.reconcile(items, [])).toEqual(ordered);
+      now += 1_000;
+      restarted.reconcile(items.slice(1), []);
+      const reinstalled = restarted.reconcile(items, []).entries.find(entry => entry.id === first.id)!;
+      expect(reinstalled.recentIndex).toBeUndefined();
+      expect(reinstalled.addedAt).toBe(now);
+      expect(restarted.snapshot().entries.some(entry => entry.recentIndex === 0)).toBe(true);
+    } finally { store.close(); }
+  });
+
   it("uses host setup for runtime network secrets and requires fresh approval when destinations expand", async () => {
     const { store, credentials, catalog } = await fixture();
     try {

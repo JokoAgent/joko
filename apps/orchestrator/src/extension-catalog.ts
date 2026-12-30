@@ -61,6 +61,8 @@ export interface ExtensionSetupDescriptor {
 }
 
 export interface ExtensionCatalogDescriptor {
+  readonly addedAt?: number;
+  readonly recentIndex?: number;
   readonly id: string;
   readonly revision: bigint;
   readonly owner:
@@ -229,6 +231,7 @@ interface StoredAuthorization {
 }
 
 interface StoredExtensionRecord {
+  readonly addedAt: number | null;
   readonly id: string;
   readonly bindingKey: string;
   readonly authorityIdentity: string;
@@ -241,6 +244,7 @@ interface StoredExtensionRecord {
 }
 
 interface StoredExtensionCatalog {
+  readonly recentIds: readonly string[];
   readonly format: 1;
   readonly revision: string;
   readonly records: readonly unknown[];
@@ -280,6 +284,7 @@ export class ExtensionCatalogManager {
   readonly #managedCredentialReferences = new Set<string>();
   readonly #authorityChangeListeners = new Set<(extensionIds: readonly string[]) => void>();
   #catalogRevision = 0n;
+  #recentIds: readonly string[] = [];
   #initialized = false;
   #recoveredFromCorruption = false;
   #recoveryPersistencePending = false;
@@ -304,6 +309,8 @@ export class ExtensionCatalogManager {
           if (this.#records.has(record.id)) throw new Error("Extension catalog contains duplicate IDs.");
           this.#records.set(record.id, record);
         }
+        if (catalog.recentIds.some(id => this.#records.get(id)?.addedAt == null)) throw new Error("Missing recent installation.");
+        this.#recentIds = catalog.recentIds;
       } catch {
         // Catalog state contains no executable bytes or secrets. Reset it and
         // force every current definition through setup authorization again.
@@ -338,6 +345,7 @@ export class ExtensionCatalogManager {
     const previousRecords = new Map(this.#records);
     const previousDefinitions = new Map(this.#definitions);
     const previousCatalogRevision = this.#catalogRevision;
+    const previousRecent = this.#recentIds;
     const previousRecoveryPersistencePending = this.#recoveryPersistencePending;
     const changedExtensionIds = new Set<string>();
     let changed = this.#recoveryPersistencePending;
@@ -345,14 +353,16 @@ export class ExtensionCatalogManager {
       for (const definition of definitions) {
         const current = this.#records.get(definition.id);
         if (current === undefined || current.bindingKey !== definition.bindingKey) {
+          const now = this.#now();
           this.#records.set(definition.id, {
             id: definition.id,
+            addedAt: definition.installed ? now : null,
             bindingKey: definition.bindingKey,
             authorityIdentity: definition.authorityIdentity,
             projectionIdentity: definition.projectionIdentity,
             sidebarVisible: false,
             revision: "1",
-            updatedAt: this.#now()
+            updatedAt: now
           });
           changedExtensionIds.add(definition.id);
           changed = true;
@@ -360,9 +370,10 @@ export class ExtensionCatalogManager {
         }
         const authorityChanged = current.authorityIdentity !== definition.authorityIdentity;
         const projectionChanged = current.projectionIdentity !== definition.projectionIdentity;
-        if (!authorityChanged && !projectionChanged) continue;
+        if (!authorityChanged && !projectionChanged && definition.installed === (current.addedAt !== null)) continue;
         this.#records.set(definition.id, {
           ...current,
+          addedAt: definition.installed ? current.addedAt ?? this.#now() : null,
           authorityIdentity: definition.authorityIdentity,
           projectionIdentity: definition.projectionIdentity,
           revision: increment(current.revision),
@@ -379,6 +390,7 @@ export class ExtensionCatalogManager {
         changedExtensionIds.add(id);
         changed = true;
       }
+      this.#recentIds = this.#recentIds.filter(id => nextDefinitions.get(id)?.installed);
       this.#definitions.clear();
       for (const [id, definition] of nextDefinitions) this.#definitions.set(id, definition);
       if (changed) {
@@ -392,12 +404,31 @@ export class ExtensionCatalogManager {
       this.#definitions.clear();
       for (const [id, definition] of previousDefinitions) this.#definitions.set(id, definition);
       this.#catalogRevision = previousCatalogRevision;
+      this.#recentIds = previousRecent;
       this.#recoveryPersistencePending = previousRecoveryPersistencePending;
       throw error;
     }
     this.#pruneSetupTickets();
     this.#notifyAuthorityChanged(changedExtensionIds);
     return this.snapshot();
+  }
+
+  recordSuggestionUse(extensionId: string, expectedRevision: bigint): void {
+    this.#assertInitialized();
+    const definition = this.#requireDefinition(extensionId);
+    this.#requireRecord(extensionId, expectedRevision);
+    if (!definition.installed) throw new Error("Select an installed Extension.");
+    const previous = this.#recentIds;
+    if (previous[0] === extensionId) return;
+    this.#recentIds = [extensionId, ...previous.filter(id => id !== extensionId)].slice(0, 100);
+    // Refresh directory ordering without retiring the plugin's grants or open views.
+    this.#catalogRevision++;
+    try { this.#persist(); }
+    catch (error) {
+      this.#catalogRevision--;
+      this.#recentIds = previous;
+      throw error;
+    }
   }
 
   snapshot(runtime?: ExtensionRuntimeObservation): ExtensionCatalogSnapshot {
@@ -862,12 +893,15 @@ export class ExtensionCatalogManager {
         }))
       : [];
     const tools = dedupeTools([...definition.tools, ...runtimeTools]);
+    const recentIndex = this.#recentIds.indexOf(definition.id);
     return {
       id: definition.id,
       revision: BigInt(record.revision),
       owner: definition.binding,
       source: definition.source,
       installed: definition.installed,
+      ...(record.addedAt === null ? {} : { addedAt: record.addedAt }),
+      ...(recentIndex < 0 ? {} : { recentIndex }),
       installState: definition.installState,
       name: definition.name,
       ...(definition.version === undefined ? {} : { version: definition.version }),
@@ -969,6 +1003,7 @@ export class ExtensionCatalogManager {
   #persist(effect?: () => void): void {
     const catalog = {
       format: 1,
+      recentIds: this.#recentIds,
       revision: this.#catalogRevision.toString(10),
       records: [...this.#records.values()].sort((left, right) => left.id.localeCompare(right.id, "en")).map(record => {
         const { authorization, attempt, ...metadata } = record;
@@ -1741,6 +1776,8 @@ function nonBlank(value: string, label: string): string {
 
 function validateStoredCatalog(value: unknown): StoredExtensionCatalog {
   if (!plainObject(value) || value.format !== 1 || !DECIMAL_REVISION.test(value.revision as string)
+    || !Array.isArray(value.recentIds) || value.recentIds.length > 100 || new Set(value.recentIds).size !== value.recentIds.length
+    || value.recentIds.some(id => typeof id !== "string" || !EXTENSION_ID.test(id))
     || !Array.isArray(value.records) || value.records.length > 10_000) {
     throw new Error("Extension catalog has an unsupported format.");
   }
@@ -1752,13 +1789,13 @@ function validateStoredRecord(value: unknown): StoredExtensionRecord {
     || typeof value.bindingKey !== "string" || value.bindingKey.length === 0 || value.bindingKey.length > 1_024
     || !sha256(value.authorityIdentity) || !sha256(value.projectionIdentity)
     || typeof value.sidebarVisible !== "boolean" || !DECIMAL_REVISION.test(value.revision as string)
+    || value.addedAt !== null && (!Number.isSafeInteger(value.addedAt) || (value.addedAt as number) < 0)
     || !Number.isSafeInteger(value.updatedAt)) throw new Error("Stored Extension record is malformed.");
-  const grant = value.setupGrant ?? value.authorization;
-  // An older redacted grant cannot confer authority. Its other catalog metadata remains readable.
-  const authorization = grant == null || grant === "[REDACTED]" ? undefined : validateAuthorization(grant);
+  const authorization = value.setupGrant == null ? undefined : validateAuthorization(value.setupGrant);
   const attempt = value.attempt == null ? undefined : validateAttempt(value.attempt);
   return {
     id: value.id,
+    addedAt: value.addedAt as number | null,
     bindingKey: value.bindingKey,
     authorityIdentity: value.authorityIdentity,
     projectionIdentity: value.projectionIdentity,

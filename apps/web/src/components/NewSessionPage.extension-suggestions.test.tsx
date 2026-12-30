@@ -8,6 +8,7 @@ import { emptySnapshot, type AppSnapshot, type ComposerDraft, type ExtensionCata
 import { buildHomeTaskCatalog, type HomeTaskSuggestion } from "../extension-home-suggestions.js";
 import { newSessionSuggestionContext } from "../new-session-suggestion-context.js";
 import { serializeExtensionSuggestionOwner } from "../extension-suggestion-handoff.js";
+import { useNewSessionExtensionSuggestions } from "./use-new-session-extension-suggestions.js";
 import { NewSessionPage } from "./NewSessionPage.js";
 import type { DelayedNewSessionDraft, NewSessionSubmissionOwner } from "../new-session-flow.js";
 
@@ -38,6 +39,25 @@ afterEach(async () => {
   document.body.replaceChildren(); vi.restoreAllMocks(); vi.unstubAllGlobals();
 });
 
+it.each([true, false])("reads recent suggestions from only the current platform, desktop=%s", async desktop => {
+  if (desktop) vi.stubGlobal("jokoDesktop", { capabilities: [] });
+  const readRecentExtensionSuggestions = vi.fn(async () => ["browser"]);
+  const controller = {
+    readRecentExtensionSuggestions,
+    listExtensions: async () => ({ extensions: [{ id: "unused" }, { id: "second", recentIndex: 1 }, { id: "first", recentIndex: 0 }] })
+  } as unknown as AppController;
+  let ids: readonly string[] | undefined;
+  function Probe() {
+    ids = useNewSessionExtensionSuggestions(controller, "current").hints.recentIds;
+    return null;
+  }
+  const root = createRoot(document.body.appendChild(document.createElement("div")));
+  roots.push(root);
+  await act(async () => root.render(<Probe />));
+  expect(ids).toEqual(desktop ? ["first", "second"] : ["browser"]);
+  expect(readRecentExtensionSuggestions).toHaveBeenCalledTimes(desktop ? 0 : 1);
+});
+
 it("revalidates an installed commandless recommendation and submits through the existing owner exactly once", async () => {
   const view = await mount();
   await act(async () => { button("Sort my documents").click(); button("Sort my documents").click(); });
@@ -49,7 +69,7 @@ it("revalidates an installed commandless recommendation and submits through the 
   expect(input.mentions).toEqual([]);
   expect(input.inlineMentionRanges).toEqual([]);
   expect(view.onSubmit.mock.calls[0]![0]).toMatchObject({ selection: { kind: "target", targetId: "project" }, expectedTargetRevision: 3n, permissionMode: "ask" });
-  expect(view.recordExtensionSuggestionUse).toHaveBeenCalledExactlyOnceWith(view.extension.id);
+  expect(view.recordExtensionSuggestionUse).toHaveBeenCalledExactlyOnceWith(view.extension.id, view.extension.revision);
   expect(view.navigate).not.toHaveBeenCalled();
 });
 
@@ -60,7 +80,7 @@ it.each([true, false])("binds an authored command to the actual first runtime ra
   expect(view.getExtension).toHaveBeenCalledTimes(2);
   expect(view.getExtension.mock.calls[1]?.slice(0, 2)).toEqual([view.extension.id, "created-runtime"]);
   expect(view.onSubmit.mock.calls[0]![1].text).toBe("/sort-docs Sort the project documents.");
-  if (advertised) expect(view.recordExtensionSuggestionUse).toHaveBeenCalledExactlyOnceWith(view.extension.id);
+  if (advertised) expect(view.recordExtensionSuggestionUse).toHaveBeenCalledExactlyOnceWith(view.extension.id, view.extension.revision);
   else {
     expect(view.recordExtensionSuggestionUse).not.toHaveBeenCalled();
     expect(editor()).toBe("/sort-docs Sort the project documents.");
@@ -163,7 +183,7 @@ async function mount(options: { unavailable?: boolean; pending?: boolean; sendFa
   const saveNewSessionDraft = vi.fn(async (_draft: NewSessionLocalDraft) => undefined);
   const savePendingExtensionSuggestion = vi.fn(async (_pending: PendingExtensionSuggestionView) => undefined);
   const compareAndSetPendingExtensionSuggestion = vi.fn(async (_expected: PendingExtensionSuggestionView) => true);
-  const navigate = vi.fn(); const recordExtensionSuggestionUse = vi.fn(async (_id: string) => undefined);
+  const navigate = vi.fn(); const recordExtensionSuggestionUse = vi.fn(async (_id: string, _revision: bigint) => undefined);
   let stored: PendingExtensionSuggestionView | undefined;
   const consumePendingExtensionSuggestion = vi.fn(async (_nonce: string, _key: string) => { const value = stored; stored = undefined; return value; });
   const controller = { state, readNewSessionDraft: vi.fn(async () => draft), saveNewSessionDraft,

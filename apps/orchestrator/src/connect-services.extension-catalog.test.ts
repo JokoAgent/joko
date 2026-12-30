@@ -130,6 +130,45 @@ function replayingHost(
 }
 
 describe("Connect Extension catalog boundary", () => {
+  it("records the original Desktop suggestion once and exposes host ordering without changing tool history", async () => {
+    const root = await mkdtemp(join(tmpdir(), "joko-extension-order-"));
+    const store = new OperationalStore(join(root, "store.db"));
+    const host = new SessionHost(store, {} as never, []);
+    const entry = extensionEntry({ addedAt: 1_800_000_000_111 });
+    const record = vi.fn(() => { entryOrder = 0; });
+    let entryOrder: number | undefined;
+    const current = () => ({ ...entry, recentIndex: entryOrder });
+    const services = createConnectServices(stubApplication({ store, sessionHost: host, connections: new ConnectionManager(store),
+      extensionCatalog: { get: current, reconcile: () => catalog(current()), recordSuggestionUse: record } }));
+    const submit = (kind: "desktop" | "web" | "mobile", revision: bigint, operationId: string) => invoke<contract.SubmitOperationResponse>(
+      services.operation.submitOperation, { operationId, connectionId: kind, mutation: create(contract.OperationMutationSchema, {
+        payload: { case: "recordExtensionSuggestionUse", value: { extensionId: entry.id, expectedRevision: { value: revision } } }
+      }) }, context({ authorization: "Bearer " + kind + "-test" }));
+    try {
+      for (const kind of ["desktop", "web", "mobile"] as const) {
+        store.createConnection({ id: kind, device: { kind, defaultName: kind }, name: kind, authKeyDigest: digestAuthKey(kind + "-test") });
+      }
+      for (const kind of ["web", "mobile"] as const) {
+        await expect(submit(kind, entry.revision, "forbidden-" + kind)).rejects.toMatchObject({ code: Code.PermissionDenied });
+      }
+      await expect(submit("desktop", entry.revision - 1n, "stale-order")).rejects.toMatchObject({ code: Code.Aborted });
+      expect(record).not.toHaveBeenCalled();
+      for (let attempt = 0; attempt < 2; attempt++) {
+        expect((await submit("desktop", entry.revision, "host-order")).operation?.state).toBe(contract.OperationState.SUCCEEDED);
+      }
+      expect(record).toHaveBeenCalledExactlyOnceWith(entry.id, entry.revision);
+      const list = await invoke<contract.ListExtensionsResponse>(services.extension.listExtensions, { query: "", installed: true },
+        context({ authorization: "Bearer mobile-test" }));
+      expect(list.extensions[0]).toMatchObject({ extensionId: entry.id, revision: { value: entry.revision }, recentIndex: 0,
+        addedAt: { seconds: 1_800_000_000n, nanos: 111_000_000 } });
+      expect(store.readExtensionUsage({ extensionId: entry.id, packageName: "@sample/order" })).toEqual({ callsLast7Days: 0n, historyGeneration: 0n });
+    } finally {
+      await host.dispose();
+      store.close();
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it("reads the rolling local usage window and clears only the confirmed installation history across restart and replay", async () => {
     const root = await mkdtemp(join(tmpdir(), "joko-extension-usage-"));
     const path = join(root, "store.db");

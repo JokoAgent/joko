@@ -35,6 +35,19 @@ import {
 } from "./mobile-extensions";
 
 describe("mobile Extension catalog projection", () => {
+  it("keeps host order display-only and ignores invalid ranking hints", () => {
+    const input = fixture(1);
+    const original = projectMobileExtension(input);
+    input.addedAt = { $typeName: "google.protobuf.Timestamp", seconds: 1_800_000_000n, nanos: 432_000_000 };
+    input.recentIndex = 0;
+    const projected = projectMobileExtension(input);
+    expect(projected).toMatchObject({ recentIndex: 0, addedAt: 1_800_000_000_432 });
+    expect(mobileExtensionKey(projected)).toBe(mobileExtensionKey(original));
+    input.recentIndex = 100;
+    input.addedAt.seconds = -1n;
+    expect(projectMobileExtension(input)).toEqual(original);
+  });
+
   it("searches the original category and omits oversized or foreign artwork without losing the plugin", () => {
     const icon = "iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAYAAADED76LAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAAEklEQVQYlWNQCu34jw8zjAwFAGmXf4FXBlnTAAAAAElFTkSuQmCC";
     const input = fixture(1);

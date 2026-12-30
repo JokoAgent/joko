@@ -556,7 +556,6 @@ export interface AppController extends OperationApi {
   compareAndSetPendingExtensionSuggestion(expected: PendingExtensionSuggestionView, next?: PendingExtensionSuggestionView): Promise<boolean>;
   consumePendingExtensionSuggestion(nonce: string, contextKey: string): Promise<PendingExtensionSuggestionView | undefined>;
   readRecentExtensionSuggestions(): Promise<readonly string[]>;
-  recordExtensionSuggestionUse(extensionId: string): Promise<void>;
 }
 
 export interface ConnectionSelectionOptions {
@@ -4735,15 +4734,16 @@ export function useAppController(): AppController {
         requireLocal(draftStore).consumePendingExtensionSuggestion(scope(), nonce, contextKey),
       readRecentExtensionSuggestions: (): Promise<readonly string[]> =>
         requireLocal(draftStore).readRecentExtensionSuggestions(scope()).catch(() => []),
-      recordExtensionSuggestionUse: async (extensionId: string): Promise<void> => {
+      recordExtensionSuggestionUse: async (extensionId: string, expectedRevision: bigint): Promise<void> => {
         try {
-          await requireLocal(draftStore).recordExtensionSuggestionUse(scope(), extensionId);
+          if (window.jokoDesktop) await catalogGateway().recordExtensionSuggestionUse(extensionId, expectedRevision);
+          else await requireLocal(draftStore).recordExtensionSuggestionUse(scope(), extensionId);
         } catch {
           // Usage hints are optional ordering metadata; submission already succeeded.
         }
       }
     };
-  }, [draftStore, newTaskDraftScope, composerDraftScope, state.activeProfile, state.sessionAccess, state.taskSource?.kind, withDraftSurface]);
+  }, [catalogGateway, draftStore, newTaskDraftScope, composerDraftScope, state.activeProfile, state.sessionAccess, state.taskSource?.kind, withDraftSurface]);
   const openNewComposerDraft = useCallback<NonNullable<AppController["openNewComposerDraft"]>>(async signal => {
     const profile = state.activeProfile, active = activeProfileRef.current, route = routeRef.current;
     const query = new URLSearchParams(window.location.search);

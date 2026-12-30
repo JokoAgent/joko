@@ -19,10 +19,13 @@ export function useNewSessionExtensionSuggestions(controller: AppController, con
     const sourceController = controllerRef.current;
     if (contextKey === undefined || typeof sourceController.listExtensions !== "function") return;
     const request = new AbortController();
+    const desktop = !!window.jokoDesktop;
     void Promise.all([
       sourceController.listExtensions({ ...(runtimeSessionId === undefined ? {} : { sessionId: runtimeSessionId }), ...(targetId === undefined ? {} : { targetId }), signal: request.signal }),
-      sourceController.readRecentExtensionSuggestions?.().catch(() => []) ?? Promise.resolve([])
-    ]).then(([catalog, recentIds]) => {
+      desktop ? undefined : sourceController.readRecentExtensionSuggestions?.().catch(() => []) ?? []
+    ]).then(([catalog, local]) => {
+      const recentIds = desktop ? catalog.extensions.filter(entry => entry.recentIndex !== undefined)
+        .sort((a, b) => a.recentIndex! - b.recentIndex!).map(entry => entry.id) : local ?? [];
       if (!request.signal.aborted && currentKey.current === contextKey) setResult({ key: contextKey, entries: catalog.extensions, recentIds });
     }).catch(() => { /* Keep the built-in catalog available while offline. */ });
     return () => request.abort();

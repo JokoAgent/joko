@@ -32,6 +32,28 @@ afterEach(() => {
 });
 
 describe("Extension catalog gateway", () => {
+  it("projects the host addition date and exact recent rank and binds a Desktop use to its revision", async () => {
+    const entry = { ...protoExtension(1), recentIndex: 0, addedAt: { seconds: 1_800_000_000n, nanos: 123_000_000 } };
+    const accepted = vi.fn();
+    const gateway = await mount(async (method, input) => {
+      if (method === "getSnapshot") return { snapshot: {} };
+      if (method === "listExtensions") return { extensions: [entry], catalogRevision: { value: 9n }, page: { totalSize: 1n } };
+      if (method === "submitOperation") {
+        accepted(input.mutation.payload);
+        return { operation: { operationId: input.operationId, connectionId: input.connectionId, state: OperationState.SUCCEEDED,
+          result: { payload: { case: "acknowledgement", value: { accepted: true } } } } };
+      }
+      throw new Error("Unexpected RPC " + method);
+    });
+    try {
+      const original = (await gateway.listExtensions()).extensions[0]!;
+      expect(original).toMatchObject({ addedAt: 1_800_000_000_123, recentIndex: 0 });
+      await gateway.recordExtensionSuggestionUse(original.id, original.revision);
+      expect(accepted).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ case: "recordExtensionSuggestionUse",
+        value: expect.objectContaining({ extensionId: original.id, expectedRevision: expect.objectContaining({ value: original.revision }) }) }));
+    } finally { gateway.disconnect(); }
+  });
+
   it("preserves project ownership, both revisions, and target context across generated RPCs", async () => {
     const project = { projectId: "a".repeat(64), name: "Project A", path: "/projects/a" };
     const requests: { method: string; input: any }[] = [];

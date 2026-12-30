@@ -9362,6 +9362,10 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     await this.submit({ case: "setExtensionSidebarVisible", value: { extensionId, visible, expectedRevision: { value: expectedRevision } } }, true);
   }
 
+  async recordExtensionSuggestionUse(extensionId: string, expectedRevision: bigint): Promise<void> {
+    await this.submit({ case: "recordExtensionSuggestionUse", value: { extensionId, expectedRevision: { value: expectedRevision } } }, true);
+  }
+
   async clearExtensionUsage(extensionId: string, expectedRevision: bigint, expectedHistoryGeneration: bigint): Promise<void> {
     await this.submit({ case: "clearExtensionUsage", value: { extensionId, expectedRevision: { value: expectedRevision }, expectedHistoryGeneration } }, true);
   }
@@ -22574,6 +22578,9 @@ function mapExtensionCatalogEntry(extension: ProtoExtensionCatalogEntry): Extens
         ? "market"
         : (() => { throw new GatewayError("Orchestrator returned an invalid Extension source."); })(),
     installed: extension.installed,
+    ...(extension.installed && extension.addedAt ? { addedAt: timestampMs(extension.addedAt) } : {}),
+    ...(extension.installed && extension.recentIndex !== undefined && extension.recentIndex < 100
+      ? { recentIndex: extension.recentIndex } : {}),
     installState: extensionInstallState(extension.installState),
     name: extension.name,
     ...(extension.version === undefined ? {} : { version: extension.version }),

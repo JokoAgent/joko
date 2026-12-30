@@ -328,7 +328,7 @@ it.each(["original node", "replacement node"] as const)("retries the saved node 
   }
 });
 
-it("keeps connection failures through fresh projections, restores on acceptance, and ignores a retired owner's callbacks", async () => {
+async function connectFirstProfile() {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
   localStorage.clear(); window.history.replaceState(null, "", "#/settings");
@@ -337,8 +337,9 @@ it("keeps connection failures through fresh projections, restores on acceptance,
   vi.mocked(discoverOrchestratorNodesAt).mockResolvedValue([]);
   vi.mocked(probeOrchestratorOrigin).mockImplementation(async origin => ({ serverId: profiles.find(profile => profile.origin === origin)!.serverId,
     displayName: "Node", version: "1", apiVersion: "1", pairingEnabled: false }));
+  const localUse = vi.fn(async () => undefined), hostUse = vi.fn(async (_id: string, _extensionId: string, _revision: bigint) => undefined);
   const deleteAuthKey = vi.fn(async () => undefined);
-  vi.spyOn(LocalState, "open").mockResolvedValue({ taskTeams: emptyTaskTeams, listProfiles: async () => profiles, listMachineCaches: async () => [], deleteAuthKey,
+  vi.spyOn(LocalState, "open").mockResolvedValue({ taskTeams: emptyTaskTeams, listProfiles: async () => profiles, listMachineCaches: async () => [], deleteAuthKey, recordExtensionSuggestionUse: localUse,
     readPreferences: async () => ({ ...DEFAULT_UI_PREFERENCES, machineSelection: ["unselected-profile"] }),
     readAuthKey: async () => "credential", saveProfile: async () => undefined, saveMachineCache: async () => undefined,
     loadEndpointTransport: LocalState.prototype.loadEndpointTransport
@@ -346,7 +347,8 @@ it("keeps connection failures through fresh projections, restores on acceptance,
   const active = new Map<string, GatewayCallbacks>();
   vi.mocked(createOrchestratorGateway).mockImplementation((profile, _key, callbacks) => {
     if (callbacks.onExtensionUiEffect) active.set(profile!.id, callbacks);
-    return { connect: async () => { callbacks.onSnapshot?.(emptySnapshot()); callbacks.onState?.("connected"); },
+    return { recordExtensionSuggestionUse: (id: string, revision: bigint) => hostUse(profile!.id, id, revision),
+      connect: async () => { callbacks.onSnapshot?.(emptySnapshot()); callbacks.onState?.("connected"); },
       disconnect: () => undefined, taskSharingApi: () => undefined, inputHandoffApi: () => undefined,
       providerSharingApi: () => undefined, partnerNetworkApi: () => undefined, partnerIdentityApi: () => undefined,
       providerGroupSettingsApi: () => undefined, listPartners: async () => ({ partners: [] }) } as unknown as OrchestratorGateway;
@@ -356,18 +358,45 @@ it("keeps connection failures through fresh projections, restores on acceptance,
   await act(async () => root!.render(<Probe />));
   await vi.waitFor(() => expect(app.state.ready).toBe(true));
   await act(async () => app.connect(profiles[0]!));
+  return { get app() { return app; }, profiles, active, deleteAuthKey, localUse, hostUse };
+}
+
+it.each([true, false])("records a successful suggestion only for its original connection, desktop=%s", async desktop => {
+  if (desktop) vi.stubGlobal("jokoDesktop", { window: { setZoomFactor: async () => undefined },
+    discovery: { scan: async () => [] }, capabilities: [] });
+  const view = await connectFirstProfile();
+  const original = view.app;
+  await original.recordExtensionSuggestionUse("installed", 7n);
+  if (desktop) {
+    expect(view.hostUse).toHaveBeenCalledExactlyOnceWith("first", "installed", 7n);
+    expect(view.localUse).not.toHaveBeenCalled();
+    await act(async () => view.app.connect(view.profiles[1]!));
+    await original.recordExtensionSuggestionUse("retired", 8n);
+    expect(view.hostUse).toHaveBeenCalledOnce();
+    await view.app.recordExtensionSuggestionUse("installed", 9n);
+    expect(view.hostUse).toHaveBeenLastCalledWith("second", "installed", 9n);
+    expect(view.localUse).not.toHaveBeenCalled();
+  } else {
+    expect(view.localUse).toHaveBeenCalledExactlyOnceWith(expect.any(String), "installed");
+    expect(view.hostUse).not.toHaveBeenCalled();
+  }
+});
+
+it("keeps connection failures through fresh projections, restores on acceptance, and ignores a retired owner's callbacks", async () => {
+  const view = await connectFirstProfile();
+  const { active, profiles, deleteAuthKey } = view;
   const first = active.get(profiles[0]!.id)!;
   await act(async () => {
     first.onError?.(new GatewayError("Event upstream offline", { offline: true }));
     first.onState?.("offline", "Retrying event connection");
     first.onSnapshot?.({ ...emptySnapshot(), revision: 2n });
   });
-  expect(app.state).toMatchObject({ connectionState: "offline", error: "Event upstream offline",
+  expect(view.app.state).toMatchObject({ connectionState: "offline", error: "Event upstream offline",
     statusMessage: "Retrying event connection", snapshot: { revision: 2n } });
   await act(async () => first.onState?.("connected"));
-  expect(app.state.connectionState).toBe("connected"); expect(app.state.error).toBeUndefined(); expect(app.state.statusMessage).toBeUndefined();
+  expect(view.app.state.connectionState).toBe("connected"); expect(view.app.state.error).toBeUndefined(); expect(view.app.state.statusMessage).toBeUndefined();
 
-  await act(async () => app.connect(profiles[1]!));
+  await act(async () => view.app.connect(profiles[1]!));
   const second = active.get(profiles[1]!.id)!;
   await act(async () => {
     second.onError?.(new GatewayError("Current owner offline", { offline: true }));
@@ -375,13 +404,13 @@ it("keeps connection failures through fresh projections, restores on acceptance,
     second.onSnapshot?.({ ...emptySnapshot(), revision: 3n });
     first.onState?.("connected"); first.onSnapshot?.({ ...emptySnapshot(), revision: 99n });
   });
-  expect(app.state).toMatchObject({ activeProfile: { id: profiles[1]!.id }, connectionState: "offline",
+  expect(view.app.state).toMatchObject({ activeProfile: { id: profiles[1]!.id }, connectionState: "offline",
     error: "Current owner offline", snapshot: { revision: 3n } });
   await act(async () => second.onState?.("connected"));
-  expect(app.state.connectionState).toBe("connected"); expect(app.state.error).toBeUndefined();
+  expect(view.app.state.connectionState).toBe("connected"); expect(view.app.state.error).toBeUndefined();
   await act(async () => second.onAuthenticationInvalidated?.(new GatewayError("Verify the node public key.", { cause: new EndpointTrustError() })));
-  expect(app.state.connectionState).toBe("disconnected");
-  expect(app.state.activeProfile).toBeUndefined();
-  expect(app.state.profiles).toHaveLength(2);
+  expect(view.app.state.connectionState).toBe("disconnected");
+  expect(view.app.state.activeProfile).toBeUndefined();
+  expect(view.app.state.profiles).toHaveLength(2);
   expect(deleteAuthKey).not.toHaveBeenCalled();
 });

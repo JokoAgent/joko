@@ -14774,6 +14774,8 @@ function mapExtensionHostUi(hostUi: NonNullable<NativeExtensionCatalogDescriptor
 function mapExtensionCatalogEntry(item: NativeExtensionCatalogDescriptor): contract.ExtensionCatalogEntry {
   return create(contract.ExtensionCatalogEntrySchema, {
     extensionId: item.id,
+    ...(item.addedAt === undefined ? {} : { addedAt: toProtoTimestamp(item.addedAt) }),
+    ...(item.recentIndex === undefined ? {} : { recentIndex: item.recentIndex }),
     revision: toProtoRevision(item.revision),
     owner: create(contract.ExtensionOwnerSchema, {
       kind: item.owner.kind === "resource"
@@ -27469,6 +27471,25 @@ async function dispatchMutation(
           assertCurrent(); await dependencies.extensionCatalog!.clearSetupCredential(surface.extensionId, payload.value.fieldId, expectedRevision, assertCurrent);
           reconcileExtensionCatalog(dependencies);
         });
+    }
+    case "recordExtensionSuggestionUse": {
+      const { extensionId, expectedRevision } = payload.value;
+      if (!expectedRevision) throw invalidArgument("expected_revision is required");
+      const revision = fromProtoRevision(expectedRevision, "record_extension_suggestion_use.expected_revision");
+      return presented(await host.mutate({
+        operationId, connection, kind: payload.case, body: mutation,
+        commit: () => {
+          dependencies.connections.fence(connection);
+          const device = dependencies.store.getDevice(connection.deviceId);
+          if (device.kind !== "desktop" || device.state !== "active") {
+            throw new ConnectError("Only an active Desktop can update its plugin directory order.", Code.PermissionDenied);
+          }
+          const entry = requireCurrentExtensionMutation(dependencies, extensionId, revision);
+          if (!entry.installed) throw new ConnectError("Select an installed Extension.", Code.FailedPrecondition);
+          dependencies.extensionCatalog!.recordSuggestionUse(entry.id, revision);
+          return { accepted: true, resultCase: "acknowledgement", entityId: entry.id };
+        }
+      }));
     }
     case "clearExtensionUsage": {
       const { extensionId, expectedRevision, expectedHistoryGeneration } = payload.value;

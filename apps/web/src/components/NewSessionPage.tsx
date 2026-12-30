@@ -3217,7 +3217,7 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
       }
       if (ready !== undefined) {
         const nextDocument = replaceSuggestionPrompt(extensionSuggestionPrompt(extension, recommendation, item.prompt));
-        await submit(nextDocument, () => { void sourceController.recordExtensionSuggestionUse(extension.id).catch(() => undefined); }, suggestionFirstInputGuard(pending, sourceController));
+        await submit(nextDocument, () => { void sourceController.recordExtensionSuggestionUse(extension.id, extension.revision).catch(() => undefined); }, suggestionFirstInputGuard(pending, sourceController));
         return;
       }
       await enqueueNewSessionDraftSave(draftSaveChainRef, { current: sourceController }, frozenDraft);
@@ -3269,7 +3269,7 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
       if (consumed === undefined) { setDraftError(t("extensions.recommendationExpired")); return; }
       setNewlyInstalledExtensionId(extension.id);
       const nextDocument = replaceSuggestionPrompt(extensionSuggestionPrompt(extension, pending.recommendation, pending.selectedPrompt));
-      await submitRef.current(nextDocument, () => { void sourceController.recordExtensionSuggestionUse(extension.id).catch(() => undefined); }, suggestionFirstInputGuard(pending, sourceController));
+      await submitRef.current(nextDocument, () => { void sourceController.recordExtensionSuggestionUse(extension.id, extension.revision).catch(() => undefined); }, suggestionFirstInputGuard(pending, sourceController));
     })().catch((error: unknown) => {
       if (isCurrent()) { setDraftError(messageOf(error)); setRecommendationRetry(true); }
     }).finally(() => {

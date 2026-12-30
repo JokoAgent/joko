@@ -178,6 +178,11 @@ export function MobileExtensionsScreen(props: MobileExtensionsScreenProps) {
     : <MobileExtensionsOnComputer {...props} />;
 }
 
+function extensionRank(extension: MobileExtension, recent?: ReadonlyMap<string, number>) {
+  if (!extension.installed) return 201;
+  return recent?.get(extension.extensionId) ?? (100 + (extension.recentIndex ?? 100));
+}
+
 function MobileExtensionComputerDirectory({ computers, ...props }:
   MobileExtensionsScreenProps & { readonly computers: MobileExtensionComputers }) {
   const { colors, locale } = props;
@@ -292,8 +297,8 @@ function MobileExtensionComputerDirectory({ computers, ...props }:
     return typeof result === "object" && result.isCurrent()
       ? filterMobileExtensions(result.catalog.extensions, query).map(extension => ({ computer, extension })) : [];
   });
-  const rank = ({ computer, extension }: typeof rows[number]) => computer.recentExtensions?.get(extension.extensionId) ?? 100;
-  rows.sort((a, b) => rank(a) - rank(b));
+  const rank = ({ computer, extension }: typeof rows[number]) => extensionRank(extension, computer.recentExtensions);
+  rows.sort((a, b) => rank(a) - rank(b) || (b.extension.addedAt ?? 0) - (a.extension.addedAt ?? 0));
   if (showMarket && target && market?.key === marketKey) {
     if (available?.isCurrent()) {
       const packages = available.catalog.extensions.filter(extension => !extension.installed || extension.updateAvailable);
@@ -693,8 +698,7 @@ function MobileExtensionsOnComputer({
   const recent = transport?.recentExtensions;
   const filtered = useMemo(() => {
     const result = filterMobileExtensions(includeAvailable ? extensions : extensions.filter(item => item.installed), query);
-    return recent?.size ? [...result].sort((a, b) =>
-      (recent.get(a.extensionId) ?? 100) - (recent.get(b.extensionId) ?? 100)) : result;
+    return [...result].sort((a, b) => extensionRank(a, recent) - extensionRank(b, recent) || (b.addedAt ?? 0) - (a.addedAt ?? 0));
   }, [extensions, includeAvailable, query, recent]);
   const selected = visibleDetail.extensionId
     ? extensions.find((extension) => extension.extensionId === visibleDetail.extensionId)

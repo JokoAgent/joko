@@ -271,6 +271,7 @@ message OperationMutation {
     UpdateExtensionHostSettingsMutation update_extension_host_settings = 249;
     MergeWorkspaceBranchMutation merge_workspace_branch = 250;
     SetQueueItemHoldMutation set_queue_item_hold = 251;
+    RecordExtensionSuggestionUseMutation record_extension_suggestion_use = 252;
   }
 }
 
@@ -496,6 +497,12 @@ message SetExtensionEnabledMutation {
   bool enabled = 2;
   Revision expected_revision = 3;
   ExtensionProjectPolicyMutation project = 4;
+}
+
+// A Desktop recommendation accepted on this computer. Independent of tool-call history.
+message RecordExtensionSuggestionUseMutation {
+  string extension_id = 1;
+  Revision expected_revision = 2;
 }
 
 message ClearExtensionUsageMutation {
