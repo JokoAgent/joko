@@ -453,10 +453,11 @@ export function MobileExtensionMainView({ colors, extension, locale, onBack, tra
             }}
             onLoadStart={(event) => { if (currentFrame() && (!event?.nativeEvent?.url || new URL(event.nativeEvent.url).pathname === new URL(frame!.url).pathname)) frame!.started = true; }}
             onLoad={event => {
-              if (!taskPage || !frame || !currentFrame() || AppState.currentState !== "active"
+              if (!frame || !currentFrame() || AppState.currentState !== "active"
                 || loadedPage.current === frame.id || event.nativeEvent.url.split("#")[0] !== frame.url.split("#")[0]) return;
               loadedPage.current = frame.id;
-              onPageLoaded?.();
+              if (taskPage) onPageLoaded?.();
+              else if (!settings) leaseTransport.current?.mainViewLoaded?.(readySurface);
             }}
             onLoadEnd={() => {
               if (currentFrame()) {

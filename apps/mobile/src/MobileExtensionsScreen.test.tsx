@@ -306,6 +306,22 @@ describe("MobileExtensionsScreen", () => {
     expect(remove?.closest('[data-native-background="#fff"]')).toBeTruthy();
   });
 
+  it("orders only the matching computer's recently used Extension before untouched lookalikes", async () => {
+    const home = { key: "home-key", profileId: "home", name: "Home", recentExtensions: new Map([[calendar.extensionId, 1]]) };
+    const office = { key: "office-key", profileId: "office", name: "Office", recentExtensions: new Map([[mail.extensionId, 0]]) };
+    const active = transport();
+    const computers = { revision: "online", sources: [home, office],
+      read: vi.fn(async () => ({ isCurrent: () => true, catalog: catalog([mail, calendar]) })), open: vi.fn() };
+    await render(active, computers);
+    const labels = () => Array.from(container.querySelectorAll('button[aria-label^="View "]')).map(button => button.getAttribute("aria-label"));
+    expect(labels()).toEqual(["View Mail on Office", "View Calendar on Home", "View Mail on Home", "View Calendar on Office"]);
+    await press("Home");
+    expect(labels()).toEqual(["View Calendar on Home", "View Mail on Home"]);
+    await render({ ...active, recentExtensions: home.recentExtensions });
+    expect(labels()).toEqual(["View Calendar", "View Mail"]);
+    expect(computers.open).not.toHaveBeenCalled();
+  });
+
   it("searches available Extensions on the filtered computer without switching and ignores the former target", async () => {
     const home = { key: "home-key", profileId: "home", name: "Home" };
     const office = { key: "office-key", profileId: "office", name: "Office" };

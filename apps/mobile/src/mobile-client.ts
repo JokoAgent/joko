@@ -133,7 +133,7 @@ import { MobileFilesThumbnailReader, mobileFilesThumbnailKind, mobileFilesThumbn
   MOBILE_FILES_DOCUMENT_MAXIMUM_BYTES, MOBILE_FILES_IMAGE_MAXIMUM_BYTES, type MobileFilesThumbnailContext, type MobileFilesThumbnailPreview } from "./mobile-files-thumbnails";
 import type { MobileFilesThumbnailCache } from "./mobile-files-thumbnail-cache";
 import {
-  MobileCredentialStorageError, profileFromCredential,
+  MobileCredentialStorageError, profileFromCredential, recentMobileExtensionList, type RecentMobileExtension,
   type MobileConnectionProfile, type MobileStorage, type PendingOperation, type ViewedAttentionTicket
 } from "./connection-storage";
 import type { MobileDiscovery } from "./connection-discovery";
@@ -1185,6 +1185,7 @@ export class MobileClient {
   #profiles: MobileConnectionProfile[] = [];
   #automaticProfileId?: string;
   #usageChoice?: UsageChoice;
+  #recentExtensions: readonly RecentMobileExtension[] = [];
   #activeProfileId?: string;
   #allPending: PendingOperation[] = [];
   #offlineInboxFlight?: AbortSignal;
@@ -3507,6 +3508,24 @@ export class MobileClient {
     };
   }
 
+  #extensionRanks(profile: MobileConnectionProfile): ReadonlyMap<string, number> {
+    const owner = pairedOwnerDigest(profile);
+    const ranks = new Map<string, number>();
+    this.#recentExtensions.forEach((row, index) => {
+      if (row.owner === owner) ranks.set(row.extensionId, index);
+    });
+    return ranks;
+  }
+
+  #rememberExtension(credential: PairedCredential, extensionId: string): void {
+    if (this.#credential !== credential || this.#state.status !== "connected" || this.#disposed
+      || this.#joinedTask || !this.#foreground) return;
+    this.#recentExtensions = recentMobileExtensionList(this.#recentExtensions, credential, extensionId);
+    // A display preference must not reject a completed draft handoff.
+    void this.storage.rememberExtension(credential, extensionId).catch(() => undefined);
+    this.#set({});
+  }
+
   extensionComputers(): MobileExtensionComputers | undefined {
     if (this.#disposed || !this.#foreground || this.#joinedTask) return undefined;
     const keyOf = (profile: MobileConnectionProfile) => JSON.stringify([mobilePartnerRosterSourceKey(profile),
@@ -3518,7 +3537,8 @@ export class MobileClient {
         && (candidate.displayName.trim() || candidate.origin) === label);
       const suffix = others.some(({ profile: candidate }) => candidate.origin === profile.origin)
         ? profile.serverId : profile.origin;
-      return { key: keyOf(profile), profileId: profile.profileId, name: others.length ? label + " · " + suffix : label };
+      return { key: keyOf(profile), profileId: profile.profileId, recentExtensions: this.#extensionRanks(profile),
+        name: others.length ? label + " · " + suffix : label };
     });
     const exactCatalog = async (source: MobileExtensionComputer, signal: AbortSignal, scope: "installed" | "all") => {
       return this.#withSavedComputer(source.profileId, signal, async ({ profile, network, request, isCurrent, check, prove }) => {
@@ -3989,6 +4009,7 @@ export class MobileClient {
           }
           throw failure;
         }
+        this.#rememberExtension(context.credential, expected.extensionId);
         return { kind: "newTask" };
       });
 
@@ -4047,9 +4068,11 @@ export class MobileClient {
           }
           throw failure;
         }
+        this.#rememberExtension(context.credential, expected.extensionId);
         return { kind: "task", sessionId: destination.sessionId };
       })();
     };
+    const pendingViews = new WeakSet<MobileExtensionMainViewSurface>();
     const openMainView = async (
       expected: MobileExtension,
       signal: AbortSignal
@@ -4069,6 +4092,7 @@ export class MobileClient {
           );
           requireCurrent(current);
           assertMobileExtensionMainViewSurface(extension, opened);
+          pendingViews.add(opened);
           return opened;
         });
       } catch (error) {
@@ -4626,6 +4650,10 @@ export class MobileClient {
     };
     const transport: MobileExtensionTransport = {
       ownerKey,
+      recentExtensions: this.#extensionRanks(context.credential),
+      mainViewLoaded: surface => {
+        if (pendingViews.delete(surface) && isCurrent()) this.#rememberExtension(context.credential, surface.extensionId);
+      },
       packageReceiptRevision: this.#extensionPackageReceiptRevision,
       openSettings,
       callSettings,
@@ -4763,10 +4791,10 @@ export class MobileClient {
         requireCurrent(current);
         return resource;
       }),
-      closeMainView: (expected) => this.network.closeExtensionMainView(
-        context.credential,
-        expected.surfaceId
-      ),
+      closeMainView: (expected) => {
+        pendingViews.delete(expected);
+        return this.network.closeExtensionMainView(context.credential, expected.surfaceId);
+      },
       openLibrary,
       callLibrary,
       closeLibrary,
@@ -5609,6 +5637,10 @@ export class MobileClient {
       if (!current.has(next.widgetUsage.owner)) next = { ...next, widgetUsage: undefined };
       else if (computers.length !== next.widgetUsage.computers.length) next = { ...next, widgetUsage: { ...next.widgetUsage, computers } };
     }
+    if (patch.saved && this.#recentExtensions.length) {
+      const current = new Set(patch.saved.filter(profile => !["missing", "identity-conflict"].includes(profile.credentialState)).map(pairedOwnerDigest));
+      this.#recentExtensions = this.#recentExtensions.filter(row => current.has(row.owner));
+    }
     if (patch.saved && this.#usageChoice) this.#usageChoice = readUsageChoice(this.#usageChoice, patch.saved.filter(profile =>
       !["missing", "identity-conflict"].includes(profile.credentialState)));
     this.#state = next;
@@ -6230,9 +6262,9 @@ export class MobileClient {
   async start(): Promise<void> {
     const epoch = this.#retire();
     try {
-      const [index, pending, choice, widgetUsage] = await Promise.all([
+      const [index, pending, choice, widgetUsage, recent] = await Promise.all([
         this.storage.loadConnectionIndex(), this.storage.loadPending(), this.storage.loadUsageChoice?.().catch(() => undefined),
-        this.storage.loadWidgetUsage?.().catch(() => null)
+        this.storage.loadWidgetUsage?.().catch(() => null), this.storage.loadRecentExtensions().catch(() => [])
       ]);
       await this.#taskOutbox?.load();
       for (const record of [...(this.#taskOutbox?.records ?? [])]) {
@@ -6254,6 +6286,7 @@ export class MobileClient {
       if (!this.#current(epoch, this.platform === "ios" && automaticProfile !== undefined)) return;
       this.#profiles = [...index.profiles];
       this.#usageChoice = readUsageChoice(choice, this.#profiles);
+      this.#recentExtensions = recent;
       this.#automaticProfileId = index.automaticProfileId;
       this.#allPending = pending;
       this.#set({

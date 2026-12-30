@@ -292,6 +292,8 @@ function MobileExtensionComputerDirectory({ computers, ...props }:
     return typeof result === "object" && result.isCurrent()
       ? filterMobileExtensions(result.catalog.extensions, query).map(extension => ({ computer, extension })) : [];
   });
+  const rank = ({ computer, extension }: typeof rows[number]) => computer.recentExtensions?.get(extension.extensionId) ?? 100;
+  rows.sort((a, b) => rank(a) - rank(b));
   if (showMarket && target && market?.key === marketKey) {
     if (available?.isCurrent()) {
       const packages = available.catalog.extensions.filter(extension => !extension.installed || extension.updateAvailable);
@@ -688,9 +690,12 @@ function MobileExtensionsOnComputer({
   const visibleMainView = mainView?.ownerKey === ownerKey ? mainView : undefined;
   const visibleLibrary = libraryView?.ownerKey === ownerKey ? libraryView : undefined;
   const extensions = visibleDirectory.catalog?.extensions ?? [];
-  const filtered = useMemo(() => filterMobileExtensions(
-    includeAvailable ? extensions : extensions.filter(item => item.installed), query
-  ), [extensions, includeAvailable, query]);
+  const recent = transport?.recentExtensions;
+  const filtered = useMemo(() => {
+    const result = filterMobileExtensions(includeAvailable ? extensions : extensions.filter(item => item.installed), query);
+    return recent?.size ? [...result].sort((a, b) =>
+      (recent.get(a.extensionId) ?? 100) - (recent.get(b.extensionId) ?? 100)) : result;
+  }, [extensions, includeAvailable, query, recent]);
   const selected = visibleDetail.extensionId
     ? extensions.find((extension) => extension.extensionId === visibleDetail.extensionId)
     : undefined;

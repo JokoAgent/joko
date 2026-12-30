@@ -96,7 +96,19 @@ interface ViewedAttentionRecord {
   readonly request?: Pick<ViewedAttentionTicket, "operationId" | "mutationDigest">;
 }
 
+export interface RecentMobileExtension {
+  readonly owner: string;
+  readonly extensionId: string;
+}
+
+export function recentMobileExtensionList(rows: readonly RecentMobileExtension[], profile: MobileConnectionProfile, extensionId: string) {
+  const owner = pairedOwnerDigest(profile);
+  return [{ owner, extensionId }, ...rows.filter(row => row.owner !== owner || row.extensionId !== extensionId)].slice(0, 100);
+}
+
 export interface MobileStorage {
+  loadRecentExtensions(): Promise<readonly RecentMobileExtension[]>;
+  rememberExtension(profile: MobileConnectionProfile, extensionId: string): Promise<void>;
   readonly viewedTaskAttention?: (owner: MobileConnectionProfile, current: () => boolean) => ViewedTaskAttentionJournal;
   readonly scheduleRunViews?: (owner: MobileConnectionProfile, current: () => boolean) => ScheduleRunViewJournal;
   readonly viewedPartnerReplies: (owner: MobileConnectionProfile, current: () => boolean) => ViewedPartnerReplyJournal;
@@ -159,6 +171,7 @@ export class MobileCredentialStorageError extends Error {
 }
 
 const profilesKey = "joko.mobile.connection-profiles.v1";
+const recentExtensionsKey = "joko.mobile.recent-extensions.v1";
 const widgetUsageKey = "joko.mobile.widget-usage.v1";
 const usageChoiceKey = "joko.mobile.usage-choice.v1";
 const automaticTargetKey = "joko.mobile.automatic-target.v1";
@@ -187,6 +200,22 @@ export function createMobileStorage(
     const result = mutationTail.then(action, action);
     mutationTail = result.then(() => undefined, () => undefined);
     return result;
+  };
+
+  const readRecentExtensions = async (): Promise<RecentMobileExtension[]> => {
+    const raw = await plain.getItem(recentExtensionsKey);
+    if (!raw || raw.length > 16_384) return [];
+    let value: unknown;
+    try { value = JSON.parse(raw); } catch { return []; }
+    if (!Array.isArray(value) || value.length > 100) return [];
+    const rows: RecentMobileExtension[] = [];
+    for (const row of value) {
+      if (typeof row?.owner !== "string" || !/^sha256:[a-f0-9]{64}$/u.test(row.owner)
+        || typeof row.extensionId !== "string" || !/^extension_[a-f0-9]{32}$/u.test(row.extensionId)
+        || rows.some(entry => entry.owner === row.owner && entry.extensionId === row.extensionId)) return [];
+      rows.push({ owner: row.owner, extensionId: row.extensionId });
+    }
+    return rows;
   };
 
   const readProfiles = async (): Promise<MobileConnectionProfile[]> => {
@@ -376,6 +405,11 @@ export function createMobileStorage(
             viewedPartnerReplies(owner, () => false).key, viewedPartnerConversations(owner, () => false).key] : [];
         for (const key of viewKeys) await plain.removeItem(key);
         if (owner) {
+          const retiredOwner = pairedOwnerDigest(owner);
+          const recent = await readRecentExtensions();
+          const remaining = recent.filter(row => row.owner !== retiredOwner);
+          if (!remaining.length) await plain.removeItem(recentExtensionsKey);
+          else if (remaining.length !== recent.length) await plain.setItem(recentExtensionsKey, JSON.stringify(remaining));
           const widget = await secure.getItem(widgetUsageKey);
           if (widget) {
             let preference: WidgetUsagePreference | undefined;
@@ -479,6 +513,21 @@ export function createMobileStorage(
     writeConnectionEntries: (profile, entries) => serialized(async () => {
       const owner = entryOwner(profile); await secureAvailable();
       await secure.setItem(`joko.mobile.entries.v1.${profile.profileId}`, JSON.stringify(parseSavedConnectionEntries(entries, owner)));
+    }),
+    loadRecentExtensions: () => serialized(async () => {
+      await recoverConnectionMutation();
+      const owners = new Set((await readProfiles()).map(pairedOwnerDigest));
+      return (await readRecentExtensions()).filter(row => owners.has(row.owner));
+    }),
+    rememberExtension: (owner, extensionId) => serialized(async () => {
+      await recoverConnectionMutation();
+      if (!/^extension_[a-f0-9]{32}$/u.test(extensionId)) return;
+      const saved = (await readProfiles()).find(profile => profile.profileId === owner.profileId);
+      if (!saved || pairedOwnerDigest(saved) !== pairedOwnerDigest(owner)) return;
+      const credential = await readCredential(owner.profileId);
+      if (!credential || pairedOwnerDigest(credential) !== pairedOwnerDigest(owner)) return;
+      const rows = recentMobileExtensionList(await readRecentExtensions(), owner, extensionId);
+      await plain.setItem(recentExtensionsKey, JSON.stringify(rows));
     }),
     loadConnectionIndex: () => serialized(async () => {
       await recoverConnectionMutation();

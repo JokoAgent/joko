@@ -130,6 +130,7 @@ export interface MobileExtensionCatalog {
 }
 
 export interface MobileExtensionComputer {
+  readonly recentExtensions?: ReadonlyMap<string, number>;
   readonly key: string;
   readonly profileId: string;
   readonly name: string;
@@ -239,6 +240,8 @@ export type MobileExtensionUseResult =
   | { readonly kind: "task"; readonly sessionId: string };
 
 export interface MobileExtensionTransport {
+  readonly recentExtensions?: ReadonlyMap<string, number>;
+  mainViewLoaded?(surface: MobileExtensionMainViewSurface): void;
   reviewHostUi?(extension: MobileExtension, decision: MobileHostUiDecision, signal: AbortSignal): Promise<MobileExtensionMutationResult>;
   listTaskPages?(signal: AbortSignal): Promise<readonly ExtensionTaskPage[]>;
   openTaskPage?(extension: MobileExtension, page: ExtensionTaskPage, signal: AbortSignal): Promise<MobileExtensionMainViewSurface>;

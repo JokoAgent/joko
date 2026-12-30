@@ -69,6 +69,7 @@ it("opens and edits a paired Partner on its original HTTP node while keeping the
   const credentials = new Map([[a.profileId, a], [b.profileId, b]]);
   const selections = new Map<string, string>();
   const storage = { loadConnectionIndex: async () => ({ profiles, automaticProfileId: a.profileId }),
+    loadRecentExtensions: async () => [], rememberExtension: async () => undefined,
     loadCredential: async (id: string) => credentials.get(id), saveConnection: async () => undefined,
     deleteCredential: async (id: string) => { credentials.delete(id); }, deleteConnection: async () => undefined,
     saveAutomaticProfile: async () => undefined, loadPending: async () => [], savePending: async () => undefined,

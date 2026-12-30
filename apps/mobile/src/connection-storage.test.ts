@@ -95,6 +95,32 @@ function drivers() {
 }
 
 describe("current-v1 mobile connection storage", () => {
+  it("orders recent mobile Extensions by actual use across computers and removes only the retired pairing", async () => {
+    const memory = drivers();
+    const storage = createMobileStorage(memory.plain, memory.secure);
+    await storage.saveConnection(first);
+    await storage.saveConnection(second);
+    const id = (n: number) => "extension_" + n.toString(16).padStart(32, "0");
+    await Promise.all(Array.from({ length: 102 }, (_, index) => storage.rememberExtension(first, id(index))));
+    await storage.rememberExtension(second, id(100));
+    await storage.rememberExtension(first, id(100));
+    const reopened = createMobileStorage(memory.plain, memory.secure);
+    const recent = await reopened.loadRecentExtensions();
+    expect(recent).toHaveLength(100);
+    expect(recent.slice(0, 3).map(row => row.extensionId)).toEqual([id(100), id(100), id(101)]);
+    expect(recent[0]!.owner).not.toBe(recent[1]!.owner);
+    expect(recent[0]!.owner).toBe(recent[2]!.owner);
+    expect(JSON.stringify(recent)).not.toContain("credential-one");
+    await reopened.deleteConnection(first.profileId);
+    await reopened.rememberExtension(first, id(88));
+    expect(await reopened.loadRecentExtensions()).toEqual([recent[1]]);
+    await reopened.saveConnection({ ...first, connectionId: "replacement" });
+    await reopened.rememberExtension(first, id(100));
+    expect(await reopened.loadRecentExtensions()).toEqual([recent[1]]);
+    await reopened.deleteCredential(second.profileId);
+    expect(await reopened.loadRecentExtensions()).toEqual([]);
+  });
+
   it("serializes view claims, forgets only the original receipt and expires even settled deduplication", async () => {
     const memory = drivers();
     const open = () => createMobileStorage(memory.plain, memory.secure);

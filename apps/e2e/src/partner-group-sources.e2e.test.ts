@@ -74,6 +74,7 @@ it("lists paired groups without switching nodes, then opens and creates on the o
   const selections = new Map<string, string>();
   const storage = {
     loadConnectionIndex: async () => ({ profiles, automaticProfileId: a.profileId }),
+    loadRecentExtensions: async () => [], rememberExtension: async () => undefined,
     loadCredential: async (id: string) => credentials.get(id), saveConnection: async () => undefined,
     deleteCredential: async (id: string) => { credentials.delete(id); }, deleteConnection: async () => undefined,
     saveAutomaticProfile: async () => undefined, loadPending: async () => [], savePending: async () => undefined,

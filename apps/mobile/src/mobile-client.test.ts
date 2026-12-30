@@ -956,6 +956,8 @@ function memoryStorage(saved?: PairedCredential | readonly PairedCredential[], a
   const selections = new Map(initial.map((item) => [item.profileId, "session"]));
   const replyDriver = memoryOfflineCache().driver;
   const storage: MobileStorage = {
+    loadRecentExtensions: vi.fn(async () => []),
+    rememberExtension: vi.fn(async () => undefined),
     viewedPartnerReplies: (owner, current) => new ViewedPartnerReplyJournal(replyDriver, [owner.profileId, owner.serverId], async (_key, update) => {
       if (!current()) throw new Error("Partner read owner changed.");
       await update();
@@ -5149,6 +5151,7 @@ describe("mobile Extension catalog authority", () => {
     await app.start();
     const transport = app.extensionCatalogTransport()!;
 
+    expect(transport.recentExtensions?.size).toBe(0);
     expect(transport.tasks(extension)).toEqual([{
       sessionId: "session",
       displayName: "Task",
@@ -5160,6 +5163,8 @@ describe("mobile Extension catalog authority", () => {
       { kind: "newTask" },
       new AbortController().signal
     )).resolves.toEqual({ kind: "newTask" });
+    expect(app.extensionCatalogTransport()!.recentExtensions?.get(extension.extensionId)).toBe(0);
+    expect(saved.storage.rememberExtension).toHaveBeenCalledExactlyOnceWith(credential, extension.extensionId);
 
     expect(await drafts.newTask.read({ profileId: credential.profileId })).toMatchObject({
       targetId: "target",
@@ -5201,6 +5206,7 @@ describe("mobile Extension catalog authority", () => {
       { kind: "task", sessionId: "session" },
       new AbortController().signal
     )).resolves.toEqual({ kind: "task", sessionId: "session" });
+    expect(app.extensionCatalogTransport()!.recentExtensions?.get(extension.extensionId)).toBe(0);
 
     const retained = await drafts.composer.read(identity);
     expect(retained).toMatchObject({
@@ -5252,6 +5258,7 @@ describe("mobile Extension catalog authority", () => {
       { kind: "task", sessionId: "session" },
       new AbortController().signal
     )).rejects.toThrow(/selection storage unavailable/u);
+    expect(saved.storage.rememberExtension).not.toHaveBeenCalled();
     expect(await drafts.composer.read(identity)).toEqual(original);
     expect(network.submit).not.toHaveBeenCalled();
   });
@@ -5269,11 +5276,16 @@ describe("mobile Extension catalog authority", () => {
     network.openExtensionMainView = vi.fn(async () => surface);
     network.getExtensionMainViewSurface = vi.fn(async () => surface);
     network.readExtensionMainViewResource = vi.fn(async () => ({ bytes: new TextEncoder().encode("<p>Private</p>"), mimeType: "text/html" }));
-    const app = client(network, memoryStorage(credential).storage);
+    const saved = memoryStorage(credential);
+    const app = client(network, saved.storage);
     await app.start();
     const transport = app.extensionCatalogTransport()!;
 
     const opened = await transport.openMainView(extension, new AbortController().signal);
+    transport.mainViewLoaded!({ ...opened });
+    expect(app.extensionCatalogTransport()!.recentExtensions?.size).toBe(0);
+    transport.mainViewLoaded!(opened);
+    expect(app.extensionCatalogTransport()!.recentExtensions?.get(extension.extensionId)).toBe(0);
     expect(opened).toEqual(surface);
     expect(network.openExtensionMainView).toHaveBeenCalledWith(
       credential,
@@ -5287,6 +5299,8 @@ describe("mobile Extension catalog authority", () => {
     expect(network.getExtensionMainViewSurface).toHaveBeenCalledTimes(3);
     await expect(transport.closeMainView(opened)).resolves.toBe(true);
     expect(network.closeExtensionMainView).toHaveBeenCalledWith(credential, surface.surfaceId);
+    transport.mainViewLoaded!(opened);
+    expect(saved.storage.rememberExtension).toHaveBeenCalledExactlyOnceWith(credential, extension.extensionId);
 
     network.getExtension = vi.fn(async () => ({ ...extension, enabled: false }));
     await expect(app.extensionCatalogTransport()!.openMainView(extension, new AbortController().signal))

@@ -165,9 +165,16 @@ describe("MobileExtensionMainView", () => {
   it("opens the exact lease, hardens WebView navigation, probes before reload, and closes on leave", async () => {
     const extension = fixtureExtension();
     const surface = fixtureSurface(extension);
-    const active = fixtureTransport(surface);
+    const active = { ...fixtureTransport(surface), mainViewLoaded: vi.fn() };
     await render(active, extension);
 
+    const load = native.web!.onLoad as (event: { nativeEvent: { url: string } }) => void;
+    load({ nativeEvent: { url: native.documents[0]!.source.uri } });
+    load({ nativeEvent: { url: "https://other.invalid/" } });
+    expect(active.mainViewLoaded).not.toHaveBeenCalled();
+    load({ nativeEvent: { url: native.documents[0]!.documentUrl } });
+    load({ nativeEvent: { url: native.documents[0]!.documentUrl } });
+    expect(active.mainViewLoaded).toHaveBeenCalledExactlyOnceWith(surface);
     expect(active.openMainView).toHaveBeenCalledWith(extension, expect.any(AbortSignal));
     expect(native.web).toMatchObject({
       source: native.documents[0]!.source,
