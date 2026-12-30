@@ -1901,11 +1901,25 @@ async function verifyAndroidCheckoutFiles(second: Awaited<ReturnType<typeof prov
 async function verifyAndroidProjectBranches(second: Awaited<ReturnType<typeof provisionMobileComputer>>): Promise<void> {
   await second.checkWorktree("prepare");
   const view = await openPairedPiProject();
-  const reveal = (label: string, checked?: boolean, direction: "earlier" | "later" = "later") =>
-    view.scroll(item => item.enabled && item.clickable && shows(item, label)
-      && item.bounds.y2 - item.bounds.y1 >= 72
-      && (checked === undefined || item.className === "android.widget.CheckBox" && (item.checked === true) === checked),
-      label, direction, "newTask.form", true, true);
+  const reveal = async (label: string, checked?: boolean, direction: "earlier" | "later" = "later") => {
+    // Saving a source and loading its tracking panel can both move the rows.
+    // Scroll by identity only. A visible unchecked row is not an offscreen row.
+    const matches = (item: AndroidUiNode) => shows(item, label) && item.bounds.y2 - item.bounds.y1 >= 72
+      && (checked === undefined || item.className === "android.widget.CheckBox");
+    const ready = (item: AndroidUiNode) => matches(item) && item.enabled && item.clickable
+      && (checked === undefined || (item.checked === true) === checked);
+    await view.refresh();
+    let previous: AndroidUiNode | undefined = await view.scroll(matches, label, direction, "newTask.form", true, true);
+    const stable = await waitFor(async () => {
+      const items = await view.refresh();
+      const control = items.find(ready);
+      const settled = control && previous && ready(previous) && isDeepStrictEqual(previous.bounds, control.bounds)
+        && !items.some(item => shows(item, "Checking branch…"));
+      previous = control;
+      return settled ? control : undefined;
+    }, item => item !== undefined, `stable ${label} (checked: ${String(checked)})`, 25_000);
+    return stable!;
+  };
   const press = async (label: string, checked?: boolean, direction?: "earlier" | "later") => {
     const control = await reveal(label, checked, direction);
     await interaction("tap", () => tapNode(control));
@@ -1937,8 +1951,8 @@ async function verifyAndroidProjectBranches(second: Awaited<ReturnType<typeof pr
   await view.scroll(item => shows(item, status(0)), "the updated local topic", "earlier", "newTask.form", true, true);
   await screenshot("branch-synced");
   await second.checkWorktree("synced");
-  await press("Default source", false, "earlier");
-  await reveal("Default source", true, "earlier");
+  await press("Default source", false);
+  await reveal("Default source", true);
   await press("Isolated Worktree", true, "earlier");
   await reveal("Isolated Worktree", false, "earlier");
   await second.checkWorktree("reset");
