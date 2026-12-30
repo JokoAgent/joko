@@ -24,7 +24,7 @@ import { mobileImportCodexAnswer, mobileImportCodexKey, mobileImportCodexTitle, 
 import { mobileFavoriteModel as favoriteModel, NativeMobileModelAdapter, nativeMobileModelProfile, provisionMobileModelFavorites } from "./native-mobile-model-fixture.js";
 import { nativeWorkspacePdf } from "./native-mobile-pdf-fixture.js";
 import { nativeWallpaperPrompt, nativeWallpaperReply } from "./native-mobile-wallpaper-fixture.js";
-import { assertMobileUsageComparison, diagnosticsPrompt, diagnosticsPurpose, provisionMobileComputer } from "./native-mobile-computer-fixture.js";
+import { assertMobileUsageComparison, diagnosticsPrompt, diagnosticsPurpose, interruptMobileCatalog, provisionMobileComputer } from "./native-mobile-computer-fixture.js";
 import { provisionNativeMobileDeviceTerminal } from "./native-mobile-device-terminal-fixture.js";
 import { readTerminalDuringSend } from "./android-terminal-reader.js";
 import { createSessionMutation, pauseQueueMutation, queueRunIdFrom, resumeQueueMutation, sendInputMutation, sessionIdFrom, submit } from "./operations.js";
@@ -77,7 +77,8 @@ const evidenceSteps = {
     "source-toggle", "background-dismissal-and-reopen", "no-pixel-requests", "no-extra-run"] },
   "pair-another-computer": { action: "pairing", assertions: ["distinct-node-key", "second-computer-task"] },
   "read-computer-usage": { action: "usage", assertions: ["both-original-origins", "all-computers", "exact-single-computer-ledger", "automatic-weekly-source", "two-computer-widget-consent"] },
-  "browse-computer-extensions": { action: "extensions", assertions: ["both-computers", "original-source", "installed-package-details"] },
+  "browse-computer-extensions": { action: "extensions", assertions: ["both-computers", "original-source", "installed-package-details",
+    "interrupted-first-catalog", "other-package-available", "saved-nodes-return", "fresh-original-catalog"] },
   "consent-to-task-diagnostics": { action: "diagnostics", assertions: ["original-phone-viewing-task", "one-text-only-prompt",
     "original-pi-turn-completed", "original-tool-purpose", "automatic-stop-selected",
     "recording-does-not-send", "current-recording-range", "journal-size-estimate", "one-verified-original-phone-journal"] },
@@ -115,6 +116,7 @@ type EvidenceScreenshot = "header" | "device-terminal" | "actions" | "timeline" 
   | "offline-creation-queued" | "offline-creation-reopened" | "offline-creation-original-input"
   | "protected-pdf-entry-error" | "protected-pdf-rejected-password" | "protected-pdf-open" | "protected-pdf-system-share" | "reopened-workspace-pdf"
   | "local-group-photo" | "network-group-photo" | "usage-all" | "usage-source" | "usage-automatic" | "usage-widget-sources" | "extensions-all" | "extension-source"
+  | "extensions-unavailable" | "extensions-restored"
   | "group-html-inline" | "group-html-paged" | "group-html-source" | "group-html-rendered" | "group-html-reopened" | "read-group-html-error"
   | "diagnostics-recording" | "diagnostics-shared" | "account-invitations" | "account-withdrawn" | "account-member-note" | "read-account-member-note-error"
   | "plugin-screen-preview" | "plugin-screen-key" | "plugin-screen-delta" | "plugin-screen-rotated" | "view-plugin-screen-error"
@@ -1233,6 +1235,26 @@ async function verifyAndroidComputers(first: OrchestratorE2eFixture, manager: Pa
       && items.some(installed), "the installed package after both computers have settled", 30_000);
     const original = ready.find(installed)!;
     await screenshot("extensions-all");
+    const outage = interruptMobileCatalog(first, "android");
+    try {
+      const reconnect = (item: AndroidUiNode) => item.enabled && item.clickable && shows(item, "Switch or add Joko node");
+      const unavailable = (item: AndroidUiNode) => item.text?.startsWith("Unavailable: ") === true;
+      const complete = (item: AndroidUiNode) => item.enabled && shows(item, "Refresh Extensions");
+      await tap("Refresh Extensions");
+      await waitFor(nodes, items => items.some(unavailable) && items.some(reconnect) && items.some(complete) && items.some(installed),
+        "the first catalog outage with the second computer still available", 30_000);
+      await screenshot("extensions-unavailable");
+      await tap("Switch or add Joko node");
+      await waitFor(nodes, items => items.some(item => item.clickable && shows(item, "Saved nodes"))
+        && items.some(item => shows(item, "Recheck")) && items.some(item => item.clickable && shows(item, "Back to Joko")),
+      "the saved connection panel without switching tabs", 25_000);
+      outage.restore();
+      await tap("Back to Joko");
+      await waitFor(nodes, items => items.some(complete) && items.some(installed) && items.some(item => shows(item, "All computers"))
+        && !items.some(unavailable) && !items.some(reconnect), "a fresh two-computer catalog on return", 30_000);
+      await outage.verify();
+      await screenshot("extensions-restored");
+    } finally { outage.close(); }
     const row = await waitNode(item => installed(item) && item.contentDescription === original.contentDescription
       && item.resourceId === original.resourceId, "the second computer's original package action");
     await interaction("tap", () => tapNode(row));

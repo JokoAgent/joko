@@ -7,13 +7,48 @@ import {
 } from "@joko/contracts";
 
 import { installLibraryExtension, writeLibraryPackageCatalog } from "./extension-library-system-fixture.js";
-import { waitFor, type PairedClient } from "./fixture.js";
+import { waitFor, type OrchestratorE2eFixture, type PairedClient } from "./fixture.js";
 import { createSessionMutation, queueRunIdFrom, sendInputMutation, sessionIdFrom, submit } from "./operations.js";
 import { REAL_PI_MODEL_ID, REAL_PI_PROVIDER_ID, RealPiSystemFixture } from "./real-pi-fixture.js";
 
 export const diagnosticsTask = "Phone recording check";
 export const diagnosticsPrompt = "Check my connection";
 export const diagnosticsPurpose = "Check the connection on this phone.";
+
+/** Interrupt only the first computer's catalog, leaving the other computer and both saved pairings live. */
+export function interruptMobileCatalog(fixture: OrchestratorE2eFixture, platform: "android" | "ios") {
+  const { store, connections } = fixture.application;
+  const original = () => {
+    const phones = store.listDevices().filter(device => device.kind === "mobile" && device.platform === platform);
+    const active = store.listConnections().filter(row => row.deviceId === phones[0]?.id && row.state === "active");
+    if (phones.length !== 1 || active.length !== 1) throw new Error("Missing the original phone pairing.");
+    return active[0]!.id;
+  };
+  const connectionId = original();
+  let blocked = 0, restored = false, delivered = 0;
+  const close = fixture.observePublicRequests((request, response) => {
+    if (request.method !== "POST" || request.url !== "/joko.v1.ExtensionService/ListExtensions") return;
+    try { if (connections.authenticate(request.headers.authorization).id !== connectionId) return; }
+    catch { return; }
+    if (!restored) {
+      blocked++;
+      request.socket.destroy();
+    } else {
+      response.once("finish", () => { if (response.statusCode === 200) delivered++; });
+    }
+  });
+  return {
+    close,
+    restore() {
+      if (!blocked || restored) throw new Error("Expected an interrupted catalog read before leaving Saved nodes.");
+      restored = true;
+    },
+    async verify() {
+      await waitFor(async () => delivered, count => count > 0, "fresh catalog on the original phone connection", 15_000);
+      if (original() !== connectionId) throw new Error("The original phone pairing changed during recovery.");
+    }
+  };
+}
 
 async function authorizePhoneScreen(owner: PairedClient, extensionId: string, sessionId: string) {
   const api = owner.clients.extension;

@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createConnection, createServer as createPortProbe } from "node:net";
-import { createServer as createHttpServer, type IncomingMessage } from "node:http";
+import { createServer as createHttpServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { Duplex } from "node:stream";
 import type { BrowserContext, Page } from "playwright-core";
 import { replaceEndpointTrust, type EndpointTransport } from "@joko/connection-transport/trust";
@@ -902,6 +902,13 @@ export class OrchestratorE2eFixture {
 
   dropPublicConnections(): void {
     this.#server.server.closeAllConnections();
+  }
+
+  observePublicRequests(listener: (request: IncomingMessage, response: ServerResponse) => void): () => void {
+    // The secure bridge receives the decrypted RPCs for the native mobile transports.
+    const server = (this.#secureServer ?? this.#server).server;
+    server.prependListener("request", listener);
+    return () => server.removeListener("request", listener);
   }
 
   suspendPublicEventStreams(): () => void {

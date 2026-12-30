@@ -12,7 +12,7 @@ import { firstNativePairedDraft, nativeMobileDraftFixture, secondNativePairedDra
 import { nativeHandoffProfiles, nativeHandoffReceiverId, provisionNativeHandoff } from "./native-mobile-handoff-fixture.js";
 import { nativeLocalGroupName, nativeNetworkGroupName, observeNativeGroupPhoto, provisionNativeGroupPhotos } from "./native-mobile-group-photo-fixture.js";
 import { nativeMobileImportFixture } from "./native-mobile-import-fixture.js";
-import { assertMobileUsageComparison, provisionMobileComputer } from "./native-mobile-computer-fixture.js";
+import { assertMobileUsageComparison, interruptMobileCatalog, provisionMobileComputer } from "./native-mobile-computer-fixture.js";
 import { provisionNativeMobileDeviceTerminal } from "./native-mobile-device-terminal-fixture.js";
 import { mobileFavoriteModel, nativeMobileModelProfile, provisionMobileModelFavorites } from "./native-mobile-model-fixture.js";
 import { nativeWorkspacePdf } from "./native-mobile-pdf-fixture.js";
@@ -52,6 +52,7 @@ async function observePdfTask(): Promise<void> {
   let observeProtectedPdf: ((message: unknown) => void) | undefined;
   let checkOriginalUsage: (() => Promise<void>) | undefined;
   let computer: ReturnType<typeof provisionMobileComputer> | undefined;
+  let catalogOutage: ReturnType<typeof interruptMobileCatalog> | undefined;
   const observeComputer = (message: unknown) => {
     if (!openedForSimulator || !process.connected || !message || typeof message !== "object"
       || !("kind" in message) || message.kind !== "computer-read" || !("phase" in message)) return;
@@ -70,7 +71,18 @@ async function observePdfTask(): Promise<void> {
       if (!computer) throw new Error("Missing the additional computer.");
       const current = await computer;
       if (phase === "pair") return { code: await current.pairingCode() };
-      if (phase === "view") await current.arm();
+      if (phase === "catalog-interrupt") {
+        if (catalogOutage) throw new Error("The catalog interruption is already active.");
+        catalogOutage = interruptMobileCatalog(fixture, "ios");
+      } else if (phase === "catalog-restore" || phase === "catalog-recovered") {
+        if (!catalogOutage) throw new Error("Missing the catalog interruption.");
+        if (phase === "catalog-restore") catalogOutage.restore();
+        else {
+          await catalogOutage.verify();
+          catalogOutage.close();
+          catalogOutage = undefined;
+        }
+      } else if (phase === "view") await current.arm();
       else if (phase === "prompt") await current.verifyPrompt();
       else if (phase === "request") await current.verifyRequest();
       else if (phase === "record") await current.verifyRecording();
@@ -396,6 +408,7 @@ async function observePdfTask(): Promise<void> {
     process.off("message", observeComputer);
     removePairingListener?.();
     externalImport.release();
+    catalogOutage?.close();
     fixture.dropPublicConnections();
     await Promise.all([fixture.close(), computer?.then(value => value.close())]);
   }
