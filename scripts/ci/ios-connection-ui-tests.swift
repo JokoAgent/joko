@@ -915,6 +915,7 @@ final class JokoConnectionUITests: XCTestCase {
         try action("View sign-in QR code").tap()
         _ = try action("Copy QR image")
         XCTAssertFalse(app.buttons["Check account"].firstMatch.exists)
+        let dialogCloseFrame = try action("Close").frame
         let share = try action("Share QR image")
         share.tap()
         // Inspect the system sheet without activating any destination. The
@@ -927,15 +928,39 @@ final class JokoConnectionUITests: XCTestCase {
         }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [sheet], timeout: 25), .completed, "Expected the system image share sheet.")
         screenshot("login-qr-chooser")
+        let window = app.windows.firstMatch
+        let bounds = window.frame
         let close = app.buttons.matching(NSPredicate(format: "label IN %@", ["Close", "Cancel", "Close share sheet"]))
-            .allElementsBoundByIndex.filter { $0.isEnabled && $0.isHittable }
+            .allElementsBoundByIndex.filter { $0.isEnabled && $0.isHittable && $0.frame != dialogCloseFrame }
         if close.count == 1 {
             close[0].tap()
         } else {
-            let activity = try XCTUnwrap(activities.allElementsBoundByIndex.first { $0.isHittable })
-            activity.swipeDown(velocity: .fast)
+            // The compact sheet puts the activity row against the bottom edge.
+            // Verify its QR file header and tap the empty backdrop above it.
+            let headings = app.descendants(matching: .any).matching(NSPredicate(
+                format: "label MATCHES[c] %@", #"[\s\S]*qr-[0-9a-f]{8}-[0-9a-f]{4}[\s\S]*"#))
+            let compact = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                guard !share.isHittable else { return false }
+                return headings.allElementsBoundByIndex.contains { heading in
+                    let frame = heading.frame
+                    guard !frame.isEmpty, bounds.contains(frame), frame.minY > bounds.midY else { return false }
+                    return activities.allElementsBoundByIndex.contains {
+                        $0.isEnabled && $0.isHittable && $0.frame.minY >= frame.maxY
+                    } && heading.frame == frame
+                }
+            }, object: nil)
+            guard XCTWaiter.wait(for: [compact], timeout: 10) == .completed else {
+                XCTFail("Expected the original QR file above a visible system activity on the compact share sheet.")
+                return
+            }
+            window.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.4)).tap()
         }
-        wait(share, "exists == true AND enabled == true AND hittable == true", timeout: 20)
+        let dismissed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            !activities.allElementsBoundByIndex.contains { $0.isHittable }
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [dismissed], timeout: 20), .completed, "The image share sheet must close.")
+        _ = try action("Share QR image")
+        _ = try action("Copy QR image")
         screenshot("login-qr-returned")
         try action("Close").tap()
         try observe("returned")
