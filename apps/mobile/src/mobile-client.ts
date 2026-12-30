@@ -13135,7 +13135,7 @@ export class MobileClient {
   async #prepareNewTaskCreation(
     submission: MobileNewTaskCreateSubmission, target: Target, credential: PairedCredential,
     authorityKey: string, signal: AbortSignal, serviceGeneration?: bigint
-  ): Promise<void> {
+  ): Promise<string | undefined> {
     signal.throwIfAborted();
     try {
       await this.network.prepareTarget(credential, target, signal);
@@ -13147,10 +13147,15 @@ export class MobileClient {
       }
     }
     signal.throwIfAborted();
+    let queuedSource: string | undefined;
     if (submission.worktree) {
       const proof = await this.loadNewTaskWorktree(target.targetId, signal);
       this.#assertNewTaskCreateAuthority(submission);
-      const problem = mobileCheckoutProblem(proof, submission.worktree, mobileCheckoutRequiresDirectory(submission.input, !!submission.taskModelGroup));
+      if (submission.offlineQueue && !submission.offlineQueue.dispatchStarted && submission.worktree.sourceRef === undefined) {
+        queuedSource = proof.sourcePreference?.sourceRef ?? proof.sources.find(row => row.current && !row.remote)?.ref;
+      }
+      const selection = queuedSource === undefined ? submission.worktree : { ...submission.worktree, sourceRef: queuedSource };
+      const problem = mobileCheckoutProblem(proof, selection, mobileCheckoutRequiresDirectory(submission.input, !!submission.taskModelGroup));
       if (problem === "onDemand") {
         throw new Error("On-demand checkout is unavailable for this draft. Review the project and first message.");
       }
@@ -13163,6 +13168,7 @@ export class MobileClient {
     }
     if (!submission.objective) await this.#validateNewTaskSubmissionInput(submission, authorityKey, signal, serviceGeneration);
     else this.#assertNewTaskCreateAuthority(submission);
+    return queuedSource;
   }
 
   canQueueOfflineNewTask(targetId: string): boolean {
@@ -22442,8 +22448,9 @@ export class MobileClient {
         }
         return;
       }
+      let queuedSource: string | undefined;
       try {
-        await this.#prepareNewTaskCreation(original, target, credential, key, signal, this.#state.owner?.generation);
+        queuedSource = await this.#prepareNewTaskCreation(original, target, credential, key, signal, this.#state.owner?.generation);
       } catch (error) {
         if (originalProject() && !queued.dispatchStarted && ![Code.Unavailable, Code.DeadlineExceeded, Code.Canceled].includes(ConnectError.from(error).code)) {
           await drafts.clearSubmission(identity, original.createOperationId, message(error));
@@ -22451,7 +22458,7 @@ export class MobileClient {
         return;
       }
       if (!originalProject()) return;
-      if (!queued.dispatchStarted) await drafts.markQueuedCreationDispatched(identity, original);
+      if (!queued.dispatchStarted) original = await drafts.markQueuedCreationDispatched(identity, original, queuedSource);
       if (!originalProject()) return;
       receipt = await this.network.submit(credential, original.createOperationId, this.#newTaskCreateMutation(original), signal);
     }

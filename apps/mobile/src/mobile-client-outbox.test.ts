@@ -321,6 +321,60 @@ describe("durable ordinary mobile task inputs", () => {
     expect(f.network.submit).not.toHaveBeenCalled();
   });
 
+  it.each(["saved", "current", "explicit", "deleted"] as const)(
+    "pins the original project branch before a queued Worktree creation is first sent (%s)", async mode => {
+      const f = await fixture();
+      const location = create(WorkspaceLocationSchema, { kind: { case: "serviceNode", value: {} } });
+      for (const snapshot of [f.owner, f.detail]) {
+        Object.assign(snapshot.targets[0]!, { workspaceId: "workspace", location });
+        Object.assign(snapshot.workspaces[0]!, { trusted: true, location });
+      }
+      await f.cache.save(profileFromCredential(credential), node, f.owner, f.detail);
+      const main = "refs/heads/main", saved = "refs/heads/topic", next = "refs/heads/next";
+      const chosen = mode === "saved" ? saved : main;
+      const worktree = { refreshRemote: false, ...(mode === "explicit" && { sourceRef: main }) };
+      const input = plainTextMobileComposerDraft("Choose the original source exactly once");
+      const offline = f.makeClient();
+      await offline.client.start();
+      await offline.client.create("target", "Offline", input, undefined, undefined, undefined, worktree);
+      const id = offline.client.state.newTaskOutbox![0]!.operationId;
+      offline.client.dispose();
+      const proof = (sourceRef?: string) => ({ targetId: "target", eligibility: "eligible" as const, canRefreshRemote: false,
+        sourcePreference: { revision: "a".repeat(64), projectBinding: "e".repeat(64), sequence: 1n, sourceRef } });
+      f.network.probeTargetWorktree.mockResolvedValue(proof(mode === "current" ? undefined : saved));
+      f.network.listTargetWorktreeSources.mockResolvedValue([main, next, ...(mode === "deleted" ? [] : [saved])].map(ref =>
+        ({ ref, commit: "a".repeat(40), displayName: ref.slice(11), current: ref === main, remote: false })));
+      f.network.getOperation.mockResolvedValue(undefined);
+      f.network.submit.mockRejectedValue(new ConnectError("Lost creation response", Code.Unavailable));
+      f.online();
+      const first = f.makeClient();
+      await first.client.start();
+      await first.client.reconcile();
+      if (mode === "deleted") {
+        expect(f.network.submit).not.toHaveBeenCalled();
+        await expect(first.client.restoreQueuedNewTask(id)).resolves.toMatchObject({ input, worktree });
+        return;
+      }
+      const requests = f.network.submit.mock.calls;
+      expect(requests.length).toBeGreaterThan(0);
+      const pending = { profileId: credential.profileId, queuedOperationId: id };
+      const pinned = { ...worktree, sourceRef: chosen };
+      await expect(first.newTaskDrafts.readDurable(pending)).resolves.toMatchObject({
+        worktree: pinned, submission: { createOperationId: id, worktree: pinned, offlineQueue: { dispatchStarted: true } }
+      });
+      const count = requests.length;
+      first.client.dispose();
+      f.network.probeTargetWorktree.mockResolvedValue(proof(next));
+      const recovered = f.makeClient();
+      await recovered.client.start();
+      await recovered.client.reconcile();
+      expect(requests.length).toBeGreaterThan(count);
+      for (const [, operationId, mutation] of requests) {
+        expect(operationId).toBe(id);
+        expect(mutation.payload).toMatchObject({ case: "createSession", value: { useWorktree: true, worktreeSourceRef: chosen } });
+      }
+    });
+
   it.each(["removed", "replaced", "original"])("checks an offline on-demand reservation after a cold reconnect (%s)", async stage => {
     const f = await fixture();
     const location = create(WorkspaceLocationSchema, { kind: { case: "serviceNode", value: {} } });

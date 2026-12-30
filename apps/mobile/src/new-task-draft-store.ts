@@ -353,13 +353,22 @@ export class MobileNewTaskDraftStore {
     if (this.#memory.get(identityKey(identity))?.submission?.createOperationId === operationId) await this.clear(identity);
   }
 
-  async markQueuedCreationDispatched(identity: MobileNewTaskDraftIdentity, expected: MobileNewTaskCreateSubmission): Promise<MobileNewTaskCreateSubmission> {
+  async markQueuedCreationDispatched(
+    identity: MobileNewTaskDraftIdentity, expected: MobileNewTaskCreateSubmission, queuedSource: string | undefined
+  ): Promise<MobileNewTaskCreateSubmission> {
     const current = this.#required(identity);
     const submission = current.submission;
     if (!identity.queuedOperationId || submission?.phase !== "creating" || !submission.offlineQueue
-      || submission.cancelRequested || !sameSubmission(submission, expected)) throw new Error("The queued task creation has changed.");
-    const next: MobileNewTaskCreateSubmission = { ...submission, offlineQueue: { ...submission.offlineQueue, dispatchStarted: true } };
-    await this.#replace(identity, { ...current, submission: next });
+      || submission.offlineQueue.dispatchStarted || submission.cancelRequested || !sameSubmission(submission, expected)
+      || queuedSource !== undefined && (!submission.worktree || submission.worktree.sourceRef !== undefined)) {
+      throw new Error("The queued task creation has changed.");
+    }
+    // A restart after a lost response must submit the exact same branch under this operation ID.
+    const pinned = queuedSource === undefined ? {} : {
+      worktree: normalizeMobileNewTaskWorktree({ ...submission.worktree, sourceRef: queuedSource })
+    };
+    const next: MobileNewTaskCreateSubmission = { ...submission, ...pinned, offlineQueue: { ...submission.offlineQueue, dispatchStarted: true } };
+    await this.#replace(identity, { ...current, ...pinned, submission: next });
     return next;
   }
 
