@@ -9,7 +9,9 @@ import { inboxCompletionView, inboxCompletionTime, OperationMutationSchema, Oper
 import { TaskShareStore } from "@joko/store";
 import { PI_LIKE_PROFILE } from "@joko/testkit";
 import { chromium } from "playwright-core";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
+import { offlineInboxMutation, type InboxTaskAnchor, type InboxReadChoice } from "@joko/contracts";
+import { provisionOfflineTaskRead } from "./native-mobile-inbox-fixture.js";
 import { closeCompactNavigationDrawer, OrchestratorE2eFixture, pairMountedNode, PromptRecordingFakeAdapter,
   reconnectSavedMountedNode, routeFixtureDiscovery, waitFor, waitForMountedConnection } from "./fixture.js";
 import { archiveMutation, createManualScheduleMutation, createSessionMutation, pinMutation, scheduleIdFrom, sendInputMutation, sessionIdFrom, submit, triggerScheduleMutation } from "./operations.js";
@@ -106,6 +108,33 @@ it("applies an offline inbox intent only to its original task and recovers the s
     expect((await read()).archived).toBe(true);
     expect((await phone.clients.operation.getOperation({ operationId: "offline-complete" })).operation?.mutation).toEqual(complete);
     await rejected(submit(phone.clients.operation, phone.connectionId, await intent("complete", true)));
+  } finally { await fixture.close(); }
+});
+
+it("reads only the scheduled result in the paired phone's offline inbox even without task attention", async () => {
+  const fixture = await OrchestratorE2eFixture.start({ profiles: [PI_LIKE_PROFILE] });
+  try {
+    const manager = await fixture.pair("Schedule manager"), phone = await fixture.pair("Inbox phone");
+    const result = await provisionOfflineTaskRead(fixture, manager, fixture.adapter().id, phone.connectionId);
+    const { owner, task } = await result.read(phone);
+    const { mobileInboxRead } = await vi.importActual<{
+      mobileInboxRead(snapshot: typeof owner, session: typeof task): InboxTaskAnchor & { choice: InboxReadChoice } | undefined;
+    }>("../../mobile/src/mobile-session-attention.js");
+    const original = mobileInboxRead(owner, task)!;
+    expect(original.choice).toEqual({ cursor: undefined, runs: [{ scheduleId: result.scheduleId, triggerId: result.triggerId }] });
+    const operationId = "paired-offline-read";
+    const mutation = create(OperationMutationSchema, { payload: { case: "applyOfflineInboxIntent",
+      value: offlineInboxMutation({ ...original, operationId, createdAt: Date.now(), sent: false }) } });
+    result.arriveWhileOffline();
+    const apply = () => submit(phone.clients.operation, phone.connectionId, mutation, operationId);
+    expect((await apply()).state).toBe(OperationState.SUCCEEDED);
+    expect((await apply()).result?.payload.case).toBe("acknowledgement");
+    expect(await result.verifyReconnected()).toBe(operationId);
+    expect((await phone.clients.operation.getOperation({ operationId })).operation?.mutation).toEqual(mutation);
+    const current = await result.read(phone);
+    const next = mobileInboxRead(current.owner, current.task)!;
+    expect(next.choice.runs).toHaveLength(1);
+    expect(next.choice.runs[0]!.triggerId).not.toBe(result.triggerId);
   } finally { await fixture.close(); }
 });
 

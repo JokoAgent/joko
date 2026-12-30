@@ -17,6 +17,7 @@ import { afterEach, expect, it, vi } from "vitest";
 
 import { OrchestratorE2eFixture, waitFor, type PairedClient } from "./fixture.js";
 import { firstNativePairedDraft, nativeMobileDraftFixture, nativePairedRouteEdit, pairedProjectLinkLabel, pairedTaskLinkLabel, secondNativePairedDraft } from "./native-mobile-draft-fixture.js";
+import { provisionOfflineTaskRead } from "./native-mobile-inbox-fixture.js";
 import { mobileLoginQrWindow, provisionMobileVerification } from "./native-mobile-input-handoff-fixture.js";
 import { nativeHandoffPriorInput, nativeHandoffProfiles, nativeHandoffReceiverId, nativeHandoffReply, nativeHandoffTaskTitle, NativeMobileHandoffReceiver, provisionNativeHandoff } from "./native-mobile-handoff-fixture.js";
 import { observeNativeGroupPhoto, provisionNativeGroupPhotos } from "./native-mobile-group-photo-fixture.js";
@@ -76,7 +77,8 @@ const evidenceSteps = {
     "return-to-original-import-without-reselecting", "light-and-dark-visibility-0-12-90", "blur-removes-photo-detail-and-restores-it",
     "original-image-restored-after-zero", "four-rendered-markdown-text-contrasts"] },
   "open-original-runtime-handoff": { action: "handoff", assertions: ["one-dispatch-with-original-context", "original-timeline-metrics", "exact-consumed-preview", "collapse-original-preview"] },
-  "restore-offline-task-creation": { action: "lifecycle", assertions: ["original-project-and-input", "no-task-created-during-disconnect", "queued-entry-after-process-restart", "one-create-and-first-input-on-original-pairing"] },
+  "restore-offline-task-creation": { action: "lifecycle", assertions: ["original-project-and-input", "no-task-created-during-disconnect", "queued-entry-after-process-restart", "one-create-and-first-input-on-original-pairing",
+    "offline-read-swipe-survives-restart", "only-the-original-trigger-read", "no-pin-completion-or-new-run"] },
   "unlock-protected-workspace-pdf": { action: "resource-navigation", assertions: ["original-task-file", "secure-password-field", "wrong-password-rejected", "exact-original-page-text"] },
   "share-protected-workspace-pdf": { action: "system-share", assertions: ["original-file-in-android-chooser", "cancel-returns-to-original-task", "no-extra-run"] },
   "reopen-revised-workspace-pdf": { action: "resource-navigation", assertions: ["same-path-distinct-bytes", "new-page-text", "old-page-absent", "original-task-no-extra-run"] },
@@ -130,6 +132,7 @@ type EvidenceScreenshot = "header" | "device-terminal" | "actions" | "timeline" 
   | "settled-input-error" | "group-settings-error" | "pdf-task-list-error" | "device-terminal-error" | "saved-node-error"
   | "automation-keep" | "automation-discard" | "leave-automation-draft-error"
   | "handoff-surface-error" | "handoff-expanded-error" | "wallpaper-surface-error" | "wallpaper-ember" | "wallpaper-animated" | "offline-creation-error"
+  | "offline-read-queued" | "offline-read-reopened"
   | "offline-creation-queued" | "offline-creation-reopened" | "offline-creation-original-input"
   | "protected-pdf-entry-error" | "protected-pdf-rejected-password" | "protected-pdf-open" | "protected-pdf-system-share" | "reopened-workspace-pdf"
   | "local-group-photo" | "network-group-photo" | "usage-all" | "usage-source" | "usage-automatic" | "usage-widget-sources" | "extensions-all" | "extension-source"
@@ -2267,6 +2270,41 @@ async function verifyAndroidOfflineCreation(current: OrchestratorE2eFixture, man
     expect(await task()).toEqual([]);
   };
   await returnToAndroidTasks();
+  const reminder = await provisionOfflineTaskRead(current, manager, backendId, connectionId);
+  const reminderRow = (item: AndroidUiNode) => item.enabled && item.clickable && shows(item, "Open task " + reminder.title);
+  const cancelRead = (item: AndroidUiNode) => item.enabled && item.clickable && shows(item, "Cancel · Mark as read");
+  const pendingRead = async () => {
+    await waitFor(nodes, items => items.some(offline) && items.filter(reminderRow).length === 1
+      && items.filter(cancelRead).length === 1, "the only pending read on the offline task");
+    reminder.verifyQueued();
+  };
+  // Load a full authoritative snapshot including the failed schedule occurrence
+  // before cutting transport. Opening the task here could itself mark it read.
+  await stopAndroidApplication();
+  await connectSavedAndroidNode();
+  await waitNode(reminderRow, "the original scheduled task on the saved pairing", 40_000);
+  await returnToAndroidTasks();
+  reminder.verifyQueued();
+  const swipeRead = async () => {
+    let previous: string | undefined;
+    const row = await waitFor(async () => {
+      const current = await nodes(), match = current.filter(reminderRow);
+      const bounds = match.length === 1 && current.some(offline) && !current.some(cancelRead) ? match[0]!.bounds : undefined;
+      const key = bounds && JSON.stringify(bounds), stable = previous === key;
+      previous = key;
+      if (!stable || !bounds || bounds.y2 <= bounds.y1 || bounds.x2 <= bounds.x1) return;
+      return { bounds, width: Math.max(...current.map(item => item.bounds.x2)) };
+    }, value => !!value, "the stable offline row before marking it read");
+    const { bounds, width } = row!;
+    const start = Math.max(bounds.x1 + 6, Math.round(width * 0.1)), end = Math.round(width * 0.92);
+    expect(start).toBeLessThan(bounds.x2);
+    expect(end - start).toBeGreaterThan(width * 0.55);
+    const y = String(Math.round((bounds.y1 + bounds.y2) / 2));
+    await interaction("swipe", () => adb("shell", "input", "swipe", String(start), y, String(end), y, "400"));
+    await pendingRead();
+    await screenshot("offline-read-queued");
+    reminder.arriveWhileOffline();
+  };
   // Terminate the app's existing transport before removing the only reverse
   // locator. A surviving WebRTC data channel could otherwise stay online.
   await stopAndroidApplication();
@@ -2275,6 +2313,7 @@ async function verifyAndroidOfflineCreation(current: OrchestratorE2eFixture, man
     current.dropPublicConnections();
     await connectSavedAndroidNode();
     await waitNode(offline, "the offline view of the original node", 40_000);
+    await swipeRead();
     await openEditor();
     await tap(projectLabel, true);
     await waitNode(item => shows(item, projectLabel) && (item.selected === true || item.checked === true), "the selected original offline project");
@@ -2317,6 +2356,8 @@ async function verifyAndroidOfflineCreation(current: OrchestratorE2eFixture, man
     await stopAndroidApplication();
     await connectSavedAndroidNode();
     await waitNode(offline, "the cached home for the same saved pairing", 40_000);
+    await pendingRead();
+    await screenshot("offline-read-reopened");
     await openEditor();
     await assertQueued();
     await screenshot("offline-creation-reopened");
@@ -2341,6 +2382,7 @@ async function verifyAndroidOfflineCreation(current: OrchestratorE2eFixture, man
   expect(await task()).toHaveLength(1);
   expect(store.listConnections().filter(connection => connection.deviceId === deviceId).map(connection => connection.id)).toEqual([connectionId]);
   expect(current.adapter(backendId).sendCalls.filter(input => input.text === text)).toHaveLength(1);
+  await reminder.verifyReconnected();
   await screenshot("offline-creation-original-input");
   await completeStep();
 }
