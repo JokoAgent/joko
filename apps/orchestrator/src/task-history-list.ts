@@ -1,4 +1,5 @@
-import { inboxAutoRunHoldUntil } from "./task-inbox-auto-run.js";
+import { inboxAutoRunHoldUntil, taskScheduleAttention } from "./task-inbox-auto-run.js";
+import { isPartnerRoutineSchedule } from "./partner-routine-schedule.js";
 import { taskInboxRetention } from "./task-inbox-completion.js";
 import { classifyTaskInbox, taskSnoozeDeadline } from "@joko/contracts";
 import { isInternalContinuation, redactSecrets } from "@joko/core";
@@ -189,7 +190,9 @@ export function compareTaskList(view: TaskListInput["view"]) {
 
 /** Callers perform their own visibility checks before projecting a task. */
 export function createTaskListReader(store: OperationalStore, now: number) {
-  const schedules = store.listSchedules({ enabledOnly: true });
+  const visible = store.listSchedules().filter(schedule => !isPartnerRoutineSchedule(schedule));
+  const notices = taskScheduleAttention(store.scheduleRunsForInbox(visible.map(schedule => schedule.id), now));
+  const schedules = visible.filter(schedule => schedule.enabled);
   const followed = new Set(schedules.map(schedule => schedule.sessionId));
   const scheduleIds = new Set(schedules.map(schedule => schedule.id));
   return (stored: StoredSession, canonical: boolean, teammateFilter = false) => {
@@ -200,9 +203,10 @@ export function createTaskListReader(store: OperationalStore, now: number) {
     const waiting = run?.state === "waiting" || open.length > 0;
     const waitingKind = waiting ? open.some(entry => entry.kind === "permission") ? "permission" : "answer" : undefined;
     const running = run?.state === "running" || run?.state === "retrying" || run?.state === "queued";
-    const errored = !task.archived && task.attention?.unread === true && task.attention.kind === "error";
+    const notice = notices.get(sessionId);
+    const errored = !task.archived && (task.attention?.unread === true && task.attention.kind === "error" || notice === "error");
     const unread = !task.archived && (task.attention?.unread === true && task.attention.kind === "done"
-      || store.unreadScheduleRunsForSession(sessionId, now).length > 0);
+      || notice === "done");
     const attention = waiting || errored || unread;
     const following = !task.archived && (followed.has(sessionId) || !!task.automationOrigin && scheduleIds.has(task.automationOrigin.scheduleId));
     const completion = taskInboxRetention(store, task);

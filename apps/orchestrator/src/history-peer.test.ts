@@ -512,6 +512,89 @@ describe("cross-device history discovery, search, and read", () => {
     expect(store.getSession(id).descriptor).toMatchObject({ archived: false, worktree: { leaseId: "lease", state: "active" } });
   });
 
+  it("distinguishes unresolved schedule failures from successful notices, stopped runs and private routines", async () => {
+    const { localProvider, localStore: store } = setupTwoNodes();
+    const ids = ["failure", "interrupt", "success", "stopped", "cancel", "routine", "quiet", "recovered", "dismissed"];
+    seedNode(store, "local", ids.map(id => ({ id, title: "Checks " + id, messages: [] })));
+    for (const id of ids) {
+      store.upsertSchedule({ id, name: "Check", targetId: "local-target", backendId: "pi", sessionMode: "bound", sessionId: id,
+        kind: "manual", enabled: id !== "interrupt", timezone: "UTC", now: NOW - 1000,
+        prompt: { text: "Check", images: [], files: [], mentions: [], disposition: "prompt" },
+        overlapPolicy: "skip", misfirePolicy: "skip", executionSnapshot: id === "routine" ? { partnerRoutine: {} } : {} });
+    }
+    let tick = NOW - 500;
+    const record = (id: string, status: string, detail?: unknown) => store.recordScheduleOccurrence({
+      scheduleId: id, sessionId: id, status, runId: "occurrence-" + ++tick, firedAt: tick, finishedAt: tick, detail
+    });
+    const first = record("failure", "failed", { preRunHook: { decision: "block", status: "failed" } });
+    const healthy = { status: "skipped", decision: "skip", checkSucceeded: true, timedOut: false, aborted: false,
+      stdoutTruncated: false, exitCode: 2 };
+    record("failure", "skipped", { preRunHook: { ...healthy, checkSource: "pr-status", exitCode: null } });
+    record("interrupt", "interrupted");
+    record("success", "completed");
+    record("stopped", "aborted");
+    record("cancel", "cancelled");
+    record("routine", "failed");
+    record("quiet", "failed", { transientQuiet: true });
+    record("recovered", "interrupted");
+    const recovered = record("recovered", "succeeded");
+    store.markScheduleRunRead("recovered", recovered.id, NOW);
+    const dismissed = record("dismissed", "failed");
+    store.markScheduleRunRead("dismissed", dismissed.id, NOW, "explicit");
+    const list = (args: Record<string, unknown>) => callNested(localProvider, "list_tasks", { query: "Checks", ...args });
+    const page = await list({ view: "needs_attention" });
+    expect(page).toMatchObject({ data: { counts: { needsAttention: 3 }, totalMatching: 3, tasks: [
+      { id: "interrupt", phase: "error", errored: true }, { id: "failure", phase: "error", errored: true },
+      { id: "success", unread: true, following: true }
+    ] } });
+    const errors = await list({ phase: "errored" });
+    expect(errors).toMatchObject({ data: { totalMatching: 2, tasks: [{ id: "interrupt" }, { id: "failure" }] } });
+    expect(JSON.stringify(errors)).not.toContain('"unread"');
+    const privateTask = await list({ query: "routine" });
+    expect(privateTask).toMatchObject({ data: { tasks: [{ id: "routine", attention: false }] } });
+    expect(JSON.stringify(privateTask)).not.toContain('"following"');
+    const voice = createRealtimeTaskControls({ store, sessionId: "local-caller", generation: 7, callId: "call",
+      assertCurrent: () => {}, submit: async () => false, openTask: async () => true, isCanonical: () => false });
+    expect(await voice({ name: "list_tasks", view: "needs_attention", query: "Checks", limit: 3 }, "first"))
+      .toMatchObject({ state: { tasks: [{ task_id: "interrupt", awaiting: true }, { task_id: "failure", awaiting: true },
+        { task_id: "success", awaiting: false }] } });
+    record("failure", "skipped", { preRunHook: healthy });
+    expect(await list({ phase: "errored" })).toMatchObject({ data: { totalMatching: 1, tasks: [{ id: "interrupt" }] } });
+    expect(store.getScheduleRun(first.id).readAt).toBeUndefined();
+    expect(store.countUnreadScheduleRuns("stopped")).toBe(1);
+    expect(store.countUnreadScheduleRuns("routine")).toBe(1);
+  });
+
+  it("keeps latest successes and unresolved errors beyond the paired computer's 200 recent unread runs", async () => {
+    const { localProvider, remoteStore: store } = setupTwoNodes();
+    seedNode(store, "remote", ["old", "latest", "fault", "other"].map(id => ({ id, title: "Notices " + id, messages: [] })));
+    const record = (id: string, status: string, n: number) => store.recordScheduleOccurrence({
+      scheduleId: id, runId: "occurrence-" + n, sessionId: id, status, firedAt: NOW, finishedAt: NOW
+    });
+    for (const id of ["old", "latest", "fault", "other"]) {
+      store.upsertSchedule({ id, name: "Check", targetId: "remote-target", backendId: "pi", sessionMode: "bound", sessionId: id,
+        kind: "manual", enabled: true, timezone: "UTC", now: NOW,
+        prompt: { text: "Check", images: [], files: [], mentions: [], disposition: "prompt" },
+        overlapPolicy: "skip", misfirePolicy: "skip", executionSnapshot: {} });
+    }
+    record("fault", "failed", 0);
+    record("latest", "success", 1);
+    record("old", "success", 2);
+    // Same fire time. A newer read receipt supersedes the older success only
+    // once the latter drops out of the recent unread window.
+    store.markScheduleRunRead("old", record("old", "completed", 3).id, NOW);
+    for (let n = 4; n < 203; n++) record("other", "aborted", n);
+    const list = () => callNested(localProvider, "list_tasks", { device: "dev-mac", view: "needs_attention", query: "Notices" });
+    expect(await list()).toMatchObject({ data: { groups: [{ totalMatching: 3, tasks: [
+      { id: "dev-mac::fault", errored: true }, { id: "dev-mac::latest", unread: true }, { id: "dev-mac::old", unread: true }
+    ] }] } });
+    record("other", "aborted", 203);
+    expect(await list()).toMatchObject({ data: { groups: [{ totalMatching: 2, tasks: [
+      { id: "dev-mac::fault", errored: true }, { id: "dev-mac::latest", unread: true }
+    ] }] } });
+    expect(store.countUnreadScheduleRuns("old")).toBe(1);
+  });
+
   it("keeps running snoozed work discoverable and ranks unread voice results before limiting navigation", async () => {
     const { localProvider, localStore: store } = setupTwoNodes();
     seedNode(store, "local", ["notice", "running", "later"].map(id => ({ id, title: "Review " + id, messages: [] })));

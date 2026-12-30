@@ -20918,6 +20918,36 @@ export class OperationalStore {
     });
   }
 
+  /** Read newer recovery receipts as well as unread runs. A read success or a
+   * skipped precheck without a task can retire an earlier task failure. */
+  *scheduleRunsForInbox(scheduleIds: readonly string[], through: number): Iterable<
+    Pick<ScheduleRunRecord, "sessionId" | "scheduleId" | "status" | "readAt" | "failureDismissedAt" | "detail">
+  > {
+    this.assertOpen();
+    if (!scheduleIds.length) return;
+    const rows = this.database.prepare(`
+      WITH visible(id) AS MATERIALIZED (SELECT value FROM json_each(?)),
+      oldest(at) AS (
+        SELECT min(fired_at) FROM schedule_run_history
+        WHERE schedule_id IN visible AND finished_at <= ?
+          AND lower(status) IN ('success', 'succeeded', 'completed', 'interrupted', 'failed')
+          AND json_extract(detail_json, '$.readAt') IS NULL
+      )
+      SELECT session_id, schedule_id, lower(status) AS status, failure_dismissed_at,
+        json_extract(detail_json, '$.readAt') AS read_at,
+        CASE WHEN lower(status) IN ('failed', 'skipped', 'interrupted') THEN detail_json END AS check_detail
+      FROM schedule_run_history
+      WHERE schedule_id IN visible AND finished_at <= ? AND fired_at >= (SELECT at FROM oldest)
+      ORDER BY fired_at DESC, id DESC
+    `).iterate(JSON.stringify(scheduleIds), through, through);
+    for (const row of rows) yield {
+      scheduleId: stringValue(row["schedule_id"]), status: stringValue(row["status"]),
+      ...optionalString("sessionId", row["session_id"]), ...optionalNumber("readAt", row["read_at"]),
+      ...optionalNumber("failureDismissedAt", row["failure_dismissed_at"]),
+      ...(row["check_detail"] === null ? {} : { detail: parseJson<unknown>(stringValue(row["check_detail"])) })
+    };
+  }
+
   unreadScheduleRunsForSession(sessionId: string, through: number): readonly Pick<ScheduleRunRecord, "id" | "scheduleId">[] {
     this.assertOpen();
     const rows = this.database.prepare(`
