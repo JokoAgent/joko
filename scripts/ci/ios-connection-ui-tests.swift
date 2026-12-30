@@ -2269,9 +2269,19 @@ final class JokoConnectionUITests: XCTestCase {
             return result
         }
         let original = try observe("prepare")
-        tapModelControl(app.buttons["Files"].firstMatch, "Files on the original guide task")
-        tapModelControl(app.buttons["Open directory html-guide"].firstMatch, "the current guide directory")
-        tapModelControl(app.buttons["Preview file large.html"].firstMatch, "the original large HTML file")
+        tapPresentedButton(app.buttons["Files"].firstMatch)
+        // The new directory's grid can already be in the accessibility tree
+        // while the preceding cells are still moving. Tap each exposed card once.
+        let browsers = app.windows.containing(.button, identifier: "Back to Task")
+        let browser = browsers.firstMatch
+        wait(browser, "exists == true", timeout: 15)
+        XCTAssertEqual(browsers.count, 1)
+        tapPresentedButton(browser.buttons["Open directory html-guide"].firstMatch, in: browser)
+        let cards = browser.buttons.matching(identifier: "Preview file large.html")
+        let card = cards.firstMatch
+        wait(card, "exists == true", timeout: 15)
+        XCTAssertEqual(cards.count, 1)
+        tapPresentedButton(card, in: browser)
         let windows = app.windows.containing(.button, identifier: "Back to Files")
         let owner = windows.firstMatch
         let address = owner.textFields["Page address"].firstMatch
