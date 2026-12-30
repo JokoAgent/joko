@@ -19,6 +19,7 @@ interface SnapshotFile {
 export interface WorkspaceHtmlSnapshotSource {
   /** Trusted host initialization after the guard, before every author document. */
   readonly documentBootstrap?: string;
+  onResourceFailure?(relative: string): void;
   readonly entry: SnapshotFile & { readonly name: string; readonly content: string | MobileTextPages };
   assertCurrent(signal: AbortSignal): void;
   revalidate(signal: AbortSignal): Promise<void>;
@@ -184,6 +185,7 @@ export async function startWorkspaceHtmlSnapshot(source: WorkspaceHtmlSnapshotSo
     } catch {
       if (current.aborted) return;
       if (checkingOwner || documentType(type)) onFailure();
+      else source.onResourceFailure?.(path);
       await server.resolveRequest(token, id, "", "", checkingOwner ? 502 : 404);
     }
   };

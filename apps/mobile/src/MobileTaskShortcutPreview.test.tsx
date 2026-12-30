@@ -4,9 +4,10 @@ import { createHash } from "node:crypto";
 import { act, createElement, StrictMode, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { create } from "@bufbuild/protobuf";
-import { ExtensionCardServicePollShortcutPreviewResponseSchema, ExtensionCardTaskShortcutSchema, shortcutPreviewIndex } from "@joko/contracts";
+import { ExtensionCardPreviewResourceSchema, ExtensionCardServicePollShortcutPreviewResponseSchema, ExtensionCardTaskShortcutSchema, shortcutPreviewIndex } from "@joko/contracts";
 import { afterEach, expect, it, vi } from "vitest";
 import { MobileTaskShortcutPreview } from "./MobileTaskShortcutPreview";
+import * as snapshots from "./mobile-file-html-snapshot";
 import { useMobileTaskShortcuts } from "./use-mobile-task-shortcuts";
 
 const { JSDOM } = createRequire(import.meta.url)("jsdom");
@@ -45,7 +46,7 @@ const colors = { background: "#fff", border: "#aaa", ink: "#111", muted: "#666" 
 let dispose: (() => void) | undefined;
 afterEach(() => {
   dispose?.(); dispose = undefined; native.inject.mockReset(); native.listeners.clear(); native.state = "active";
-  vi.useRealTimers(); vi.unstubAllGlobals();
+  vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks();
 });
 
 async function mount() {
@@ -183,6 +184,36 @@ it.each(["onContentProcessDidTerminate", "onRenderProcessGone"])(
     expect(f.failed).not.toHaveBeenCalled();
     expect(f.close).not.toHaveBeenCalled();
   });
+
+it("shows only a missing script name and lets the phone dismiss or reload it without a second click", async () => {
+  const sources: snapshots.WorkspaceHtmlSnapshotSource[] = [];
+  vi.spyOn(snapshots, "startWorkspaceHtmlSnapshot").mockImplementation(async source => {
+    sources.push(source);
+    return { uri: "http://127.0.0.1:55320/__joko/" + "fe".repeat(24), close: async () => {} };
+  });
+  const f = await mount();
+  const file = { path: "available.js", sha256: digest("start"), byteLength: 5 };
+  const page = body();
+  page.resources.push(create(ExtensionCardPreviewResourceSchema, file));
+  page.revision = digest(shortcutPreviewIndex(entrySha256, true, false, page.resources));
+  f.poll.mockResolvedValue(page);
+  await f.click("Header");
+  const initial = native.web.source;
+  await act(async () => { sources[0]!.onResourceFailure?.("private/missing.js"); });
+  expect(f.element.textContent).toContain("Could not load missing.js");
+  expect(f.element.textContent).not.toContain("private/");
+  await f.click("Dismiss");
+  expect(f.element.textContent).not.toContain("missing.js");
+  expect(native.web.source).toBe(initial);
+  await act(async () => { sources[0]!.onResourceFailure?.("library/decoder.wasm"); });
+  expect(f.element.textContent).toContain("decoder.wasm");
+  await f.click("Retry");
+  expect(native.web.source).not.toBe(initial);
+  await act(async () => { sources[0]!.onResourceFailure?.("old.js"); });
+  expect(f.element.textContent).not.toMatch(/decoder\.wasm|old\.js/u);
+  expect(f.dispatch).toHaveBeenCalledOnce();
+  expect(f.failed).not.toHaveBeenCalled();
+});
 
 it("keeps a visible renderer failure retryable, rereads on reload and rejects another revision", async () => {
   const f = await mount();

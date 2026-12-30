@@ -20,13 +20,18 @@ export interface ShortcutDocument {
   readonly source: { uri: string } | { baseUrl: string; html: string };
 }
 
+interface ShortcutFeedback {
+  missing?(filename: string): void;
+}
+
 function unavailable(): never { throw new Error("The original plugin preview is unavailable."); }
 const digest = (data: Uint8Array) => bytesToHex(sha256(data));
 
 /** The renderer sees only this snapshot. Neither a plugin URL nor a phone
  * request is ever resolved against the service's filesystem or network. */
 export async function openShortcutDocument(access: TaskShortcutPreview, response: ExtensionCardServicePollShortcutPreviewResponse,
-  locale: MobileSupportedLocale, documentBootstrap: string, signal: AbortSignal, onFailure: () => void): Promise<ShortcutDocument> {
+  locale: MobileSupportedLocale, documentBootstrap: string, signal: AbortSignal, onFailure: () => void,
+  feedback?: ShortcutFeedback): Promise<ShortcutDocument> {
   const { active, revision, html, entrySha256, immersive, play, resources, extensionName } = response;
   const assertCurrent = (current: AbortSignal) => {
     signal.throwIfAborted(); current.throwIfAborted();
@@ -90,6 +95,10 @@ export async function openShortcutDocument(access: TaskShortcutPreview, response
   const { uri } = await startWorkspaceHtmlSnapshot({
     entry: { name: "index.html", mediaType: "text/html", byteSize: BigInt(entry.length), sha256Hex: entrySha256, content: html },
     assertCurrent, revalidate, documentBootstrap,
+    onResourceFailure(path) {
+      if (signal.aborted || !access.current() || !isShortcutResourcePath(path) || !/\.(?:m?js|wasm)$/iu.test(path)) return;
+      feedback?.missing?.(path.slice(path.lastIndexOf("/") + 1).replace(/[\u202a-\u202e\u2066-\u2069]/gu, "").slice(0, 96));
+    },
     async resolve(path, budget, current) {
       assertCurrent(current);
       const file = files.get(path), mediaType = snapshotType(path);

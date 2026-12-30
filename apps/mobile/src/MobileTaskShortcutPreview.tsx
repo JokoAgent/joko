@@ -38,6 +38,7 @@ const visibility = '<meta name="viewport" content="width=device-width, initial-s
 export function MobileTaskShortcutPreview(props: Props) {
   const { preview: { access, item, minimized }, locale, colors } = props;
   const [document, setDocument] = useState<ShortcutDocument>();
+  const [missing, setMissing] = useState<string>();
   const [covered, setCovered] = useState(false);
   const [played, setPlayed] = useState(false);
   const snapshot = useRef<AbortController | undefined>(undefined);
@@ -74,6 +75,7 @@ export function MobileTaskShortcutPreview(props: Props) {
     snapshot.current?.abort();
     snapshot.current = undefined;
     setDocument(undefined);
+    setMissing(undefined);
     setCovered(false);
     setPlayed(false);
     setConfirmed(false);
@@ -122,7 +124,11 @@ export function MobileTaskShortcutPreview(props: Props) {
           let prepared: ShortcutDocument;
           try {
             prepared = await openShortcutDocument(access, response, locale, visibility, resource.signal,
-              () => { if (!resource.signal.aborted) retire(true); });
+              () => { if (!resource.signal.aborted) retire(true); }, {
+                missing(filename) {
+                  if (!resource.signal.aborted && ownsRenderer()) setMissing(previous => previous ?? filename);
+                }
+              });
             if (!live() || resource.signal.aborted || !access.current()) { resource.abort(); return; }
           } catch (error) { resource.abort(); throw error; }
           finally { controller.signal.removeEventListener("abort", cancel); }
@@ -161,6 +167,13 @@ export function MobileTaskShortcutPreview(props: Props) {
       })}
       {button(copy.close, () => retire(false))}
     </View>
+    {active && missing && <View style={[styles.header, { borderColor: colors.border }]}>
+      <Text accessibilityLiveRegion="polite" style={[styles.fill, { color: colors.ink }]} numberOfLines={3}>
+        {zh ? "无法加载 " + missing : "Could not load " + missing}
+      </Text>
+      {button(zh ? "重试" : "Retry", reload)}
+      {button(zh ? "关闭提示" : "Dismiss", () => setMissing(undefined))}
+    </View>}
     <View style={styles.fill}>
       <View style={styles.fill} accessibilityElementsHidden={covered} importantForAccessibility={covered ? "no-hide-descendants" : "auto"}
         pointerEvents={covered ? "none" : "auto"}>

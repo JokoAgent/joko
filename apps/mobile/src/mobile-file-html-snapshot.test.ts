@@ -248,7 +248,8 @@ it("serves a private game snapshot, validates localized resources in chunks and 
   });
   const poll = vi.fn(async () => create(ExtensionCardServicePollShortcutPreviewResponseSchema, { active: true, revision }));
   const owner = { sessionId: "a", clickId: "one", current: () => true, close: vi.fn(), resource, poll };
-  const open = () => openShortcutDocument(owner, response, "zh-CN", "<script>window.pause=1</script>", f.controller.signal, f.fail);
+  const missing = vi.fn();
+  const open = () => openShortcutDocument(owner, response, "zh-CN", "<script>window.pause=1</script>", f.controller.signal, f.fail, { missing });
   response.resources[0]!.path = "../game.json";
   await expect(open()).rejects.toThrow("unavailable");
   response.resources[0]!.path = "game.json";
@@ -258,7 +259,11 @@ it("serves a private game snapshot, validates localized resources in chunks and 
   expect(page.game).toMatchObject({ title: "示例", author: "Team", instructions: "点按\n松开", tags: "演示",
     description: "Description", poster: expect.stringMatching(/^data:image\/png;base64,/u) });
   expect(resource).toHaveBeenCalledTimes(3);
-  expect((await f.request("unlisted.js")).status).toBe(404);
+  for (const path of ["assets/unlisted.js", "viewer/runtime.mjs", "a/" + "b".repeat(98) + ".wasm", "images/option.png", "../bad.js"]) {
+    expect((await f.request(path)).status).toBe(404);
+  }
+  expect(missing.mock.calls).toEqual([["unlisted.js"], ["runtime.mjs"], ["b".repeat(96)]]);
+  expect(f.fail).not.toHaveBeenCalled();
   expect(resource).toHaveBeenCalledTimes(3);
   for (const path of ["index.html", "details/index.html"]) {
     const file = await f.request(path);
