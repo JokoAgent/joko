@@ -10,9 +10,10 @@ interface Journal { readonly format: 1; readonly operationId: string; readonly e
 const rejectedBeforeStart = new Set([Code.InvalidArgument, Code.FailedPrecondition, Code.Aborted, Code.ResourceExhausted, Code.PermissionDenied, Code.Unauthenticated, Code.NotFound, Code.Unimplemented]);
 
 /** A separate action lane: opening a task and sending input never wait for it. */
-export function WorktreeBranchSync({ api, ownerKey, targetId, sourceRef, disabled, t, onUpdated }: {
+export function WorktreeBranchSync({ api, ownerKey, targetId, sourceRef, disabled, t, onUpdated, onResolveDivergence }: {
   readonly api: Api; readonly ownerKey: string; readonly targetId: string; readonly sourceRef: string;
   readonly disabled: boolean; readonly t: Translator; readonly onUpdated: (signal: AbortSignal) => Promise<void>;
+  readonly onResolveDivergence?: (prompt: string) => void;
 }) {
   const apiRef = useRef(api), updatedRef = useRef(onUpdated); apiRef.current = api; updatedRef.current = onUpdated;
   const [status, setStatus] = useState<WorktreeBranchStatusView>(), [loading, setLoading] = useState(true);
@@ -84,6 +85,8 @@ export function WorktreeBranchSync({ api, ownerKey, targetId, sourceRef, disable
   const blocked = status?.blocked ?? (status && missingRemote && status.remote === missingRemote.remote
     && status.remoteBranch === missingRemote.remoteBranch ? "missing-remote" : undefined);
   const canRebase = blocked === "diverged" && status?.canRebase === true && !status.dirtyFiles;
+  const canAsk = blocked === "diverged" && !canRebase && !loading && !error && !journal
+    && status && !status.remoteOnly && sourceRef === `refs/heads/${status.branch}` && !!status.remote && !!status.remoteBranch;
   const confirmed = canRebase && confirmation?.owner === storageKey && confirmation.revision === status?.revision;
   const sync = async (rebase = false) => {
     const signal = lifetime.current?.signal;
@@ -127,6 +130,16 @@ export function WorktreeBranchSync({ api, ownerKey, targetId, sourceRef, disable
           } });
         }
       }}>{t("worktree.branch.refresh")}</Button>
+      {canAsk && status && onResolveDivergence && <Button tone="ghost" disabled={disabled} onClick={() => {
+        const prompt = [
+          t("worktree.branch.resolvePrompt", { branch: status.branch, upstream: `${status.remote}/${status.remoteBranch}`,
+            ahead: status.ahead, behind: status.behind }),
+          status.conflictFiles?.length && t("worktree.branch.resolveFiles", { files: status.conflictFiles.map(path => JSON.stringify(path)).join(", ") }),
+          status.dirtyFiles > 0 && t(status.dirtyFiles === 1 ? "worktree.branch.resolveDirtyOne" : "worktree.branch.resolveDirty", { count: status.dirtyFiles }),
+          t("worktree.branch.resolveInstructions")
+        ].filter(Boolean).join("\n");
+        onResolveDivergence(prompt);
+      }}>{t("worktree.branch.ask")}</Button>}
     </div>
     {status && <p className="muted" role="status">{t("worktree.branch.counts", { ahead: status.ahead, behind: status.behind, dirty: status.dirtyFiles })}</p>}
     {blocked && !canRebase && <p className="inline-error" role="alert">{t(`worktree.branch.${blocked}`)}</p>}
@@ -139,7 +152,8 @@ export function WorktreeBranchSync({ api, ownerKey, targetId, sourceRef, disable
       <Button onClick={() => setConfirmation(undefined)}>{t("common.cancel")}</Button>
       <Button disabled={disabled || loading || !!journal || storageError} onClick={() => void sync(true)}>{t("worktree.branch.rebase")}</Button>
     </Modal>}
-    {receipt && !receipt.pending && !receipt.unknown && !receipt.status?.blocked && !receipt.errorCode && <p role="status">{t("worktree.branch.updated", { count: receipt.updated })}</p>}
+    {receipt?.status && receipt.status.revision === status?.revision && !receipt.pending && !receipt.unknown && !receipt.status.blocked && !receipt.errorCode
+      && <p role="status">{t("worktree.branch.updated", { count: receipt.updated })}</p>}
     {receipt?.errorCode === "busy" && <p className="inline-error" role="alert">{t("worktree.branch.busy")}</p>}
     {(receipt?.unknown || journal && error) && <p role="alert">{t("worktree.branch.unknown")}</p>}
     {error && !journal && <p className="inline-error" role="alert">{t("worktree.branch.unavailable")}</p>}

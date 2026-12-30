@@ -255,7 +255,7 @@ describe("NewTaskWorktreeBar & NewTaskBranchPopover", () => {
           onRefreshWorkspaceSummary={vi.fn()}
           onBranchUpdated={vi.fn()}
           onSnoozeClutter={vi.fn()}
-          onAskAiToClean={vi.fn()}
+          onPrepareDraft={vi.fn()}
         />
       );
     });

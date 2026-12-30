@@ -3179,6 +3179,7 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
   }, [goalCommandSupported, objectiveDialog, submissionScope, voiceRoot?.ownerDocument]);
 
   const replaceSuggestionPrompt = (prompt: string, pending?: PendingExtensionSuggestionView): void => {
+    setSuggestionPreview(undefined);
     voiceDictionaryLearning.clear();
     builtinSkillIntentRef.current = undefined;
     extensionCommandRef.current = extensionCommandInDraft(prompt, pending);
@@ -3309,6 +3310,19 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
   const selectHomeSuggestion = (id: HomeSuggestionId): void => {
     if (submittingRef.current || submissionRef.current !== undefined || voice.isActive() || recommendationFlightRef.current) return;
     replaceSuggestionPrompt(t(homeSuggestionPromptKey(id)));
+  };
+
+  const prepareWorktreeDraft = (prompt: string, action: "resolve" | "cleanup" = "resolve"): void => {
+    if (suggestionDisabled || submittingRef.current || submissionRef.current || voice.isActive() || recommendationFlightRef.current) return;
+    if (action === "cleanup") {
+      setRetainedLinkedCheckout(undefined);
+      if (linkedCheckoutToRestore) setWorktreeError(undefined);
+      setWtExistingWorktree(undefined);
+      setWtOneOff(false);
+      setWtUseMainOnce(true);
+    }
+    replaceSuggestionPrompt(prompt);
+    window.requestAnimationFrame(() => richEditorRef.current?.focus("end"));
   };
 
   const handleEditorKeyDown = (event: KeyboardEvent, activeDocument: JSONContent): boolean => {
@@ -3576,18 +3590,7 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
                 void controller.snoozeWorktreeClutter(selected.id);
               }
             }}
-            onAskAiToClean={(prompt) => {
-              setWtExistingWorktree(undefined);
-              setWtOneOff(false);
-              setWtUseMainOnce(true);
-              const nextDoc = plainTextToComposerDocument(prompt);
-              editorDocumentRef.current = nextDoc;
-              textRef.current = prompt;
-              setEditorDocument(nextDoc);
-              setText(prompt);
-              updateVoiceDictation(false);
-              window.requestAnimationFrame(() => richEditorRef.current?.focus("end"));
-            }}
+            onPrepareDraft={suggestionDisabled ? undefined : prepareWorktreeDraft}
           />
         ) : <section className="new-task-worktree" aria-labelledby="new-task-worktree-title">
           <header>
@@ -3620,6 +3623,7 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
               key={JSON.stringify([controller.state.activeProfile?.id, controller.state.activeProfile?.serverId, controller.state.connectionGeneration, selected?.id, selected?.revision?.toString(), worktreeSourceRef])}
               api={controller} ownerKey={JSON.stringify([controller.state.activeProfile?.id, controller.state.activeProfile?.serverId, controller.state.activeProfile?.deviceId, controller.state.activeProfile?.endpointPublicKey, selected?.revision?.toString()])}
               targetId={selected!.id} sourceRef={worktreeSourceRef} disabled={submitting} t={t}
+              onResolveDivergence={suggestionDisabled ? undefined : prepareWorktreeDraft}
               onUpdated={async signal => { const sources = await controller.listTargetWorktreeSources(selected!.id, signal); if (!signal.aborted) setWorktreeSources(sources); }} />}
           </div>}
         </section>)}

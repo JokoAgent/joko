@@ -279,5 +279,32 @@ mountedIt("updates the selected branch through the production page and recovers 
   expect(mutations).toBe(2);
   expect(await git(repository, "rev-parse", "HEAD:other.txt")).toBe(await git(repository, "rev-parse", `${own}:other.txt`));
   expect(await git(repository, "diff", "--exit-code", "HEAD", "--", "other.txt")).toBe("");
+  await writeFile(join(repository, "tracked.txt"), "local decision\n");
+  await git(repository, "commit", "-am", "retain a local decision");
+  const before = await git(repository, "rev-parse", "HEAD");
+  await writeFile(join(publisher, "tracked.txt"), "upstream decision\n");
+  await git(publisher, "commit", "-am", "publish a conflicting decision");
+  await git(publisher, "push", "origin", "main");
+  await git(repository, "fetch", "origin");
+  await writeFile(join(repository, "other.txt"), "unfinished changes\n");
+  await openBranchPicker();
+  await page.getByRole("button", { name: "Refresh branch status", exact: true }).click();
+  const ask = page.getByRole("button", { name: "Ask AI to resolve divergence", exact: true });
+  await ask.waitFor({ timeout: 15_000 });
+  expect(await rebase.count()).toBe(0);
+  expect(await page.getByText("Updated commits: 1.", { exact: true }).count()).toBe(0);
+  if (evidence) await page.screenshot({ path: resolve(evidence, "branch-conflict-390.png"), fullPage: true });
+  await ask.click();
+  await expect.poll(() => branchPicker.getAttribute("aria-expanded")).toBe("false");
+  const draft = page.locator(".new-task-page .composer-rich-editor__content[contenteditable=true]");
+  const prompt = await draft.innerText();
+  for (const fragment of ["origin/main", "2 ahead", "1 behind", "tracked.txt", "One file has uncommitted changes", "Do not push"]) {
+    expect(prompt).toContain(fragment);
+  }
+  expect(await git(repository, "rev-parse", "HEAD")).toBe(before);
+  expect(await readFile(join(repository, "other.txt"), "utf8")).toBe("unfinished changes\n");
+  expect(await git(repository, "rev-parse", "origin/main")).toBe(await git(publisher, "rev-parse", "HEAD"));
+  expect(mutations).toBe(2);
+  expect(fixture.adapter(PI_LIKE_PROFILE.id).sendCalls).toHaveLength(0);
   expect(errors).toEqual([]);
 });

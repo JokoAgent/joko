@@ -82,7 +82,7 @@ export interface NewTaskWorktreeBarProps {
   readonly onRefreshWorkspaceSummary: () => void;
   readonly onBranchUpdated: (signal: AbortSignal) => Promise<void>;
   readonly onSnoozeClutter: () => void;
-  readonly onAskAiToClean: (prompt: string) => void;
+  readonly onPrepareDraft?: (prompt: string, action: "resolve" | "cleanup") => void;
 }
 
 export function NewTaskWorktreeBar({
@@ -117,7 +117,7 @@ export function NewTaskWorktreeBar({
   onRefreshWorkspaceSummary,
   onBranchUpdated,
   onSnoozeClutter,
-  onAskAiToClean
+  onPrepareDraft
 }: NewTaskWorktreeBarProps): JSX.Element | null {
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
@@ -298,7 +298,7 @@ export function NewTaskWorktreeBar({
           onRefreshWorkspaceSummary={onRefreshWorkspaceSummary}
           onBranchUpdated={onBranchUpdated}
           onSnoozeClutter={onSnoozeClutter}
-          onAskAiToClean={onAskAiToClean}
+          onPrepareDraft={onPrepareDraft}
         />
       )}
     </div>

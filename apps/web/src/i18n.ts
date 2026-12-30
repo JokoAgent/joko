@@ -7748,6 +7748,12 @@ const en = {
   ,"worktree.refreshRemote": "Refresh remote branches before creating"
   ,"worktree.branch.sync": "Update selected branch"
   ,"worktree.branch.rebase": "Rebase local commits"
+  ,"worktree.branch.ask": "Ask AI to resolve divergence"
+  ,"worktree.branch.resolvePrompt": "Help me sync the local branch {branch} with {upstream}. It is {ahead} ahead and {behind} behind."
+  ,"worktree.branch.resolveFiles": "The preflight check found conflicts in {files}."
+  ,"worktree.branch.resolveDirty": "Uncommitted changes affect {count} files."
+  ,"worktree.branch.resolveDirtyOne": "One file has uncommitted changes."
+  ,"worktree.branch.resolveInstructions": "Check the current branch, git status and recent commits first. Use a merge or rebase to integrate the upstream changes and resolve conflicts while preserving local work. Do not push, discard uncommitted changes or run git reset --hard. Run the relevant checks and summarize the result."
   ,"worktree.branch.rebaseDescription": "Replay {count} local commits on {branch} onto {upstream}? This rewrites their commit IDs."
   ,"worktree.branch.conflictFiles": "Conflicting files"
   ,"worktree.branch.rebaseRestored": "A local commit conflicted during replay. The original branch was restored."
@@ -13248,6 +13254,12 @@ const zhBase: Record<MessageKey, string> = {
   "worktree.refreshRemote": "创建前刷新远端分支",
   "worktree.branch.sync": "更新所选分支",
   "worktree.branch.rebase": "变基本地提交",
+  "worktree.branch.ask": "让 AI 协助处理分叉",
+  "worktree.branch.resolvePrompt": "请协助将本地分支 {branch} 与 {upstream} 同步。当前领先 {ahead} 个提交，落后 {behind} 个提交。",
+  "worktree.branch.resolveFiles": "预检发现 {files} 存在冲突。",
+  "worktree.branch.resolveDirtyOne": "另有 1 个文件尚未提交。",
+  "worktree.branch.resolveDirty": "另有 {count} 个文件尚未提交。",
+  "worktree.branch.resolveInstructions": "先核对当前分支、git status 和最近的提交，再通过合并或变基整合上游变更，处理冲突时保留本地改动。不要推送、丢弃未提交的改动或执行 git reset --hard。完成后运行相关检查并说明结果。",
   "worktree.branch.rebaseDescription": "将 {branch} 的 {count} 个本地提交变基到 {upstream}？这些提交的 ID 会改变。",
   "worktree.branch.conflictFiles": "冲突文件",
   "worktree.branch.rebaseRestored": "重放本地提交时发生冲突，已恢复原分支。",

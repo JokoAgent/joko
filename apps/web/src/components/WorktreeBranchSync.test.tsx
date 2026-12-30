@@ -16,16 +16,64 @@ function fixture() {
   const start = vi.fn<OperationApi["syncTargetWorktreeBranch"]>(async input => ({ operationId: input.operationId, pending: false, unknown: false, updated: 1, status: { ...status, behind: 0 } }));
   const poll = vi.fn<OperationApi["getWorktreeBranchSyncOperation"]>(async operationId => ({ operationId, pending: false, unknown: false, updated: 1, status: { ...status, behind: 0 } }));
   const updated = vi.fn(async () => {});
-  const show = async (sourceRef = "refs/heads/main", ownerKey = "original-owner") => {
+  const resolve = vi.fn<(prompt: string) => void>();
+  const show = async (sourceRef = "refs/heads/main", ownerKey = "original-owner", disabled = false, translator = t) => {
     if (!root) { const host = document.body.appendChild(document.createElement("div")); root = createRoot(host); }
     await act(async () => root!.render(<><button type="button">Create task</button><WorktreeBranchSync key={JSON.stringify([sourceRef, ownerKey])}
       api={{ getTargetWorktreeBranchStatus: read, syncTargetWorktreeBranch: start, getWorktreeBranchSyncOperation: poll }}
-      ownerKey={ownerKey} targetId="target" sourceRef={sourceRef} disabled={false} t={t} onUpdated={updated} /></>));
+      ownerKey={ownerKey} targetId="target" sourceRef={sourceRef} disabled={disabled} t={translator} onUpdated={updated} onResolveDivergence={resolve} /></>));
   };
   const button = (label: string) => [...document.querySelectorAll<HTMLButtonElement>("button")].find(value => value.textContent === label)!;
   const click = async (label: string) => act(async () => button(label).click());
-  return { read, start, poll, updated, show, button, click };
+  return { read, start, poll, updated, resolve, show, button, click };
 }
+it("offers an editable local conflict prompt with the actual upstream and no Git operation", async () => {
+  const f = fixture();
+  f.read.mockResolvedValue({ ...status, remote: "company", remoteBranch: "release/next", ahead: 3, behind: 4,
+    blocked: "diverged", conflictFiles: ["notes/one.txt", "设计稿.md", "third file"] });
+  await f.show();
+  await f.click("Ask AI to resolve divergence");
+  expect(f.resolve).toHaveBeenCalledOnce();
+  const prompt = f.resolve.mock.calls[0]![0];
+  for (const text of ["main", "company/release/next", "3 ahead", "4 behind", "Uncommitted changes affect 2 files",
+    "notes/one.txt", "设计稿.md", "third file", "Do not push", "git reset --hard"]) expect(prompt).toContain(text);
+  expect(f.start).not.toHaveBeenCalled();
+  expect(f.poll).not.toHaveBeenCalled();
+  expect(localStorage.length).toBe(0);
+  await f.show(undefined, undefined, false, (key, values) => translate("zh-CN", key, values));
+  await f.click("让 AI 协助处理分叉");
+  expect(f.resolve.mock.calls[1]![0]).toContain("领先 3");
+  expect(f.resolve.mock.calls[1]![0]).toContain("不要推送");
+});
+it("retires the old success message when the same branch diverges at a later revision", async () => {
+  const f = fixture();
+  await f.show();
+  await f.click("Update selected branch");
+  expect(document.body.textContent).toContain("Updated commits: 1.");
+  f.read.mockResolvedValue({ ...status, revision: "c".repeat(64), blocked: "diverged", ahead: 2, remote: "company", remoteBranch: "next" });
+  await f.click("Refresh branch status");
+  expect(f.button("Ask AI to resolve divergence").disabled).toBe(false);
+  expect(document.body.textContent).not.toContain("Updated commits: 1.");
+});
+it("withdraws the prompt after a failed read, a clean rebase preflight, or a change of branch", async () => {
+  const f = fixture();
+  const label = "Ask AI to resolve divergence";
+  const blocked = { ...status, remote: "upstream", remoteBranch: "main", blocked: "diverged" as const, ahead: 1 };
+  f.read.mockResolvedValue(blocked);
+  await f.show(undefined, undefined, true);
+  expect(f.button(label)?.disabled).toBe(true);
+  await f.show();
+  f.read.mockRejectedValueOnce(new Error("offline"));
+  await f.click("Refresh branch status");
+  expect(f.button(label)).toBeUndefined();
+  f.read.mockResolvedValueOnce({ ...blocked, canRebase: true, dirtyFiles: 0 });
+  await f.click("Refresh branch status");
+  expect(f.button("Rebase local commits").disabled).toBe(false);
+  expect(f.button(label)).toBeUndefined();
+  await f.show("refs/heads/another");
+  expect(f.button(label)).toBeUndefined();
+  expect(f.resolve).not.toHaveBeenCalled();
+});
 it("reads without updating, retains the original intent before dispatch, and refreshes sources after completion", async () => {
   const nativeCrypto = globalThis.crypto;
   vi.stubGlobal("crypto", { getRandomValues: nativeCrypto.getRandomValues.bind(nativeCrypto) });

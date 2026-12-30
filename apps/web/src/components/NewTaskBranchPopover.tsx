@@ -164,7 +164,7 @@ export interface NewTaskBranchPopoverProps {
   readonly onRefreshWorkspaceSummary: () => void;
   readonly onBranchUpdated: (signal: AbortSignal) => Promise<void>;
   readonly onSnoozeClutter: () => void;
-  readonly onAskAiToClean: (prompt: string) => void;
+  readonly onPrepareDraft?: (prompt: string, action: "resolve" | "cleanup") => void;
 }
 
 const DEFAULT_POLICY: WorktreeAutoCleanupPolicyView = {
@@ -203,7 +203,7 @@ export function NewTaskBranchPopover({
   onRefreshWorkspaceSummary,
   onBranchUpdated,
   onSnoozeClutter,
-  onAskAiToClean
+  onPrepareDraft
 }: NewTaskBranchPopoverProps): JSX.Element {
   const [query, setQuery] = useState("");
   const [subpane, setSubpane] = useState<"branches" | "cleanup">("branches");
@@ -552,14 +552,14 @@ export function NewTaskBranchPopover({
                 </Button>
                 <Button
                   tone="ghost"
-                  disabled={disabled || cleanupBusy}
+                  disabled={disabled || cleanupBusy || !onPrepareDraft}
                   onClick={() => {
                     const prompt = buildWorktreeAiCleanupPrompt({
                       repositoryPath: summary?.repositoryRoot ?? targetId,
                       protectedWorktreePaths: clutter?.protectedWorktreePaths ?? [],
                       locale: controller.state.effectiveLocale
                     });
-                    onAskAiToClean(prompt);
+                    onPrepareDraft?.(prompt, "cleanup");
                     onClose();
                   }}
                 >
@@ -803,6 +803,10 @@ export function NewTaskBranchPopover({
             disabled={disabled}
             t={t}
             onUpdated={onBranchUpdated}
+            onResolveDivergence={onPrepareDraft && (prompt => {
+              onPrepareDraft(prompt, "resolve");
+              onClose();
+            })}
           />
         </div>
       )}
