@@ -4758,7 +4758,10 @@ export function NewTaskScreen({ colors, state, locale, onBack, onCreated, onImpo
   if (identity && retained && retainedDraft?.conversation) return <MobilePendingNewTaskConversation
     key={`${identity.profileId}:${retained.createOperationId}`} client={client} store={mobileNewTaskDrafts} identity={identity}
     draft={retainedDraft} colors={colors} locale={locale} onBack={requestLeave} error={error || state.error} />;
-  return <ScrollView testID="newTask.form" contentContainerStyle={styles.screen} keyboardShouldPersistTaps="handled">
+  // Keep the 20-point content inset while leaving the wallpaper visible at the edges.
+  return <ScrollView testID="newTask.form" keyboardShouldPersistTaps="handled"
+    style={colors.canvas ? { backgroundColor: colors.surface, marginHorizontal: 12 } : undefined}
+    contentContainerStyle={colors.canvas ? [styles.screen, { paddingHorizontal: 8 }] : styles.screen}>
     {projectCreation.sheet}
     <Back label={mobileMessage(locale, "common.tasks")}
       accessibilityLabel={mobileMessage(locale, "common.backTo", { label: mobileMessage(locale, "common.tasks") })}

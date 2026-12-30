@@ -105,7 +105,7 @@ const evidenceSteps = {
   "restore-worker-choices": { action: "collaboration", assertions: ["original-paired-pi-project", "reviewer-in-configured-draft",
     "fresh-role-after-removal", "explicit-ask-and-original-group-remembered", "unchanged-pairing-goals-tasks-and-runs"] },
   "check-project-branches": { action: "worktree", assertions: ["original-paired-pi-project", "switch-and-undo-exact-commits",
-    "on-demand-and-immediate", "saved-and-cleared-source-on-original-node", "no-new-worktree-task-or-run"] },
+    "on-demand-and-immediate", "legible-on-demand-explanation-over-wallpaper", "saved-and-cleared-source-on-original-node", "no-new-worktree-task-or-run"] },
   "read-task-checkout": { action: "files", assertions: ["original-paired-phone", "checkout-only-file-visible", "no-project-only-file",
     "same-name-checkout-content", "original-task-return", "no-run-or-queue-item"] },
   "switch-automation-computers": { action: "automation", assertions: ["both-authenticated-list-owners", "original-template-on-both-computers",
@@ -1920,7 +1920,9 @@ async function verifyAndroidProjectBranches(second: Awaited<ReturnType<typeof pr
   await second.checkWorktree("restored");
   await press("Isolated Worktree", false, "earlier");
   await reveal("Check out on demand", true);
-  await screenshot("branch-on-demand");
+  await view.scroll(item => item.text?.includes("working directory when it needs one.") === true,
+    "the original on-demand explanation", "later", "newTask.form", true, true);
+  await assertReadableWords("working directory", "branch-on-demand");
   await press("Check out immediately", false);
   await reveal("Check out immediately", true);
   await press("mobile-topic", false);
@@ -3143,18 +3145,22 @@ async function tapWorkspaceGuideLink(isAddressField: (node: AndroidUiNode) => bo
 
 async function assertGroupHtmlTitle(title: string, name: EvidenceScreenshot): Promise<void> {
   await assertAndroidWebViewText(title, name);
-  // Accessibility can expose an unreadable black heading on a dark native surface.
+  await assertReadableWords(title, name);
+}
+
+// Accessibility can expose text even when the rendered glyphs blend into the artwork.
+async function assertReadableWords(title: string, name: EvidenceScreenshot): Promise<void> {
   await waitFor(async () => {
     const frame = await screenshot(name);
     const path = join(dirname(apkPath!), "ui-evidence", frame.file);
     for (const segmentation of ["11", "6"] as const) {
       const words = readAndroidOcrWords(await readAndroidScreenshotText(frame.file, true, segmentation));
-      const result = JSON.parse(await runWallpaperObserver("html-title", path, title, JSON.stringify(words))) as { passed: boolean };
+      const result = JSON.parse(await runWallpaperObserver("text-contrast", path, title, JSON.stringify(words))) as { passed: boolean };
       console.info(JSON.stringify({ phase: name, screenshotSha256: frame.sha256, segmentation, result }));
       if (result.passed) return true;
     }
     return false;
-  }, passed => passed, "legible HTML heading " + title, 25_000);
+  }, passed => passed, "legible text " + title, 25_000);
 }
 
 async function assertAndroidWebViewText(expectedText: string, name: EvidenceScreenshot, excludedText?: string,

@@ -52,7 +52,7 @@ function contrast(data, width, height, word, dark) {
   return (Math.max(ink, background) + 0.05) / (Math.min(ink, background) + 0.05);
 }
 
-export async function observeHtmlTitle(path, title, words) {
+export async function observeRenderedWords(path, title, words) {
   const sharp = require("sharp");
   const { data, info: { width, height } } = await sharp(path, { limitInputPixels: 16_000_000 })
     .toColourspace("srgb").removeAlpha().raw().toBuffer({ resolveWithObject: true });
@@ -172,9 +172,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
   else if (mode === "motion" && path && options.length === 3) {
     process.stdout.write(JSON.stringify(await observeWallpaperMotion(path, ...options)));
   }
-  else if (mode === "html-title" && path) {
+  else if (mode === "text-contrast" && path) {
     const [title, transcript] = options;
-    process.stdout.write(JSON.stringify(await observeHtmlTitle(path, title, JSON.parse(transcript))));
+    process.stdout.write(JSON.stringify(await observeRenderedWords(path, title, JSON.parse(transcript))));
   }
   else if (mode === "observe" && path && ["0", "12", "90"].includes(visibility) && ["light", "dark"].includes(theme) && words
     && (detail === undefined || detail === "sharp" || detail === "blurred" && theme === "light")) {

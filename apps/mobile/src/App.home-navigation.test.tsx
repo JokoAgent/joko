@@ -1773,6 +1773,21 @@ it.each([
   expect(createNewTask).not.toHaveBeenCalled();
 });
 
+it.each([true, false])("keeps the original checkout default and branch explanations on a reading surface over wallpaper (dark %s)", async dark => {
+  prepareWorktreeProject();
+  const surface = dark ? "#24292DF4" : "#FFFFFFF4";
+  const themed = { ...colors, dark, canvas: "transparent", surface,
+    wallpaper: { raisedSurface: "raised", raisedBackground: "panel", raisedBrand: "brand" } };
+  const render = (theme: typeof colors) => act(async () => root.render(createElement(NewTaskScreen, {
+    colors: theme, state, locale: "en", onBack, onCreated: onNew, onImportedExistingTask() {}, showIncomingShareEmpty: false
+  })));
+  const form = () => host.querySelector<HTMLElement>('[data-testid="newTask.form"]')!;
+  await render(themed);
+  expect(JSON.parse(form().dataset.nativeStyle ?? "{}")).toMatchObject({ backgroundColor: surface });
+  await render(colors);
+  expect(form().dataset.nativeStyle).toBeUndefined();
+});
+
 function prepareWorktreeProject() {
   state = { ...state, node: { serverId: "node", displayName: "Node", version: "1", apiVersion: "v1", health: 1, pairingEnabled: true },
     owner: create(SnapshotSchema, { ...state.owner!,
