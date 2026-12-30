@@ -48,6 +48,7 @@ import { isExtensionTaskControlled } from "./extension-tasks.js";
 import { isActiveIncomingPairedWorker } from "./paired-worker-execution.js";
 import { readSessionControls } from "./session-helper-catalog.js";
 import { HELP_KNOWLEDGE } from "./help-knowledge.js";
+import { productCapabilities } from "./product-capabilities.js";
 import { HELPER_SETTINGS_ACTIONS, HELPER_SETTINGS_TOOLS, type SessionHelperSettings } from "./session-helper-settings.js";
 import { HELPER_PROVIDER_TOOLS, type SessionHelperProviderAccess } from "./session-helper-provider-access.js";
 import { isProviderSettingsRead } from "./session-helper-provider-settings.js";
@@ -426,7 +427,7 @@ export const SESSION_HELPER_NESTED_TOOLS: readonly NestedToolDescriptor[] = Obje
   nestedTool(
     "get_capabilities",
     "product",
-    "Inspect the workspace and Backend. Use scope=help for the interface guide index, then pass one capabilityId to read that article. Use scope=control to list domains, search by toolQuery or category, inspect a capabilityId or read one operation's schema. Repeat the filters with nextCursor as cursor for another five results. Use scope=runtime to see this task's actual tool servers. Choose a server and optionally category, toolQuery and offset (nextOffset), or toolName for one exact schema.",
+    "List Joko product topics and live task facts. Use capabilityId=about-joko for product identity, workspace for task location or backend-capabilities for the active Backend. Use scope=help for the interface guide index, then pass one capabilityId to read that article. Use scope=control to list domains, search by toolQuery or category, inspect a capabilityId or read one operation's schema. Repeat the filters with nextCursor as cursor for another five results. Use scope=runtime to see this task's actual tool servers. Choose a server and optionally category, toolQuery and offset (nextOffset), or toolName for one exact schema.",
     objectSchema({
       scope: { type: "string", enum: ["product", "control", "runtime", "help"] },
       server: CONTROL_KEY, toolName: CONTROL_KEY, offset: { type: "integer", minimum: 0, maximum: 100_000 },
@@ -2715,10 +2716,14 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
       { key: "backend-capabilities", title: "Backend capabilities", oneLiner: "Live capability manifest and supported options." },
       { key: "session-helper", title: "Task helpers", oneLiner: "Owner history, task control, queue ownership, and handoff surface." },
       { key: "workspace", title: "Current workspace", oneLiner: "Authenticated Target and isolated-workspace binding." },
-      { key: "history-search", title: "History search", oneLiner: "Durable keyword and optional semantic retrieval status." }
+      { key: "history-search", title: "History search", oneLiner: "Durable keyword and optional semantic retrieval status." },
+      ...productCapabilities.map(({ key, title, oneLiner }) => ({ key, title, oneLiner }))
     ].map(item => ({ ...item, capabilityId: item.key }));
     const key = capabilityIdentifier(input, 128);
-    if (key === undefined) return { capabilities: index, hint: "Pass one capabilityId for live detail." };
+    if (key === undefined) return { capabilities: index,
+      hint: "Pass one capabilityId for details. Use scope=runtime to verify actual tool access for this task." };
+    const topic = productCapabilities.find(entry => entry.key === key);
+    if (topic) return { capability: { ...topic, capabilityId: key } };
     const target = this.#store.getTarget(caller.targetId).descriptor;
     const backend = this.#store.getBackend(caller.backendId).descriptor;
     switch (key) {

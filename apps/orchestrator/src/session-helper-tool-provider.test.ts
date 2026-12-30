@@ -598,7 +598,7 @@ describe("SessionHelperToolBridgeProvider", () => {
     const index = resultData(await callNested(provider, "get_capabilities", {})) as {
       capabilities: readonly { key: string }[];
     };
-    expect(index.capabilities.map((entry) => entry.key)).toEqual([
+    expect(index.capabilities.slice(0, 4).map((entry) => entry.key)).toEqual([
       "backend-capabilities",
       "session-helper",
       "workspace",
@@ -616,6 +616,43 @@ describe("SessionHelperToolBridgeProvider", () => {
       .toMatchObject({ errorCode: "INVALID_ARGS" });
     expect(errorData(await callNested(provider, "get_capabilities", { key: "missing" })))
       .toMatchObject({ errorCode: "UNKNOWN_KEY", data: { available: expect.any(Array) } });
+  });
+
+  it("lists product topics separately from live tools and resolves each public detail without exposing task data", async () => {
+    const { provider, store, roots } = fixture();
+    const runtimeCatalog = vi.fn(() => { throw new Error("Product descriptions must not discover runtime tools"); });
+    const caller = { ...context(), localProductScope: true as const, runtimeCatalog };
+    const read = (input: Record<string, unknown> = {}) => callNested(provider, "get_capabilities", input, caller);
+    const page = resultData(await read()) as { capabilities: { key: string; title: string; oneLiner: string }[] };
+    expect(resultData(await read({ scope: "product" }))).toEqual(page);
+    const keys = page.capabilities.map(item => item.key);
+    expect(new Set(keys).size).toBe(keys.length);
+    expect(keys).toEqual([
+      "backend-capabilities", "session-helper", "workspace", "history-search",
+      "about-joko", "rich-answers", "grok-login", "computer-use", "settings-control", "self-management", "ai-chat",
+      "agent-switching", "collab-mode", "session-handoff", "session-control", "session-management", "workdir-browser",
+      "issue-tracker", "skillhub", "scheduler", "chat-history-query", "memory-system", "model-effort-switching",
+      "feishu-integration", "slack-integration", "mobile-takeover", "auto-update", "plugins", "jira", "google",
+      "file-delivery", "ai-art", "im-channels", "remote-and-mobile"
+    ]);
+    for (const item of page.capabilities) {
+      expect(item).toEqual({ key: item.key, capabilityId: item.key, title: expect.any(String), oneLiner: expect.any(String) });
+      if (["backend-capabilities", "session-helper", "workspace", "history-search"].includes(item.key)) continue;
+      const byId = resultData(await read({ scope: "product", capabilityId: item.key }));
+      expect(byId).toEqual({ capability: { ...item, detail: expect.stringMatching(/\S/u) } });
+      expect(resultData(await read({ key: item.key }))).toEqual(byId);
+      expect(JSON.stringify(byId)).not.toContain(roots.a);
+      expect(JSON.stringify(byId)).not.toMatch(/session-a|target-a|backend-a|inputSchema/u);
+    }
+    vi.spyOn(store, "hasAdmittedTaskGuestInput").mockReturnValue(true);
+    expect(resultData(await read({ key: "about-joko" }))).toMatchObject({
+      capability: { detail: expect.stringMatching(/Joko.*Settings > About/u) }
+    });
+    expect(errorData(await read({ scope: "help", key: "about-joko" }))).toMatchObject({ errorCode: "UNKNOWN_KEY" });
+    expect(errorData(await read({ scope: "product", key: "unknown" }))).toMatchObject({
+      errorCode: "UNKNOWN_KEY", data: { available: keys }
+    });
+    expect(runtimeCatalog).not.toHaveBeenCalled();
   });
 
   it("returns the public help index and one exact help article without invoking a model or reading task content", async () => {

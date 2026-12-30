@@ -1810,7 +1810,7 @@ it("follows a real Pi helper search to the exact operation schema without perfor
   type Instruction = { server: string; tool: string; args: Record<string, unknown> };
   type Reply = { ok: boolean; data?: { items?: { key: string; next: Instruction }[];
     docs?: { capabilityId: string }[];
-    capabilities?: { server: string }[]; categories?: { name: string }[]; tools?: { name: string }[];
+    capabilities?: { server?: string; capabilityId?: string }[]; categories?: { name: string }[]; tools?: { name: string }[];
     control?: { operations: { name: string; describe?: Instruction }[] } } };
   const replies: Reply[] = [];
   const fixture = await RealPiSystemFixture.start({
@@ -1818,21 +1818,24 @@ it("follows a real Pi helper search to the exact operation schema without perfor
     providerResponder: ({ request }) => {
       const last = (request.body["messages"] as readonly { role: string; content: string }[]).at(-1);
       if (last?.role === "tool") replies.push(JSON.parse(last.content) as Reply);
-      const runtime = (args: Record<string, unknown> = {}) => ({ server: "joko_session_helper", tool: "call_tool",
+      const lookup = (args: Record<string, unknown> = {}) => ({ server: "joko_session_helper", tool: "call_tool",
         args: { name: "get_capabilities", args: { scope: "runtime", ...args } } });
       const server = replies[3]?.data?.capabilities?.find(item => item.server === "joko_session_helper")?.server;
       const category = replies[4]?.data?.categories?.find(item => item.name === "control")?.name;
       const toolName = replies[5]?.data?.tools?.find(item => item.name === "pin_sessions")?.name;
       const guide = replies[7]?.data?.docs?.find(item => item.capabilityId === "general")?.capabilityId;
+      const product = replies[9]?.data?.capabilities?.find(item => item.capabilityId === "about-joko")?.capabilityId;
       const next = replies.length === 0 ? { server: "joko_session_helper", tool: "list_tools", args: { query: "请帮我置顶任务" } }
         : replies.length === 1 ? replies[0]?.data?.items?.[0]?.next
         : replies.length === 2 ? replies[1]?.data?.control?.operations.find(op => op.name === "pin_sessions")?.describe
-        : replies.length === 3 ? runtime()
-        : replies.length === 4 && server ? runtime({ server })
-        : replies.length === 5 && server && category ? runtime({ server, category, toolQuery: "pin_sessions" })
-        : replies.length === 6 && server && toolName ? runtime({ server, toolName })
-        : replies.length === 7 ? runtime({ scope: "help" })
-        : replies.length === 8 && guide ? runtime({ scope: "help", capabilityId: guide }) : undefined;
+        : replies.length === 3 ? lookup()
+        : replies.length === 4 && server ? lookup({ server })
+        : replies.length === 5 && server && category ? lookup({ server, category, toolQuery: "pin_sessions" })
+        : replies.length === 6 && server && toolName ? lookup({ server, toolName })
+        : replies.length === 7 ? lookup({ scope: "help" })
+        : replies.length === 8 && guide ? lookup({ scope: "help", capabilityId: guide })
+        : replies.length === 9 ? lookup({ scope: "product" })
+        : replies.length === 10 && product ? lookup({ scope: "product", capabilityId: product }) : undefined;
       if (next?.server === "joko_session_helper" && (next.tool === "list_tools" ||
         (next.tool === "call_tool" && next.args["name"] === "get_capabilities"))) {
         return { kind: "tool", name: `mcp__${next.server}__${next.tool}`, arguments: next.args, callId: `discover-${randomUUID()}` };
@@ -1871,11 +1874,19 @@ it("follows a real Pi helper search to the exact operation schema without perfor
       name: "pin_sessions", entryTool: "call_tool", schemaComplete: true, read_only: false,
       inputSchema: { required: ["session_ids"], properties: { session_ids: { type: "array", minItems: 1, maxItems: 50 } } }
     } } });
-    await waitFor(async () => replies.length, count => count === 9, "the selected interface guide", 30_000);
+    await waitFor(async () => replies.length, count => count >= 9, "the selected interface guide", 30_000);
     expect(replies[7]).toMatchObject({ ok: true, data: { docs: expect.arrayContaining([
       expect.objectContaining({ key: "[REDACTED]", capabilityId: "general", summary: expect.any(String) })]) } });
     expect(replies[8]).toMatchObject({ ok: true, data: { doc: { key: "[REDACTED]", capabilityId: "general",
       content: expect.stringContaining("Settings > General") } } });
+    await waitFor(async () => replies.length, count => count === 11, "the selected product topic", 30_000);
+    expect(replies[9]).toMatchObject({ ok: true, data: { capabilities: expect.arrayContaining([
+      expect.objectContaining({ key: "[REDACTED]", capabilityId: "about-joko", oneLiner: expect.any(String) }),
+      expect.objectContaining({ capabilityId: "backend-capabilities" }),
+      expect.objectContaining({ capabilityId: "remote-and-mobile" })
+    ]) } });
+    expect(replies[10]).toMatchObject({ ok: true, data: { capability: { key: "[REDACTED]", capabilityId: "about-joko",
+      detail: expect.stringMatching(/Joko.*Settings > About/u) } } });
     expect((await owner.clients.session.getSession({ sessionId: id })).session?.pinned).toBe(false);
   } finally { await fixture.close(); }
 });
