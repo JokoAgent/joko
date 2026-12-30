@@ -40,6 +40,7 @@ export function ConnectionScreen({ controller, t, initialInvitation, hostConfirm
   const artwork = artworkGroup[artworkVariant];
   const selectMode = (nextMode: ConnectionMode): void => {
     if (actionsDisabled || actionRef.current !== undefined) return;
+    actionSequence.current += 1;
     try {
       controller.cancelAutomaticConnectionAttempt();
       controller.selectMode?.(nextMode);
@@ -166,6 +167,16 @@ export function ConnectionScreen({ controller, t, initialInvitation, hostConfirm
       && (managedStatus === undefined || managedStatus.state === "disabled");
   const rawVisibleError = localError ?? state.error ?? (rememberedTargetUnavailable ? t("connection.rememberedTargetUnavailable") : undefined);
   const visibleError = rawVisibleError === undefined ? undefined : connectionFacingMessage(rawVisibleError);
+  const card = useRef<HTMLElement>(null);
+  useEffect(() => {
+    if (!challengePairing || mode !== "pair" || localError === undefined || actionsDisabled) return;
+    const alert = card.current?.querySelector<HTMLElement>(':scope > [role="alert"]');
+    if (!alert) return;
+    const bounds = alert.getBoundingClientRect();
+    if (bounds.top < 0 || bounds.bottom > alert.ownerDocument.documentElement.clientHeight) {
+      alert.scrollIntoView({ block: "center" });
+    }
+  }, [challengePairing, mode, localError, actionsDisabled]);
 
   const openManagedRecovery = (): void => {
     if (managedRecoveryProfile !== undefined) {
@@ -212,8 +223,13 @@ export function ConnectionScreen({ controller, t, initialInvitation, hostConfirm
   const invalidatePairing = (): void => {
     if (!challengePairing) return;
     setCode("");
-    try { void Promise.resolve(controller.cancelPairing?.()).catch(error => setLocalError(messageOf(error, t("error.unexpected")))); }
-    catch (error) { setLocalError(messageOf(error, t("error.unexpected"))); }
+    setLocalError(undefined);
+    const request = ++actionSequence.current;
+    const failed = (error: unknown) => {
+      if (mountedRef.current && actionSequence.current === request) setLocalError(messageOf(error, t("error.unexpected")));
+    };
+    try { void Promise.resolve(controller.cancelPairing?.()).catch(failed); }
+    catch (error) { failed(error); }
   };
   const cancelConnection = (): void => {
     actionRef.current = undefined;
@@ -261,7 +277,7 @@ export function ConnectionScreen({ controller, t, initialInvitation, hostConfirm
           </div>
         </div>
 
-        <section className="connection-card" aria-label={t("connection.method")} aria-busy={isConnecting || actionsDisabled}>
+        <section ref={card} className="connection-card" aria-label={t("connection.method")} aria-busy={isConnecting || actionsDisabled}>
         {state.capabilities?.back === true && controller.goBack !== undefined && <Button tone="ghost" disabled={actionsDisabled || isConnecting}
           onClick={() => runAction("back", () => controller.goBack!())}>{state.labels?.back ?? t("common.back")}</Button>}
         {challengePairing && automaticTarget !== undefined && <div className="local-connection-card" data-automatic-connection>

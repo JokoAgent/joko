@@ -162,6 +162,30 @@ describe("the single connection page and host capabilities", () => {
     expect(host.controller.goBack).toHaveBeenCalledTimes(1);
   });
 
+  it("rejects a late cancellation error from an earlier address while retaining the current failure", async () => {
+    const host = fixture({ initialMode: "pair", capabilities: { challengePairing: true }, profiles: [] });
+    const old = deferred();
+    vi.mocked(host.controller.cancelPairing!).mockImplementationOnce(() => old.promise)
+      .mockRejectedValueOnce(new Error("Current cancellation failed"));
+    await host.render();
+    const address = element<HTMLInputElement>(host.container, 'input[type="url"]');
+    await input(address, "http://127.0.0.1:4318");
+    await input(address, "http://127.0.0.1:4319");
+    await act(async () => old.reject(new Error("Old cancellation failed")));
+    expect(element(host.container, '[role="alert"]').textContent).toBe("Current cancellation failed");
+    await input(address, "http://127.0.0.1:4320");
+    expect(host.container.querySelector('[role="alert"]')).toBeNull();
+    const retired = deferred();
+    vi.mocked(host.controller.cancelPairing!).mockImplementationOnce(() => retired.promise);
+    await input(address, "http://127.0.0.1:4321");
+    const nearby = element<HTMLButtonElement>(host.container, ".connection-tabs button:first-child");
+    expect(nearby.textContent?.trim()).toBe("connection.nearby");
+    await click(nearby);
+    expect(nearby.getAttribute("aria-pressed")).toBe("true");
+    await act(async () => retired.reject(new Error("Previous form failed")));
+    expect(host.container.querySelector('[role="alert"]')).toBeNull();
+  });
+
   it("uses one scoped challenge form, cancels inspect/request waits, and retries pairing with its preserved draft", async () => {
     const host = fixture({ initialMode: "pair", defaultDeviceName: "Actual phone", capabilities: { challengePairing: true }, profiles: [] });
     vi.mocked(host.controller.inspect!).mockImplementation(async () => { host.patch({ candidate: { origin: node.origin, node } }); });

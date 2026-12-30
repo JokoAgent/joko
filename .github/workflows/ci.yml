@@ -2152,7 +2152,7 @@ jobs:
       - name: Check saved connection and MCP removal confirmations
         if: ${{ matrix.workload == 'browser-regressions' && !cancelled() && steps.source_check.outcome == 'success' }}
         shell: bash
-        run: pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/ConnectionScreen.connection-choice.test.tsx src/components/McpServerEditor.test.tsx src/local-state-credentials.test.ts src/controller.native-task-status-source.test.tsx
+        run: pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/ConnectionScreen.test.tsx src/components/ConnectionScreen.connection-choice.test.tsx src/components/McpServerEditor.test.tsx src/local-state-credentials.test.ts src/controller.native-task-status-source.test.tsx
 
       - name: Check product feedback review and the original GitHub publication receipt
         if: ${{ matrix.workload == 'browser-regressions' && !cancelled() && steps.source_check.outcome == 'success' }}
@@ -2283,6 +2283,7 @@ jobs:
         shell: bash
         run: |
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/gateway.workspace-files.test.ts -t 'projects committed workspace trust|retires only the replaced text preview|workspace preview read ordering|keeps transient failure copies|discards a late response|invalidates watcher paths' 2>&1 | tee "$RUNNER_TEMP/joko-ci-logs/workspace-trust.log"
+          pnpm --filter @joko/e2e exec vitest run --config vitest.config.ts --reporter=verbose src/mobile-connection-mounted-browser.e2e.test.ts 2>&1 | tee "$RUNNER_TEMP/joko-ci-logs/mobile-connection-gui.log"
           xvfb-run --auto-servernum --server-args="-screen 0 1280x1024x24" pnpm --filter @joko/e2e exec vitest run --config vitest.config.ts --reporter=verbose src/collaboration-mounted-browser.e2e.test.ts 2>&1 | tee "$RUNNER_TEMP/joko-ci-logs/workspace-trust-gui.log"
           xvfb-run --auto-servernum --server-args="-screen 0 1280x1024x24" pnpm --filter @joko/e2e exec vitest run --config vitest.config.ts --reporter=verbose --no-file-parallelism src/paired-worker.e2e.test.ts -t 'reviews a paired team directory' 2>&1 | tee -a "$RUNNER_TEMP/joko-ci-logs/workspace-trust-gui.log"
         env:

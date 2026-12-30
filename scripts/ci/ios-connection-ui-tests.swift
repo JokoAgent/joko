@@ -2597,6 +2597,7 @@ final class JokoConnectionUITests: XCTestCase {
         let error = connectionPage.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "CI local identity probe unavailable")).firstMatch
         XCTAssertTrue(error.waitForExistence(timeout: 15), "The real transport error must be visible.")
         wait(inspect, "enabled == true")
+        waitForStableLayout(error)
         screenshot("05-local-identity-error")
 
         // The second local request stays pending until its real Cancel action.
