@@ -121,9 +121,12 @@ export function MobileCollaborationSheet(props: {
     const api = props.api, configure = props.configure, signal = request.current?.signal, token = ++routing.current;
     const projectsFor = configure?.execution?.projects ?? (view && api?.projects ? (device: ReturnType<typeof placementRoute>, active: AbortSignal) => api.projects!(view, device, active) : undefined);
     if (!projectsFor || !signal || props.disabled || busy || signal.aborted) return;
-    const before = form, original = owner;
-    const current = () => token === routing.current && mounted.current && context.current.owner === original && !signal.aborted;
-    const replace = (selection: MobileWorkerForm) => setForm({ ...selection, ...(before && { role: before.role, initialTask: before.initialTask }) });
+    const original = owner;
+    const current = () => token === routing.current && mounted.current && context.current.owner === original
+      && context.current.props.visible && !signal.aborted;
+    // The role and task stay editable while the selected computer lists its projects.
+    const replace = (selection: MobileWorkerForm) => setForm(draft => draft
+      ? { ...selection, role: draft.role, initialTask: draft.initialTask } : selection);
     setError(undefined);
     if (!id) {
       if (!execution) return;
@@ -139,7 +142,7 @@ export function MobileCollaborationSheet(props: {
     }
     const device = devices.find(item => item.route?.targetDeviceId === id);
     if (!device?.route) return;
-    const leadForm = execution ? execution.leadForm : before;
+    const leadForm = execution ? execution.leadForm : form;
     setConfirmation(undefined);
     setExecution({ device: id, targets: [], leadForm });
     try { const projects = await projectsFor(device.route, signal);

@@ -17,7 +17,15 @@ vi.mock("@expo/ui/swift-ui", async () => {
   const React = await import("react");
   const content = ({ children }: { children: ReactNode }) => children;
   return { BottomSheet: content, Form: content, Group: content, Section: content, Text: content,
-    ProgressView: () => null, TextField: () => null, useNativeState: () => ({ set() {} }),
+    ProgressView: () => null,
+    useNativeState: (initial: string) => {
+      const [current, set] = React.useState(initial);
+      return { current, set };
+    },
+    TextField: ({ text, placeholder, onTextChange, modifiers }: {
+      text: { current: string; set(value: string): void }; placeholder: string; onTextChange(value: string): void; modifiers: unknown[];
+    }) => React.createElement("textarea", { "aria-label": placeholder, disabled: modifiers.includes(true), value: text.current,
+      onChange: (event: React.ChangeEvent<HTMLTextAreaElement>) => { text.set(event.target.value); onTextChange(event.target.value); } }),
     Button: ({ label, onPress, modifiers }: { label: string; onPress: () => void; modifiers: unknown[] }) =>
       React.createElement("button", { "aria-label": label, onClick: onPress, disabled: modifiers.includes(true) }, label),
     Picker: ({ label, selection, onSelectionChange, children }: { label: string; selection: string; onSelectionChange: (v: string) => void; children: ReactNode }) =>
@@ -53,6 +61,51 @@ async function render(value: MobileCollaborationApi) { await act(async () => roo
 async function press(label: string) { const button = Array.from(host.querySelectorAll<HTMLButtonElement>("button")).find(value => value.getAttribute("aria-label") === label);
   expect(button, label).toBeDefined(); await act(async () => button!.click()); }
 describe("mobile collaboration native form controller", () => {
+  it.each(["android", "ios"] as const)("keeps Worker edits made while discovering projects on %s and submits only the selected computer", async platform => {
+    vi.spyOn(Platform, "OS", "get").mockReturnValue(platform);
+    const value = api();
+    const device = create(DevicePeerDescriptorSchema, { displayName: "Remote E", route: { targetDeviceId: "E", relationId: "C-E",
+      targetDeviceRevision: { value: 2n }, relationRevision: { value: 3n }, routeGeneration: 4n } });
+    const remote = mobileExecutionTargets(create(ListCollaborationExecutionTargetsResponseSchema, {
+      catalog: { serverId: "server-E", supportsWorkerCommands: true, targets: [{ targetId: "target", displayName: "Remote project", backendId: "native-E",
+        backendGeneration: 6n, revision: { value: 5n }, models: [{ providerId: "provider-E", modelId: "model-E" }], permissionModes: [PermissionMode.ASK] }] }
+    }), device.route!);
+    const pending = Promise.withResolvers<typeof remote>(), old = Promise.withResolvers<typeof remote>();
+    const projects = vi.fn(() => pending.promise).mockReturnValueOnce(old.promise);
+    await render({ ...value, devices: async () => [device], projects, restore: async () => ({
+      role: "developer", initialTask: "Old instructions", targetId: "target", permissionMode: PermissionMode.AUTO
+    }) });
+    const pick = async (label: string, key: string) => act(async () => {
+      const picker = host.querySelector<HTMLSelectElement>('select[aria-label="' + label + '"]')!;
+      picker.value = key; picker.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    const choose = (remote: boolean) => platform === "ios" ? pick("Execution computer", remote ? "E" : "") : press(remote ? "Remote E" : "Lead computer");
+    const edit = (value: string) => act(async () => {
+      const field = host.querySelector<HTMLTextAreaElement>('textarea[aria-label="Initial task (optional)"]')!;
+      expect(field.disabled).toBe(false);
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!.call(field, value);
+      field.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await choose(true);
+    await edit("Still writing");
+    await choose(false);
+    await choose(true);
+    await edit("Review the patch without pushing");
+    if (platform === "ios") await pick("Role", "reviewer");
+    else { await press("Developer"); await press("Reviewer"); }
+    await act(async () => old.resolve(remote));
+    await press("Enable collaboration");
+    expect(value.enable).not.toHaveBeenCalled();
+    await act(async () => pending.resolve(remote));
+    expect(projects).toHaveBeenCalledTimes(2);
+    await press("Enable collaboration");
+    expect(value.enable).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      role: "reviewer", initialTask: "Review the patch without pushing", permissionMode: PermissionMode.ASK,
+      placement: expect.objectContaining({ deviceId: "E", backendId: "native-E", targetRevision: "5" }),
+      model: { providerId: "provider-E", modelId: "model-E", fastMode: false }
+    }), expect.any(AbortSignal));
+  });
+
   it("previews a new task's execution computer without creating a Goal and rechecks the selected project before retaining the form", async () => {
     vi.spyOn(Platform, "OS", "get").mockReturnValue("android");
     const local = api(), device = create(DevicePeerDescriptorSchema, { displayName: "Remote E", route: { targetDeviceId: "E", relationId: "C-E",
