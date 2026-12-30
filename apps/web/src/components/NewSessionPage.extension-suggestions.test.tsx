@@ -109,8 +109,26 @@ it.each([
   await act(async () => view.host.querySelector<HTMLButtonElement>("button[data-home-suggestion-id]")!.click());
   expect(editor()).toContain("newTask.homeSuggestions");
   expect(view.recordExtensionSuggestionUse).toHaveBeenCalledOnce();
+  vi.spyOn(Math, "random").mockReturnValue(0); // Draw the recently used entry on return.
   await view.changeLocation(undefined);
+  expect(view.listExtensions).toHaveBeenCalledTimes(reads + 1);
   expect(button("Sort my documents").disabled).toBe(false);
+});
+
+it.each([false, true])("uses fresh platform ordering on Shuffle without replacing the clicked batch, desktop=%s", async desktop => {
+  if (desktop) vi.stubGlobal("jokoDesktop", { capabilities: [] });
+  const view = await mount();
+  const batch = () => [...view.host.querySelectorAll<HTMLButtonElement>("[data-home-suggestion-id]")].map(el => el.dataset.homeSuggestionId);
+  const first = batch();
+  expect(first[0]).toContain(view.extension.id);
+  await act(async () => button("Sort my documents").click());
+  expect(batch()).toEqual(first);
+  await act(async () => button("newTask.homeSuggestions.shuffle").click());
+  expect(batch()).toHaveLength(4);
+  expect(batch()).not.toContain(first[0]);
+  expect(editor()).toContain("Sort the project documents.");
+  expect(view.onSubmit).not.toHaveBeenCalled();
+  expect(view.recordExtensionSuggestionUse).toHaveBeenCalledExactlyOnceWith(view.extension.id, view.extension.revision, 123);
 });
 
 it("fills an installed commandless suggestion once and waits for Send through the existing owner", async () => {
@@ -301,13 +319,20 @@ async function mount(options: { unavailable?: boolean; pending?: boolean; sendFa
   const saveNewSessionDraft = vi.fn(async (_draft: NewSessionLocalDraft) => undefined);
   const savePendingExtensionSuggestion = vi.fn(async (_pending: PendingExtensionSuggestionView) => undefined);
   const compareAndSetPendingExtensionSuggestion = vi.fn(async (_expected: PendingExtensionSuggestionView) => true);
-  const navigate = vi.fn(); const recordExtensionSuggestionUse = vi.fn(async (_id: string, _revision: bigint) => undefined);
+  const navigate = vi.fn();
+  let recordedId: string | undefined;
+  const recordExtensionSuggestionUse = vi.fn(async (id: string, _revision: bigint, pendingAddedAt?: number) => {
+    if (pendingAddedAt === extension.addedAt) recordedId = id;
+  });
   let stored: PendingExtensionSuggestionView | undefined;
   const consumePendingExtensionSuggestion = vi.fn(async (_nonce: string, _key: string) => { const value = stored; stored = undefined; return value; });
   const controller = { state, readNewSessionDraft: vi.fn(async () => options.restored ?? draft), saveNewSessionDraft,
     readPendingExtensionUse: vi.fn(async () => undefined),
-    listExtensions: vi.fn(async () => ({ revision: 7n, extensions: [extension], recoveredFromCorruption: false })), getExtension,
-    readExtensionSuggestionHistory: vi.fn(async () => ({ recentIds: [], usedInstallations: {} })), recordExtensionSuggestionUse, savePendingExtensionSuggestion,
+    listExtensions: vi.fn(async () => ({ revision: 7n, extensions: [window.jokoDesktop && recordedId === extension.id
+      ? { ...extension, pendingRecommendation: false, recentIndex: 0 } : extension], recoveredFromCorruption: false })), getExtension,
+    readExtensionSuggestionHistory: vi.fn(async () => recordedId
+      ? { recentIds: [recordedId], usedInstallations: { [recordedId]: extension.addedAt } }
+      : { recentIds: [], usedInstallations: {} }), recordExtensionSuggestionUse, savePendingExtensionSuggestion,
     readPendingExtensionSuggestion: vi.fn(async () => stored), compareAndSetPendingExtensionSuggestion, consumePendingExtensionSuggestion,
     prepareTargetWorkspace: vi.fn(async () => undefined), navigate,
     probeTargetWorktree: vi.fn(async (targetId: string) => ({ targetId, eligibility: "unavailable", canRefreshRemote: false })),

@@ -109,7 +109,8 @@ export function HomeSuggestionList({
     () => buildHomeTaskCatalog(onExtensionSelect === undefined ? EMPTY_EXTENSION_ENTRIES : extensionEntries, locale, t),
     [extensionEntries, locale, onExtensionSelect, t]
   );
-  const catalogIdentity = homeTaskCatalogIdentity(catalog, hints);
+  // Usage changes affect the next draw, never the buttons under the pointer.
+  const catalogIdentity = homeTaskCatalogIdentity(catalog);
   const catalogIdentityRef = useRef(catalogIdentity);
   const [batch, setBatch] = useState(() => nextHomeTaskBatch(catalog, hints, null, visibleCount));
   const [hidden, setHidden] = useState(isHomeSuggestionsHidden);
@@ -248,10 +249,8 @@ export function HomeSuggestionList({
   </section>;
 }
 
-function homeTaskCatalogIdentity(catalog: readonly HomeTaskSuggestion[], hints: HomeTaskHints): string {
+function homeTaskCatalogIdentity(catalog: readonly HomeTaskSuggestion[]): string {
   return JSON.stringify({
-    newlyInstalledId: hints.newlyInstalledId ?? null,
-    recentIds: (hints.recentIds ?? []).slice(0, 5),
     items: catalog.map((item) => ({
       id: item.id,
       category: item.category,

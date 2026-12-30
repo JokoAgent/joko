@@ -3197,7 +3197,7 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
   const fillExtensionSuggestion = (pending: PendingExtensionSuggestionView, extension: ExtensionCatalogEntryView): void => {
     replaceSuggestionPrompt(extensionSuggestionPrompt(extension, pending.recommendation, pending.selectedPrompt, controller.state.effectiveLocale), pending);
     void controller.recordExtensionSuggestionUse(extension.id, extension.revision,
-      extension.pendingRecommendation ? extension.addedAt : undefined).catch(() => undefined);
+      extension.pendingRecommendation ? extension.addedAt : undefined).then(extensionSuggestions.refreshUsage).catch(() => undefined);
   };
 
   const selectExtensionSuggestion = (item: HomeTaskSuggestion): void => {
