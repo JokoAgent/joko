@@ -9,6 +9,7 @@ export const SCHEMA_VERSION = 1;
 // shapes are as much a part of the non-migrating first-release baseline as the
 // DDL: changing one must reject an existing development database for rebuild.
 const DURABLE_JSON_SHAPE_BASELINE = [
+  "model-favorites:configurations+seed+model-group-ids-v1",
   "model-speed:boolean|ultrafast;native-hosted:lineage+derivation;hosted-settings:idle-release-v1",
   "provisional-session:exact-owner+configuration+target-revision-v1",
   "side-chat-history:bounded-native-prefix-identities+source-generation+cursor-v1",

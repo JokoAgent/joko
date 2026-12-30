@@ -4,7 +4,6 @@ import { RevisionConflictError, type OperationalStore } from "@joko/store";
 import { modelRoutingEnabled } from "./backend-model-access.js";
 
 const SETTING_KEY = "settings.model_favorites";
-const GROUPS_KEY = "settings.model_group_favorites";
 const MAXIMUM_FAVORITES = 512;
 const MAXIMUM_GROUP_FAVORITES = 64;
 
@@ -52,6 +51,7 @@ interface StoredModelFavoriteSettings {
   readonly format: 1;
   readonly seeded: boolean;
   readonly favorites: readonly StoredModelFavoriteConfiguration[];
+  readonly modelGroupIds: readonly string[];
 }
 
 function validGroupId(value: unknown): value is string {
@@ -59,27 +59,23 @@ function validGroupId(value: unknown): value is string {
     && value.trim() === value && !/[\p{Cc}\u2028\u2029]/u.test(value);
 }
 
-// Keep the original strict v1 configuration format readable by older hosts.
-// Both records use the latest of their store revisions as one CAS boundary.
-function readGroupFavorites(store: OperationalStore): { ids: string[]; revision: bigint } {
-  const record = store.findSetting("service", "orchestrator", GROUPS_KEY);
-  if (!record) return { ids: [], revision: 0n };
-  const value = record.value;
-  if (!isRecord(value) || Object.keys(value).sort().join(",") !== "format,ids" || value["format"] !== 1
-    || !Array.isArray(value["ids"]) || !value["ids"].every(validGroupId)
-    || value["ids"].length > MAXIMUM_GROUP_FAVORITES || new Set(value["ids"]).size !== value["ids"].length) {
-    throw new RangeError("Model group favorites are invalid.");
-  }
-  return { ids: value["ids"], revision: record.revision };
+function readSettings(store: OperationalStore): { value: StoredModelFavoriteSettings; revision: bigint } {
+  const record = store.findSetting("service", "orchestrator", SETTING_KEY);
+  if (!record) return { value: { format: 1, favorites: [], modelGroupIds: [], seeded: false }, revision: 0n };
+  const value = readStored(record.value);
+  if (!value) throw new RangeError("Model favorite settings are invalid.");
+  return { value, revision: record.revision };
 }
 
 /** Only explicit group deletion retires its favorite. Temporary source loss
  * or a filtered picker must leave the owner's saved choices alone. */
 export function retireDeletedGroupFavorites(store: OperationalStore, deleted: ReadonlySet<string>): void {
   if (!deleted.size) return;
-  const current = readGroupFavorites(store);
-  const ids = current.ids.filter(id => !deleted.has(id));
-  if (ids.length !== current.ids.length) store.setSetting("service", "orchestrator", GROUPS_KEY, { format: 1, ids });
+  const { value } = readSettings(store);
+  const modelGroupIds = value.modelGroupIds.filter(id => !deleted.has(id));
+  if (modelGroupIds.length !== value.modelGroupIds.length) {
+    store.setSetting("service", "orchestrator", SETTING_KEY, { ...value, modelGroupIds });
+  }
 }
 
 /** Node-owned model-picker favorites. Mutations run inside the authenticated Operation transaction. */
@@ -93,31 +89,23 @@ export class ModelFavoriteSettings {
   }
 
   snapshot(): ModelFavoriteSettingsSnapshot {
-    const setting = this.#store.findSetting<unknown>("service", "orchestrator", SETTING_KEY);
-    const groups = readGroupFavorites(this.#store);
-    const stored = setting === undefined ? { favorites: [], seeded: false } : readStored(setting.value);
-    if (stored === undefined) throw new RangeError("Model favorite settings are invalid.");
+    const { value, revision } = readSettings(this.#store);
     return {
-      favorites: stored.favorites.map(publicFavorite),
-      ...(this.#sources?.groupRevision ? { modelGroupIds: groups.ids } : {}),
-      seeded: stored.seeded,
-      revision: setting && setting.revision > groups.revision ? setting.revision : groups.revision
+      favorites: value.favorites.map(publicFavorite),
+      ...(this.#sources?.groupRevision ? { modelGroupIds: value.modelGroupIds } : {}),
+      seeded: value.seeded,
+      revision
     };
   }
 
   mutate(mutation: ModelFavoriteMutation, expectedRevision: bigint): void {
-    const setting = this.#store.findSetting<unknown>("service", "orchestrator", SETTING_KEY);
-    const groups = readGroupFavorites(this.#store);
-    const revision = setting && setting.revision > groups.revision ? setting.revision : groups.revision;
+    const { value: current, revision } = readSettings(this.#store);
     if (revision !== expectedRevision) {
       throw new RevisionConflictError("Model favorite settings", SETTING_KEY, expectedRevision, revision);
     }
-    const current = setting === undefined
-      ? { format: 1 as const, seeded: false, favorites: [] }
-      : readStored(setting.value);
-    if (current === undefined) throw new RangeError("Model favorite settings are invalid.");
 
-    let favorites = [...current.favorites];
+    let modelGroupIds = current.modelGroupIds;
+    const favorites = [...current.favorites];
     let seeded = current.seeded;
     switch (mutation.kind) {
       case "modelGroup": {
@@ -126,11 +114,10 @@ export class ModelFavoriteSettings {
           || this.#sources?.groupRevision?.(groupId) !== groupRevision) {
           throw new RangeError("The model group changed or is no longer available.");
         }
-        if (groups.ids.includes(groupId) === saved) throw new RangeError("The saved state of this model group has changed.");
-        if (saved && groups.ids.length >= MAXIMUM_GROUP_FAVORITES) throw new RangeError("Too many model groups are saved.");
-        const ids = saved ? [...groups.ids, groupId] : groups.ids.filter(id => id !== groupId);
-        this.#store.setSetting("service", "orchestrator", GROUPS_KEY, { format: 1, ids });
-        return;
+        if (modelGroupIds.includes(groupId) === saved) throw new RangeError("The saved state of this model group has changed.");
+        if (saved && modelGroupIds.length >= MAXIMUM_GROUP_FAVORITES) throw new RangeError("Too many model groups are saved.");
+        modelGroupIds = saved ? [...modelGroupIds, groupId] : modelGroupIds.filter(id => id !== groupId);
+        break;
       }
       case "add": {
         if (favorites.length >= MAXIMUM_FAVORITES) throw new RangeError("Too many model favorites are saved.");
@@ -177,6 +164,7 @@ export class ModelFavoriteSettings {
     this.#store.setSetting("service", "orchestrator", SETTING_KEY, {
       format: 1,
       seeded,
+      modelGroupIds,
       favorites
     } satisfies StoredModelFavoriteSettings);
   }
@@ -243,8 +231,10 @@ function publicFavorite(item: StoredModelFavoriteConfiguration): ModelFavoriteCo
 }
 
 function readStored(value: unknown): StoredModelFavoriteSettings | undefined {
-  if (!isRecord(value) || Object.keys(value).sort().join(",") !== "favorites,format,seeded"
+  if (!isRecord(value) || Object.keys(value).sort().join(",") !== "favorites,format,modelGroupIds,seeded"
     || value["format"] !== 1 || typeof value["seeded"] !== "boolean"
+    || !Array.isArray(value["modelGroupIds"]) || value["modelGroupIds"].length > MAXIMUM_GROUP_FAVORITES
+    || !value["modelGroupIds"].every(validGroupId) || new Set(value["modelGroupIds"]).size !== value["modelGroupIds"].length
     || !Array.isArray(value["favorites"]) || value["favorites"].length > MAXIMUM_FAVORITES) return undefined;
   const favorites: StoredModelFavoriteConfiguration[] = [];
   const ids = new Set<string>();
@@ -255,7 +245,7 @@ function readStored(value: unknown): StoredModelFavoriteSettings | undefined {
     ids.add(item.favoriteId);
     favorites.push(item);
   }
-  return { format: 1, seeded: value["seeded"], favorites };
+  return { format: 1, seeded: value["seeded"], modelGroupIds: value["modelGroupIds"], favorites };
 }
 
 function readFavorite(value: unknown): StoredModelFavoriteConfiguration | undefined {

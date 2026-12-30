@@ -6,7 +6,7 @@ import type { BackendDescriptor } from "@joko/core";
 import { OperationalStore, RevisionConflictError } from "@joko/store";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { ModelFavoriteSettings, type ModelFavoriteConfiguration } from "./model-favorite-settings.js";
+import { ModelFavoriteSettings, retireDeletedGroupFavorites, type ModelFavoriteConfiguration } from "./model-favorite-settings.js";
 
 const stores: OperationalStore[] = [];
 const directories: string[] = [];
@@ -21,7 +21,7 @@ describe("ModelFavoriteSettings", () => {
     const directory = mkdtempSync(join(tmpdir(), "joko-model-group-favorites-"));
     directories.push(directory);
     const path = join(directory, "state.sqlite");
-    const { store, settings: legacy } = setup(path);
+    const { store, settings: withoutGroups } = setup(path);
     const sources = { models: (backend: BackendDescriptor) => backend.models, unavailableReason: () => undefined,
       groupRevision: (id: string) => id === "work" ? 9n : undefined };
     const settings = new ModelFavoriteSettings(store, sources);
@@ -29,13 +29,13 @@ describe("ModelFavoriteSettings", () => {
     for (const change of [{ ...group, groupId: "absent" }, { ...group, groupRevision: 8n }]) {
       expect(() => settings.mutate(change, 0n)).toThrow(/group changed/u);
     }
-    expect(() => legacy.mutate(group, 0n)).toThrow(/group changed/u);
+    expect(() => withoutGroups.mutate(group, 0n)).toThrow(/group changed/u);
     store.transaction(() => settings.mutate(group, 0n));
     const first = settings.snapshot();
     expect(first).toMatchObject({ modelGroupIds: ["work"], favorites: [], seeded: false });
-    expect(() => legacy.mutate({ kind: "seed", item: favorite() }, 0n)).toThrow();
+    expect(() => withoutGroups.mutate({ kind: "seed", item: favorite() }, 0n)).toThrow();
     expect(() => settings.mutate(group, first.revision)).toThrow(/saved state/u);
-    store.transaction(() => legacy.mutate({ kind: "seed", item: favorite() }, first.revision));
+    store.transaction(() => withoutGroups.mutate({ kind: "seed", item: favorite() }, first.revision));
     const both = settings.snapshot();
     expect(both).toMatchObject({ modelGroupIds: ["work"], favorites: [favorite()], seeded: true });
     expect(() => settings.mutate({ ...group, saved: false }, first.revision)).toThrow();
@@ -46,6 +46,46 @@ describe("ModelFavoriteSettings", () => {
     expect(reopened.snapshot()).toEqual(both);
     reopenedStore.transaction(() => reopened.mutate({ ...group, saved: false }, both.revision));
     expect(reopened.snapshot()).toMatchObject({ modelGroupIds: [], favorites: [favorite()], seeded: true });
+  });
+
+  it("uses one durable revision for models, group stars and deletion without losing the seed decision", () => {
+    const { store, settings: withoutGroups } = setup();
+    const settings = new ModelFavoriteSettings(store, { models: backend => backend.models, unavailableReason: () => undefined,
+      groupRevision: () => 6n });
+    store.transaction(() => withoutGroups.mutate({ kind: "seed", item: favorite() }, 0n));
+    for (const groupId of ["keep", "remove"]) {
+      const expected = settings.snapshot().revision;
+      store.transaction(() => settings.mutate({ kind: "modelGroup", groupId, groupRevision: 6n, saved: true }, expected));
+    }
+    const before = settings.snapshot();
+    const stored = () => store.findSetting("service", "orchestrator", "settings.model_favorites");
+    expect(stored()).toMatchObject({ revision: before.revision, value: {
+      favorites: [favorite()], modelGroupIds: ["keep", "remove"], seeded: true
+    } });
+    expect(withoutGroups.snapshot()).toEqual({ favorites: [favorite()], seeded: true, revision: before.revision });
+    expect(() => store.transaction(() => {
+      retireDeletedGroupFavorites(store, new Set(["remove"]));
+      throw new Error("cancel deletion");
+    })).toThrow("cancel deletion");
+    expect(settings.snapshot()).toEqual(before);
+    store.transaction(() => retireDeletedGroupFavorites(store, new Set(["remove"])));
+    const after = settings.snapshot();
+    expect(after).toEqual({ ...before, revision: stored()!.revision, modelGroupIds: ["keep"] });
+    expect(after.revision).toBeGreaterThan(before.revision);
+    expect(() => withoutGroups.mutate({ kind: "remove", favoriteId: "favorite-a" }, before.revision)).toThrow(RevisionConflictError);
+    store.transaction(() => retireDeletedGroupFavorites(store, new Set(["absent"])));
+    expect(settings.snapshot()).toEqual(after);
+  });
+
+  it("rejects malformed or repeated group ids even when the group catalog is unavailable", () => {
+    const { store, settings } = setup();
+    for (const modelGroupIds of [["work", "work"], [" leading"], ["end\nline"], null, Array.from({ length: 65 }, (_, i) => String(i))]) {
+      store.setSetting("service", "orchestrator", "settings.model_favorites", {
+        format: 1, seeded: false, favorites: [], modelGroupIds
+      });
+      expect(() => settings.snapshot()).toThrow("invalid");
+      expect(() => retireDeletedGroupFavorites(store, new Set(["work"]))).toThrow("invalid");
+    }
   });
 
   it("persists the one-time seed decision and exact configurations across restart", () => {
@@ -123,6 +163,7 @@ describe("ModelFavoriteSettings", () => {
     store.setSetting("service", "orchestrator", "settings.model_favorites", {
       format: 1,
       seeded: false,
+      modelGroupIds: [],
       favorites: [{ ...favorite(), privateValue: "secret" }]
     });
     expect(() => settings.snapshot()).toThrow("invalid");
