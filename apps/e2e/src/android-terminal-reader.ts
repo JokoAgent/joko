@@ -42,7 +42,7 @@ export async function readDeviceTerminal(
 // random reply and command inside the process that owns the test fixture.
 function terminalDiagnostics(report: string): string {
   const fields = report.matchAll(
-    /^INSTRUMENTATION_RESULT: (originalDevice|originalTerminal|buttons|fields|completeTree|nodeCount|surfaces|visibleRows|webView|webChildren|focused|outputFocused|afterSend|announced)=(true|false|\d{1,5}|open|input|send)\r?$/gmu);
+    /^INSTRUMENTATION_RESULT: (originalDevice|originalTerminal|buttons|fields|completeTree|nodeCount|terminalScreens|surfaces|visibleRows|webView|webChildren|focused|outputFocused|afterSend|announced)=(true|false|\d{1,5}|open|input|send)\r?$/gmu);
   return Array.from(fields, field => field[1] + "=" + field[2]).join(", ");
 }
 
@@ -52,6 +52,7 @@ export function confirmDeviceTerminal(report: string, expected: string): void {
     || !/^INSTRUMENTATION_RESULT: originalDevice=true\r?$/mu.test(report)
     || !/^INSTRUMENTATION_RESULT: originalTerminal=true\r?$/mu.test(report)
     || !/^INSTRUMENTATION_RESULT: afterSend=true\r?$/mu.test(report)
+    || !/^INSTRUMENTATION_RESULT: terminalScreens=1\r?$/mu.test(report)
     || !/^INSTRUMENTATION_RESULT: surfaces=1\r?$/mu.test(report)) {
     throw new Error("Missing the exact original device PTY row. " + terminalDiagnostics(report));
   }

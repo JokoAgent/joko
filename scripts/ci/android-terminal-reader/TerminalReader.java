@@ -42,6 +42,11 @@ public final class TerminalReader extends Instrumentation {
                 || expected.equals(String.valueOf(node.getText())));
     }
 
+    private static boolean ownsId(AccessibilityNodeInfo node, String id) {
+        String actual = node.getViewIdResourceName();
+        return id.equals(actual) || ("app.joko.mobile:id/" + id).equals(actual);
+    }
+
     private void announce(String control, Rect bounds) {
         Bundle ready = new Bundle();
         ready.putString("terminalControl", control + "," + bounds.centerX() + "," + bounds.centerY());
@@ -68,6 +73,7 @@ public final class TerminalReader extends Instrumentation {
         // Ask the WebView for its screen reader tree. The rendered terminal
         // has virtual rows, which may be missing from the first child cache.
         boolean draft = "draft".equals(mode);
+        if ("terminal".equals(mode)) info.flags |= AccessibilityServiceInfo.FLAG_REPORT_VIEW_IDS;
         if ("terminal".equals(mode) || draft) info.feedbackType |= AccessibilityServiceInfo.FEEDBACK_SPOKEN;
         automation.setServiceInfo(info);
         boolean opened = false, entering = false, sending = false;
@@ -93,6 +99,10 @@ public final class TerminalReader extends Instrumentation {
                 // Native WebViews and their virtual document roots can both
                 // report the WebView class. Keep their ancestry, not the
                 // child count of whichever node happened to be visited last.
+                // The mounted shell can retain a composer WebView behind the terminal.
+                // Count documents only below the terminal screen that owns the input.
+                HashSet<AccessibilityNodeInfo> inTerminal = new HashSet<>();
+                int terminalScreens = 0;
                 HashSet<AccessibilityNodeInfo> inDocument = new HashSet<>();
                 ArrayList<AccessibilityNodeInfo> visibleRows = new ArrayList<>();
                 AccessibilityNodeInfo terminalSurface = null;
@@ -106,10 +116,15 @@ public final class TerminalReader extends Instrumentation {
                 int visited = 0;
                 while (!pending.isEmpty() && ++visited <= 4096) {
                     AccessibilityNodeInfo node = pending.remove();
+                    boolean screen = opened && node.isVisibleToUser()
+                            && "app.joko.mobile".equals(String.valueOf(node.getPackageName()))
+                            && ownsId(node, "deviceTerminal.screen");
+                    if (screen) terminalScreens++;
+                    boolean terminal = screen || inTerminal.contains(node);
                     boolean descendant = inDocument.contains(node);
                     boolean surface = false;
                     if ("app.joko.mobile".equals(String.valueOf(node.getPackageName())) && node.isVisibleToUser()) {
-                        if (opened) {
+                        if (terminal) {
                             fixtureTitle |= labelled(node, "Terminal fixture computer");
                             closeTerminal |= labelled(node, "Close terminal");
                             surface = "android.webkit.WebView".equals(String.valueOf(node.getClassName()));
@@ -157,13 +172,13 @@ public final class TerminalReader extends Instrumentation {
                                 buttons++;
                                 node.getBoundsInScreen(button);
                             }
-                        } else if (opened && !node.isPassword() && node.isEnabled()
+                        } else if (terminal && ownsId(node, "deviceTerminal.input") && !node.isPassword() && node.isEnabled()
                                 && "android.widget.EditText".equals(String.valueOf(node.getClassName()))
                                 && "Terminal input".equals(String.valueOf(node.getContentDescription()))) {
                             fields++;
                             node.getBoundsInScreen(field);
                             if (command.equals(String.valueOf(node.getText()))) matches++;
-                        } else if (opened && node.isEnabled() && node.isClickable() && labelled(node, "Send")) {
+                        } else if (terminal && ownsId(node, "deviceTerminal.send") && node.isEnabled() && node.isClickable() && labelled(node, "Send")) {
                             buttons++;
                             node.getBoundsInScreen(button);
                         }
@@ -171,6 +186,7 @@ public final class TerminalReader extends Instrumentation {
                     for (int i = 0; i < node.getChildCount() && pending.size() < 4096; ++i) {
                         AccessibilityNodeInfo child = node.getChild(i);
                         if (child != null) {
+                            if (terminal) inTerminal.add(child);
                             if (surface || descendant) inDocument.add(child);
                             pending.add(child);
                         }
@@ -178,11 +194,12 @@ public final class TerminalReader extends Instrumentation {
                 }
                 result.putBoolean("webView", webView);
                 result.putInt("nodeCount", visited);
-                boolean originalTerminal = opened && pending.isEmpty() && fixtureTitle && closeTerminal
+                boolean originalTerminal = opened && terminalScreens == 1 && pending.isEmpty() && fixtureTitle && closeTerminal
                         && fields == 1 && surfaces == 1 && terminalSurface != null
                         && (terminalWindow == -1 || terminalWindow == root.getWindowId());
                 if (!pdf && !draft) {
                     result.putBoolean("originalTerminal", originalTerminal);
+                    result.putInt("terminalScreens", terminalScreens);
                     result.putInt("surfaces", surfaces);
                     result.putInt("visibleRows", visibleRows.size());
                     result.putInt("webChildren", webChildren);
