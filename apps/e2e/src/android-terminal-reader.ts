@@ -62,7 +62,7 @@ export async function readDeviceTerminal(
 // random reply and command inside the process that owns the test fixture.
 function terminalDiagnostics(report: string): string {
   const fields = report.matchAll(
-    /^INSTRUMENTATION_RESULT: (originalDevice|originalTerminal|buttons|fields|completeTree|nodeCount|terminalScreens|controls|documents|outputs|surfaces|visibleRows|webView|webChildren|focused|outputFocused|afterSend|announced)=(true|false|\d{1,5}|open|input|send)\r?$/gmu);
+    /^INSTRUMENTATION_RESULT: (originalDevice|originalTerminal|buttons|fields|completeTree|nodeCount|terminalScreens|controls|documents|outputs|surfaces|visibleRows|webView|webChildren|documentChildren|documentFocused|focused|outputFocused|afterSend|announced)=(true|false|\d{1,5}|open|input|send)\r?$/gmu);
   return Array.from(fields, field => field[1] + "=" + field[2]).join(", ");
 }
 

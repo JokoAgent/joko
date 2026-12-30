@@ -67,6 +67,27 @@ public final class TerminalReader extends Instrumentation {
         sendStatus(1, ready);
     }
 
+    private static boolean focusTerminalDocument(AccessibilityNodeInfo surface, Rect output, Bundle result) {
+        // Chromium exposes a virtual document below the native WebView. The
+        // host can reject accessibility focus while that document accepts it.
+        AccessibilityNodeInfo document = surface.getChildCount() == 1 ? surface.getChild(0) : null;
+        if (document != null && document.getWindowId() == surface.getWindowId()
+                && document.isVisibleToUser() && !document.isPassword() && !document.isEditable()
+                && "app.joko.mobile".equals(String.valueOf(document.getPackageName()))
+                && "android.webkit.WebView".equals(String.valueOf(document.getClassName()))) {
+            Rect bounds = new Rect();
+            document.getBoundsInScreen(bounds);
+            if (!bounds.isEmpty() && output.contains(bounds)) {
+                result.putInt("documentChildren", document.getChildCount());
+                boolean focused = document.isAccessibilityFocused()
+                        || document.performAction(AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS);
+                result.putBoolean("documentFocused", focused);
+                if (focused) return true;
+            }
+        }
+        return surface.isAccessibilityFocused() || surface.performAction(AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS);
+    }
+
     private boolean readReply(AccessibilityNodeInfo node, Bundle result) {
         if (node == null || node.isPassword() || !node.isVisibleToUser()
                 || !"app.joko.mobile".equals(String.valueOf(node.getPackageName()))) return false;
@@ -251,13 +272,11 @@ public final class TerminalReader extends Instrumentation {
                     // after the exact command has left the editor, without
                     // moving input focus or tapping any control a second time.
                     if (!entering && !focused) {
-                        focused = terminalSurface.isAccessibilityFocused()
-                                || terminalSurface.performAction(AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS);
+                        focused = focusTerminalDocument(terminalSurface, output, result);
                     }
                     if (sending && matches == 0) {
-                        if (!outputFocused) {
-                            outputFocused = terminalSurface.isAccessibilityFocused()
-                                    || terminalSurface.performAction(AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS);
+                        if (!outputFocused || selected.rows.size() <= 1) {
+                            outputFocused = focusTerminalDocument(terminalSurface, output, result);
                         }
                         result.putBoolean("outputFocused", outputFocused);
                         result.putBoolean("afterSend", true);

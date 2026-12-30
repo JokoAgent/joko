@@ -85,6 +85,14 @@ it("propagates a failed input without replaying or sending on repeated reader up
   expect(tap).toHaveBeenCalledTimes(2);
 });
 
+it("rejects a focused virtual document without the original row and reports only structural evidence", () => {
+  const report = ["originalDevice=true", "originalTerminal=true", "terminalScreens=1", "controls=true", "outputs=1", "surfaces=1",
+    "afterSend=true", "webChildren=1", "visibleRows=1", "documentChildren=0", "documentFocused=true",
+    "documentChildren=private", "row=private"].map(field => "INSTRUMENTATION_RESULT: " + field).join("\n") + "\nINSTRUMENTATION_CODE: -1";
+  expect(() => confirmDeviceTerminal(report, "Original PTY reply abc123def0"))
+    .toThrow(/visibleRows=1, documentChildren=0, documentFocused=true$/u);
+});
+
 it("requires the exact visible reply after Send in the same terminal surface and never prints row contents", () => {
   const expected = "Original PTY reply abc123def0";
   const report = ["originalDevice=true", "originalTerminal=true", "terminalScreens=1", "controls=true", "outputs=1", "surfaces=1",
