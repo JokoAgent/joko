@@ -2,7 +2,7 @@
 
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import { VisualHarness } from "./VisualHarness.js";
 
@@ -85,6 +85,18 @@ beforeEach(() => {
     }))
   });
   Object.defineProperty(HTMLElement.prototype, "scrollTo", { configurable: true, value: vi.fn() });
+  // CodeMirror measures the selection in the Files fixture. jsdom has no layout.
+  for (const [key, value] of Object.entries({
+    getClientRects: () => [new DOMRect(0, 0, 1, 16)],
+    getBoundingClientRect: () => new DOMRect(0, 0, 1, 16)
+  })) {
+    const previous = Object.getOwnPropertyDescriptor(Range.prototype, key);
+    Object.defineProperty(Range.prototype, key, { configurable: true, value });
+    onTestFinished(() => {
+      if (previous) Object.defineProperty(Range.prototype, key, previous);
+      else Reflect.deleteProperty(Range.prototype, key);
+    });
+  }
 });
 
 afterEach(async () => {
@@ -159,7 +171,8 @@ describe("Visual harness smoke matrix", () => {
 async function renderHarness(): Promise<HTMLElement> {
   await Promise.all([
     import("../components/SessionPane.js"),
-    import("../components/SettingsPage.js")
+    import("../components/SettingsPage.js"),
+    import("../components/ToolsPage.js")
   ]);
   const container = document.createElement("div");
   document.body.append(container);
