@@ -1,7 +1,7 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="app.joko.test.terminalreader">
     <uses-sdk android:minSdkVersion="34" android:targetSdkVersion="36" />
-    <application android:testOnly="true" android:allowBackup="false">
+    <application android:testOnly="true" android:allowBackup="false" android:label="Joko QR test">
         <activity android:name=".QrReceiver" android:enabled="false" android:exported="true" android:label="Joko QR test">
             <intent-filter>
                 <action android:name="android.intent.action.SEND" />

@@ -6,6 +6,7 @@ import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { isDeepStrictEqual } from "node:util";
 
 import { Code } from "@connectrpc/connect";
 import { capabilityNames, decodeModelSpeed, DeviceKind, OperationState, partnerGroupMessages, RunState, sessionHandoffDetails } from "@joko/contracts";
@@ -28,6 +29,7 @@ import { nativeWallpaperPrompt, nativeWallpaperReply } from "./native-mobile-wal
 import { assertMobileUsageComparison, diagnosticsPrompt, diagnosticsPurpose, interruptMobileCatalog, provisionMobileComputer } from "./native-mobile-computer-fixture.js";
 import { provisionNativeMobileDeviceTerminal } from "./native-mobile-device-terminal-fixture.js";
 import { readDeviceTerminal } from "./android-terminal-reader.js";
+import { qrChooserAction } from "./android-qr-chooser.js";
 import { createSessionMutation, pauseQueueMutation, queueRunIdFrom, resumeQueueMutation, sendInputMutation, sessionIdFrom, submit } from "./operations.js";
 
 const evidenceSteps = {
@@ -900,10 +902,21 @@ async function runNativeScenario(): Promise<void> {
       expect(matches).toHaveLength(1);
       return matches[0]!;
     };
-    const choice = await select(node => (node.packageName === "com.android.intentresolver"
-      || node.packageName === "com.google.android.intentresolver") && shows(node, "Joko QR test"), "the local QR receiver in the system chooser");
-    await screenshot("login-qr-chooser");
-    await interaction("tap", () => tapNode(choice));
+    let swipes = 0;
+    const choice = await waitFor(async () => {
+      const next = qrChooserAction(await nativeHierarchy());
+      if (!next) return;
+      if ("swipe" in next) {
+        if (swipes++ >= 4) throw new Error("The system chooser did not list the local QR receiver.");
+        const { x, from, to } = next.swipe;
+        await interaction("swipe", () => adb("shell", "input", "swipe", String(x), String(from), String(x), String(to), "540"));
+        return;
+      }
+      await screenshot("login-qr-chooser");
+      const stable = qrChooserAction(await nativeHierarchy());
+      if (stable && "receiver" in stable && isDeepStrictEqual(next.receiver.bounds, stable.receiver.bounds)) return stable.receiver;
+    }, node => !!node, "the local QR receiver in the system chooser", 25_000);
+    await interaction("tap", () => tapNode(choice!));
     const read = await select(node => node.packageName === readerPackage && action("Read shared QR")(node), "the delayed receiver action");
     await interaction("tap", () => tapNode(read));
     await select(node => node.packageName === readerPackage && shows(node, "Received " + login.sha256), "the exact verified JPEG digest");
