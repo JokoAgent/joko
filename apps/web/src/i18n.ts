@@ -7833,6 +7833,7 @@ const en = {
   ,"worktreeBar.useNewWorktree": "Use new worktree"
   ,"worktreeBar.dirtySourceWarning": "Existing worktree on {branch} has {count} uncommitted file(s) that won't be included in a new copy."
   ,"worktreeBar.enterExistingWorktree": "Enter existing worktree"
+  ,"worktreeBar.sourceSaveFailed": "Could not confirm the source branch. Refresh and retry."
   ,"worktreeBar.fetchedCommits": "Commits fetched {count}"
   ,"worktreeBar.fetchFailed": "Could not fetch the selected branch. Check the remote."
   ,"worktreeBar.switchedFromBranch": "Switched from {branch}"
@@ -13384,6 +13385,7 @@ const zhBase: Record<MessageKey, string> = {
   "worktreeBar.useNewWorktree": "使用新建工作树",
   "worktreeBar.dirtySourceWarning": "分支 {branch} 的已有工作树中有 {count} 个未提交文件，新建副本不会包含这些修改。",
   "worktreeBar.enterExistingWorktree": "进入已有工作树",
+  "worktreeBar.sourceSaveFailed": "未能确认来源分支，请刷新后重试。",
   "worktreeBar.fetchedCommits": "已获取提交 {count}",
   "worktreeBar.fetchFailed": "无法获取所选远端分支，请检查远端是否可用。",
   "worktreeBar.switchedFromBranch": "已从 {branch} 切换",

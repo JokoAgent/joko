@@ -144,7 +144,7 @@ it("creates a pinned on-demand task from the paired phone and delivers one origi
   } });
   let phone: Awaited<ReturnType<typeof createDispatchPhone>>["phone"] | undefined;
   try {
-    const { pin } = await initializeProject(fixture);
+    const { pin, git } = await initializeProject(fixture);
     const mobile = await createDispatchPhone();
     phone = mobile.phone;
     await phone.start();
@@ -155,6 +155,23 @@ it("creates a pinned on-demand task from the paired phone and delivers one origi
     expect(proof.onDemandAvailable).toBe(true);
     const sourceRef = "refs/heads/main";
     expect(proof.sources.find(item => item.ref === sourceRef)?.commit).toBe(pin);
+    const signal = AbortSignal.timeout(30_000);
+    const saved = await phone.setTargetWorktreeSourcePreference(targetId, proof.sourcePreference!.revision, sourceRef, signal);
+    const second = (await createDispatchPhone()).phone;
+    try {
+      await second.start();
+      const challenge2 = await second.requestPairing(fixture.baseUrl, "Other source reader");
+      await second.pair(fixture.baseUrl, fixture.pairingCode(challenge2), "Other source reader");
+      const received = await second.loadNewTaskWorktree(targetId);
+      expect(received.sourcePreference).toEqual(saved);
+      expect(saved.sourceRef).toBe(sourceRef);
+      const reset = await second.setTargetWorktreeSourcePreference(targetId, saved.revision, undefined, signal);
+      expect(reset.sourceRef).toBeUndefined();
+      expect((await phone.loadNewTaskWorktree(targetId)).sourcePreference).toEqual(reset);
+      await expect(phone.setTargetWorktreeSourcePreference(targetId, saved.revision, sourceRef, signal)).rejects.toThrow();
+      expect(await git("rev-parse", "HEAD")).toBe(pin);
+      expect(requests).toEqual([]);
+    } finally { second.dispose(); }
     expect(await phone.selectNewTaskModel(targetId, { backendId: "pi", providerId: REAL_PI_PROVIDER_ID, modelId: REAL_PI_MODEL_ID,
       fastMode: false })).toBe(targetId);
     const prompt = "Check the phone reservation 4392";

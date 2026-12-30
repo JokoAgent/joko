@@ -6338,6 +6338,7 @@ export interface NewSessionDraft {
 export type WorktreeEligibilityView = "eligible" | "notGitRepository" | "alreadyLinked" | "gitNotFound" | "unsafe" | "unavailable";
 
 export interface TargetWorktreeProbeView {
+  readonly sourcePreference?: import("@joko/connection-transport").WorktreeSourcePreference;
   readonly onDemandAvailable?: true;
   readonly sparseProfiles?: WorktreeSparseCatalog;
   readonly targetId: string;
@@ -7304,6 +7305,7 @@ export interface OperationApi extends VoiceDictionaryPeerApi, PersonalDevelopmen
   resolveTargetLinkedWorktree(targetId: string, worktreeKey: string, signal?: AbortSignal): Promise<ResolvedTargetLinkedWorktreeView>;
   projectCheckout(targetId: string): import("@joko/connection-transport").ProjectCheckout;
   suggestWorktreeName?(targetId: string, revision: bigint, taskText: string, signal: AbortSignal): Promise<string | undefined>;
+  setTargetWorktreeSourcePreference(targetId: string, expectedRevision: string, sourceRef: string | undefined, signal: AbortSignal): Promise<import("@joko/connection-transport").WorktreeSourcePreference>;
   probeTargetWorktree(targetId: string, signal?: AbortSignal): Promise<TargetWorktreeProbeView>;
   listTargetWorktreeSources(targetId: string, signal?: AbortSignal): Promise<readonly WorktreeSourceView[]>;
   getTargetWorktreeBranchStatus(targetId: string, sourceRef: string, signal?: AbortSignal): Promise<WorktreeBranchStatusView>;

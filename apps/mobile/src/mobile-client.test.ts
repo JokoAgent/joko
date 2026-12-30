@@ -1134,6 +1134,9 @@ function fakeNetwork(): MobileNetwork {
     readSchedule: vi.fn(async () => { throw new Error("No Automation Schedule fixture was configured."); }),
     listScheduleHistory: vi.fn(async () => ({ history: [], nextPageToken: "", totalSize: 0 })),
     readSchedulerRuntime: vi.fn(async () => { throw new Error("No Scheduler runtime fixture was configured."); }),
+    setTargetWorktreeSourcePreference: vi.fn(async (_credential, _targetId, _revision, sourceRef) => ({
+      revision: "b".repeat(64), sourceRef
+    })),
     probeTargetWorktree: vi.fn(async (_credential, targetId) => ({
       targetId, eligibility: "eligible" as const, canRefreshRemote: true
     })),
@@ -10745,6 +10748,26 @@ describe("native mobile connection and operation ownership", () => {
     await expect(update).rejects.toThrow();
     expect([...drafts.values.keys()].some(key => key.startsWith("joko.mobile.branch-sync."))).toBe(false);
     expect(sync).toHaveBeenCalledOnce();
+    app.dispose();
+  });
+
+  it("binds the shared Worktree source preference to the original trusted phone connection", async () => {
+    const network = fakeNetwork(), choice = configureNewTaskWorktree(network);
+    const first = { revision: "a".repeat(64), sourceRef: choice.sourceRef };
+    vi.mocked(network.probeTargetWorktree).mockResolvedValueOnce({ targetId: "target", eligibility: "eligible",
+      canRefreshRemote: true, sourcePreference: first });
+    const app = client(network, memoryStorage(credential).storage);
+    await app.start();
+    expect((await app.loadNewTaskWorktree("target")).sourcePreference).toEqual(first);
+    const signal = new AbortController().signal;
+    await expect(app.setTargetWorktreeSourcePreference("other", first.revision, undefined, signal)).rejects.toThrow();
+    expect(network.setTargetWorktreeSourcePreference).not.toHaveBeenCalled();
+    const clearing = app.setTargetWorktreeSourcePreference("target", first.revision, undefined, signal);
+    app.setForeground(false);
+    await expect(clearing).rejects.toThrow();
+    expect(network.setTargetWorktreeSourcePreference).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ serverId: credential.serverId }), "target", first.revision, undefined, signal);
+    expect(network.submit).not.toHaveBeenCalled();
     app.dispose();
   });
 

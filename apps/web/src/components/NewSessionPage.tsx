@@ -443,6 +443,7 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
   const suppressedCommandFromRef = useRef<number | undefined>(undefined);
   const worktreeProbeSequenceRef = useRef(0);
   const worktreePreferenceSavingRef = useRef(false);
+  const sourceWrite = useRef<AbortController | undefined>(undefined);
   controllerRef.current = controller;
   translatorRef.current = t;
   editorDocumentRef.current = editorDocument;
@@ -1039,6 +1040,13 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
   const worktreeProject = worktreeProjectFor(selected);
   const worktreeOwnerKeyFor = (target: typeof selected) => JSON.stringify([worktreeConnection, worktreeProjectFor(target)]);
   const worktreeOwnerKey = worktreeOwnerKeyFor(selected);
+  useEffect(() => () => {
+    if (!sourceWrite.current) return;
+    sourceWrite.current.abort();
+    sourceWrite.current = undefined;
+    worktreePreferenceSavingRef.current = false;
+    setWorktreePreferenceSaving(false);
+  }, [worktreeOwnerKey, hydrationRevision, startKind]);
   // A local draft owns a preference, not a probe result. Keep it through workspace
   // preparation and retries, but never borrow it for a different connection or Target.
   const worktreeCandidate = selected !== undefined && startKind === "fresh" && selected.remoteWorkspace === undefined
@@ -1781,7 +1789,8 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
         const previous = current?.owner === worktreeOwnerKey ? current : undefined;
         const scope = current?.project === worktreeProject ? current.sparseProfile : undefined;
         return { owner: worktreeOwnerKey, project: worktreeProject,
-          sourceRef: previous?.sourceRef ?? sources.find(source => source.current)?.ref ?? sources[0]?.ref,
+          sourceRef: previous ? previous.sourceRef : probe.sourcePreference?.sourceRef
+            ?? sources.find(source => source.current)?.ref ?? sources[0]?.ref,
           sparseProfile: resolveSparseProfile(probe.sparseProfiles, scope === undefined ? preferred : scope),
           refreshRemote: probe.canRefreshRemote && previous?.refreshRemote === true };
       });
@@ -2622,7 +2631,35 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
   }, [voiceRoot?.ownerDocument]);
 
   const setWorktreeSourceRef = (sourceRef: string | undefined): void => {
-    setWorktreeChoice({ owner: worktreeOwnerKey, project: worktreeProject, sourceRef, sparseProfile, refreshRemote: !worktreeSourceMissing && refreshWorktreeRemote });
+    if (!ownsWorktreeState || !selected || worktreePreferenceSavingRef.current || submittingRef.current) return;
+    const choice = { owner: worktreeOwnerKey, project: worktreeProject, sourceRef, sparseProfile,
+      refreshRemote: !worktreeSourceMissing && refreshWorktreeRemote };
+    const preference = currentWorktreeProbe?.sourcePreference;
+    // A project checkout or a one-time escape from a running checkout is
+    // separate from an explicit source selection in the isolated task form.
+    if (!preference || preference.sourceRef === sourceRef || (worktreeMode !== "new" && worktreeMode !== "oneoff")) {
+      setWorktreeChoice(choice);
+      return;
+    }
+    const controller = new AbortController();
+    sourceWrite.current = controller;
+    worktreePreferenceSavingRef.current = true;
+    setWorktreePreferenceSaving(true);
+    setWorktreeError(undefined);
+    void controllerRef.current.setTargetWorktreeSourcePreference(selected.id, preference.revision, sourceRef, controller.signal)
+      .then(saved => {
+        if (controller.signal.aborted) return;
+        setWorktreeProbe(current => current?.sourcePreference?.revision === preference.revision
+          ? { ...current, sourcePreference: saved } : current);
+        setWorktreeChoice(choice);
+      }).catch(() => {
+        if (!controller.signal.aborted) setWorktreeError(t("worktreeBar.sourceSaveFailed"));
+      }).finally(() => {
+        if (sourceWrite.current !== controller) return;
+        sourceWrite.current = undefined;
+        worktreePreferenceSavingRef.current = false;
+        setWorktreePreferenceSaving(false);
+      });
   };
   const setRefreshWorktreeRemote = (refreshRemote: boolean): void => {
     setWorktreeChoice(current => ({ owner: worktreeOwnerKey, project: worktreeProject,
@@ -3613,7 +3650,7 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
           {worktreeEligible && <div className="new-task-worktree__options">
             <label>
               <span>{t("worktree.source")}</span>
-              <SelectControl value={(worktreeSourceMissing ? suggestedWorktreeSource?.ref : worktreeSourceRef) ?? ""} disabled={submitting || worktreeSources.length === 0} onChange={(event) => setWorktreeSourceRef(event.target.value || undefined)}>
+              <SelectControl value={(worktreeSourceMissing ? suggestedWorktreeSource?.ref : worktreeSourceRef) ?? ""} disabled={submitting || worktreePreferenceSaving || worktreeSources.length === 0} onChange={(event) => setWorktreeSourceRef(event.target.value || undefined)}>
                 {worktreeSources.length === 0 && <option value="">{worktreeProbe?.currentBranch ?? t("worktree.defaultSource")}</option>}
                 {worktreeSources.map((source) => <option value={source.ref} key={`${source.ref}\u0000${source.commit}`}>{source.name}{source.current ? ` · ${t("worktree.current")}` : ""}</option>)}
               </SelectControl>

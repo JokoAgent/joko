@@ -12,7 +12,7 @@ import type { MobilePartnersColors } from "./MobilePartnersScreen";
 import type { MobileNewTaskWorktree as WorktreeSelection } from "./new-task-draft-store";
 import { mobileRadius } from "./mobile-surface-style";
 
-export function MobileNewTaskWorktree({ ownerKey, value, load, onChange, disabled, onDemandBlocked, branchSync, checkout, onCheckoutBusy, colors, locale }: {
+export function MobileNewTaskWorktree({ ownerKey, value, load, onChange, disabled, onDemandBlocked, branchSync, checkout, onCheckoutBusy, saveSource, colors, locale }: {
   readonly ownerKey: string | undefined;
   readonly value: WorktreeSelection | undefined;
   readonly load: (signal: AbortSignal) => Promise<MobileAutomationWorktreeProof>;
@@ -21,6 +21,8 @@ export function MobileNewTaskWorktree({ ownerKey, value, load, onChange, disable
   readonly onDemandBlocked?: boolean;
   readonly checkout?: import("@joko/connection-transport").ProjectCheckout;
   readonly onCheckoutBusy?: (busy: boolean) => void;
+  readonly saveSource?: (expectedRevision: string, sourceRef: string | undefined, signal: AbortSignal) =>
+    Promise<import("@joko/connection-transport").WorktreeSourcePreference>;
   readonly branchSync?: (sourceRef: string) => MobileBranchSync | undefined;
   readonly colors: Pick<MobilePartnersColors, "border" | "surface" | "brandBackground" | "ink" | "negative" | "muted">;
   readonly locale: MobileSupportedLocale;
@@ -43,7 +45,50 @@ export function MobileNewTaskWorktree({ ownerKey, value, load, onChange, disable
     return () => controller.abort();
   }, [ownerKey, reload]);
   const [switching, setSwitching] = useState(false);
-  const locked = disabled || !ownerKey || loading || switching;
+  const [saving, setSaving] = useState(false);
+  const write = useRef<AbortController | undefined>(undefined);
+  const controls = useRef({ onChange, onCheckoutBusy });
+  controls.current = { onChange, onCheckoutBusy };
+  useEffect(() => {
+    setSaving(false);
+    return () => {
+      if (write.current) {
+        write.current.abort();
+        write.current = undefined;
+        controls.current.onCheckoutBusy?.(false);
+      }
+    };
+  }, [ownerKey]);
+  const locked = disabled || !ownerKey || loading || switching || saving;
+  const selectSource = async (sourceRef: string | undefined) => {
+    if (!value || !proof || !ownerKey || locked || write.current) return;
+    const preference = proof.sourcePreference;
+    if (!preference || preference.sourceRef === sourceRef) {
+      onChange({ ...value, sourceRef });
+      return;
+    }
+    const controller = new AbortController();
+    write.current = controller;
+    setSaving(true);
+    onCheckoutBusy?.(true);
+    setError("");
+    try {
+      if (!saveSource) throw new Error("Cannot save the source on this connection.");
+      const saved = await saveSource(preference.revision, sourceRef, controller.signal);
+      if (controller.signal.aborted) return;
+      setProof({ owner: ownerKey, proof: { ...proof, sourcePreference: saved } });
+      controls.current.onChange({ ...value, sourceRef: saved.sourceRef });
+    } catch {
+      if (!controller.signal.aborted) setError(locale === "zh-CN" ? "未能确认来源分支，请刷新后重试。"
+        : "Could not confirm the source branch. Refresh and retry.");
+    } finally {
+      if (write.current === controller) {
+        write.current = undefined;
+        setSaving(false);
+        controls.current.onCheckoutBusy?.(false);
+      }
+    }
+  };
   const refreshSources = async (signal: AbortSignal) => {
     const fresh = await latest.current(signal);
     if (!signal.aborted && ownerKey) setProof({ owner: ownerKey, proof: fresh });
@@ -68,7 +113,8 @@ export function MobileNewTaskWorktree({ ownerKey, value, load, onChange, disable
     </Pressable>;
   return <View style={styles.section} testID="newTask.worktree">
     {choice(mobileMessage(locale, "automation.editor.worktree"), value !== undefined,
-      () => { setQuery(""); onChange(value ? undefined : { refreshRemote: false, ...(defaultProfile && { sparseProfile: defaultProfile }) }); },
+      () => { setQuery(""); onChange(value ? undefined : { refreshRemote: false,
+        ...(proof?.sourcePreference?.sourceRef && { sourceRef: proof.sourcePreference.sourceRef }), ...(defaultProfile && { sparseProfile: defaultProfile }) }); },
       !value && proof?.eligibility !== "eligible")}
     {choice(mobileMessage(locale, loading ? "automation.editor.worktreeLoading" : "automation.editor.worktreeReload"),
       undefined, () => setReload(current => current + 1))}
@@ -97,13 +143,13 @@ export function MobileNewTaskWorktree({ ownerKey, value, load, onChange, disable
       {value.sourceRef !== undefined && proof && !proof.sources.some(source => source.ref === value.sourceRef)
         && <Text accessibilityRole="alert" style={{ color: colors.negative }}>{value.sourceRef} · {mobileMessage(locale, "common.unavailable")}</Text>}
       {choice(mobileMessage(locale, "automation.editor.defaultSource"), value.sourceRef === undefined,
-        () => onChange({ ...value, sourceRef: undefined }), proof?.eligibility !== "eligible")}
+        () => void selectSource(undefined), proof?.eligibility !== "eligible")}
       {!!proof?.sources.length && <TextInput accessibilityLabel={search} placeholder={search} placeholderTextColor={colors.muted}
         autoCapitalize="none" autoCorrect={false} value={query} editable={!locked} onChangeText={setQuery}
         style={[styles.choice, { color: colors.ink, backgroundColor: colors.surface, borderColor: colors.border }]} />}
       {!!needle && !sources.length && <Text style={{ color: colors.muted }}>{locale === "zh-CN" ? "未找到匹配分支" : "No matching branches"}</Text>}
       {sources.map(source => <View key={source.ref}>
-        {choice(source.displayName, value.sourceRef === source.ref, () => onChange({ ...value, sourceRef: source.ref }),
+        {choice(source.displayName, value.sourceRef === source.ref, () => void selectSource(source.ref),
           proof?.eligibility !== "eligible")}
         <Text style={[styles.mono, { color: colors.muted }]}>
           {source.current ? (locale === "zh-CN" ? "当前 · " : "Current · ") : source.remote ? (locale === "zh-CN" ? "远端 · " : "Remote · ") : ""}

@@ -2,7 +2,7 @@ import { remoteDesktopPeerKey } from "./remote-desktop-peer";
 import { Code, ConnectError, createClient, type Interceptor, type Transport } from "@connectrpc/connect";
 import { mapSparseProfiles, type WorktreeSparseCatalog } from "@joko/contracts";
 import type { MobileBranchRpc } from "./mobile-worktree-branch";
-import { projectCheckout, type ProjectCheckout, createProjectCreationClient, type ProjectCreationClient } from "@joko/connection-transport";
+import { readWorktreeSourcePreference, writeWorktreeSourcePreference, projectCheckout, type ProjectCheckout, createProjectCreationClient, type ProjectCreationClient } from "@joko/connection-transport";
 import { isViewedPartnerReply, type ViewedPartnerPrivateThread, type ViewedPartnerReply } from "@joko/contracts";
 import type { DiscoverNativeSessionsResponse, NativeSessionCandidate } from "@joko/contracts";
 import { projectAutomationPreview, type ProjectAutomationPreview } from "@joko/contracts";
@@ -590,6 +590,7 @@ export interface MobileNetwork {
   probeTargetWorktree(credential: PairedCredential, targetId: string, signal?: AbortSignal, includeSparseProfiles?: boolean): Promise<MobileTargetWorktreeProbe>;
   readSessionArchivePreview(credential: PairedCredential, sessionId: string, signal?: AbortSignal): Promise<SessionArchivePreview>;
   listTargetWorktreeSources(credential: PairedCredential, targetId: string, signal?: AbortSignal): Promise<readonly MobileTargetWorktreeSource[]>;
+  setTargetWorktreeSourcePreference(credential: PairedCredential, targetId: string, expectedRevision: string, sourceRef: string | undefined, signal: AbortSignal): Promise<import("@joko/connection-transport").WorktreeSourcePreference>;
   projectCheckout?(credential: PairedCredential, input: Omit<Parameters<typeof projectCheckout>[0], "transport">): ProjectCheckout;
   worktreeBranchRpc?(credential: PairedCredential, targetId: string): MobileBranchRpc;
   downloadBlob(credential: PairedCredential, blob: BlobRef, signal?: AbortSignal): Promise<VerifiedBlobDownload>;
@@ -658,6 +659,7 @@ export interface ScheduleHistoryPage {
 }
 
 export interface MobileTargetWorktreeProbe {
+  readonly sourcePreference?: import("@joko/connection-transport").WorktreeSourcePreference;
   readonly onDemandAvailable?: boolean;
   readonly sparseProfiles?: WorktreeSparseCatalog;
   readonly targetId: string;
@@ -3553,11 +3555,14 @@ export const mobileNetwork: MobileNetwork = {
     return {
       targetId,
       eligibility: mobileWorktreeEligibility(response.eligibility),
+      ...(response.sourcePreference && { sourcePreference: readWorktreeSourcePreference(targetId, response.sourcePreference) }),
       ...(response.onDemandAvailable && { onDemandAvailable: true }),
       ...(includeSparseProfiles && response.sparseProfiles && { sparseProfiles: mapSparseProfiles(response.sparseProfiles) }),
       canRefreshRemote: response.canRefreshRemote
     };
   },
+  setTargetWorktreeSourcePreference: (credential, targetId, expectedRevision, sourceRef, signal) =>
+    writeWorktreeSourcePreference(credentialTransport(credential), targetId, expectedRevision, sourceRef, signal),
   projectCheckout: (credential, input) => projectCheckout({ ...input, transport: credentialTransport(credential) }),
   worktreeBranchRpc(credential, targetId) {
     const service = createClient(WorktreeService, credentialTransport(credential));

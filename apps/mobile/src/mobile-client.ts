@@ -12584,6 +12584,21 @@ export class MobileClient {
       current: () => credential === this.#credential && allowed() && this.newTaskWorktreeOwnerKey(targetId) === ownerKey });
   }
 
+  async setTargetWorktreeSourcePreference(targetId: string, expectedRevision: string, sourceRef: string | undefined, signal: AbortSignal): Promise<import("@joko/connection-transport").WorktreeSourcePreference> {
+    const credential = this.#ready(), key = this.newTaskWorktreeOwnerKey(targetId);
+    const assertCurrent = () => {
+      signal.throwIfAborted();
+      if (!key || this.#credential !== credential || this.newTaskWorktreeOwnerKey(targetId) !== key || this.#joinedTask
+        || this.#state.owner?.scope?.kind.case !== "owner" || !this.#newTaskAuthority(targetId, this.#state.owner)?.workspace?.trusted) {
+        throw new Error("Select the original trusted project before changing its preferred branch.");
+      }
+    };
+    assertCurrent();
+    const saved = await this.network.setTargetWorktreeSourcePreference(credential, targetId, expectedRevision, sourceRef, signal);
+    assertCurrent();
+    return saved;
+  }
+
   async loadNewTaskWorktree(targetId: string, signal?: AbortSignal): Promise<MobileAutomationWorktreeProof> {
     const credential = this.#ready(), key = this.newTaskWorktreeOwnerKey(targetId);
     if (!key) throw new Error("Choose a current local project before loading Worktree options.");
@@ -12606,6 +12621,9 @@ export class MobileClient {
       ? await this.network.listTargetWorktreeSources(credential, targetId, signal ?? this.#abort?.signal) : [];
     assertCurrent();
     return { targetId, eligibility: probe.eligibility, canRefreshRemote: probe.canRefreshRemote,
+      ...(probe.eligibility === "eligible" && probe.sourcePreference && !this.#joinedTask
+        && this.#state.owner?.scope?.kind.case === "owner" && this.#newTaskAuthority(targetId, this.#state.owner)?.workspace?.trusted
+        && { sourcePreference: probe.sourcePreference }),
       ...(probe.eligibility === "eligible" && probe.onDemandAvailable
         && this.#newTaskAuthority(targetId, this.#state.owner)?.workspace?.trusted && { onDemandAvailable: true }),
       ...(probe.sparseProfiles && { sparseProfiles: probe.sparseProfiles }),

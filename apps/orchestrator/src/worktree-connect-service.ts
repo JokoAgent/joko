@@ -1,4 +1,7 @@
+import { resolve } from "node:path";
 import { create } from "@bufbuild/protobuf";
+import { isPersonalDevelopmentTarget } from "./personal-development-purpose.js";
+import { operationBodyHash, type StoredTarget } from "@joko/store";
 import { supportsProjectCheckout } from "./session-project-checkout.js";
 import { Code, ConnectError, type HandlerContext, type ServiceImpl } from "@connectrpc/connect";
 import * as contract from "@joko/contracts";
@@ -23,6 +26,24 @@ import {
 
 const DEFAULT_PAGE_SIZE = 100;
 const MAXIMUM_PAGE_SIZE = 500;
+
+const sourceKey = "new-task-worktree-source";
+function canRememberSource(target: StoredTarget) {
+  return target.descriptor.trusted && !target.descriptor.remoteWorkspace && !target.descriptor.managed
+    && !isPersonalDevelopmentTarget(target) && !isTargetDeleted(target) && toProtoTarget(target).state === contract.TargetState.ACTIVE;
+}
+
+// The original service owns a single preference for the repository. No path
+// or setting key supplied by a client participates in this lookup.
+function repositoryPreference(store: OperationalStore, target: StoredTarget, root: string) {
+  const path = resolve(root);
+  const scope = "worktree-source:" + operationBodyHash(process.platform === "win32" ? path.toLowerCase() : path);
+  const record = store.findSetting<{ sourceRef?: string }>("service", scope, sourceKey);
+  const targetId = target.descriptor.id;
+  const revision = operationBodyHash([scope, targetId, target.revision.toString(), record?.revision.toString() ?? "0"]).slice("sha256:".length);
+  return { scope, preference: create(contract.TargetWorktreeSourcePreferenceSchema,
+    { targetId, revision, sourceRef: record?.value.sourceRef }) };
+}
 
 export interface WorktreeConnectServiceOptions {
   readonly auxiliary?: WorktreeNamingRoute;
@@ -117,7 +138,17 @@ export function createWorktreeConnectService(
           unavailable: value.unavailable === true
         });
       }
+      let sourcePreference: contract.TargetWorktreeSourcePreference | undefined;
+      if (probe.eligibility === "eligible" && probe.repositoryRoot && canRememberSource(target)) {
+        requireOwnerFence(owner)();
+        context.signal.throwIfAborted();
+        if (store.getTarget(target.descriptor.id).revision !== target.revision) {
+          throw new ConnectError("The project changed while reading its source branch.", Code.Aborted);
+        }
+        sourcePreference = repositoryPreference(store, target, probe.repositoryRoot).preference;
+      }
       return create(contract.ProbeTargetWorktreeResponseSchema, {
+        sourcePreference,
         ...(probe.eligibility === "eligible" && store.getTarget(target.descriptor.id).revision === target.revision
           && supportsProjectCheckout(target.descriptor, store.getBackend(target.descriptor.backendId).descriptor.adapterKind)
           ? { onDemandAvailable: true } : {}),
@@ -128,6 +159,44 @@ export function createWorktreeConnectService(
         currentBranch: probe.currentBranch ?? "",
         headCommit: probe.headCommit ?? "",
         canRefreshRemote: probe.canRefreshRemote
+      });
+    }),
+
+    setTargetWorktreeSourcePreference: async (request, context) => worktreeRpc(async () => {
+      const assertOwner = requireConnectionFence(context);
+      const targetId = publicTargetId(request.targetId);
+      const target = store.getTarget(targetId);
+      const { sourceRef, expectedRevision } = request;
+      if (!/^[a-f0-9]{64}$/u.test(expectedRevision) || (sourceRef !== undefined
+        && (sourceRef.length > 1024 || !/^refs\/(heads|remotes)\/[^\p{Cc}\u2028\u2029]+$/u.test(sourceRef)))) {
+        throw new ConnectError("Select an exact source branch from the current project.", Code.InvalidArgument);
+      }
+      if (!canRememberSource(target)) throw new ConnectError("Select a trusted local project.", Code.PermissionDenied);
+      const assertCurrent = () => {
+        context.signal.throwIfAborted();
+        assertOwner();
+        if (store.getTarget(targetId).revision !== target.revision) throw new ConnectError("The original project changed.", Code.Aborted);
+      };
+      const service = requireCoordinator(coordinator);
+      assertCurrent();
+      const probe = await service.probe(target.descriptor);
+      assertCurrent();
+      const root = probe.repositoryRoot;
+      if (probe.eligibility !== "eligible" || !root) throw new ConnectError("The repository is unavailable.", Code.FailedPrecondition);
+      if (sourceRef !== undefined) {
+        const sources = await service.listSources(target.descriptor);
+        assertCurrent();
+        if (!sources.some(source => source.ref === sourceRef)) throw new ConnectError("The selected source branch is unavailable.", Code.FailedPrecondition);
+        const live = await service.probe(target.descriptor);
+        if (live.eligibility !== "eligible" || live.repositoryRoot !== root) throw new ConnectError("The repository changed.", Code.Aborted);
+      }
+      return store.transaction(() => {
+        assertCurrent();
+        const { preference, scope } = repositoryPreference(store, target, root);
+        if (preference.revision !== expectedRevision) throw new ConnectError("The source preference changed. Refresh the project.", Code.Aborted);
+        if (sourceRef !== preference.sourceRef) store.setSetting("service", scope, sourceKey, sourceRef ? { sourceRef } : {});
+        return create(contract.SetTargetWorktreeSourcePreferenceResponseSchema,
+          { preference: repositoryPreference(store, target, root).preference });
       });
     }),
 

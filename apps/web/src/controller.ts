@@ -6047,6 +6047,8 @@ export function useAppController(): AppController {
     projectCheckout: targetId => gateway().projectCheckout(targetId),
     suggestWorktreeName: async (targetId, revision, text, signal) => preferencesRef.current.worktreeModelNaming
       ? gateway().suggestWorktreeName?.(targetId, revision, text, signal) : undefined,
+    setTargetWorktreeSourcePreference: (targetId, expectedRevision, sourceRef, signal) =>
+      gateway().setTargetWorktreeSourcePreference(targetId, expectedRevision, sourceRef, signal),
     probeTargetWorktree: (targetId, signal) => gateway().probeTargetWorktree(targetId, signal),
     listTargetWorktreeSources: (targetId, signal) => gateway().listTargetWorktreeSources(targetId, signal),
     getTargetWorktreeBranchStatus: (targetId, sourceRef, signal) => gateway().getTargetWorktreeBranchStatus(targetId, sourceRef, signal),

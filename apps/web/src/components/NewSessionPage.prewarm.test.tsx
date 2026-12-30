@@ -158,7 +158,14 @@ it.each(["work", "auto-provider-smart"])("retires the exact prepared task before
   expect(draft.reuseProvisionalSessionId).toBeUndefined();
 });
 
-it.each([false, true])("precreates the chosen worktree and adopts it on send (project on-demand %s)", async onDemand => {
+it.each([
+  { onDemand: false, preference: false }, { onDemand: true, preference: false },
+  { onDemand: false, preference: true }, { onDemand: true, preference: true }
+])("precreates the chosen worktree and adopts it on send (project on-demand $onDemand, preference $preference)", async ({ onDemand, preference }) => {
+  const preferred = "refs/heads/topic", main = "refs/heads/main";
+  const revision = "a".repeat(64);
+  const sourceRef = preference && !onDemand ? preferred : main;
+  const setTargetWorktreeSourcePreference = vi.fn(async () => ({ revision: "b".repeat(64), sourceRef: main }));
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.stubGlobal("requestAnimationFrame", () => 0);
   const base = emptySnapshot();
@@ -221,6 +228,7 @@ it.each([false, true])("precreates the chosen worktree and adopts it on send (pr
         ...(onDemand && { worktreeEnabledByProject: { "d:/project": true }, worktreeOnDemandByProject: { "d:/project": true } }) }
     },
     setProjectWorktreeEnabled: vi.fn(),
+    setTargetWorktreeSourcePreference,
     readNewSessionDraft: vi.fn(async () => undefined),
     saveNewSessionDraft: vi.fn(async (draft: NewSessionLocalDraft) => { saved = draft; }),
     prepareTargetWorkspace: vi.fn(async () => undefined),
@@ -229,11 +237,13 @@ it.each([false, true])("precreates the chosen worktree and adopts it on send (pr
       eligibility: "eligible" as const,
       canRefreshRemote: false,
       ...(onDemand && { onDemandAvailable: true as const }),
+      ...(preference && { sourcePreference: { revision, sourceRef: preferred } }),
       repositoryRoot: "D:/project",
       currentBranch: "main"
     })),
     listTargetWorktreeSources: vi.fn(async () => [
-      { ref: "main", name: "main", kind: "local" as const, commit: "abc123", isCurrent: true, isDefault: true }
+      { ref: main, name: "main", remote: false, commit: "a".repeat(40), current: true },
+      { ref: preferred, name: "topic", remote: false, commit: "b".repeat(40), current: false }
     ]),
     listTargetLinkedWorktrees: vi.fn(async () => []),
     refreshProviderModels: vi.fn(async () => undefined),
@@ -260,12 +270,23 @@ it.each([false, true])("precreates the chosen worktree and adopts it on send (pr
   ));
   await vi.waitFor(() => expect(saved).toBeDefined());
 
+  if (preference) {
+    await vi.waitFor(() => expect(saved?.worktree?.sourceRef).toBe(preferred));
+    expect(setTargetWorktreeSourcePreference).not.toHaveBeenCalled();
+    if (onDemand) {
+      const selector = container.querySelector<HTMLOptionElement>('option[value="refs/heads/main"]')!.closest("select")!;
+      await act(async () => { selector.value = main; selector.dispatchEvent(new Event("change", { bubbles: true })); });
+      expect(setTargetWorktreeSourcePreference).toHaveBeenCalledExactlyOnceWith("project", revision, main, expect.any(AbortSignal));
+      await vi.waitFor(() => expect(saved?.worktree?.sourceRef).toBe(main));
+    }
+  }
+
   // Typing with worktree enabled prepares a provisional session carrying worktree configuration.
   await act(async () => editor.onDocumentChange(plainTextToComposerDocument("Worktree draft input"), false, ranges => ranges));
   await vi.waitFor(() => expect(create).toHaveBeenCalledOnce());
   expect(create.mock.calls[0]![0]).toMatchObject({
     targetId: "project",
-    worktree: { sourceRef: "main", refreshRemote: false, ...(onDemand && { onDemand: true }) }
+    worktree: { sourceRef, refreshRemote: false, ...(onDemand && { onDemand: true }) }
   });
   await vi.waitFor(() => expect(saved?.preparation?.sessionId).toBe("prepared-wt-1"));
   expect(saved?.worktree?.onDemand).toBe(onDemand ? true : undefined);
@@ -277,7 +298,7 @@ it.each([false, true])("precreates the chosen worktree and adopts it on send (pr
   expect(submit.mock.calls[0]![0]).toMatchObject({
     reuseProvisionalSessionId: "prepared-wt-1",
     provisionalDraftId: wtPrep.draftId,
-    worktree: { sourceRef: "main", refreshRemote: false, ...(onDemand && { onDemand: true }) }
+    worktree: { sourceRef, refreshRemote: false, ...(onDemand && { onDemand: true }) }
   });
   expect(create).toHaveBeenCalledOnce();
 });

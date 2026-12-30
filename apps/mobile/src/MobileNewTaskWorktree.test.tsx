@@ -27,7 +27,7 @@ vi.mock("react-native", async () => {
 const colors = { border: "#ddd", surface: "#fff", brandBackground: "#efe", ink: "#111", negative: "#900", muted: "#666" };
 const changed = vi.fn();
 let root: Root, host: HTMLDivElement;
-type Props = Pick<ComponentProps<typeof MobileNewTaskWorktree>, "ownerKey" | "load" | "onDemandBlocked" | "branchSync" | "checkout" | "onCheckoutBusy">;
+type Props = Pick<ComponentProps<typeof MobileNewTaskWorktree>, "ownerKey" | "load" | "onDemandBlocked" | "branchSync" | "checkout" | "onCheckoutBusy" | "saveSource">;
 function Harness(props: Props) {
   const [value, setValue] = useState<WorktreeSelection>();
   return createElement(MobileNewTaskWorktree, { ...props, value, colors, locale: "en", disabled: false,
@@ -260,4 +260,45 @@ it("checks an unknown project branch checkout before explicitly releasing it wit
   await press("Switch project branch · main");
   expect(host.textContent).not.toContain("Branch change unconfirmed");
   expect(apply).not.toHaveBeenCalled();
+});
+
+it("takes the repository source on a fresh isolated draft and requires the original save before changing it", async () => {
+  const preferred = { revision: "a".repeat(64), sourceRef: "refs/heads/topic" };
+  const load = vi.fn(async () => ({ ...proof("main"), sourcePreference: preferred,
+    sources: [...proof("main").sources, ...proof("topic").sources] }));
+  let acknowledge!: () => void;
+  const saveSource = vi.fn(async () => {
+    await new Promise<void>(resolve => { acknowledge = resolve; });
+    return { revision: "b".repeat(64), sourceRef: "refs/heads/main" };
+  });
+  const busy = vi.fn();
+  await render({ ownerKey: "original", load, saveSource, onCheckoutBusy: busy });
+  await press("Isolated Worktree");
+  expect(changed).toHaveBeenLastCalledWith({ refreshRemote: false, sourceRef: preferred.sourceRef });
+  await press("main");
+  expect(saveSource).toHaveBeenCalledExactlyOnceWith(preferred.revision, "refs/heads/main", expect.any(AbortSignal));
+  expect(busy).toHaveBeenLastCalledWith(true);
+  expect(changed).toHaveBeenCalledTimes(1);
+  await act(async () => acknowledge());
+  expect(changed).toHaveBeenLastCalledWith({ refreshRemote: false, sourceRef: "refs/heads/main" });
+  expect(busy).toHaveBeenLastCalledWith(false);
+  await press("Isolated Worktree");
+  await press("Isolated Worktree");
+  expect(changed).toHaveBeenLastCalledWith({ refreshRemote: false, sourceRef: "refs/heads/main" });
+});
+
+it("retains a missing preferred branch and ignores a late source save for a retired project", async () => {
+  const load = async () => ({ ...proof("main"), sourcePreference: { revision: "c".repeat(64), sourceRef: "refs/heads/gone" } });
+  let release!: () => void;
+  const saveSource = vi.fn(async () => {
+    await new Promise<void>(resolve => { release = resolve; });
+    return { revision: "d".repeat(64), sourceRef: "refs/heads/main" };
+  });
+  await render({ ownerKey: "first", load, saveSource });
+  await press("Isolated Worktree");
+  expect(host.querySelector('[role="alert"]')?.textContent).toContain("refs/heads/gone");
+  await press("main");
+  await render({ ownerKey: "other", load, saveSource });
+  await act(async () => release());
+  expect(changed).toHaveBeenCalledTimes(1);
 });

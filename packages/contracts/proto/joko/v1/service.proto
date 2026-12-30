@@ -574,6 +574,7 @@ service BrowserService {
 service WorktreeService {
   rpc SuggestWorktreeName(SuggestWorktreeNameRequest) returns (SuggestWorktreeNameResponse);
   rpc ProbeTargetWorktree(ProbeTargetWorktreeRequest) returns (ProbeTargetWorktreeResponse);
+  rpc SetTargetWorktreeSourcePreference(SetTargetWorktreeSourcePreferenceRequest) returns (SetTargetWorktreeSourcePreferenceResponse);
   rpc ListTargetWorktreeSources(ListTargetWorktreeSourcesRequest) returns (ListTargetWorktreeSourcesResponse);
   rpc GetTargetWorktreeBranchStatus(GetTargetWorktreeBranchStatusRequest) returns (GetTargetWorktreeBranchStatusResponse);
   rpc SyncTargetWorktreeBranch(SyncTargetWorktreeBranchRequest) returns (SyncTargetWorktreeBranchResponse);
@@ -2024,6 +2025,26 @@ message ProbeTargetWorktreeResponse {
   WorktreeSparseProfiles sparse_profiles = 7;
   // Only for a trusted, eligible local project on a snapshot-capable Backend.
   optional bool on_demand_available = 8;
+  // Available on the original trusted local project.
+  TargetWorktreeSourcePreference source_preference = 9;
+}
+
+message TargetWorktreeSourcePreference {
+  string target_id = 1;
+  // Missing means follow the project's default for a fresh draft.
+  optional string source_ref = 2;
+  string revision = 3;
+}
+
+message SetTargetWorktreeSourcePreferenceRequest {
+  string target_id = 1;
+  // Omit to clear the saved branch without changing existing tasks.
+  optional string source_ref = 2;
+  string expected_revision = 3;
+}
+
+message SetTargetWorktreeSourcePreferenceResponse {
+  TargetWorktreeSourcePreference preference = 1;
 }
 
 message ListTargetWorktreeSourcesRequest {

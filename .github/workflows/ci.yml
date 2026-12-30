@@ -273,7 +273,7 @@ jobs:
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/session-worktree-coordinator.test.ts src/provisional-worktree.test.ts src/project-extension-query.test.ts -t 'on-demand|archive restore references|cancels only the original pending project creation|requires a durable plan before remote checkout|sparse profile'
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/NewSessionPage.native-recovery.test.tsx src/gateway.worktree.test.ts src/local-state.test.ts src/local-state-preferences.test.ts src/offline-task-creation.test.ts src/components/PortableSessionDialogs.test.tsx -t 'on-demand|sparse profile|rejects ambiguous extra-directory approval'
           pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/MobilePendingNewTaskConversation.test.tsx
-          pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/MobileNewTaskWorktree.test.tsx src/new-task-draft-store.test.ts src/mobile-client.test.ts src/mobile-client-outbox.test.ts src/network.test.ts -t 'sparse profile|on-demand|selected Worktree|new-task Worktree|branch sync|searches branches|project branch checkout'
+          pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/MobileNewTaskWorktree.test.tsx src/new-task-draft-store.test.ts src/mobile-client.test.ts src/mobile-client-outbox.test.ts src/network.test.ts -t 'sparse profile|on-demand|selected Worktree|new-task Worktree|branch sync|searches branches|project branch checkout|repository source|preferred branch|shared Worktree source preference'
           pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/mobile-client.test.ts -t 'dispatched creation|closes the stop gate before pending persistence'
       - name: Return an independent task summary to its original Partner messaging conversation
         if: ${{ inputs.scope == 'orchestrator-regressions' && !cancelled() && steps.regression_inputs.outcome == 'success' }}
@@ -1003,7 +1003,7 @@ jobs:
         run: |
           pnpm --filter @joko/worktree exec vitest run --reporter=verbose src/branch-sync.test.ts
           pnpm --filter @joko/worktree exec vitest run --reporter=verbose src/idle-cleanup.test.ts -t 'origin checkout|keeps a reviewed checkout|binds reviewed checkout|reviews occupied|restores only a reviewed|inspects main checkout'
-          pnpm --filter @joko/connection-transport exec vitest run --reporter=verbose src/project-checkout.test.ts
+          pnpm --filter @joko/connection-transport exec vitest run --reporter=verbose src/project-checkout.test.ts src/worktree-source-preference.test.ts
           pnpm --filter @joko/worktree exec vitest run --reporter=verbose src/service.test.ts -t 'restores a running Git bisect|preserves the detached HEAD|archives an unmerged index|advances only an opted-in clean rebuild|rolls back a worktree creation|reconciles an interrupted worktree creation'
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/worktree-branch-sync-service.test.ts src/worktree-cleanup-connect.test.ts
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/WorktreeBranchSync.test.tsx src/components/WorktreeRecycleSettings.test.tsx src/components/SettingsHelpAndRecovery.test.tsx src/components/SessionWorktreeStorage.test.tsx

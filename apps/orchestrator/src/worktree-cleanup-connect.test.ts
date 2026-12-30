@@ -113,6 +113,43 @@ describe("WorktreeService idle auto-cleanup & main-checkout RPCs", () => {
     }
   }
 
+  it("shares the repository source preference across authorized connections and rejects stale or missing refs",
+    { timeout: 30_000 }, () => withRepository(async ({ service, store, repoDir, coordinator, ctx }) => {
+      const targetId = "target-main";
+      await git(repoDir, ["branch", "feature/preferred"]);
+      const sourceRef = "refs/heads/feature/preferred";
+      const request = create(contract.ProbeTargetWorktreeRequestSchema, { targetId, includeSparseProfiles: true });
+      const first = (await service.probeTargetWorktree(request, ctx)).sourcePreference;
+      if (!first?.revision) throw new Error("Missing source revision.");
+      expect(first?.revision).toMatch(/^[a-f0-9]{64}$/u);
+      expect(first?.sourceRef).toBeUndefined();
+      const write = async (expectedRevision: string, value?: string) => (await service.setTargetWorktreeSourcePreference(
+        create(contract.SetTargetWorktreeSourcePreferenceRequestSchema, { targetId, expectedRevision, sourceRef: value }), ctx)).preference!;
+      await expect(write(first.revision, "refs/heads/gone")).rejects.toMatchObject({ code: Code.FailedPrecondition });
+      await expect(write(first.revision, "feature/preferred")).rejects.toMatchObject({ code: Code.InvalidArgument });
+      const saved = await write(first.revision, sourceRef);
+      expect(saved).toMatchObject({ targetId, sourceRef });
+      if (!saved.revision) throw new Error("Missing saved source revision.");
+      expect(saved.revision).not.toBe(first.revision);
+      const phone = store.createConnection({ id: "phone-2", name: "Phone", authKeyDigest: "digest-phone" });
+      const other = createWorktreeConnectService(coordinator, store, () => ({ connectionId: phone.id, authKeyDigest: phone.authKeyDigest }));
+      expect((await other.probeTargetWorktree(request, ctx)).sourcePreference).toEqual(saved);
+      await expect(write(first.revision)).rejects.toMatchObject({ code: Code.Aborted });
+      await git(repoDir, ["branch", "-D", "feature/preferred"]);
+      expect((await other.probeTargetWorktree(request, ctx)).sourcePreference).toEqual(saved);
+      await expect(write(saved.revision, sourceRef)).rejects.toMatchObject({ code: Code.FailedPrecondition });
+      const cleared = await write(saved.revision);
+      expect(cleared.sourceRef).toBeUndefined();
+      expect(cleared.revision).not.toBe(first.revision);
+      expect((await other.probeTargetWorktree(request, ctx)).sourcePreference).toEqual(cleared);
+      store.revokeConnection(phone.id);
+      await expect(other.setTargetWorktreeSourcePreference(create(contract.SetTargetWorktreeSourcePreferenceRequestSchema,
+        { targetId, expectedRevision: cleared.revision, sourceRef: "refs/heads/main" }), ctx)).rejects.toMatchObject({ code: Code.Unauthenticated });
+      expect((await service.probeTargetWorktree(request, ctx)).sourcePreference).toEqual(cleared);
+      expect(await git(repoDir, ["branch", "--show-current"])).toBe("main");
+      expect(await git(repoDir, ["status", "--porcelain"])).toBe("");
+    }));
+
   it("persists 7/14/30d auto-cleanup policy, scans & cleans only registered cleanupIds and resolves linked Targets",
     { timeout: 30_000 }, () => withRepository(async ({ baseDir, repoDir, host, backendId, service, ctx }) => {
       // 1. Default policy & invalid threshold rejection
