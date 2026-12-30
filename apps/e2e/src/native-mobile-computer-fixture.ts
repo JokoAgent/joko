@@ -209,6 +209,8 @@ export async function provisionMobileComputer(platform: "android" | "ios") {
     let groupRead: { connectionId: string; scope: string; groupRevision: bigint; revision: bigint; cursor: bigint;
       models: string; next: "cancelled" | "saved" | "removed" } | undefined;
     let workerRead: { connectionId: string; scope: string; groupRevision: bigint; favorites: bigint; next: "configured" | "remembered" } | undefined;
+    let automation: { readonly labels: { original: string; paired: string }; close(): void;
+      check(phase: "paired" | "original" | "returned" | "discarded"): void } | undefined;
     let invitations: { shareId: string; selected: string; retained: string } | undefined;
     let recipient: RealPiSystemFixture | undefined;
     let screenConnection: string | undefined;
@@ -392,6 +394,56 @@ export async function provisionMobileComputer(platform: "android" | "ios") {
         }
         workerRead = phase === "configured" ? { ...read, next: "remembered" } : undefined;
       },
+      prepareAutomationSwitch(first: OrchestratorE2eFixture) {
+        if (automation || first.application.serverId === inputs.serverId) throw new Error("Missing two independent Automation computers.");
+        const computers = [first, fixture] as const;
+        const identity = (computer: typeof computers[number]) => {
+          const { store } = computer.application;
+          const mobile = store.listDevices().filter(item => item.kind === "mobile");
+          const active = store.listConnections().filter(item => item.deviceId === mobile[0]?.id && item.state === "active");
+          if (mobile.length !== 1 || active.length !== 1) throw new Error("Missing the original Automation pairing.");
+          return active[0]!;
+        };
+        const pairings = computers.map(identity);
+        if (pairings[1]!.id !== phone().id) throw new Error("The paired Automation computer changed.");
+        const label = (index: number) => {
+          const name = pairings[index]!.name.trim();
+          return pairings.every(item => item.name.trim() === name) ? name + " · " + computers[index]!.baseUrl : name;
+        };
+        const labels = { original: label(0), paired: label(1) };
+        if (!labels.original || !labels.paired || labels.original === labels.paired) throw new Error("Ambiguous Automation computers.");
+        const snapshot = () => JSON.stringify([groupScope(), ...computers.map(computer => {
+          const pairing = identity(computer), { store } = computer.application;
+          return { connection: pairing.id, device: pairing.deviceId,
+            schedules: store.listSchedules().map(row => [row.id, String(row.revision)]).sort(),
+            sessions: store.listSessions({}).map(row => row.descriptor.id).sort(),
+            runs: store.listRuns({}).map(row => row.descriptor.id).sort() };
+        })]);
+        const before = snapshot(), observed = [0, 0];
+        const remove = computers.map((computer, index) => computer.observePublicRequests((request, response) => {
+          if (request.method !== "POST" || request.url !== "/joko.v1.SchedulerService/ListSchedules") return;
+          try { if (computer.application.connections.authenticate(request.headers.authorization).id !== pairings[index]!.id) return; }
+          catch { return; }
+          response.once("finish", () => { if (response.statusCode === 200) observed[index]!++; });
+        }));
+        let cursor = 0;
+        automation = { labels, close() { for (const dispose of remove) dispose(); },
+          check(phase) {
+            if (["paired", "original", "returned", "discarded"][cursor] !== phase || before !== snapshot()
+              || phase !== "discarded" && !observed[phase === "original" ? 0 : 1]) {
+              throw new Error("Unexpected Automation list owner, draft phase or side effect.");
+            }
+            cursor++;
+            observed.fill(0);
+          }
+        };
+        return labels;
+      },
+      verifyAutomationSwitch(phase: "paired" | "original" | "returned" | "discarded") {
+        if (!automation) throw new Error("Missing paired Automation draft.");
+        automation.check(phase);
+        if (phase === "discarded") { automation.close(); automation = undefined; }
+      },
       async prepareInvitations() {
         phone();
         const { hostedAgent, providerSharing } = owner.clients;
@@ -448,6 +500,7 @@ export async function provisionMobileComputer(platform: "android" | "ios") {
         return { memberLabel: "Team A · Original name · " + member.homeServerId };
       },
       async close() {
+        automation?.close();
         stop();
         try { await recipient?.close({ removeRoot: true }); } finally { await fixture.close(); }
       }

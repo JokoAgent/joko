@@ -1168,6 +1168,7 @@ final class JokoConnectionUITests: XCTestCase {
         returnToPairedHome(from: title)
         try checkPhoneGroupFavorite { phase in _ = try observe(phase) }
         try checkPhoneWorkerChoices { phase in _ = try observe(phase) }
+        try checkAutomationComputers { phase in try observe(phase) }
         let invitations = try observe("invitations")
         let selected = "Revoke invitation " + (try XCTUnwrap(invitations["selected"]))
         let retained = "Revoke invitation " + (try XCTUnwrap(invitations["retained"]))
@@ -1276,6 +1277,57 @@ final class JokoConnectionUITests: XCTestCase {
         tapPresentedButton(back)
         wait(app.buttons["Open menu"].firstMatch, "exists == true AND hittable == true")
         try observe("favorite-removed")
+    }
+
+    private func checkAutomationComputers(observe: (String) throws -> [String: String]) throws {
+        let computers = try observe("automation-prepare")
+        let original = try XCTUnwrap(computers["original"])
+        let paired = try XCTUnwrap(computers["paired"])
+        XCTAssertNotEqual(original, paired)
+        let menu = app.buttons["Open menu"].firstMatch
+        let draft = app.buttons["New"].firstMatch
+        let name = app.textFields["Automation name"].firstMatch
+        func choice(_ label: String, selected: Bool) -> XCUIElement {
+            let controls = app.buttons.matching(NSPredicate(format: "label == %@", label))
+            let control = controls.firstMatch
+            wait(control, selected ? "exists == true AND selected == true AND enabled == true"
+                                   : "exists == true AND selected == false AND enabled == true", timeout: 35)
+            XCTAssertEqual(controls.count, 1)
+            for _ in 0..<4 {
+                if control.isHittable && app.frame.contains(control.frame) { break }
+                if control.frame.midY < app.frame.midY { app.swipeDown() } else { app.swipeUp() }
+            }
+            waitForStableLayout(control, requireButton: true)
+            return control
+        }
+        tapModelControl(menu, "the current computer menu")
+        tapModelControl(app.buttons["Automations"].firstMatch, "Automations on the paired computer")
+        tapModelControl(draft, "a draft on the second computer")
+        tapModelControl(app.buttons["PR gatekeeper"].firstMatch, "the original template")
+        _ = choice(paired, selected: true)
+        _ = try observe("automation-paired")
+        for (phase, label) in [("automation-original", original), ("automation-returned", paired)] {
+            tapPresentedButton(choice(label, selected: false))
+            _ = choice(label, selected: true)
+            wait(name, "exists == true AND value == 'PR gatekeeper'")
+            wait(app.staticTexts["Unsaved changes"].firstMatch, "exists == true")
+            _ = try observe(phase)
+            screenshot(phase)
+        }
+        let close = app.buttons["Close editor"].firstMatch
+        for _ in 0..<4 {
+            if close.isHittable { break }
+            app.swipeDown()
+        }
+        tapPresentedButton(close)
+        let alert = app.alerts["Discard Automation draft?"].firstMatch
+        waitForStableLayout(alert)
+        tapModelControl(alert.buttons["Discard"].firstMatch, "discard the transferred draft")
+        wait(alert, "exists == false")
+        waitForStableLayout(draft, requireButton: true)
+        tapModelControl(app.buttons["Back"].firstMatch, "Home after the Automation round trip")
+        waitForStableLayout(menu, requireButton: true)
+        _ = try observe("automation-discarded")
     }
 
     private func checkPhoneWorkerChoices(observe: (String) throws -> Void) throws {

@@ -27,7 +27,7 @@ import {
   installLibraryExtension,
   writeLibraryPackageCatalog
 } from "./extension-library-system-fixture.js";
-import { closeCompactNavigationDrawer, reconnectSavedMountedNode, waitFor } from "./fixture.js";
+import { closeCompactNavigationDrawer, OrchestratorE2eFixture, reconnectSavedMountedNode, waitFor } from "./fixture.js";
 import { archiveMutation, createSessionMutation, deleteMutation, queueRunIdFrom, sendInputMutation, sessionIdFrom, submit } from "./operations.js";
 import { REAL_PI_MODEL_ID, REAL_PI_PROVIDER_ID, RealPiSystemFixture } from "./real-pi-fixture.js";
 import { diagnosticsPrompt, diagnosticsPurpose, provisionMobileComputer } from "./native-mobile-computer-fixture.js";
@@ -629,6 +629,25 @@ describe("mounted Extension Library main-view bridge", () => {
       computer.verifyWorkerPreferences("configured");
       computer.verifyWorkerPreferences("remembered");
       expect(() => computer.verifyWorkerPreferences("configured")).toThrow("Worker setup");
+      const original = await OrchestratorE2eFixture.start();
+      try {
+        const mobile = await original.pair("Diagnostic client", DeviceKind.MOBILE);
+        const unrelated = await original.pair("Another client", DeviceKind.WEB);
+        const labels = computer.prepareAutomationSwitch(original);
+        expect(labels.original).toContain(original.baseUrl);
+        expect(labels.paired).toContain(computer.inputs.origin);
+        await clients.scheduler.listSchedules({});
+        computer.verifyAutomationSwitch("paired");
+        await unrelated.clients.scheduler.listSchedules({});
+        expect(() => computer.verifyAutomationSwitch("original")).toThrow("Automation list owner");
+        await mobile.clients.scheduler.listSchedules({});
+        computer.verifyAutomationSwitch("original");
+        expect(() => computer.verifyAutomationSwitch("returned")).toThrow("Automation list owner");
+        await clients.scheduler.listSchedules({});
+        computer.verifyAutomationSwitch("returned");
+        computer.verifyAutomationSwitch("discarded");
+        expect(() => computer.verifyAutomationSwitch("discarded")).toThrow("Missing paired Automation");
+      } finally { await original.close(); }
     } finally { abort.abort(); await computer.close(); }
   }, 120_000);
 

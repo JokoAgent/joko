@@ -592,6 +592,7 @@ function startWorkspacePdfFixture() {
       if (phase === "view" && verified === "true") pdfPairingFormActive = false;
       computerReceipts.set(phase, { verified, ...(phase === "prepare" ? { origin, publicKey, serverId, original, ledger, title, extension }
         : phase === "pair" ? { code } : phase === "share" ? { digest }
+        : phase === "automation-prepare" ? { original: message.original, paired: message.paired }
         : phase === "invitations" ? { selected: message.selected, retained: message.retained }
         : phase === "member-note" ? { memberLabel: message.memberLabel } : {}) });
     }

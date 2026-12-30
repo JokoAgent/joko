@@ -99,6 +99,8 @@ const evidenceSteps = {
     "one-favorite-write-per-toggle", "unchanged-group-and-specific-model", "original-connection-and-no-extra-run"] },
   "restore-worker-choices": { action: "collaboration", assertions: ["original-paired-pi-project", "reviewer-in-configured-draft",
     "fresh-role-after-removal", "explicit-ask-and-original-group-remembered", "unchanged-pairing-goals-tasks-and-runs"] },
+  "switch-automation-computers": { action: "automation", assertions: ["both-authenticated-list-owners", "original-template-on-both-computers",
+    "selected-pairing-after-return", "no-save-or-extra-run-on-either-computer"] },
   "withdraw-account-invitation": { action: "account-sharing", assertions: ["original-account", "both-invitations-actionable-together",
     "only-selected-invitation-revoked", "remaining-invitation-refreshed", "retained-control-in-same-view", "change-confirmed", "no-extra-run"] },
   "read-account-member-note": { action: "account-sharing", assertions: ["original-member-and-generation", "retained-invitation",
@@ -138,6 +140,7 @@ type EvidenceScreenshot = "header" | "device-terminal" | "actions" | "timeline" 
   | "shortcut-guide" | "shortcut-blue" | "shortcut-gold" | "shortcut-minimized" | "shortcut-restored" | "play-plugin-shortcut-error"
   | "group-favorite-menu" | "group-favorite-saved" | "group-favorite-removed" | "toggle-group-favorite-error"
   | "worker-configured" | "worker-remembered" | "restore-worker-choices-error"
+  | "automation-original" | "automation-returned" | "switch-automation-computers-error"
   | "browse-computer-extensions-error" | "consent-to-task-diagnostics-error" | "withdraw-account-invitation-error" | WallpaperFrame;
 type EvidenceResult = "running" | "passed" | "failed";
 type EvidenceStep = {
@@ -1212,7 +1215,7 @@ async function runNativeScenario(): Promise<void> {
       if (failedStep === "browse-computer-extensions" || failedStep === "consent-to-task-diagnostics" || failedStep === "withdraw-account-invitation"
         || failedStep === "read-account-member-note" || failedStep === "view-plugin-screen" || failedStep === "play-plugin-shortcut"
         || failedStep === "read-group-html" || failedStep === "leave-automation-draft" || failedStep === "toggle-group-favorite"
-        || failedStep === "restore-worker-choices")
+        || failedStep === "restore-worker-choices" || failedStep === "switch-automation-computers")
         await screenshot(`${failedStep}-error`).catch(() => undefined);
       failActiveStep();
       await persistEvidence();
@@ -1442,6 +1445,10 @@ async function verifyAndroidComputers(first: OrchestratorE2eFixture, manager: Pa
 
     await beginStep("restore-worker-choices");
     await verifyAndroidWorkerChoices(second);
+    await completeStep();
+
+    await beginStep("switch-automation-computers");
+    await verifyAndroidAutomationSwitch(first, second);
     await completeStep();
 
     await beginStep("withdraw-account-invitation");
@@ -1733,6 +1740,43 @@ async function verifyAndroidWorkerChoices(second: Awaited<ReturnType<typeof prov
   await view.scroll(action("Back to Tasks"), "return to paired Home", "earlier", "newTask.form");
   await view.tap("Back to Tasks");
   await view.wait(action("Open menu"), "the same paired Home after the Worker settings");
+}
+
+async function verifyAndroidAutomationSwitch(first: OrchestratorE2eFixture, second: Awaited<ReturnType<typeof provisionMobileComputer>>) {
+  const { original, paired } = second.prepareAutomationSwitch(first);
+  const view = new AndroidScreen();
+  const choice = (label: string, selected: boolean) => (node: AndroidUiNode) =>
+    node.enabled && node.clickable && shows(node, label) && !!node.selected === selected;
+  const name = (node: AndroidUiNode) => node.className === "android.widget.EditText" && node.contentDescription === "Automation name";
+  await view.tap("Open menu");
+  await view.tap("Automations", true);
+  await view.wait(node => shows(node, "New") && node.enabled && node.clickable, "the second computer's Automations list");
+  await view.tap("New");
+  await view.tap("PR gatekeeper", true);
+  await view.wait(node => shows(node, "Unsaved changes"), "the paired Automation template");
+  await view.scroll(choice(paired, true), "the currently active computer");
+  second.verifyAutomationSwitch("paired");
+  for (const [phase, label] of [["original", original], ["returned", paired]] as const) {
+    const target = await view.scroll(choice(label, false), "the other Automation computer", "later", undefined, true);
+    await interaction("tap", () => tapNode(target));
+    // The target may be off-screen upon reopening the editor. Its enabled
+    // controls must belong to a fresh, successful schedule list response.
+    await view.wait(node => shows(node, "PR gatekeeper") && node.clickable && node.enabled, "the adopted Automation editor");
+    await view.scroll(choice(label, true), "the selected destination", "later", undefined, true);
+    const field = await view.scroll(name, "the retained Automation draft", "later", undefined, true);
+    expect(field.text).toBe("PR gatekeeper");
+    second.verifyAutomationSwitch(phase);
+    await screenshot(phase === "original" ? "automation-original" : "automation-returned");
+  }
+  await interaction("system-back", () => adb("shell", "input", "keyevent", "KEYCODE_BACK"));
+  await view.wait(node => shows(node, "Discard Automation draft?"), "discard after changing computers");
+  const discard = await view.wait(node => node.enabled && node.clickable && node.className === "android.widget.Button"
+    && node.text?.toLowerCase() === "discard", "discard the paired draft");
+  await interaction("tap", () => tapNode(discard));
+  await view.wait(node => shows(node, "New") && node.enabled && node.clickable, "the second list after discarding the draft");
+  await view.tap("Back");
+  await view.wait(node => shows(node, "Open menu"), "Home after switching the draft twice");
+  second.verifyAutomationSwitch("discarded");
 }
 
 async function returnToAndroidTasks(): Promise<AndroidScreen> {

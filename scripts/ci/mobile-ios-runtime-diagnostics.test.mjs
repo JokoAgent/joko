@@ -34,12 +34,13 @@ test("requires the original task's private challenge, one check and confirmed ca
 test("requires every paired iOS observation, plugin screen frame, shortcut transition and original ledger", () => {
   const receipts = { verified: ["prepare", "pair", "catalog-interrupt", "catalog-restore", "catalog-recovered", "view", "prompt", "request", "record", "share", "screen-occupied", "screen-released",
     "shortcut-ready", "shortcut-closed", "favorite-prepare", "favorite-cancelled", "favorite-saved", "favorite-removed",
-    "worker-configured", "worker-remembered", "invitations", "withdrawn", "member-note"], sha256: "a".repeat(64) };
+    "worker-configured", "worker-remembered", "automation-prepare", "automation-paired", "automation-original", "automation-returned",
+    "automation-discarded", "invitations", "withdrawn", "member-note"], sha256: "a".repeat(64) };
   const steps = ["usage-all", "usage-source", "usage-automatic", "usage-widget-sources",
     "extensions-all", "extensions-unavailable", "extensions-restored", "extension-source",
     "diagnostics-recording", "diagnostics-shared", "plugin-screen-preview", "plugin-screen-controlled", "shortcut-guide",
     "shortcut-blue", "shortcut-gold", "shortcut-minimized", "shortcut-restored", "group-favorite-menu", "group-favorite-saved",
-    "group-favorite-removed", "worker-configured", "worker-remembered", "account-invitations", "account-withdrawn",
+    "group-favorite-removed", "worker-configured", "worker-remembered", "automation-original", "automation-returned", "account-invitations", "account-withdrawn",
     "account-member-note"].map(name => ({ name, screenshotExported: true }));
   const widget = { verified: true };
   assert.deepEqual(computerPhases, receipts.verified);
