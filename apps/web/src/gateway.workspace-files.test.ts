@@ -22,6 +22,7 @@ import {
   StreamEventsResponseSchema,
   SubmitOperationResponseSchema,
   StreamWorkspaceSearchResponseSchema,
+  TargetState,
   WorkspaceEntryCreateKind,
   WorkspaceEntryListingPolicy,
   WorkspaceFileChangeKind,
@@ -56,7 +57,7 @@ describe("formal Workspace Files gateway", () => {
         result: { payload: { case: "workspace", value: { workspaceId: "workspace-1", targetId: "target-1", trusted: serverTrusted } } }
       } });
     }, () => {
-      const snapshot = snapshotWithWorkspace();
+      const snapshot = snapshotWithProject();
       snapshot.workspaces[0]!.trusted = serverTrusted;
       return snapshot;
     });
@@ -99,7 +100,7 @@ describe("formal Workspace Files gateway", () => {
         result: { payload: { case: "workspace", value: { workspaceId: "workspace-1", targetId: "target-1", trusted: serverTrusted } } } } });
     }, () => {
       catalogs += 1;
-      const snapshot = snapshotWithWorkspace();
+      const snapshot = snapshotWithProject();
       snapshot.generation = 1n;
       snapshot.resumeCursor = create(EventCursorSchema, { generation: 1n, sequence });
       snapshot.workspaces[0]!.trusted = serverTrusted;
@@ -540,10 +541,16 @@ describe("formal Workspace Files gateway", () => {
   });
 
   it("collects every root page before publishing the initial Workspace snapshot", async () => {
+    const snapshot = snapshotWithProject();
+    snapshot.workspaces.push({ ...snapshot.workspaces[0]!, workspaceId: "task-checkout" });
+    snapshot.targets.push({ ...snapshot.targets[0]!, targetId: "target-2", workspaceId: "workspace-2" });
+    snapshot.workspaces.push({ ...snapshot.workspaces[0]!, workspaceId: "workspace-2", trusted: true });
+    const requested: string[] = [];
     const tokens: string[] = [];
     let projected: import("./model.js").AppSnapshot | undefined;
     const transport = transportFor(async (method, input) => {
       if (method.localName !== "listWorkspaceEntries") throw new Error(`Unexpected RPC ${method.localName}`);
+      requested.push(input.workspaceId);
       tokens.push(input.page.pageToken);
       return create(ListWorkspaceEntriesResponseSchema, input.page.pageToken === ""
         ? {
@@ -556,7 +563,7 @@ describe("formal Workspace Files gateway", () => {
             page: { totalSize: 2n },
             revision: { etag: "root-revision" }
           });
-    }, snapshotWithWorkspace());
+    }, snapshot);
     const gateway = createOrchestratorGateway(
       { id: "connection-root-pages", deviceId: "device-test", name: "Workspace Files", origin: "https://orchestrator.example" , serverId: "server-test" },
       "secret",
@@ -566,6 +573,9 @@ describe("formal Workspace Files gateway", () => {
     await gateway.connect();
 
     expect(tokens).toEqual(["", "root-page-2"]);
+    expect(requested).toEqual(["workspace-1", "workspace-1"]);
+    expect(projected?.targets[1]?.trusted).toBe(false);
+    expect(projected?.workspaces.slice(1).map(row => row.entries)).toEqual([[], []]);
     expect(projected?.workspaces[0]?.entries).toMatchObject([
       { path: "a.ts", revision: "a-revision" },
       { path: "z.ts", revision: "z-revision" }
@@ -1104,6 +1114,14 @@ function blobResponse(path: string) {
     entry: entry(path, fileName, "revision-binary"),
     content: { case: "blob", value: { blobId: "replacement", fileName, mediaType: "application/octet-stream", byteSize: 8n, sha256Hex: "c".repeat(64) } }
   } });
+}
+
+function snapshotWithProject(): Snapshot {
+  const { workspaces } = snapshotWithWorkspace();
+  return create(SnapshotSchema, { workspaces, targets: [{
+    targetId: "target-1", workspaceId: "workspace-1", backendId: "backend-1", displayName: "Workspace",
+    state: TargetState.ACTIVE, location: { kind: { case: "serviceNode", value: {} } }, version: { revision: { value: 1n } }
+  }] });
 }
 
 function snapshotWithWorkspace(serverPathDisplay = ""): ReturnType<typeof create<typeof SnapshotSchema>> {

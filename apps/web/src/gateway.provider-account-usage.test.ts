@@ -2,7 +2,7 @@ import { create } from "@bufbuild/protobuf";
 import { createRouterTransport } from "@connectrpc/connect";
 import {
   AuthenticationState, BackendService, CapabilitySupport, EventService, ProviderAccountUsageSnapshotSchema, ProviderKind,
-  SnapshotSchema, WorkspaceService, capabilityNames, type Snapshot
+  SnapshotSchema, TargetState, WorkspaceService, capabilityNames, type Snapshot
 } from "@joko/contracts";
 import { expect, it, vi } from "vitest";
 import { createOrchestratorGateway } from "./gateway.js";
@@ -27,7 +27,9 @@ function owner(accountUsage: ReturnType<typeof quota> | undefined, {
       version: { generation: 2n, revision: { value: backendRevision } }, capabilities: { capabilities: [
         { name: capabilityNames.providerAccountUsage, support: CapabilitySupport.SUPPORTED }
       ] } }],
-    workspaces: workspace ? [{ workspaceId: "workspace", displayName: "Workspace", trusted: true,
+    targets: workspace ? [{ targetId: "project", workspaceId: "workspace", backendId, displayName: "Workspace",
+      state: TargetState.ACTIVE, location: { kind: { case: "serviceNode", value: {} } }, version: { revision: { value: 1n } } }] : [],
+    workspaces: workspace ? [{ workspaceId: "workspace", targetId: "project", displayName: "Workspace", trusted: true,
       location: { kind: { case: "serviceNode", value: {} } } }] : []
   });
 }

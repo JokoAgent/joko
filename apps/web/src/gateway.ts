@@ -2741,9 +2741,10 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     let raw = response.snapshot;
     // Files and Inspector load the selected checkout on demand. A catalog
     // refresh must not enumerate the roots of every isolated task.
-    const projectRoots = new Set(raw.targets.map(target => target.workspaceId));
+    const projectRoots = new Map(raw.targets.map(target => [target.targetId, target.workspaceId]));
     const entryMap = this.#taskSharing === undefined
-      ? await loadWorkspaceEntries(transport, raw.workspaces.filter(row => projectRoots.has(row.workspaceId)), signal)
+      ? await loadWorkspaceEntries(transport, raw.workspaces.filter(row =>
+          row.workspaceId && row.workspaceId === projectRoots.get(row.targetId)), signal)
       : new Map<string, readonly WorkspaceEntry[]>();
     if (signal?.aborted === true || this.#transport !== transport || historyEpoch !== this.#sharedTaskHistoryEpoch) return;
     const currentCursor = this.#rawSnapshot?.resumeCursor;
@@ -16284,7 +16285,8 @@ function mapTargetView(target: Snapshot["targets"][number], workspaces: readonly
   const revision = target.version?.revision?.value;
   if (revision === undefined || revision < 1n) throw new GatewayError("Orchestrator returned a Target without a current revision.");
   const remoteWorkspace = mapRemoteWorkspaceLocation(target.location, "Target");
-  const workspace = workspaces.find((candidate) => candidate.workspaceId === target.workspaceId);
+  const workspace = workspaces.find((candidate) =>
+    candidate.targetId === target.targetId && candidate.workspaceId === target.workspaceId);
   return {
     id: target.targetId,
     revision,
