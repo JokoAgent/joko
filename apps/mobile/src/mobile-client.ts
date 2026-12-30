@@ -26,7 +26,7 @@ import { InteractionSchema, splitQuestionReferences } from "@joko/contracts";
 import { clipBareHttpAutolinkText } from "./mobile-markdown-url-boundary";
 import { clone, create, equals, fromJsonString, toBinary } from "@bufbuild/protobuf";
 import { timestampFromDate, timestampFromMs, timestampMs } from "@bufbuild/protobuf/wkt";
-import { inboxCompletionView, sameInboxCompletion, type InboxCompletionView, inboxCompletionTime, retainedInboxCompletion, unreadInboxRunTimes, OfflineInboxJournal, offlineInboxOwner, SessionSnoozeSchema,
+import { inboxCompletionView, sameInboxCompletion, type InboxCompletionView, inboxCompletionTime, retainedInboxCompletion, inboxActivityFromSchedules, OfflineInboxJournal, offlineInboxOwner, SessionSnoozeSchema,
   type OfflineInboxChoice, type OfflineInboxEntry } from "@joko/contracts";
 import { SetSessionSnoozeMutationSchema, type TaskSnoozeChoice } from "@joko/contracts";
 import { MobileTaskOutboxStore, mobileTaskOutboxHistoryDeleted, mobileTaskOutboxHistoryMatches, mobileTaskOutboxModel,
@@ -18987,7 +18987,7 @@ export class MobileClient {
       || task.nativeBinding.runtimeGeneration !== generation || !task.lastActivityAt) return false;
     if (completing && (task.worktree && !task.inboxCompletion || task.state === SessionState.RUNNING || task.state === SessionState.RECOVERING
       || !sameInboxCompletion(expected, inboxCompletionView(task)) || (choice === "reopen") !== !!expected?.showCompleted)) return false;
-    const activityAt = completing ? inboxCompletionTime(task, unreadInboxRunTimes(this.#state.owner!.schedules).get(sessionId)) : timestampMs(task.lastActivityAt);
+    const activityAt = completing ? inboxCompletionTime(task, inboxActivityFromSchedules(this.#state.owner!.schedules).get(sessionId)?.at) : timestampMs(task.lastActivityAt);
     await ctx.journal.queue({ sessionId, generation: task.nativeBinding.runtimeGeneration.toString(), targetId: task.targetId,
       backendId: task.backendId, activityAt, userInputAt: task.lastUserInputAt && timestampMs(task.lastUserInputAt),
       ...(completing && expected ? { retentionKey: expected.retentionKey } : {}),

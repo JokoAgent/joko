@@ -252,6 +252,7 @@ export * from "./image-mark-layout.js";
 export * from "./image-annotation-summary.js";
 export * from "./task-activity-messages.js";
 export * from "./task-inbox.js";
+export * from "./schedule-inbox.js";
 export * from "./offline-task-inbox.js";
 export * from "./viewed-task-attention.js";
 export * from "./workspace-file-metadata.js";

@@ -58,6 +58,7 @@ export interface MachineSessionCacheView {
   readonly taskTags: readonly TaskTagDisplayView[];
   readonly inbox?: {
     readonly targetId: string; readonly generation: string; readonly lastUserInputAt?: number; readonly unreadActivityAt?: number;
+    readonly scheduleNotice?: import("@joko/contracts").ScheduleInboxNotice;
     readonly snooze?: { readonly setAt: number; readonly until?: number };
     readonly inboxAutoRunHoldUntil?: number;
     readonly allowed: boolean; readonly subscribed: boolean; readonly teammate: boolean;
@@ -79,6 +80,7 @@ export interface InboxTaskSource<T extends InboxTaskView = InboxTaskView> {
   readonly awaiting: boolean;
   readonly unread: boolean;
   readonly unreadActivityAt?: number;
+  readonly scheduleNotice?: import("@joko/contracts").ScheduleInboxNotice;
   readonly teammate: boolean;
 }
 

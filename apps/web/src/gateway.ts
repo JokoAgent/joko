@@ -421,7 +421,7 @@ import {
   ScheduleOverlapPolicy,
   ScheduleRecurrenceSchema,
   ScheduleRunCostAttribution,
-  ScheduleRunOutcome,
+  scheduleRunHistoryState,
   scheduleDeliveryState,
   ScheduleRunPhase,
   ScheduleGeneratedSessionDisposition,
@@ -20479,7 +20479,7 @@ function mapSchedule(schedule: Schedule): ScheduleView {
     overlapPolicy: schedule.overlapPolicy === ScheduleOverlapPolicy.SKIP ? "skip" : "queue",
     misfirePolicy: schedule.misfirePolicy === ScheduleMisfirePolicy.SKIP ? "skip" : "runOnce",
     ...(schedule.nextTriggerAt === undefined ? {} : { nextRunAt: timestampMs(schedule.nextTriggerAt) }),
-    ...(last === undefined ? {} : { lastRun: { state: scheduleRunHistoryState(last), at: timestampMs(last.triggeredAt) } }),
+    ...(last === undefined ? {} : { lastRun: { state: scheduleRunHistoryState(last.outcome), at: timestampMs(last.triggeredAt) } }),
     unreadRunCount: schedulerCounter(schedule.unreadRunCount, "unread run count"),
     history: schedule.recentRuns.map(mapScheduleRunHistory)
   };
@@ -20487,7 +20487,7 @@ function mapSchedule(schedule: Schedule): ScheduleView {
 
 function mapScheduleRunHistory(run: ScheduleRunHistory): ScheduleView["history"][number] {
   const pullRequestUrl = schedulePullRequestUrl(run.pullRequestUrl);
-  const state = scheduleRunHistoryState(run);
+  const state = scheduleRunHistoryState(run.outcome);
   const pullRequestSkipReason = state === "skipped" && pullRequestUrl !== undefined
     ? schedulePullRequestSkipReason(run.pullRequestSkipReason) : undefined;
   const groupDeliveryState = scheduleDeliveryState(run.groupDeliveryState), channelDeliveryState = scheduleDeliveryState(run.channelDeliveryState);
@@ -20520,20 +20520,6 @@ function mapScheduleRunHistory(run: ScheduleRunHistory): ScheduleView["history"]
     ...(run.error?.code ? { errorCode: run.error.code } : {}),
     ...(run.error?.phase ? { errorPhase: run.error.phase } : {})
   };
-}
-
-function scheduleRunHistoryState(run: ScheduleRunHistory): ScheduleView["history"][number]["state"] {
-  switch (run.outcome) {
-    case ScheduleRunOutcome.SUCCEEDED: return "completed";
-    case ScheduleRunOutcome.SKIPPED: return "skipped";
-    case ScheduleRunOutcome.ABORTED: return "aborted";
-    case ScheduleRunOutcome.INTERRUPTED: return "interrupted";
-    case ScheduleRunOutcome.RUNNING:
-    case ScheduleRunOutcome.QUEUED: return "running";
-    case ScheduleRunOutcome.FAILED: return "failed";
-    default: return scheduleRunState(run.state);
-  }
-
 }
 
 function scheduleRunCostAttribution(
@@ -28949,14 +28935,6 @@ function planStepState(value: PlanStepState): InteractionView["planSteps"][numbe
   if (value === PlanStepState.COMPLETED) return "completed";
   if (value === PlanStepState.SKIPPED) return "skipped";
   return "pending";
-}
-
-function scheduleRunState(value: RunState): NonNullable<ScheduleView["lastRun"]>["state"] {
-  if (value === RunState.SUCCEEDED) return "completed";
-  if (value === RunState.RUNNING || value === RunState.DISPATCHING) return "running";
-  if (value === RunState.CANCELLED) return "skipped";
-  if (value === RunState.ABORTED) return "aborted";
-  return "failed";
 }
 
 function browserState(value: BrowserProviderState): BrowserView["state"] {

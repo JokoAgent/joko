@@ -210,6 +210,7 @@ export function machineCacheFromSnapshot(profile: ConnectionProfile, snapshot: A
               ...(session.inboxAutoRunHoldUntil === undefined ? {} : { inboxAutoRunHoldUntil: session.inboxAutoRunHoldUntil }),
               ...(session.completionBlocked ? { completionBlocked: true as const } : {}),
               ...(cacheTime(source.unreadActivityAt) ? { unreadActivityAt: source.unreadActivityAt } : {}),
+              ...(source.scheduleNotice && { scheduleNotice: source.scheduleNotice }),
               ...(session.lastUserInputAt === undefined ? {} : { lastUserInputAt: session.lastUserInputAt }),
               ...(session.snooze ? { snooze: { setAt: session.snooze.setAt, ...(session.snooze.until === undefined ? {} : { until: session.snooze.until }) } } : {})
             }
@@ -403,8 +404,9 @@ function normalizeCachedInbox(value: unknown): MachineSessionCacheView["inbox"] 
   if (value === null || typeof value !== "object" || Array.isArray(value)) return undefined;
   const data = value as Record<string, unknown>;
   const { targetId, generation, allowed, subscribed, teammate, lastUserInputAt, unreadActivityAt, inboxAutoRunHoldUntil } = data;
-  const { inboxPolicy, projectMuted } = data;
-  if (Object.keys(data).some(key => !["targetId", "generation", "allowed", "subscribed", "teammate", "inboxPolicy", "projectMuted", "lastUserInputAt", "unreadActivityAt", "snooze", "completion", "completionBlocked", "inboxAutoRunHoldUntil"].includes(key))
+  const { inboxPolicy, projectMuted, scheduleNotice } = data;
+  if (Object.keys(data).some(key => !["targetId", "generation", "allowed", "subscribed", "teammate", "inboxPolicy", "projectMuted", "lastUserInputAt", "unreadActivityAt", "scheduleNotice", "snooze", "completion", "completionBlocked", "inboxAutoRunHoldUntil"].includes(key))
+    || scheduleNotice !== undefined && (unreadActivityAt === undefined || scheduleNotice !== "done" && scheduleNotice !== "error")
     || inboxPolicy !== undefined && inboxPolicy !== "default" && inboxPolicy !== "silent" && inboxPolicy !== "notify"
     || projectMuted !== undefined && projectMuted !== true
     || data["completionBlocked"] !== undefined && (data["completionBlocked"] !== true || data["completion"] !== undefined)
@@ -433,7 +435,7 @@ function normalizeCachedInbox(value: unknown): MachineSessionCacheView["inbox"] 
     snooze = { setAt: raw["setAt"], ...(raw["until"] === undefined ? {} : { until: raw["until"] }) };
   }
   return { targetId, generation, allowed, subscribed, teammate, ...(completion ? { completion } : {}),
-    ...(inboxPolicy && { inboxPolicy }), ...(projectMuted && { projectMuted }),
+    ...(inboxPolicy && { inboxPolicy }), ...(projectMuted && { projectMuted }), ...(scheduleNotice && { scheduleNotice }),
     ...(inboxAutoRunHoldUntil === undefined ? {} : { inboxAutoRunHoldUntil }),
     ...(data["completionBlocked"] === true ? { completionBlocked: true } : {}), ...(lastUserInputAt === undefined ? {} : { lastUserInputAt }),
     ...(unreadActivityAt === undefined ? {} : { unreadActivityAt }), ...(snooze ? { snooze } : {}) };

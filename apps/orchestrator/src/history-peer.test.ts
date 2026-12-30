@@ -546,10 +546,11 @@ describe("cross-device history discovery, search, and read", () => {
 
   it("distinguishes unresolved schedule failures from successful notices, stopped runs and private routines", async () => {
     const { localProvider, localStore: store } = setupTwoNodes();
-    const ids = ["failure", "interrupt", "success", "stopped", "cancel", "routine", "quiet", "recovered", "dismissed"];
+    const ids = ["failure", "interrupt", "success", "stopped", "cancel", "routine", "quiet", "recovered", "dismissed", "rebound"];
     seedNode(store, "local", ids.map(id => ({ id, title: "Checks " + id, messages: [] })));
     for (const id of ids) {
-      store.upsertSchedule({ id, name: "Check", targetId: "local-target", backendId: "pi", sessionMode: "bound", sessionId: id,
+      store.upsertSchedule({ id, name: "Check", targetId: "local-target", backendId: "pi", sessionMode: "bound",
+        sessionId: id === "rebound" ? "stopped" : id,
         kind: "manual", enabled: id !== "interrupt", timezone: "UTC", now: NOW - 1000,
         prompt: { text: "Check", images: [], files: [], mentions: [], disposition: "prompt" },
         overlapPolicy: "skip", misfirePolicy: "skip", executionSnapshot: id === "routine" ? { partnerRoutine: {} } : {} });
@@ -566,6 +567,7 @@ describe("cross-device history discovery, search, and read", () => {
     record("success", "completed");
     record("stopped", "aborted");
     record("cancel", "cancelled");
+    const previous = record("rebound", "failed");
     record("routine", "failed");
     record("quiet", "failed", { transientQuiet: true });
     record("recovered", "interrupted");
@@ -593,6 +595,8 @@ describe("cross-device history discovery, search, and read", () => {
     record("failure", "skipped", { preRunHook: healthy });
     expect(await list({ phase: "errored" })).toMatchObject({ data: { totalMatching: 1, tasks: [{ id: "interrupt" }] } });
     expect(store.getScheduleRun(first.id).readAt).toBeUndefined();
+    expect(store.getScheduleRun(previous.id)).toMatchObject({ sessionId: "rebound", status: "failed" });
+    expect(store.countUnreadScheduleRuns("rebound")).toBe(1);
     expect(store.countUnreadScheduleRuns("stopped")).toBe(1);
     expect(store.countUnreadScheduleRuns("routine")).toBe(1);
   });

@@ -2,7 +2,7 @@ import { create } from "@bufbuild/protobuf";
 import { timestampFromMs, timestampMs } from "@bufbuild/protobuf/wkt";
 import { EntityKind } from "./gen/joko/v1/common_pb.js";
 import { OperationMutationSchema, type OperationMutation } from "./gen/joko/v1/operation_pb.js";
-import { RunState, ScheduleRunOutcome, ScheduleState, TaskInboxPolicy, type Schedule, type Session } from "./gen/joko/v1/runtime_pb.js";
+import { ScheduleState, TaskInboxPolicy, type Schedule, type Session } from "./gen/joko/v1/runtime_pb.js";
 
 export type InboxPolicy = "default" | "silent" | "notify";
 
@@ -12,20 +12,6 @@ export function taskInboxPolicy(policy: TaskInboxPolicy | undefined): InboxPolic
 
 export function activeInboxSchedule(schedule: Schedule): boolean {
   return schedule.state === ScheduleState.ENABLED || schedule.state === ScheduleState.RUNNING;
-}
-
-export function unreadInboxRunTimes(schedules: readonly Schedule[]): Map<string, number> {
-  const times = new Map<string, number>();
-  for (const schedule of schedules) {
-    for (const run of schedule.recentRuns) {
-      if (!run.sessionId || run.readAt || !run.finishedAt) continue;
-      const terminal = run.outcome === ScheduleRunOutcome.UNSPECIFIED ? [RunState.SUCCEEDED, RunState.FAILED, RunState.ABORTED].includes(run.state)
-        : [ScheduleRunOutcome.SUCCEEDED, ScheduleRunOutcome.FAILED, ScheduleRunOutcome.ABORTED, ScheduleRunOutcome.INTERRUPTED].includes(run.outcome);
-      if (!terminal) continue;
-      times.set(run.sessionId, Math.max(times.get(run.sessionId) ?? 0, timestampMs(run.finishedAt)));
-    }
-  }
-  return times;
 }
 
 export function inboxCompletionTime(session: Session, unreadRunAt?: number): number {

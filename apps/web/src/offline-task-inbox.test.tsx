@@ -1,14 +1,14 @@
 // @vitest-environment jsdom
 import { create } from "@bufbuild/protobuf";
-import { OperationSchema, OperationState, type ApplyOfflineInboxIntentMutation } from "@joko/contracts";
+import { OperationSchema, OperationState, PartnerGlanceRowSchema, type ApplyOfflineInboxIntentMutation } from "@joko/contracts";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { expect, it, vi } from "vitest";
 import type { AppController, ControllerState } from "./controller.js";
-import { emptySnapshot, type ConnectionProfile, type SessionView } from "./model.js";
+import { emptySnapshot, type ConnectionProfile, type ScheduleRunHistoryView, type ScheduleView, type SessionView } from "./model.js";
 import { TaskInboxPage } from "./components/TaskInboxPage.js";
 import { machineCacheFromSnapshot, normalizeMachineCache } from "./machine-federation.js";
-import { cachedInboxSources, inboxSectionForSource, liveInboxSources } from "./task-inbox-sources.js";
+import { cachedInboxSources, inboxSectionForSource, liveInboxSources, webPartnerTasks } from "./task-inbox-sources.js";
 import { useOfflineTaskInbox, usePairedTaskInbox } from "./offline-task-inbox.js";
 
 it.each(["indefinitely", "complete"] as const)("keeps an offline inbox action through another profile and replays its exact operation only on the originating device (%s)", async choice => {
@@ -203,6 +203,53 @@ it("preserves silent tasks and explicit notification overrides in the original c
   }
   expect(normalizeMachineCache({ ...cache, sessions: [{ ...cache.sessions[0],
     inbox: { ...cache.sessions[0]!.inbox, inboxPolicy: "invented" } }] })).toBeUndefined();
+});
+
+it("keeps schedule notices separate from the acknowledgement time through an offline reload", () => {
+  const profile: ConnectionProfile = { id: "peer", deviceId: "paired", serverId: "server", name: "Original", origin: "https://peer.example" };
+  const sessions: SessionView[] = ["stopped", "recovered", "quiet", "dismissed", "failed", "interrupted", "done", "other"].map(id => ({
+    id, name: id, state: "idle", backendId: "backend", targetId: "target", generation: 1n, updatedAt: 900,
+    projectId: id === "failed" || id === "interrupted" ? "muted" : undefined, pinned: true, archived: false,
+    permissionMode: "ask", planMode: false, fastMode: false, inboxSnoozeAllowed: true
+  }));
+  const run = (sessionId: string, state: ScheduleRunHistoryView["state"], at = 1000): ScheduleRunHistoryView => ({
+    sessionId, state, id: String(at), runId: String(at), scheduledAt: at, triggeredAt: at, finishedAt: at + 10,
+    resultText: "Private schedule output", zeroCost: true, costAttribution: "zero"
+  });
+  const schedule = (...history: ScheduleRunHistoryView[]): ScheduleView => ({
+    id: history[0]!.sessionId, name: "Check", history, enabled: false, targetId: "target", backendId: "backend",
+    source: "user", sessionMode: "fresh", kind: "manual", expression: "", timezone: "UTC", inputText: "Check",
+    executionMode: "agent", permissionMode: "ask", planMode: false, useWorktree: false, refreshWorktreeRemote: false,
+    extraDirectoryIds: [], silentWhenIdle: false, notifyDesktop: false, overlapPolicy: "skip", misfirePolicy: "skip", unreadRunCount: 1
+  });
+  const snapshot = { ...emptySnapshot(), generation: 1n, revision: 3n, sessions,
+    targets: [{ id: "muted", projectNotificationsMuted: true, name: "Muted" } as import("./model.js").TargetView],
+    schedules: [
+      schedule(run("stopped", "aborted")), schedule(run("recovered", "failed"), { ...run("recovered", "completed", 1100), readAt: 1200 }),
+      schedule({ ...run("quiet", "failed"), preRun: { decision: "block", status: "failed", transientQuiet: true,
+        durationMs: 1, stdoutTruncated: false, stderrTruncated: false, timedOut: false, aborted: false } }),
+      schedule({ ...run("dismissed", "failed"), failureDismissedAt: 1100 }), schedule(run("failed", "failed")),
+      schedule(run("interrupted", "interrupted")), schedule(run("done", "completed")),
+      { ...schedule(run("other", "failed")), sessionId: "stopped", sessionMode: "bound" as const }
+    ] };
+  const cache = machineCacheFromSnapshot(profile, snapshot);
+  expect(JSON.stringify(cache)).not.toContain("Private schedule output");
+  const restored = normalizeMachineCache(JSON.parse(JSON.stringify(cache)))!;
+  for (const sources of [liveInboxSources(snapshot), cachedInboxSources(profile, [restored])!]) {
+    expect(sources.map(source => source.unreadActivityAt)).toEqual(sessions.map(() => 1010));
+    expect(sources.filter(source => source.unread).map(source => source.session.id).sort()).toEqual(["done", "failed", "interrupted"]);
+    expect(sources.filter(source => source.awaiting).map(source => source.session.id).sort()).toEqual(["failed", "interrupted"]);
+    expect(sources.filter(source => inboxSectionForSource(source, 1500) === "inbox").map(source => source.session.id).sort())
+      .toEqual(["done", "failed", "interrupted"]);
+  }
+  const rows = sessions.map(session => create(PartnerGlanceRowSchema, {
+    sessionId: session.id, targetId: session.targetId, generation: session.generation, online: true
+  }));
+  const { inbox } = webPartnerTasks(rows, snapshot, 1500).grouped;
+  expect(inbox.filter(item => item.unread).map(item => item.row.sessionId)).toEqual(["done"]);
+  expect(inbox.filter(item => !item.unread).map(item => item.row.sessionId)).toEqual(["failed", "interrupted"]);
+  expect(normalizeMachineCache({ ...cache, sessions: [{ ...cache.sessions[0],
+    inbox: { ...cache.sessions[0]!.inbox, scheduleNotice: "invented" } }] })).toBeUndefined();
 });
 
 it("binds a cached timed follow-up to the original device and retires only its temporary grouping", () => {

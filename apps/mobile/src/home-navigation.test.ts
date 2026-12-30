@@ -225,6 +225,51 @@ describe("mobile Home presentation", () => {
     expect(section(60_000)).toBe("inbox");
   });
 
+  it("keeps schedule notices distinct from the original acknowledgement time and retires only matching failures", () => {
+    const data = create(SnapshotSchema, { sessions: [{ sessionId: "task", displayName: "Task", state: SessionState.IDLE,
+      backendId: "backend", targetId: "dialogue", nativeBinding: { runtimeGeneration: 1n },
+      inboxSnoozeAllowed: true, lastActivityAt: timestampFromMs(900) }],
+      schedules: [{ scheduleId: "schedule", state: ScheduleState.ENABLED, sessionId: "task", recentRuns: [
+        { triggerId: "9", sessionId: "task", triggeredAt: timestampFromMs(950), finishedAt: timestampFromMs(1000),
+          outcome: ScheduleRunOutcome.FAILED, preRun: { decision: "block", status: "failed", checkSource: "pr-status" } },
+        { triggerId: "10", triggeredAt: timestampFromMs(950), finishedAt: timestampFromMs(1100), outcome: ScheduleRunOutcome.SKIPPED,
+          preRun: { status: "skipped", decision: "skip", checkSucceeded: true, exitCode: 2 } }
+      ] }] });
+    const group = () => buildMobileHomeSections({ snapshot: data, statusFilter: "all", labels, query: "", now: 1500,
+      inboxLabels: { inbox: "Inbox", working: "Working", snoozed: "Later", archived: "Archived" } })
+      .map(section => [section.key, section.items[0]?.unreadRunAt]);
+    const [failure, probe] = data.schedules[0]!.recentRuns;
+    expect(group()).toEqual([["inbox", 1000]]);
+    probe!.preRun!.checkSource = "pr-status";
+    probe!.preRun!.exitCode = undefined;
+    expect(group()).toEqual([["working", 1000]]);
+    probe!.preRun!.stdoutTruncated = true;
+    expect(group()).toEqual([["inbox", 1000]]);
+    probe!.outcome = ScheduleRunOutcome.SUCCEEDED;
+    probe!.readAt = timestampFromMs(1200);
+    expect(group()).toEqual([["working", 1000]]);
+    data.schedules[0]!.recentRuns.pop();
+    failure!.outcome = ScheduleRunOutcome.ABORTED;
+    expect(group()).toEqual([["working", 1000]]);
+    data.sessions[0]!.state = SessionState.RUNNING;
+    failure!.outcome = ScheduleRunOutcome.INTERRUPTED;
+    expect(group()).toEqual([["inbox", 1000]]);
+    failure!.failureDismissedAt = timestampFromMs(1300);
+    expect(group()).toEqual([["working", 1000]]);
+    failure!.readAt = timestampFromMs(1400);
+    expect(group()).toEqual([["working", undefined]]);
+    data.sessions[0]!.state = SessionState.IDLE;
+    const row = create(PartnerGlanceRowSchema, { sessionId: "task", targetId: "dialogue", generation: 1n, online: true });
+    const glance = () => mobilePartnerTasks([row], data, 1500).grouped.inbox;
+    expect(glance()).toEqual([]);
+    failure!.outcome = ScheduleRunOutcome.SUCCEEDED;
+    failure!.readAt = undefined;
+    failure!.failureDismissedAt = undefined;
+    expect(glance()).toMatchObject([{ unread: true }]);
+    failure!.outcome = ScheduleRunOutcome.INTERRUPTED;
+    expect(glance()).toMatchObject([{ unread: false }]);
+  });
+
   it("places snoozes before activity and keeps a subscribed task working after its result has been read", () => {
     const indefinite = create(SessionSnoozeSchema, { setAt: { seconds: 1n } });
     const sessions = snapshot.sessions.map(session => {

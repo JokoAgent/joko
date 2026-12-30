@@ -193,7 +193,8 @@ export function compareTaskList(view: TaskListInput["view"]) {
 /** Callers perform their own visibility checks before projecting a task. */
 export function createTaskListReader(store: OperationalStore, now: number) {
   const visible = store.listSchedules().filter(schedule => !isPartnerRoutineSchedule(schedule));
-  const notices = taskScheduleAttention(store.scheduleRunsForInbox(visible.map(schedule => schedule.id), now));
+  const bindings = new Map(visible.map(schedule => [schedule.id, schedule.sessionId]));
+  const notices = taskScheduleAttention(store.scheduleRunsForInbox([...bindings.keys()], now), bindings);
   const schedules = visible.filter(schedule => schedule.enabled);
   const followed = new Set(schedules.map(schedule => schedule.sessionId));
   const scheduleIds = new Set(schedules.map(schedule => schedule.id));
