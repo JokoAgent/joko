@@ -3,6 +3,7 @@ import { mkdir, readFile, readdir, realpath, rm } from "node:fs/promises";
 import { homedir } from "node:os";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { Code } from "@connectrpc/connect";
+import { followTaskActivity, type TaskActivityPort } from "@joko/connection-transport";
 import { DESKTOP_HOST_AUTHORIZATION_HEADER } from "@joko/contracts/desktop-bootstrap";
 import {
   decodeExtensionFormValues, encodeExtensionFormValues, EXTENSION_CARD_IMAGE_PLACEHOLDER, EXTENSION_COMPOSER_PET_PERMISSION,
@@ -588,6 +589,9 @@ describe("mounted Extension Library main-view bridge", () => {
   screenIt("starts the installed phone screen after one original diagnostic attachment publishes the task shortcut", async () => {
     const computer = await provisionMobileComputer("android");
     const abort = new AbortController();
+    let admit!: () => void;
+    const paused = new Promise<void>(resolve => { admit = resolve; });
+    let viewing: Promise<void> | undefined;
     try {
       const { clients, connectionId } = await computer.pairTestPhone();
       const offered = computer.inputs.availablePackage;
@@ -598,16 +602,49 @@ describe("mounted Extension Library main-view bridge", () => {
       const { sessions } = await clients.session.listSessions({});
       expect(sessions).toHaveLength(1);
       const sessionId = sessions[0]!.sessionId, sessionGeneration = sessions[0]!.version!.generation;
-      const watch = clients.taskActivity.watchTaskActivity({ viewedSessionIds: [sessionId] },
-        { signal: abort.signal })[Symbol.asyncIterator]();
-      expect((await watch.next()).done).toBe(false);
+      const probe = new AbortController();
+      const observer = clients.taskActivity.watchTaskActivity({}, { signal: probe.signal })[Symbol.asyncIterator]();
+      const generation = await observer.next().then(result => result.value?.state?.generation).finally(() => probe.abort());
+      if (generation === undefined) throw new Error("Missing the paired computer's task activity generation.");
+      let refresh!: () => void;
+      let sentPrompt = false, waiting = false, refreshed = false;
+      let originalView: AbortSignal | undefined;
+      const activity: TaskActivityPort = {
+        revoke: async () => { throw new Error("Viewing a phone request cannot revoke a device."); },
+        archiveDrafts: {
+          read: async () => sentPrompt ? [] : [sessionId],
+          subscribe(handler) { refresh = handler; return () => {}; }
+        },
+        async *watch(ids, signal, archiveProtection) {
+          if (sentPrompt && !archiveProtection?.ready) { waiting = true; await paused; }
+          signal.throwIfAborted();
+          for await (const response of clients.taskActivity.watchTaskActivity({ viewedSessionIds: [...ids], archiveProtection }, { signal })) {
+            if (!response.state) throw new Error("Missing the original phone's task view.");
+            if (archiveProtection?.ready && archiveProtection.draftSessionIds.includes(sessionId)) originalView = signal;
+            if (archiveProtection?.ready && !archiveProtection.draftSessionIds.length) refreshed = true;
+            yield response.state;
+          }
+        }
+      };
+      viewing = followTaskActivity(activity, [sessionId], generation, abort.signal, () => {});
+      await waitFor(async () => !!originalView, Boolean, "the paired phone's original task and draft");
       await computer.arm();
       const sent = await submit(clients.operation, connectionId, sendInputMutation(sessionId, sessionGeneration, diagnosticsPrompt));
       expect(sent.state).toBe(OperationState.SUCCEEDED);
       await computer.verifyPrompt();
+      // Hold the outbox refresh before it reaches the remote registry. The
+      // phone must still be viewing the task when Pi asks for consent.
+      sentPrompt = true;
+      refresh();
+      await waitFor(async () => waiting, Boolean, "the in-flight draft protection change");
       await computer.verifyRequest();
       const { request } = await clients.phoneDiagnostics.getPhoneDiagnosticRequest({ sessionId, sessionGeneration });
       expect(request).toMatchObject({ purpose: diagnosticsPurpose, sessionId, sessionGeneration, revision: 1n });
+      expect(originalView?.aborted).toBe(false);
+      expect(refreshed).toBe(false);
+      admit();
+      await waitFor(async () => refreshed && originalView?.aborted === true, Boolean, "the confirmed phone view without a draft");
+      expect((await clients.phoneDiagnostics.getPhoneDiagnosticRequest({ sessionId, sessionGeneration })).request).toEqual(request);
       await computer.verifyRecording();
       const now = Date.now();
       const diagnosticsJson = encodeMobileDiagnosticJournal({ appVersion: "0.1.0", platform: "android" },
@@ -671,7 +708,7 @@ describe("mounted Extension Library main-view bridge", () => {
         computer.verifyAutomationSwitch("discarded");
         expect(() => computer.verifyAutomationSwitch("discarded")).toThrow("Missing paired Automation");
       } finally { await original.close(); }
-    } finally { abort.abort(); await computer.close(); }
+    } finally { abort.abort(); admit(); await viewing; await computer.close(); }
   }, 120_000);
 
   mountedIt("streams an installed plugin screen to the original paired task and retires transferred screens", async () => {
