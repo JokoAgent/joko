@@ -10921,16 +10921,19 @@ function FilePreviewModal({ colors, preview, source, pager, onNavigate, busy, sh
             <FilePreviewIdentity key={JSON.stringify([preview.revisionKey, preview.title, preview.sourceLabel])}
               colors={colors} locale={locale} title={preview.title} sourceLabel={preview.sourceLabel} />
           </View>
-          {source && onOpenImage && preview.kind === "image" && <Action label={mobileMessage(locale, "preview.gallery")}
-            accessibilityLabel={mobileMessage(locale, "preview.openGalleryFor", { title: preview.title })} compact colors={colors}
-            disabled={blocked} onPress={() => onOpenImage(source)} />}
-          {!website && source && onAdd && <Action label={busy ? mobileMessage(locale, "preview.adding") : mobileMessage(locale, "common.add")}
-            accessibilityLabel={mobileMessage(locale, "preview.addToComposer", { title: preview.title })} compact colors={colors}
-            disabled={blocked || preview.kind === "loading"} onPress={() => onAdd(source)} />}
-          {!website && onShare && <Action label={sharing ? mobileMessage(locale, "preview.sharing") : mobileMessage(locale, "common.share")}
-            accessibilityLabel={mobileMessage(locale, "preview.shareTitle", { title: preview.title })} compact colors={colors}
-            disabled={blocked || preview.kind === "loading"} onPress={onShare} />}
-          {pager && <Action label={mobileMessage(locale, "files.preview.done")} compact colors={colors} disabled={blocked} onPress={requestClose} />}
+          {(pager || (source && onOpenImage && preview.kind === "image") || (!website && ((source && onAdd) || onShare))) &&
+            <View style={styles.previewActions}>
+              {source && onOpenImage && preview.kind === "image" && <Action label={mobileMessage(locale, "preview.gallery")}
+                accessibilityLabel={mobileMessage(locale, "preview.openGalleryFor", { title: preview.title })} compact colors={colors}
+                disabled={blocked} onPress={() => onOpenImage(source)} />}
+              {!website && source && onAdd && <Action label={busy ? mobileMessage(locale, "preview.adding") : mobileMessage(locale, "common.add")}
+                accessibilityLabel={mobileMessage(locale, "preview.addToComposer", { title: preview.title })} compact colors={colors}
+                disabled={blocked || preview.kind === "loading"} onPress={() => onAdd(source)} />}
+              {!website && onShare && <Action label={sharing ? mobileMessage(locale, "preview.sharing") : mobileMessage(locale, "common.share")}
+                accessibilityLabel={mobileMessage(locale, "preview.shareTitle", { title: preview.title })} compact colors={colors}
+                disabled={blocked || preview.kind === "loading"} onPress={onShare} />}
+              {pager && <Action label={mobileMessage(locale, "files.preview.done")} compact colors={colors} disabled={blocked} onPress={requestClose} />}
+            </View>}
         </View>
         {busy && <View accessibilityLiveRegion="polite" style={[styles.connectionNotice, { backgroundColor: colors.surface, borderColor: colors.border }]}>
           <ActivityIndicator color={colors.accent} />
@@ -11727,9 +11730,9 @@ const styles = StyleSheet.create({
   fileRow: { borderWidth: 1, borderRadius: mobileRadius.panel, minHeight: 68, paddingHorizontal: 14, paddingVertical: 10,
     flexDirection: "row", alignItems: "center", gap: 10 },
   fileGlyph: { width: 22, textAlign: "center", fontSize: 18 },
-  previewHeader: { flexDirection: "row", alignItems: "center", flexWrap: "wrap", justifyContent: "flex-end", paddingHorizontal: 16,
-    paddingTop: 16, paddingBottom: 8, gap: 8 },
-  previewIdentity: { flexDirection: "row", alignItems: "center", gap: 10, flexGrow: 1, flexShrink: 1, flexBasis: 300, minWidth: 0 },
+  previewHeader: { flexDirection: "column", alignItems: "stretch", paddingHorizontal: 16, paddingTop: 16, paddingBottom: 8, gap: 8 },
+  previewIdentity: { flexDirection: "row", alignItems: "center", gap: 10 },
+  previewActions: { flexDirection: "row", alignItems: "center", flexWrap: "wrap", justifyContent: "flex-end", gap: 8 },
   previewTitle: { fontSize: 17, fontWeight: "700" },
   previewDetails: { maxHeight: 132 },
   previewDisclosure: { justifyContent: "center", minHeight: 44, minWidth: 44 },

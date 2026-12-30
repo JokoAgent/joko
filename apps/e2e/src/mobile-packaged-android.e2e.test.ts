@@ -81,7 +81,7 @@ const evidenceSteps = {
   "open-original-runtime-handoff": { action: "handoff", assertions: ["one-dispatch-with-original-context", "original-timeline-metrics", "exact-consumed-preview", "collapse-original-preview"] },
   "restore-offline-task-creation": { action: "lifecycle", assertions: ["original-project-and-input", "no-task-created-during-disconnect", "queued-entry-after-process-restart", "one-create-and-first-input-on-original-pairing",
     "offline-read-swipe-survives-restart", "only-the-original-trigger-read", "no-pin-completion-or-new-run"] },
-  "unlock-protected-workspace-pdf": { action: "resource-navigation", assertions: ["original-task-file", "secure-password-field", "wrong-password-rejected", "exact-original-page-text"] },
+  "unlock-protected-workspace-pdf": { action: "resource-navigation", assertions: ["original-task-file", "secure-password-field", "wrong-password-rejected", "exact-original-page-text", "file-name-above-actions"] },
   "share-protected-workspace-pdf": { action: "system-share", assertions: ["original-file-in-android-chooser", "cancel-returns-to-original-task", "no-extra-run"] },
   "reopen-revised-workspace-pdf": { action: "resource-navigation", assertions: ["same-path-distinct-bytes", "new-page-text", "old-page-absent", "original-task-no-extra-run"] },
   "update-local-group-photo": { action: "group-photo", assertions: ["original-paired-group", "system-image-picker-and-crop", "original-avatar-bytes-and-reset"] },
@@ -2089,7 +2089,13 @@ async function verifyAndroidProtectedPdf(current: OrchestratorE2eFixture, sessio
   await assertAndroidWebViewText("Quartz River", "protected-pdf-open");
   await tap("Show file details");
   await waitNode(item => item.enabled && item.clickable && shows(item, "Hide file details"), "expanded Workspace details");
-  await waitNode(item => shows(item, protectedPdfName), "the full encrypted PDF name in the current preview");
+  const title = await waitNode(item => item.text === protectedPdfName, "the full encrypted PDF name in the current preview");
+  const share = await waitNode(item => item.clickable && shows(item, `Share ${protectedPdfName}`), "the original PDF Share action");
+  const { x1, x2, y1, y2 } = title.bounds;
+  expect(y2).toBeGreaterThan(y1);
+  expect(x2 - x1).toBeGreaterThan(3 * (y2 - y1));
+  expect(y2).toBeLessThanOrEqual(share.bounds.y1);
+  console.info(JSON.stringify({ phase: "protected-pdf-header", title: title.bounds, share: share.bounds }));
   await assertAndroidWebViewText("Quartz River", "protected-pdf-details");
   await tap("Hide file details");
   await waitNode(item => item.enabled && item.clickable && shows(item, "Show file details"), "collapsed Workspace details");

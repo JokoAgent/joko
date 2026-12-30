@@ -517,6 +517,14 @@ it.each([
   const button = (label: string) => modal.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`);
   const verify = (open: boolean) => {
     expect(button(open ? hide : show)).not.toBeNull();
+    const identity = button(open ? hide : show)!.parentElement!;
+    const header = identity.parentElement!;
+    const actions = button(mobileMessage(locale, "preview.shareTitle", { title }))!.parentElement!;
+    expect(actions).not.toBe(header);
+    expect(actions.parentElement).toBe(header);
+    expect(JSON.parse(header.dataset.style!)).toMatchObject({ flexDirection: "column", alignItems: "stretch" });
+    expect(JSON.parse(identity.dataset.style!)).toMatchObject({ flexDirection: "row" });
+    expect(JSON.parse(actions.dataset.style!)).toMatchObject({ flexDirection: "row", flexWrap: "wrap" });
     for (const text of [title, path]) {
       const row = Array.from(modal.querySelectorAll("[data-lines]")).find(node => node.textContent === text);
       expect(row?.getAttribute("data-lines")).toBe(open ? "all" : "1");

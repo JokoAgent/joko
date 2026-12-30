@@ -751,11 +751,15 @@ final class JokoConnectionUITests: XCTestCase {
         let hideDetails = pdfWindow.buttons["Hide file details"]
         tapPresentedButton(showDetails, in: pdfWindow)
         wait(hideDetails, "exists == true AND hittable == true")
+        let shareFile = pdfWindow.buttons["Share manual.pdf"]
+        wait(shareFile, "exists == true AND hittable == true")
         for text in ["manual.pdf", "docs/manual.pdf"] {
             let item = pdfWindow.descendants(matching: .any).matching(NSPredicate(
                 format: "label == %@ OR value == %@", text, text)).firstMatch
             XCTAssertTrue(item.waitForExistence(timeout: 10), "The original Workspace file details must include \(text).")
             XCTAssertTrue(pdfWindow.frame.contains(item.frame) && !item.frame.isEmpty)
+            XCTAssertGreaterThan(item.frame.width, 2 * item.frame.height)
+            XCTAssertLessThanOrEqual(item.frame.maxY, shareFile.frame.minY)
         }
         screenshot("11-workspace-file-details")
         tapPresentedButton(hideDetails, in: pdfWindow)
