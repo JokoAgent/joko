@@ -5,7 +5,6 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { composerDocumentPlainText, plainTextToComposerDocument } from "../composer-quote-document.js";
 import type { AppController, ControllerState } from "../controller.js";
 import { emptySnapshot, type AppSnapshot, type ComposerDraft, type ExtensionCatalogEntryView, type NewSessionLocalDraft, type PendingExtensionSuggestionView } from "../model.js";
-import { buildHomeTaskCatalog, type HomeTaskSuggestion } from "../extension-home-suggestions.js";
 import { newSessionSuggestionContext } from "../new-session-suggestion-context.js";
 import { serializeExtensionSuggestionOwner } from "../extension-suggestion-handoff.js";
 import { useNewSessionExtensionSuggestions } from "./use-new-session-extension-suggestions.js";
@@ -26,11 +25,6 @@ vi.mock("./ComposerRichTextEditor.js", () => ({
 vi.mock("./ModelPicker.js", () => ({ ModelPicker: () => null }));
 vi.mock("./HomeUsageDashboard.js", () => ({ HomeUsageDashboard: () => null }));
 vi.mock("./ComposerPastedTextDialog.js", () => ({ ComposerPastedTextDialog: () => null }));
-vi.mock("./HomeSuggestionList.js", () => ({ HomeSuggestionList: (props: {
-  readonly extensionEntries: readonly ExtensionCatalogEntryView[]; readonly disabled: boolean;
-  readonly onExtensionSelect: (item: HomeTaskSuggestion) => void;
-}) => <>{buildHomeTaskCatalog(props.extensionEntries, "en", (key) => key).filter((item) => item.extensionId !== undefined).map((item) =>
-  <button key={item.id} disabled={props.disabled} onClick={() => props.onExtensionSelect(item)}>{item.label}</button>)}</> }));
 
 const roots: Root[] = [];
 beforeEach(() => {
@@ -95,6 +89,28 @@ it.each([true, false])("reads recent suggestions from only the current platform,
   await act(async () => root.render(<Probe />));
   expect(ids).toEqual(desktop ? ["first", "second"] : ["browser"]);
   expect(readExtensionSuggestionHistory).toHaveBeenCalledTimes(desktop ? 0 : 1);
+});
+
+it.each([
+  { kind: "ssh", hostTargetId: "host", hostId: "server", workspaceRoot: "/remote" },
+  { kind: "device_peer", controllerDeviceId: "local", targetDeviceId: "peer", workspaceRoot: "/peer" }
+] as const)("retires local recommendations and bound commands for a $kind project but keeps built-ins", async remote => {
+  const view = await mount({ command: true });
+  await act(async () => button("Sort my documents").click());
+  expect(editor()).toContain("/sort-docs");
+  const reads = view.listExtensions.mock.calls.length;
+  await view.changeLocation(remote);
+  expect(view.listExtensions).toHaveBeenCalledTimes(reads);
+  expect(view.host.querySelectorAll("button[data-home-extension-id]")).toHaveLength(0);
+  expect(view.host.querySelectorAll("button[data-home-suggestion-id]")).toHaveLength(4);
+  await view.send();
+  expect(view.onSubmit).not.toHaveBeenCalled();
+  expect(view.host.textContent).toContain("extensions.recommendationExpired");
+  await act(async () => view.host.querySelector<HTMLButtonElement>("button[data-home-suggestion-id]")!.click());
+  expect(editor()).toContain("newTask.homeSuggestions");
+  expect(view.recordExtensionSuggestionUse).toHaveBeenCalledOnce();
+  await view.changeLocation(undefined);
+  expect(button("Sort my documents").disabled).toBe(false);
 });
 
 it("fills an installed commandless suggestion once and waits for Send through the existing owner", async () => {
@@ -313,6 +329,11 @@ async function mount(options: { unavailable?: boolean; pending?: boolean; sendFa
     root.render(options.strict ? <StrictMode>{page}</StrictMode> : page); await Promise.resolve(); }); };
   await render();
   return { host, extension, getExtension, onSubmit, dispatched, saveNewSessionDraft, savePendingExtensionSuggestion, compareAndSetPendingExtensionSuggestion,
+    listExtensions: vi.mocked(controller.listExtensions),
+    changeLocation: async (remoteWorkspace: AppSnapshot["targets"][number]["remoteWorkspace"]) => {
+      snapshot = { ...snapshot, targets: snapshot.targets.map(target => ({ ...target, remoteWorkspace })) };
+      (state as { snapshot: AppSnapshot }).snapshot = snapshot; await render();
+    },
     send: () => act(async () => host.querySelector<HTMLButtonElement>(".send-button")!.click()),
     consumePendingExtensionSuggestion, recordExtensionSuggestionUse, navigate, render,
     changeTargetRevision: async () => { snapshot = { ...snapshot, targets: snapshot.targets.map((target) => ({ ...target, revision: target.revision + 1n })) };

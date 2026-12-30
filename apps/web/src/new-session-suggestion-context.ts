@@ -12,7 +12,8 @@ export function newSessionSuggestionContext(
   const profile = controller.state.activeProfile;
   if (profile === undefined || controller.state.connectionState !== "connected" || selection.kind === "unselected") return undefined;
   const target = selection.kind === "target" ? snapshot.targets.find((item) => item.id === selection.targetId && !item.archived) : undefined;
-  if (selection.kind === "target" && target === undefined) return undefined;
+  // Recommendations and their setup returns belong to the local catalog.
+  if (selection.kind === "target" && (!target || target.remoteWorkspace)) return undefined;
   const backendId = selection.kind === "dialogue" ? selection.backendId : target?.backendId;
   const backend = snapshot.backends.find((item) => item.id === backendId && item.health !== "unavailable");
   if (backend === undefined || backend.capabilities.get("input.text")?.supported !== true) return undefined;
