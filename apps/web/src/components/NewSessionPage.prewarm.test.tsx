@@ -11,7 +11,8 @@ import { emptySnapshot, type AppSnapshot, type ComposerInlineMentionRange, type 
 import type { DelayedNewSessionDraft, NewSessionSubmissionOwner } from "../new-session-flow.js";
 import { NewSessionPage } from "./NewSessionPage.js";
 
-let editor: { onDocumentChange(document: JSONContent, composing: boolean, map: (ranges: readonly ComposerInlineMentionRange[]) => readonly ComposerInlineMentionRange[]): void };
+let editor: { document: JSONContent; editable: boolean;
+  onDocumentChange(document: JSONContent, composing: boolean, map: (ranges: readonly ComposerInlineMentionRange[]) => readonly ComposerInlineMentionRange[]): void };
 vi.mock("./ComposerRichTextEditor.js", () => ({ ComposerRichTextEditor: forwardRef(function Editor(props: typeof editor, ref) {
   editor = props; useImperativeHandle(ref, () => ({ focus: vi.fn(), focusFromBlankSurface: vi.fn(), insertRouteReference: vi.fn(),
     routeReferenceDrop: vi.fn(), insertText: vi.fn(), editPastedText: vi.fn() })); return <div />;
@@ -39,7 +40,7 @@ async function renderDraft(queue?: NonNullable<AppController["queuedTaskCreation
   const discard = vi.fn(async (_sessionId: string, _draftId: string, _operationId: string) => undefined);
   const api = { state: { activeProfile: { id: "connection", serverId: "node", deviceId: "device", origin: "https://node.example" }, snapshot,
     connectionGeneration: 1, navigationRevision: 1, connectionState: "connected", route: { kind: "newSession" }, preferences: { locale: "en" } },
-    readNewSessionDraft: vi.fn(async () => undefined), saveNewSessionDraft: save,
+    navigate: vi.fn(), readNewSessionDraft: vi.fn(async (): Promise<NewSessionLocalDraft | undefined> => undefined), saveNewSessionDraft: save,
     ...(queue === undefined ? {} : { queuedTaskCreations: {
       canStart: () => true, canQueue: () => false, list: async () => restore
         ? [{ operationId: "retained", canCancel: false, state: "cancelled", preview: "Cancel this deferred task" }] : [],
@@ -57,11 +58,50 @@ async function renderDraft(queue?: NonNullable<AppController["queuedTaskCreation
     await owner.queueFirstInput?.({ signal: owner.signal, created: () => undefined, accepted: () => undefined });
   });
   const container = document.body.appendChild(document.createElement("div")), root = createRoot(container); roots.push(root);
-  await act(async () => root.render(<NewSessionPage controller={controller} snapshot={snapshot} initialTargetId="project" navigationOpen t={key => key}
-    onOpenNavigation={() => undefined} onClose={() => undefined} onSubmit={submit} />));
+  const display = async (targetId: string | undefined, revision: bigint, serverId = "node") => {
+    const updated = { ...snapshot, targets: snapshot.targets.map(target => ({ ...target, revision })) };
+    const current = { ...controller, state: { ...api.state, snapshot: updated, activeProfile: { ...api.state.activeProfile, serverId } } } as unknown as AppController;
+    await act(async () => root.render(<NewSessionPage controller={current} snapshot={updated} initialTargetId={targetId} navigationOpen t={key => key}
+      onOpenNavigation={() => undefined} onClose={() => undefined} onSubmit={submit} />));
+  };
+  await display("project", 2n);
   await act(async () => { await vi.waitFor(() => expect(saved).toBeDefined()); });
-  return { container, create, discard, submit, save, saved: () => saved };
+  return { container, create, discard, submit, save, saved: () => saved, display, navigate: api.navigate, read: api.readNewSessionDraft };
 }
+
+it("keeps a queued restore through a project revision while invalidating the old submit and suppressing blank saves", async () => {
+  const pending = Promise.withResolvers<void>();
+  const form = await renderDraft(async () => {}, () => pending.promise);
+  const text = "Cancel this deferred task";
+  const original = { ...form.saved()!, text, editorDocument: plainTextToComposerDocument(text) };
+  const restore = Array.from(form.container.querySelectorAll("button")).find(row => row.textContent === "composer.restoreQueuedInput")!;
+  form.save.mockClear();
+  await act(async () => restore.click());
+  await form.display("project", 3n);
+  expect.soft(editor.editable).toBe(false);
+  await act(async () => { await new Promise(resolve => setTimeout(resolve, 480)); });
+  expect.soft(form.save).not.toHaveBeenCalled();
+  form.read.mockResolvedValue(original);
+  await act(async () => pending.resolve());
+  expect(form.navigate).toHaveBeenCalledExactlyOnceWith({ kind: "newSession" });
+  await form.display(undefined, 3n);
+  expect(editor.document).toEqual(original.editorDocument);
+  expect(editor.editable).toBe(true);
+  expect(form.create).not.toHaveBeenCalled();
+  expect(form.submit).not.toHaveBeenCalled();
+});
+
+it("does not navigate the replacement computer when the original queued restore settles", async () => {
+  const pending = Promise.withResolvers<void>();
+  const form = await renderDraft(async () => {}, () => pending.promise);
+  const restore = Array.from(form.container.querySelectorAll("button")).find(row => row.textContent === "composer.restoreQueuedInput")!;
+  await act(async () => restore.click());
+  await form.display("project", 2n, "replacement");
+  await act(async () => pending.resolve());
+  expect(form.navigate).not.toHaveBeenCalled();
+  expect(editor.editable).toBe(true);
+  expect(form.submit).not.toHaveBeenCalled();
+});
 
 it("does not commit an older empty editor over a queued draft while restoration is still in flight", async () => {
   const pending = Promise.withResolvers<void>();

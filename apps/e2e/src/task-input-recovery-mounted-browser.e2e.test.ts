@@ -306,6 +306,18 @@ mountedIt.each(["project", "dialogue", "linked worktree"] as const)("creates ind
     const restore = reopened.getByRole("button", { name: "Restore to draft", exact: true });
     await restore.click();
     await restore.waitFor({ state: "detached" });
+    const restoredDraft = () => reopened.evaluate(({ serverId, profileId }) => new Promise<{ text?: string; branch?: string }>((resolve, reject) => {
+      const request = indexedDB.open("joko-ui");
+      request.onerror = () => reject(request.error);
+      request.onsuccess = () => {
+        const db = request.result, tx = db.transaction("drafts");
+        const read = tx.objectStore("drafts").get(["new-session", serverId, profileId].join("\u0000"));
+        tx.oncomplete = () => { db.close(); resolve({ text: read.result?.text, branch: read.result?.worktree?.linked?.branch }); };
+        tx.onabort = () => { db.close(); reject(tx.error); };
+      };
+    }), { serverId: fixture.application.serverId, profileId: paired[0]!.id });
+    const expectedDraft = { text: messages[2], ...(kind === "linked worktree" && { branch: linkedBranch }) };
+    expect(await restoredDraft()).toMatchObject(expectedDraft);
     await expect.poll(() => reopened.locator(".new-task-page [contenteditable=true]").textContent()).toBe(messages[2]);
     expect(await retainedCreations(reopened)).toEqual([]);
     // Reload the committed form, so an editor-only copy or a delayed blank
@@ -315,8 +327,10 @@ mountedIt.each(["project", "dialogue", "linked worktree"] as const)("creates ind
     await reopened.evaluate(() => { location.hash = "#/tasks/new"; });
     await reopened.locator(".new-task-page .composer-rich-editor__content[contenteditable=true]").waitFor();
     await expect.poll(() => reopened.locator(".new-task-page [contenteditable=true]").textContent()).toBe(messages[2]);
+    expect(await restoredDraft()).toMatchObject(expectedDraft);
     expect(await retainedCreations(reopened)).toEqual([]);
     expect(fixture.application.store.findOperation(retained[2]!.createId)).toBeUndefined();
+    expect(fixture.application.store.findOperation(retained[2]!.firstInputId)).toBeUndefined();
   } finally { release?.(); await context?.close(); await fixture.close(); }
 });
 

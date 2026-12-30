@@ -359,7 +359,10 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
   const [prewarmInputIntent, setPrewarmInputIntent] = useState(false);
   const preparationRef = useRef<ProvisionalTaskReceipt | undefined>(undefined);
   const [dragging, setDragging] = useState(false);
-  const [submitting, setSubmitting] = useState(false);
+  const [submittingTask, setSubmitting] = useState(false);
+  const [restoringQueuedDraft, setRestoringQueuedDraft] = useState(false);
+  const queuedRestoreRef = useRef<symbol | undefined>(undefined);
+  const submitting = submittingTask || restoringQueuedDraft;
   const [personalDevelopmentLaunch, setPersonalDevelopmentLaunch] = useState<PersonalDevelopmentLaunch>();
   const [objectiveDialog, setObjectiveDialog] = useState<{
     readonly initialText: string;
@@ -482,6 +485,24 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
   const preparationOwner = useMemo(() => ({}), [profileScope, controller.state.connectionGeneration]);
   const preparationOwnerRef = useRef(preparationOwner); preparationOwnerRef.current = preparationOwner;
   const taskQueue = controller.queuedTaskCreations;
+  // Restoring an existing local form belongs to this editor and pairing.
+  // A late checkout probe can retire a submission without retiring this read.
+  useLayoutEffect(() => {
+    const ownerWindow = pageRef.current?.ownerDocument.defaultView;
+    const retire = () => {
+      if (!queuedRestoreRef.current) return;
+      queuedRestoreRef.current = undefined;
+      setRestoringQueuedDraft(false);
+    };
+    const hide = () => {
+      if (!queuedRestoreRef.current) return;
+      retire();
+      setHydrated(false);
+      setRestoredQueueRevision(value => value + 1);
+    };
+    ownerWindow?.addEventListener("pagehide", hide);
+    return () => { ownerWindow?.removeEventListener("pagehide", hide); retire(); };
+  }, [profileScope, pairedPin, initialTargetId, initialDialogueBackendId, contactsDraft, recommendationNonce]);
   useEffect(() => {
     setQueuedCreations([]);
     if (!taskQueue || contactsDraft || recommendationNonce) return;
@@ -3782,26 +3803,30 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
                 }}>{t("common.cancel")}</Button>}
                 {(!item.canCancel && item.state !== "creating" && item.state !== "cancelling") && <Button
                   type="button" disabled={!hydrated || hydratedProfileScope !== profileScope || submitting || hasInput || !!preparation || voice.active} onClick={() => {
-                    const epoch = submissionEpochRef.current;
-                    if (!epoch || submittingRef.current) return;
+                    if (!submissionEpochRef.current || submittingRef.current || queuedRestoreRef.current) return;
                     // The restore transaction now owns the draft. Neither the old
                     // editor timer nor unmount may queue an empty save behind it.
+                    const restore = Symbol();
+                    queuedRestoreRef.current = restore;
                     submittingRef.current = true;
-                    setSubmitting(true);
+                    setRestoringQueuedDraft(true);
                     latestDraftRef.current = undefined;
-                    const current = () => mountedRef.current && submissionEpochRef.current === epoch;
-                    void taskQueue.restore(item.operationId).then(() => {
+                    const current = () => mountedRef.current && queuedRestoreRef.current === restore;
+                    void draftSaveChainRef.current.then(async () => {
+                      if (!current()) return;
+                      await taskQueue.restore(item.operationId);
                       if (!current()) return;
                       setHydrated(false);
                       setHydratedProfileScope(undefined);
-                      if (initialTargetId !== undefined || initialDialogueBackendId !== undefined) controller.navigate({ kind: "newSession" });
+                      if (initialTargetId !== undefined || initialDialogueBackendId !== undefined) controllerRef.current.navigate({ kind: "newSession" });
                       else setRestoredQueueRevision(value => value + 1);
                     }).catch(error => {
                       if (current()) setDraftError(messageOf(error));
                     }).finally(() => {
                       if (!current()) return;
+                      queuedRestoreRef.current = undefined;
                       submittingRef.current = false;
-                      setSubmitting(false);
+                      setRestoringQueuedDraft(false);
                     });
                   }}>{t("composer.restoreQueuedInput")}</Button>}
               </li>)}
