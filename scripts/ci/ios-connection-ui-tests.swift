@@ -745,14 +745,19 @@ final class JokoConnectionUITests: XCTestCase {
         let openFind = app.buttons.matching(NSPredicate(format: "label == %@", "Find in PDF"))
         XCTAssertEqual(openFind.count, 1, "The PDF toolbar must expose one Find action before opening search.")
         let pdfWindows = app.windows.containing(.button, identifier: "Back to Files")
-        XCTAssertEqual(pdfWindows.count, 1)
-        let pdfWindow = pdfWindows.firstMatch
+        XCTAssertEqual(pdfWindows.count, 1, "The original workspace PDF must occupy one Files window.")
+        let pdfWindow = pdfWindows.element
         let toolbarFind = pdfWindow.buttons.matching(identifier: "files.pdf.find")
-        XCTAssertEqual(toolbarFind.count, 1)
+        XCTAssertEqual(toolbarFind.count, 1, "The Files window must own one PDF Find toolbar button.")
         let findButton = toolbarFind.element
-        let readers = pdfWindow.webViews.containing(.staticText, identifier: "Quartz")
-        XCTAssertEqual(readers.count, 1)
-        let originalReader = readers.firstMatch
+        // WebKit can expose multiple ancestor WebViews for the same text.
+        // Match the native reader and the actual word inside that reader.
+        let readers = pdfWindow.descendants(matching: .any).matching(identifier: "files.pdf.viewer")
+        XCTAssertEqual(readers.count, 1, "The Files window must own exactly one PDF reader.")
+        let originalReader = readers.element
+        let spans = originalReader.staticTexts.matching(identifier: "Quartz")
+        XCTAssertEqual(spans.count, 1, "The original PDF reader must own one Quartz span.")
+        XCTAssertEqual(spans.element.frame, word.frame, "Find must belong to the PDF containing the visible word.")
         let closeFind = originalReader.buttons["Close"].firstMatch
         dismissDevelopmentNotice(overlapping: openFind.element.frame, beforeConnectionInput: false)
         // Find is a toggle. A late WebView accessibility update does not mean
@@ -761,7 +766,7 @@ final class JokoConnectionUITests: XCTestCase {
             format: "label == %@ AND (elementType == %d OR elementType == %d)", "Find in PDF",
             XCUIElement.ElementType.searchField.rawValue, XCUIElement.ElementType.textField.rawValue)).firstMatch
         func openSearch(first: Bool) {
-            XCTAssertEqual(openFind.count, 1)
+            XCTAssertEqual(openFind.count, 1, "The PDF must show one closed Find action before each opening.")
             wait(findButton, "exists == true AND enabled == true AND hittable == true AND selected == false", timeout: 15)
             waitForStableLayout(findButton, in: pdfWindow, requireButton: true)
             let frame = findButton.frame
