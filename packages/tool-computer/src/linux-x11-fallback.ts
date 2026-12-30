@@ -1,19 +1,11 @@
+import { hostname } from "node:os";
 import type { ComputerCommandRunner } from "./process-runner.js";
-import { matchesWindowDetails, redactProcessCommand } from "./process-snapshot.js";
+import { ComputerProcessSnapshotReader, redactProcessCommand, type ProcessSnapshotEntry } from "./process-snapshot.js";
 import type { ComputerWindowsFallbackTool } from "./windows-fallback.js";
 
 export const LINUX_X11_EWMH_FALLBACK_SOURCE = "linux_x11_ewmh_fallback";
 export const LINUX_X11_EWMH_PYTHON_PATH = "/usr/bin/python3";
 export const LINUX_X11_EWMH_TIMEOUT_MS = 4_000;
-
-export interface LinuxX11ProcessSnapshotEntry {
-  readonly pid: number;
-  readonly parent_pid?: number;
-  readonly name?: string;
-  readonly command?: string;
-  readonly cwd?: string;
-  readonly executable?: string;
-}
 
 export interface LinuxX11FallbackWindow {
   readonly window_id: number;
@@ -35,12 +27,12 @@ export interface LinuxX11FallbackWindow {
   readonly is_on_screen: boolean;
   readonly source: typeof LINUX_X11_EWMH_FALLBACK_SOURCE;
   readonly accessibility_unavailable: true;
-  readonly process?: LinuxX11ProcessSnapshotEntry;
+  readonly process?: ProcessSnapshotEntry;
 }
 
 export interface LinuxX11EwmhFallbackSnapshot {
   readonly windows: readonly LinuxX11FallbackWindow[];
-  readonly processes: ReadonlyMap<number, LinuxX11ProcessSnapshotEntry>;
+  readonly processes: ReadonlyMap<number, ProcessSnapshotEntry>;
   readonly truncated: boolean;
   readonly totalWindowCount?: number;
 }
@@ -443,7 +435,7 @@ export function parseLinuxX11EwmhSnapshot(stdout: string): LinuxX11EwmhFallbackS
     : parsed["Processes"] !== undefined && parsed["Processes"] !== null
       ? [parsed["Processes"]]
       : [];
-  const processes = new Map<number, LinuxX11ProcessSnapshotEntry>();
+  const processes = new Map<number, ProcessSnapshotEntry>();
   for (const row of rawProcesses) {
     if (!isRecord(row)) continue;
     const pid = Number(row["ProcessId"]);
@@ -529,9 +521,12 @@ export function parseLinuxX11EwmhSnapshot(stdout: string): LinuxX11EwmhFallbackS
 }
 
 /** Parse `wmctrl -lpGx` stdout when Python ctypes X11 inspection is unavailable. */
-export function parseWmctrlWindowsOutput(stdout: string): LinuxX11EwmhFallbackSnapshot {
+export function parseWmctrlWindowsOutput(stdout: string): Pick<LinuxX11EwmhFallbackSnapshot, "windows" | "truncated" | "totalWindowCount"> {
   const windows: LinuxX11FallbackWindow[] = [];
-  const processes = new Map<number, LinuxX11ProcessSnapshotEntry>();
+  const local = hostname().toLowerCase().replace(/\.+$/u, "");
+  const localNames = new Set([local, local.split(".")[0], "localhost", "localhost.localdomain", "127.0.0.1", "::1"]);
+  if (!local.includes(".")) localNames.add(local + ".localdomain");
+  let totalWindowCount = 0;
   for (const rawLine of stdout.split(/\r?\n/u)) {
     const line = rawLine.trim();
     if (!line) continue;
@@ -545,15 +540,16 @@ export function parseWmctrlWindowsOutput(stdout: string): LinuxX11EwmhFallbackSn
     const width = Number.parseInt(match[6]!, 10);
     const height = Number.parseInt(match[7]!, 10);
     const wmClass = match[8]!;
+    const machine = match[9]!;
+    const remote = !localNames.has(machine.toLowerCase().replace(/\.+$/u, ""));
     const title = (match[10] ?? "").trim();
     if (!Number.isSafeInteger(windowId) || windowId < 0 || !Number.isInteger(pid) || pid <= 0) continue;
     const appName = wmClass.split(".").at(-1) || wmClass;
-    const proc: LinuxX11ProcessSnapshotEntry = processes.get(pid) ?? { pid, name: appName };
-    processes.set(pid, proc);
+    if (++totalWindowCount > 256) continue;
     const isOnScreen = width > 0 && height > 0;
     windows.push({
       window_id: windowId,
-      pid,
+      ...(remote ? { remote_client: true, client_machine: machine } : { pid }),
       app_name: appName,
       title,
       wm_class: wmClass,
@@ -563,12 +559,10 @@ export function parseWmctrlWindowsOutput(stdout: string): LinuxX11EwmhFallbackSn
       is_minimized: false,
       is_on_screen: isOnScreen,
       source: LINUX_X11_EWMH_FALLBACK_SOURCE,
-      accessibility_unavailable: true,
-      process: proc
+      accessibility_unavailable: true
     });
-    if (windows.length >= 256) break;
   }
-  return { windows, processes, truncated: false, totalWindowCount: windows.length };
+  return { windows, truncated: totalWindowCount > windows.length, totalWindowCount };
 }
 
 export async function callLinuxX11ComputerFallback(
@@ -583,6 +577,7 @@ export async function callLinuxX11ComputerFallback(
     throw new Error("Linux X11 EWMH fallback is only available on local X11 sessions.");
   }
 
+  options.signal?.throwIfAborted();
   let snapshot: LinuxX11EwmhFallbackSnapshot | undefined;
   let lastError: unknown;
   try {
@@ -603,7 +598,10 @@ export async function callLinuxX11ComputerFallback(
     lastError = error;
   }
 
+  const reader = new ComputerProcessSnapshotReader({ platform: "linux", runner });
+  let available = true;
   if (snapshot === undefined) {
+    options.signal?.throwIfAborted();
     const wmctrlResult = await runner.run({
       command: "wmctrl",
       arguments: ["-lpGx"],
@@ -612,13 +610,18 @@ export async function callLinuxX11ComputerFallback(
       maximumStdoutBytes: 2 * 1024 * 1024,
       maximumStderrBytes: 32 * 1024
     });
+    options.signal?.throwIfAborted();
     if (wmctrlResult.exitCode !== 0 || wmctrlResult.stdoutTruncated) {
       throw lastError instanceof Error
         ? lastError
         : new Error(wmctrlResult.stderr.trim() || "Linux X11 EWMH/wmctrl fallback failed.");
     }
-    snapshot = parseWmctrlWindowsOutput(wmctrlResult.stdout);
+    const parsed = parseWmctrlWindowsOutput(wmctrlResult.stdout);
+    const observed = await reader.localWindowProcesses(new Set(parsed.windows.flatMap(win => win.pid ? [win.pid] : [])), options.signal);
+    available = observed.available;
+    snapshot = { ...parsed, processes: observed.processes };
   }
+  options.signal?.throwIfAborted();
 
   if (name === "list_apps") {
     const apps = [...snapshot.processes.values()].flatMap((proc) => {
@@ -661,29 +664,19 @@ export async function callLinuxX11ComputerFallback(
     };
   }
 
-  return {
+  const pid = arguments_["pid"];
+  const windows = snapshot.windows.filter(win =>
+    (!(typeof pid === "number" && Number.isInteger(pid) && pid > 0) || win.pid === pid)
+    && (arguments_["on_screen_only"] !== true || win.is_on_screen));
+  return reader.enrichAndFilter({
     ok: true,
     source: LINUX_X11_EWMH_FALLBACK_SOURCE,
     degraded: true,
     accessibility_unavailable: true,
     ...(snapshot.truncated ? { truncated: true } : {}),
     ...(snapshot.truncated && snapshot.totalWindowCount !== undefined ? { total_window_count: snapshot.totalWindowCount } : {}),
-    windows: filterLinuxX11Windows(snapshot.windows, arguments_)
-  };
-}
-
-function filterLinuxX11Windows(
-  windows: readonly LinuxX11FallbackWindow[],
-  arguments_: Readonly<Record<string, unknown>>
-): readonly LinuxX11FallbackWindow[] {
-  const pid = typeof arguments_["pid"] === "number" && Number.isInteger(arguments_["pid"]) && arguments_["pid"] > 0
-    ? arguments_["pid"]
-    : undefined;
-  const onScreenOnly = arguments_["on_screen_only"] === true;
-  return windows.filter((window) =>
-    (pid === undefined || window.pid === pid) && (!onScreenOnly || window.is_on_screen)
-    && matchesWindowDetails({ ...window }, arguments_, "linux")
-  );
+    windows
+  }, arguments_, options.signal, { available, processes: snapshot.processes });
 }
 
 function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {

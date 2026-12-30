@@ -6,7 +6,7 @@ import type {
   ComputerHostPlatform
 } from "./process-runner.js";
 
-interface ProcessSnapshotEntry {
+export interface ProcessSnapshotEntry {
   readonly pid: number;
   readonly parent_pid?: number;
   readonly name?: string;
@@ -44,7 +44,8 @@ export class ComputerProcessSnapshotReader {
   async enrichAndFilter(
     payload: Readonly<Record<string, unknown>>,
     arguments_: Readonly<Record<string, unknown>>,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    observed?: ProcessSnapshot
   ): Promise<Readonly<Record<string, unknown>>> {
     const directWindows = Array.isArray(payload["windows"]) ? payload["windows"] : undefined;
     const data = isRecord(payload["data"]) ? payload["data"] : undefined;
@@ -53,14 +54,14 @@ export class ComputerProcessSnapshotReader {
     if (rawWindows === undefined) return payload;
     const windows = rawWindows.filter(isRecord);
     const needsSnapshot = windows.some((window) => validPid(window["pid"]) !== undefined);
-    const snapshot = needsSnapshot
+    const snapshot = observed ?? (needsSnapshot
       ? await this.#snapshot(hasProcessFilter(arguments_), signal)
-      : { available: true, processes: new Map<number, ProcessSnapshotEntry>() };
+      : { available: true, processes: new Map<number, ProcessSnapshotEntry>() });
     const workspaceCache = new Map<string, string | undefined>();
     const enriched = await Promise.all(windows.map(async (window) => {
       const pid = validPid(window["pid"]);
       let processInfo = pid === undefined ? undefined : snapshot.processes.get(pid);
-      if (processInfo !== undefined && this.#platform === "linux" && processInfo.cwd === undefined) {
+      if (processInfo !== undefined && this.#platform === "linux" && processInfo.cwd === undefined && !observed) {
         try {
           processInfo = { ...processInfo, cwd: await fileSystem.readlink(`/proc/${processInfo.pid}/cwd`) };
         } catch {
@@ -82,7 +83,7 @@ export class ComputerProcessSnapshotReader {
       return {
         ...details,
         ...(processPayload === undefined ? {} : { process: processPayload }),
-        ...(processInfo === undefined ? {} : { identity: this.#identity(window, processInfo, workspaceCache) })
+        ...(processPayload === undefined || !processInfo ? {} : { identity: this.#identity(window, processPayload, workspaceCache) })
       };
     }));
     const filtered = enriched.filter((window) => matchesWindowDetails(window, arguments_, this.#platform));
@@ -116,6 +117,21 @@ export class ComputerProcessSnapshotReader {
       if (/(?:^|[\\/"'])cua-?driver(?:\.exe)?["']?\s+["']?mcp["']?(?:\s|$)/iu.test(command)) return true;
     }
     return false;
+  }
+
+  /** wmctrl supplies window metadata but no trustworthy process names. */
+  async localWindowProcesses(pids: ReadonlySet<number>, signal?: AbortSignal): Promise<ProcessSnapshot> {
+    if (!pids.size) return { available: true, processes: new Map() };
+    const snapshot = await this.#read(signal);
+    const processes = new Map<number, ProcessSnapshotEntry>();
+    for (const pid of pids) {
+      const entry = snapshot.processes.get(pid);
+      if (!entry) continue;
+      signal?.throwIfAborted();
+      const cwd = await fileSystem.readlink(`/proc/${pid}/cwd`).catch(() => undefined);
+      processes.set(pid, { ...entry, cwd, ...(entry.command && { command: redactProcessCommand(entry.command) }) });
+    }
+    return { available: snapshot.available, processes };
   }
 
   async #snapshot(forceFresh: boolean, signal?: AbortSignal): Promise<ProcessSnapshot> {
