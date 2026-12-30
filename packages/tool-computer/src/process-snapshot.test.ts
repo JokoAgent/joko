@@ -5,7 +5,7 @@ import type {
   ComputerCommandResult,
   ComputerCommandRunner
 } from "./process-runner.js";
-import { ComputerProcessSnapshotReader } from "./process-snapshot.js";
+import { ComputerProcessSnapshotReader, redactProcessCommand } from "./process-snapshot.js";
 
 describe("ComputerProcessSnapshotReader", () => {
   it("enriches windows with bounded host identity and redacts command credentials", async () => {
@@ -53,6 +53,54 @@ describe("ComputerProcessSnapshotReader", () => {
     }));
   });
 
+  it("keeps credential arguments out of process details, identity, and window filters", async () => {
+    const reader = new ComputerProcessSnapshotReader({
+      platform: "win32",
+      runner: runnerReturning(result(JSON.stringify({
+        ProcessId: 7, Name: "editor.exe",
+        CommandLine: 'editor.exe --token "test C:\\hidden\\marker" --authorization Bearer tail-value --port=8123'
+      }))),
+      pathExists: path => path === "C:\\hidden\\.git"
+    });
+    const data = { windows: [{ pid: 7 }] };
+    const visible = await reader.enrichAndFilter(data, { query: "8123" });
+    expect(visible).toMatchObject({ windows: [{ process: { command: "editor.exe --token [redacted] --authorization [redacted] --port=8123" } }] });
+    for (const filters of [{ workspace_root: "C:\\hidden" }, { process_name: "marker" }, { query: "tail-value" }]) {
+      expect(await reader.enrichAndFilter(data, filters)).toMatchObject({ windows: [] });
+    }
+  });
+
+  it.each([
+    "API_KEY='one two'", '--password="one \\"two\\" three"', "/credential 'one two'",
+    'Bearer "one two"', "--token=one\\ two"
+  ])("redacts a whole argument before a second X11 projection (%#)", value => {
+    const command = redactProcessCommand("editor " + value + " --ready");
+    expect(command).toMatch(/^editor \S+ ?\[redacted\] --ready$/u);
+    expect(redactProcessCommand(command)).toBe(command);
+  });
+
+  it("recognizes a quoted option as one argument and hides truncated values", () => {
+    const command = redactProcessCommand('editor "--token=one two" "API_KEY=three four" --ready');
+    expect(command).toBe('editor "--token=[redacted]" "API_KEY=[redacted]" --ready');
+    expect(redactProcessCommand(command)).toBe(command);
+    expect(redactProcessCommand('editor --secret "one two')).toBe("editor --secret [redacted]");
+  });
+
+  it("uses the complete quoted workspace even when a sibling with a shorter name exists", async () => {
+    const reader = new ComputerProcessSnapshotReader({
+      platform: "win32",
+      runner: runnerReturning(result(JSON.stringify({
+        ProcessId: 7, Name: "chrome.exe", CommandLine: 'chrome.exe "--user-data-dir=C:\\My Project\\profile"'
+      }))),
+      pathExists: path => ["C:\\My\\.git", "C:\\My Project\\.git"].includes(path)
+    });
+    const data = { windows: [{ pid: 7 }] };
+    expect(await reader.enrichAndFilter(data, { workspace_root: "C:\\My" })).toMatchObject({ windows: [] });
+    expect(await reader.enrichAndFilter(data, { workspace_root: "C:\\My Project" })).toMatchObject({
+      windows: [{ pid: 7, identity: { kind: "browser", workspace_root: "C:\\My Project" } }]
+    });
+  });
+
   it("searches visible values without treating a schema key, directory or app label as a process", async () => {
     const reader = new ComputerProcessSnapshotReader({
       platform: "win32",
@@ -84,14 +132,16 @@ describe("ComputerProcessSnapshotReader", () => {
       platform: "darwin",
       runner: runnerReturning(result([
         "7 1 /bin/edit /repo/project/file", "8 1 /bin/edit /repo/project-copy/file",
-        '9 1 /bin/edit "/repo/project /file"', "10 1 /bin/edit /repo\\project/file"
+        '9 1 /bin/edit "/repo/project /file"', "10 1 /bin/edit /repo\\project/file",
+        "11 1 /bin/edit --file=/repo/project/../outside/file"
       ].join("\n"))),
       pathExists: () => false
     });
-    const data = { windows: [7, 8, 9, 10].map(pid => ({ pid })) };
+    const data = { windows: [7, 8, 9, 10, 11].map(pid => ({ pid })) };
     expect(await reader.enrichAndFilter(data, { workspace_root: "/repo/project " })).toMatchObject({ windows: [{ pid: 9 }] });
     expect(await reader.enrichAndFilter(data, { workspace_root: "/repo\\project" })).toMatchObject({ windows: [{ pid: 10 }] });
     expect(await reader.enrichAndFilter(data, { workspace_root: "/repo/project" })).toMatchObject({ windows: [{ pid: 7 }] });
+    expect(await reader.enrichAndFilter(data, { workspace_root: "/repo/outside" })).toMatchObject({ windows: [{ pid: 11 }] });
   });
 
   it("advises on simulator and web input by app and process even when titles suggest a different runtime", async () => {

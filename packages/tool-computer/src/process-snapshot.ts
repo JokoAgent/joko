@@ -282,9 +282,9 @@ export function matchesWindowDetails(
   const root = args["workspace_root"];
   if (typeof root !== "string" || root.trim() === "") return true;
   const workspace = platform !== "win32" && root.startsWith("/") ? root : root.trim();
-  return [proc?.["cwd"], executable, identity?.["workspace_root"]].some(candidate =>
+  return [proc?.["cwd"], executable, identity?.["workspace_root"], ...commandPaths(command, platform)].some(candidate =>
     typeof candidate === "string" && candidate.trim() !== "" && sameOrChildPath(candidate, workspace, platform)
-  ) || commandContainsPath(command, workspace, platform);
+  );
 }
 
 function parsePosixProcesses(output: string, platform: ComputerHostPlatform): readonly ProcessSnapshotEntry[] {
@@ -339,11 +339,35 @@ function executableFromCommand(command: string | undefined, platform: ComputerHo
   return value.split(/\s+/u)[0];
 }
 
+// Process tables expose a single line, not argv. Do not cut a quoted value
+// at its first space or inspect a second argument inside a sensitive value.
+function argumentEnd(command: string, start: number): number {
+  let quote: string | undefined;
+  for (let i = start; i < command.length; i++) {
+    const ch = command[i]!;
+    if (ch === "\\" && quote !== "'" && i + 1 < command.length) {
+      i++;
+    } else if (quote) {
+      if (ch === quote) quote = undefined;
+    } else if (ch === '"' || ch === "'") {
+      quote = ch;
+    } else if (/\s/u.test(ch)) return i;
+  }
+  return command.length;
+}
+
 function commandPaths(command: string | undefined, platform: ComputerHostPlatform): readonly string[] {
   if (command === undefined) return [];
-  return platform === "win32"
-    ? command.match(/[A-Za-z]:\\[^\s"]+/gu) ?? []
-    : command.match(/\/[^\s"']+/gu) ?? [];
+  const paths: string[] = [];
+  const absolute = platform === "win32" ? /(?:^|[=(])["']?([a-z]:[\\/].*)/iu : /(?:^|[=(])["']?(\/.*)/u;
+  for (let start = 0; start < command.length;) {
+    const end = argumentEnd(command, start);
+    const argument = command.slice(start, end).replace(/^["']|["']$/gu, "");
+    const candidate = absolute.exec(argument)?.[1];
+    if (candidate) paths.push(candidate);
+    start = end + 1;
+  }
+  return paths;
 }
 
 function findWorkspaceRoot(
@@ -383,27 +407,24 @@ function sameOrChildPath(candidate: string, parent: string, platform: ComputerHo
   return child !== "" && child !== ".." && !child.startsWith(`..${api.sep}`) && !api.isAbsolute(child);
 }
 
-function commandContainsPath(command: string | undefined, parent: string, platform: ComputerHostPlatform): boolean {
-  if (command === undefined) return false;
-  const normalize = (value: string) => platform === "win32" ? value.toLowerCase().replaceAll("\\", "/") : value;
-  const normalizedCommand = normalize(command);
-  const normalizedParent = normalize(pathApi(platform).resolve(parent));
-  for (let at = normalizedCommand.indexOf(normalizedParent); at >= 0; at = normalizedCommand.indexOf(normalizedParent, at + 1)) {
-    const before = normalizedCommand[at - 1] ?? " ";
-    const after = normalizedCommand[at + normalizedParent.length] ?? " ";
-    if (before === '"' || before === "'") {
-      if (after === before || after === "/" || normalizedParent.endsWith("/")) return true;
-    } else if (/[\s=(]/u.test(before) && (normalizedParent.endsWith("/") || /[\s/'")]/u.test(after))) return true;
-  }
-  return false;
-}
-
 export function redactProcessCommand(command: string): string {
-  const redacted = command
-    .replace(/\b(https?:\/\/)[^\s/@:]+:[^\s/@]+@/giu, "$1[credentials]@")
-    .replace(/\b([A-Za-z_]*(?:TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|AUTH|COOKIE|API_KEY)[A-Za-z_]*)=([^\s]+)/giu, "$1=[redacted]")
-    .replace(/((?:--?|\/)(?:token|secret|password|passwd|credential|authorization|api[-_]?key)(?:=|\s+))([^\s]+)/giu, "$1[redacted]")
-    .replace(/\bBearer\s+[^\s]+/giu, "Bearer [redacted]");
+  const line = command.replace(/\b(https?:\/\/)[^\s/@:]+:[^\s/@]+@/giu, "$1[credentials]@");
+  const sensitive = /\b[A-Za-z_]*(?:TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|AUTH|COOKIE|API_KEY)[A-Za-z_]*=|(?:--?|\/)(?:token|secret|password|passwd|credential|authorization|api[-_]?key)(?:=|\s+)|\bBearer\s+/giu;
+  let redacted = "", from = 0;
+  for (let match = sensitive.exec(line); match; match = sensitive.exec(line)) {
+    const start = sensitive.lastIndex;
+    const before = line[match.index - 1];
+    const wrapped = before === '"' || before === "'";
+    let end = argumentEnd(line, wrapped ? match.index - 1 : start);
+    if (line.slice(start, end).toLowerCase() === "bearer") {
+      while (end < line.length && /\s/u.test(line[end]!)) end++;
+      end = argumentEnd(line, end);
+    }
+    redacted += line.slice(from, start) + "[redacted]";
+    from = wrapped && line[end - 1] === before ? end - 1 : end;
+    sensitive.lastIndex = end;
+  }
+  redacted += line.slice(from);
   return redacted.length <= 16 * 1024 ? redacted : `${redacted.slice(0, 16 * 1024 - 1)}…`;
 }
 

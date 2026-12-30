@@ -2016,10 +2016,10 @@ jobs:
         shell: bash
         run: dbus-run-session -- env JOKO_TEST_PLASMA_IDLE=1 pnpm --filter @joko/desktop exec vitest run --reporter=verbose src/input-handoff-native-host.test.ts test/input-handoff-native-host.test.ts src/input-handoff-macos-driver.test.ts src/plasma-idle.test.ts src/wayland-idle.test.ts
 
-      - name: Verify Computer enumeration after driver timeout on a private X11 desktop
+      - name: Verify process redaction, workspace filters and Computer enumeration on a private X11 desktop
         if: ${{ (matrix.workload == 'product' || matrix.workload == 'browser-regressions') && !cancelled() && steps.source_check.outcome == 'success' && runner.os == 'Linux' && inputs.scope != 'desktop-product' }}
         shell: bash
-        run: xvfb-run --auto-servernum --server-args="-screen 0 1280x1024x24" bash scripts/ci/run-linux-gui.sh pnpm --filter @joko/tool-computer exec vitest run --reporter=verbose src/linux-x11-fallback.test.ts
+        run: xvfb-run --auto-servernum --server-args="-screen 0 1280x1024x24" bash scripts/ci/run-linux-gui.sh pnpm --filter @joko/tool-computer exec vitest run --reporter=verbose src/process-snapshot.test.ts src/linux-x11-fallback.test.ts
         env:
           JOKO_TEST_X11_ENUMERATION: "1"
           XDG_SESSION_TYPE: x11
