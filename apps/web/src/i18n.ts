@@ -7859,6 +7859,13 @@ const en = {
   ,"worktreeBar.idleCountBadge": "{count} IDLE"
   ,"worktreeBar.snooze7d": "Snooze 7d"
   ,"worktreeBar.clutterCounts": "Local branches {branches} · Worktrees {worktrees}"
+  ,"worktreeStorage.title": "Worktree storage"
+  ,"worktreeStorage.current": "Current task"
+  ,"worktreeStorage.open": "Open task {name}"
+  ,"worktreeStorage.inUse": "{size} in use"
+  ,"worktreeStorage.reclaimable": "{size} reclaimable"
+  ,"worktreeStorage.free": "{free} free on disk"
+  ,"worktreeStorage.low": "Low disk space · {free} free"
   ,"worktreeBar.direct": "Direct cleanup"
   ,"worktreeBar.review": "AI review"
   ,"worktreeCleanup.skipped.bare-or-not-repo": "The repository has no usable checkout."
@@ -13399,6 +13406,13 @@ const zhBase: Record<MessageKey, string> = {
   "worktreeBar.idleCountBadge": "{count} 闲置",
   "worktreeBar.snooze7d": "静默 7 天",
   "worktreeBar.clutterCounts": "{branches} 个本地分支 · {worktrees} 个工作树",
+  "worktreeStorage.title": "工作树占用空间",
+  "worktreeStorage.current": "当前任务",
+  "worktreeStorage.open": "打开任务「{name}」",
+  "worktreeStorage.inUse": "使用中 {size}",
+  "worktreeStorage.reclaimable": "可回收 {size}",
+  "worktreeStorage.free": "磁盘可用 {free}",
+  "worktreeStorage.low": "磁盘空间不足 · 剩余 {free}",
   "worktreeBar.direct": "直接清理",
   "worktreeBar.review": "AI 评估",
   "worktreeCleanup.skipped.bare-or-not-repo": "仓库没有可用的检出目录。",

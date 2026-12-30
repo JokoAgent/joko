@@ -239,6 +239,7 @@ export function createWorktreeConnectService(
       return create(contract.ListWorktreeCleanupOverviewResponseSchema, {
         policy: toProtoAutoCleanupPolicy(overview.policy),
         repos: overview.repos.map((repo) => create(contract.RepoWorktreeCleanupOverviewSchema, {
+          ...(repo.volume && { volume: repo.volume }),
           repoKey: repo.repoKey,
           repoDisplayName: repo.repoDisplayName,
           repoPathDisplay: repo.repoPathDisplay,

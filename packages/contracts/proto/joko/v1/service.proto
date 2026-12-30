@@ -2207,6 +2207,11 @@ message WorktreeCleanupCandidate {
   repeated WorktreeSessionRef active_sessions = 20;
 }
 
+message WorktreeStorageVolume {
+  uint64 total_bytes = 1;
+  uint64 free_bytes = 2;
+}
+
 message RepoWorktreeCleanupOverview {
   string repo_key = 1;
   string repo_display_name = 2;
@@ -2218,6 +2223,8 @@ message RepoWorktreeCleanupOverview {
   int32 protected_count = 8;
   int64 safe_reclaimable_bytes = 9;
   bool safe_reclaimable_approximate = 10;
+  // Filesystem containing the trusted project. Absent when it cannot be measured.
+  WorktreeStorageVolume volume = 11;
 }
 
 message ListWorktreeCleanupOverviewRequest {

@@ -18500,6 +18500,7 @@ function mapWorktreeCleanupCandidate(candidate: WorktreeCleanupCandidate): Workt
 
 function mapRepoWorktreeCleanupOverview(repo: RepoWorktreeCleanupOverview): RepoWorktreeCleanupOverviewView {
   return {
+    ...(repo.volume && { volume: { totalBytes: repo.volume.totalBytes, freeBytes: repo.volume.freeBytes } }),
     repoKey: repo.repoKey,
     repoDisplayName: repo.repoDisplayName,
     repoPathDisplay: repo.repoPathDisplay,

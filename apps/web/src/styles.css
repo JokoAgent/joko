@@ -1235,6 +1235,15 @@ body.sidebar-is-sorting, body.sidebar-is-sorting * { cursor: grabbing !important
 .breadcrumbs .task-tag-dots { flex: 0 0 auto; }
 .session-heading__status { min-width: 0; display: flex; align-items: center; gap: 7px; color: var(--text-soft); font-size: var(--text-10); white-space: nowrap; }
 .session-heading__branch { max-width: 180px; overflow: hidden; text-overflow: ellipsis; }
+.worktree-storage { display: inline-flex; align-items: center; gap: 4px; min-height: 28px; min-width: 28px; justify-content: center; padding: 4px; border: 1px solid transparent; border-radius: var(--radius-sm); color: var(--text-soft); background: transparent; font-size: var(--text-11); white-space: nowrap; }
+.worktree-storage:hover, .worktree-storage[aria-expanded=true] { border-color: var(--line); background: var(--surface); }
+.worktree-storage svg { width: 14px; height: 14px; flex-shrink: 0; }
+.worktree-storage span { overflow: hidden; text-overflow: ellipsis; }
+.worktree-storage--low { color: var(--warning); }
+.worktree-storage__summary, .worktree-storage__owner { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: space-between; font-size: var(--text-12); overflow-wrap: anywhere; }
+.worktree-storage__summary { padding: 0 0 12px; }
+.worktree-storage__summary strong { flex-basis: 100%; }
+@media (max-width: 960px) { .worktree-storage span { display: none; } }
 .session-header__actions { display: flex; flex: 0 0 auto; align-items: center; gap: 4px; }
 .session-header__actions .button { min-height: 30px; }
 .session-header__actions .session-header__abort { height: 30px; min-height: 28px; gap: 5px; border-radius: var(--radius-sm); padding: 0 10px; font-size: var(--text-11); }

@@ -1,4 +1,4 @@
-import { useLayoutEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import type { AppController } from "../controller.js";
 import type { CleanupIdleWorktreesResultView, WorktreeCleanupCandidateView, WorktreeCleanupOverviewView } from "../model.js";
 import type { Translator } from "./types.js";
@@ -10,13 +10,23 @@ import {
 
 type PolicyChange = Parameters<AppController["setWorktreeAutoCleanupPolicy"]>[0];
 
-/** Mounted for one target and one connection. Only the service can grant cleanup IDs. */
-export function ProjectWorktreeCleanup({ controller, targetId, disabled, t, onRefreshWorkspaceSummary }: {
+interface ProjectCleanupProps {
   readonly controller: AppController;
   readonly targetId: string;
   readonly disabled: boolean;
   readonly t: Translator;
-  readonly onRefreshWorkspaceSummary: () => void;
+  readonly onRefreshWorkspaceSummary?: () => void;
+}
+
+export function ProjectWorktreeCleanup(props: ProjectCleanupProps) {
+  return useProjectWorktreeCleanup(props).panel;
+}
+
+/** Mounted for one target and one connection. Only the service can grant cleanup IDs. */
+export function useProjectWorktreeCleanup({ controller, targetId, disabled, t, onRefreshWorkspaceSummary,
+  visible = true, renderOwners }: ProjectCleanupProps & {
+  readonly visible?: boolean;
+  readonly renderOwners?: (item: WorktreeCleanupCandidateView, busy: boolean) => ReactNode;
 }) {
   const [overview, setOverview] = useState<WorktreeCleanupOverviewView>();
   const [chosen, setChosen] = useState<ReadonlySet<string>>(new Set());
@@ -38,7 +48,7 @@ export function ProjectWorktreeCleanup({ controller, targetId, disabled, t, onRe
       if (signal.aborted) return;
       const repos = current.repos.filter(repo => repo.targetIds.includes(targetId));
       setOverview({ ...current, repos });
-      setChosen(new Set(repos.flatMap(repo => repo.candidates.filter(item => item.category === "safe").map(item => item.cleanupId))));
+      setChosen(new Set(repos.flatMap(repo => repo.candidates.filter(item => item.category === "safe" && !item.activeSessions.length).map(item => item.cleanupId))));
     } catch { if (!signal.aborted) setError("load"); }
   };
   useLayoutEffect(() => {
@@ -91,12 +101,12 @@ export function ProjectWorktreeCleanup({ controller, targetId, disabled, t, onRe
       active.current = false;
       if (!signal.aborted) {
         setBusy(false);
-        onRefreshWorkspaceSummary();
+        onRefreshWorkspaceSummary?.();
       }
     }
   };
 
-  return <div className="new-task-branch-popover__cleanup-summary" aria-busy={busy || (!overview && !error)}>
+  const panel = visible && <div className="new-task-branch-popover__cleanup-summary" aria-busy={busy || (!overview && !error)}>
     <WorktreeCleanupResults receipts={receipts} t={t} />
     {error && <div role="alert" className="inline-error">
       {t(error === "load" ? "worktreeRecycle.loadFailed" : "worktreeRecycle.actionFailed")}
@@ -120,7 +130,7 @@ export function ProjectWorktreeCleanup({ controller, targetId, disabled, t, onRe
       {!!candidates.length && <ul className="worktree-cleanup-candidates">
         {candidates.map(item => {
           const title = item.branch || item.name;
-          const selectable = item.category === "safe" || isCleanUnpushedManagedCandidate(item);
+          const selectable = (item.category === "safe" && !item.activeSessions.length) || isCleanUnpushedManagedCandidate(item);
           return <li className="worktree-cleanup-candidate" key={item.cleanupId}>
             {selectable && <CheckboxControl checked={chosen.has(item.cleanupId)} disabled={locked}
               aria-label={t("worktreeBar.select", { branch: title })} onChange={event => {
@@ -137,6 +147,7 @@ export function ProjectWorktreeCleanup({ controller, targetId, disabled, t, onRe
                 <span key={badge.key} className={`worktree-cleanup-badge worktree-cleanup-badge--${badge.tone}`}>{badge.label}</span>)}</div>
               <p className="worktree-recycle-path">{item.pathDisplay}</p>
               <small>{t("worktreeCleanup.candidateMeta", { days: item.idleDays, size: size([item]) })}</small>
+              {renderOwners?.(item, locked)}
             </div>
           </li>;
         })}
@@ -152,4 +163,8 @@ export function ProjectWorktreeCleanup({ controller, targetId, disabled, t, onRe
       </div>}
     </>}
   </div>;
+  return { overview, panel, size, busy, refresh() {
+    const signal = lifetime.current;
+    if (signal && !signal.aborted && !active.current && (overview || error)) void read(signal);
+  } };
 }

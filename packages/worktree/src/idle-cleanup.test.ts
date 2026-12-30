@@ -534,8 +534,9 @@ describe("safeguards, index-flag masked files, idle days, recovery snapshots, an
     });
     expect(estimateDiskBytes).not.toHaveBeenCalled();
     const running = async () => ({ protectedReason: "running-session" as const });
-    expect((await inspectRepoWorktreeCandidates(ws.repo, { ...settings, inspectLiveProtection: running })).candidates[0])
-      .toMatchObject({ protectedReason: "running-session" });
+    expect((await inspectRepoWorktreeCandidates(ws.repo, { ...settings, estimateDiskBytes, inspectLiveProtection: running })).candidates[0])
+      .toMatchObject({ protectedReason: "running-session", estimatedBytesKnown: false });
+    expect(estimateDiskBytes).not.toHaveBeenCalled();
     expect((await cleanupRepoIdleWorktrees(ws.repo, { ...request, inspectLiveProtection: running })).skipped)
       .toEqual([{ path: wt, reason: "running-session" }]);
     for (const mode of ["auto", "manual"] as const) {

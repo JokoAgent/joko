@@ -6895,6 +6895,7 @@ export interface WorktreeCleanupCandidateView {
 }
 
 export interface RepoWorktreeCleanupOverviewView {
+  readonly volume?: { readonly totalBytes: bigint; readonly freeBytes: bigint };
   readonly repoKey: string;
   readonly repoDisplayName: string;
   readonly repoPathDisplay: string;

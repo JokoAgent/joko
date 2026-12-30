@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { statfs } from "node:fs/promises";
 import { basename, dirname, resolve, sep } from "node:path";
 
 import type { SessionWorktreeBinding, TargetDescriptor } from "@joko/core";
@@ -66,6 +67,7 @@ const HEX_64_RE = /^[a-f0-9]{64}$/u;
 const MAX_CLEANUP_ID_CACHE_ENTRIES = 4_096;
 
 export interface RepoWorktreeCleanupOverviewItem {
+  readonly volume?: { readonly totalBytes: bigint; readonly freeBytes: bigint };
   readonly repoKey: string;
   readonly repoDisplayName: string;
   readonly repoPathDisplay: string;
@@ -76,6 +78,12 @@ export interface RepoWorktreeCleanupOverviewItem {
   readonly protectedCount: number;
   readonly safeReclaimableBytes: number;
   readonly safeReclaimableApproximate: boolean;
+}
+
+async function projectVolume(root: string): Promise<RepoWorktreeCleanupOverviewItem["volume"]> {
+  const disk = await statfs(root, { bigint: true }).catch(() => undefined);
+  if (!disk || disk.bsize <= 0n || disk.blocks <= 0n || disk.bavail < 0n || disk.bavail > disk.blocks) return undefined;
+  return { totalBytes: disk.bsize * disk.blocks, freeBytes: disk.bsize * disk.bavail };
 }
 
 export interface WorktreeCleanupOverviewResult {
@@ -679,7 +687,7 @@ export class SessionWorktreeCleanupEngine {
           isManagedWorktreePath: matcher,
           inspectLiveProtection: oracle,
           reportGitLinkError: this.#reportGitLinkError,
-          skipProtectedDiskEstimate: true,
+          skipProtectedDiskEstimate: options?.targetIds?.length !== 1,
           now: () => scannedAtMs,
           signal: options?.signal
         });
@@ -689,7 +697,9 @@ export class SessionWorktreeCleanupEngine {
             wtPhysicalPath: candidate.path
           });
         }
-        return { group, inspection };
+        const volume = inspection.isBareOrInvalid ? undefined : await projectVolume(inspection.mainRepoRoot);
+        options?.signal?.throwIfAborted();
+        return { group, inspection, volume };
       }
     );
 
@@ -700,7 +710,7 @@ export class SessionWorktreeCleanupEngine {
     let totalReclaimableBytes = 0;
     let totalReclaimableApproximate = false;
 
-    for (const { group, inspection } of inspections) {
+    for (const { group, inspection, volume } of inspections) {
       if (inspection.isBareOrInvalid) continue;
       totalSafeCount += inspection.safeCount;
       totalCautionCount += inspection.cautionCount;
@@ -710,6 +720,7 @@ export class SessionWorktreeCleanupEngine {
         totalReclaimableApproximate = true;
       }
       repos.push({
+        ...(volume && { volume }),
         repoKey: group.repoKey,
         repoDisplayName: group.repoDisplayName,
         repoPathDisplay: inspection.mainRepoRoot,

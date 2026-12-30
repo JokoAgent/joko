@@ -100,6 +100,28 @@ mountedIt("retains a sparse profile in the production editor and sends the first
   expect(await readFile(join(binding.path, "docs", "readme.txt"), "utf8")).toBe("selected content\n");
   await expect(readFile(join(binding.path, "src", "main.txt"))).rejects.toMatchObject({ code: "ENOENT" });
   expect(await readFile(join(repository, "src", "main.txt"), "utf8")).toBe("source content\n");
+  await expect.poll(() => node.adapter().sendCalls.filter(input => input.text === message).length, { timeout: 25_000 }).toBe(1);
+  for (const [width, theme] of [[390, "dark"], [1280, "light"]] as const) {
+    await page.setViewportSize({ width, height: 900 });
+    await setBrowserColorScheme(page, theme);
+    if (width === 390) await closeCompactNavigationDrawer(page);
+    const storage = page.getByRole("button", { name: "Worktree storage", exact: true });
+    if (evidence) await page.screenshot({ path: join(evidence, `storage-header-${width}.png`) });
+    await storage.click({ timeout: 15_000 });
+    const dialog = page.getByRole("dialog", { name: "Worktree storage" });
+    await dialog.getByText("Current task", { exact: true }).waitFor({ timeout: 15_000 });
+    expect(await dialog.getByText(/free on disk|Low disk space/u).count()).toBe(1);
+    expect(await dialog.getByText(/^[~\d.]+ (?:B|KB|MB|GB) in use$/u).count()).toBe(1);
+    const active = dialog.locator(".worktree-cleanup-candidate").filter({ hasText: "Current task" });
+    expect(await active.getByRole("checkbox").count()).toBe(0);
+    expect(await active.getByRole("button", { name: "Archive task" }).count()).toBe(1);
+    expect(await dialog.evaluate(element => element.scrollWidth <= element.clientWidth && document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    if (evidence) await page.screenshot({ path: join(evidence, `storage-${width}-${theme}.png`) });
+    await page.keyboard.press("Escape");
+    await dialog.waitFor({ state: "hidden" });
+  }
+  expect(node.adapter().sendCalls.filter(input => input.text === message)).toHaveLength(1);
+  expect(store.findSessionWorktree(sent()[0]!.descriptor.id)).toMatchObject({ state: "active", path: binding.path });
   expect(errors).toEqual([]);
 });
 

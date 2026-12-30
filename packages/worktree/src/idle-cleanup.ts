@@ -1412,7 +1412,8 @@ export async function inspectRepoWorktreeCandidates(
       const hasKeepSentinel = keepCheck.hasKeepFile || liveResult.protectedReason === "keep-sentinel";
 
       const validDir = entry.pathExists && entry.isDirectory && !entry.isSymbolicLink;
-      const unverified = validDir && liveResult.protectedReason !== "running-session"
+      const measureProtected = !options.skipDiskEstimate && !options.skipProtectedDiskEstimate && managed;
+      const unverified = validDir && (liveResult.protectedReason !== "running-session" || measureProtected)
         && !await inspectGitLink(entry.physicalPath, managed ? code => options.reportGitLinkError?.(physicalMainRepo, code) : undefined);
       let protectedReason: WorktreeProtectedReason | null = null;
       if (liveResult.protectedReason === "running-session") {
@@ -1434,7 +1435,7 @@ export async function inspectRepoWorktreeCandidates(
 
       if (protectedReason !== null) {
         let est: DirectoryDiskEstimate | null = null;
-        if (!options.skipDiskEstimate && !options.skipProtectedDiskEstimate && validDir && !unverified) {
+        if (measureProtected && validDir && !unverified && protectedReason !== "check-unavailable") {
           est = await estimateDisk(entry.physicalPath).catch(() => null);
         }
         return Object.freeze({

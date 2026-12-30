@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { mkdir, rm, utimes, writeFile } from "node:fs/promises";
+import { mkdir, rm, statfs, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -140,6 +140,20 @@ describe("WorktreeService idle auto-cleanup & main-checkout RPCs", () => {
       );
       const repos = overview.repos ?? [];
       expect(repos).toHaveLength(1);
+      const disk = await statfs(repoDir, { bigint: true });
+      expect(repos[0]?.volume?.totalBytes).toBe(disk.blocks * disk.bsize);
+      expect(repos[0]?.volume?.freeBytes).toBeGreaterThanOrEqual(0n);
+      expect(repos[0]?.volume?.freeBytes).toBeLessThanOrEqual(disk.blocks * disk.bsize);
+      const otherRoot = join(baseDir, "other");
+      await git(baseDir, ["clone", "--no-hardlinks", repoDir, otherRoot]);
+      const other = { id: "another-project", backendId: adapter.id, displayName: "Other", workspaceRoot: otherRoot, managed: false };
+      const inspectOther = () => service.listWorktreeCleanupOverview(
+        create(contract.ListWorktreeCleanupOverviewRequestSchema, { targetIds: ["another-project"] }), ctx
+      );
+      await host.registerTarget({ ...other, trusted: false });
+      expect((await inspectOther()).repos).toHaveLength(0);
+      await host.registerTarget({ ...other, trusted: true });
+      expect((await inspectOther()).repos?.[0]?.volume?.totalBytes).toBe(disk.blocks * disk.bsize);
       const safeCandidate = (repos[0]?.candidates ?? []).find((c) => c.branch === "joko/ephemeral/task-old");
       expect(safeCandidate).toBeDefined();
       expect(safeCandidate!.category).toBe("safe");
