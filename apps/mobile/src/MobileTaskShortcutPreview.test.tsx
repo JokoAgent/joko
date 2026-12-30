@@ -147,7 +147,7 @@ it("runs an isolated interactive document and restores the original minimized pa
   const dom = new JSDOM(source.html, { pretendToBeVisual: true, runScripts: "dangerously" });
   native.inject.mockImplementation((script: string) => dom.window.eval(script));
   try {
-    native.web.onLoadEnd();
+    await act(async () => { native.web.onLoadEnd(); });
     dom.window.document.querySelector("button").click();
     expect(dom.window.document.querySelector("button").textContent).toBe("2");
     await f.click("Minimize");
@@ -178,7 +178,7 @@ it("keeps the original game behind the native guide and retires a changed entry 
   await f.click("Header");
   const page = f.element.querySelector("[data-preview]");
   expect(page).toBeTruthy();
-  native.web.onLoadEnd();
+  await act(async () => { native.web.onLoadEnd(); });
   expect(native.inject).toHaveBeenLastCalledWith(expect.stringContaining("(false)"));
   await f.click("Start");
   expect(native.inject).toHaveBeenLastCalledWith(expect.stringContaining("(true)"));
@@ -214,7 +214,7 @@ it.each(["onContentProcessDidTerminate", "onRenderProcessGone"])(
     expect(f.poll).toHaveBeenCalledExactlyOnceWith("", expect.any(AbortSignal));
     expect(f.element.querySelector("[data-preview]")).not.toBeNull();
     expect(native.web.source).not.toBe(old.source);
-    native.web.onLoadEnd();
+    await act(async () => { native.web.onLoadEnd(); });
     expect(native.inject).toHaveBeenLastCalledWith(expect.stringContaining("(false)"));
     const replacement = native.web.source;
     await act(async () => { old.onError(); old[event](); old.onLoadEnd(); });
