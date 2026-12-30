@@ -793,7 +793,8 @@ async function runConnectionUiTests(app, metroLocation, expectedSha, expectedHas
       ...partnerWallpaperScreenshots, ...groupPhotoScreenshots, ...groupHtmlScreenshots, "ios-automation-keep", "ios-automation-discard"] : []),
     ...(verifyWorkspacePdf ? computerScreenshots : [])];
   const homeSearchScreenshot = "11-home-search-above-keyboard";
-  const progressNames = new Set([...names, homeSearchScreenshot, "01-saved-nodes-retapped", "04-https-selected", "04-address-tapped", "04-address-quickpath-dismissed",
+  const progressNames = new Set([...names, homeSearchScreenshot, "01-saved-nodes-retapped", "02-nearby-retapped",
+    "04-https-selected", "04-address-tapped", "04-address-quickpath-dismissed",
     "04-address-typing", "04-address-typed", "04-address-input-restored", "04-address-value-observed",
     "11-pdf-address-and-key-confirmed", "11-pdf-identity-check-tapped", "11-pdf-identity-confirmed", "11-pdf-pairing-available",
     "11-pdf-pairing-request-tapped", "11-pdf-pairing-code-issued", "11-pdf-pairing-submitted", "11-pdf-paired-task-visible",

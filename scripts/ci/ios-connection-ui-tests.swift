@@ -3201,10 +3201,35 @@ final class JokoConnectionUITests: XCTestCase {
         reportCheckpoint("11-partner-directory-home-restored")
     }
 
+    // A missed WKWebView switch tap leaves the prior tab positively selected.
+    // Only that exact, unchanged selection permits another tap before input.
+    private func confirmConnectionTab(_ label: String, from previous: String, checkpoint: String) throws {
+        let target = tab(label)
+        let selected = tabQuery(label).matching(NSPredicate(format: "value == %@", "1")).firstMatch
+        if !selected.waitForExistence(timeout: 5), tab(previous).value as? String == "1",
+           target.isEnabled, target.isHittable {
+            let window = app.windows.firstMatch
+            waitForStableLayout(target, in: window, requireButton: true)
+            let frame = target.frame
+            let bounds = window.frame
+            if app.state == .runningForeground, tabQuery(label).count == 1, tabQuery(previous).count == 1,
+               !selected.exists, tab(previous).value as? String == "1", target.isEnabled, target.isHittable,
+               !frame.isEmpty, bounds.contains(frame), target.frame == frame {
+                reportCheckpoint(checkpoint)
+                window.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(
+                    dx: frame.midX - bounds.minX, dy: frame.midY - bounds.minY)).tap()
+            }
+        }
+        guard selected.waitForExistence(timeout: 10) else {
+            try recordPreInputSetupFailure(launchArguments: ownedLaunchArguments)
+            XCTFail("The real \(label) switch must become selected.")
+            return
+        }
+    }
+
     func testConnectionPageInteractions() throws {
         screenshot("01-connection-page")
         let saved = tab("Saved nodes")
-        let selected = tabQuery("Saved nodes").matching(NSPredicate(format: "value == %@", "1")).firstMatch
         let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
             self.app.state == .runningForeground && saved.exists && saved.isEnabled && saved.isHittable
         }, object: nil)
@@ -3214,29 +3239,15 @@ final class JokoConnectionUITests: XCTestCase {
             return
         }
         tap(saved, beforeConnectionInput: true)
-        // A foreground WKWebView can still expose Nearby as selected after the
-        // first synthetic tap. Retry only this selection, at its measured window point.
-        if !selected.waitForExistence(timeout: 5), tab("Nearby").value as? String == "1",
-           saved.isEnabled, saved.isHittable {
-            let frame = saved.frame
-            let window = app.windows.firstMatch
-            let bounds = window.frame
-            XCTAssertTrue(bounds.contains(frame) && !frame.isEmpty)
-            reportCheckpoint("01-saved-nodes-retapped")
-            window.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(
-                dx: frame.midX - bounds.minX, dy: frame.midY - bounds.minY)).tap()
-        }
-        guard selected.waitForExistence(timeout: 10) else {
-            try recordPreInputSetupFailure(launchArguments: ownedLaunchArguments)
-            XCTFail("The real Saved nodes switch must become selected.")
-            return
-        }
+        try confirmConnectionTab("Saved nodes", from: "Nearby", checkpoint: "01-saved-nodes-retapped")
         let savedNodesVisible = connectionPage.staticTexts["Connect a Joko node to begin."].firstMatch.waitForExistence(timeout: 10)
         if !savedNodesVisible { try? recordPreInputSetupFailure(launchArguments: ownedLaunchArguments) }
         XCTAssertTrue(savedNodesVisible, "The real Saved nodes tab did not activate.")
         screenshot("02-saved-nodes")
-        tap(tab("Nearby"), atCenter: true)
-        XCTAssertTrue(connectionPage.staticTexts["Nearby Joko nodes"].firstMatch.waitForExistence(timeout: 10))
+        tap(tab("Nearby"), atCenter: true, beforeConnectionInput: true)
+        try confirmConnectionTab("Nearby", from: "Saved nodes", checkpoint: "02-nearby-retapped")
+        XCTAssertTrue(connectionPage.staticTexts["Nearby Joko nodes"].firstMatch.waitForExistence(timeout: 10),
+                      "The selected Nearby tab must show its original list.")
         screenshot("03-nearby")
         tap(tab("Add Joko node"), atCenter: true)
         tap(connectionPage.buttons["Manual configuration"].firstMatch, atCenter: true)
