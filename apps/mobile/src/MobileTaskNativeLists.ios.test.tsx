@@ -10,12 +10,13 @@ import type { MobileTaskTagsNativeProps } from "./MobileTaskTagsNative";
 
 const native = vi.hoisted(() => ({ state: "active", sheet: undefined as undefined | { onDismiss?: () => void; onIsPresentedChange: (value: boolean) => void },
   buttons: new Map<string, () => void>(), targets: new Map<string, unknown[]>(), announce: vi.fn(), listeners: new Set<(state: string) => void>(),
+  buttonModifiers: new Map<string, Array<{ key: string; value: unknown }>>(),
   move: undefined as undefined | ((sources: number[], destination: number) => void), editMode: "" }));
 vi.mock("react-native", () => ({ AppState: { get currentState() { return native.state; }, addEventListener: (_kind: string, listener: (state: string) => void) => {
   native.listeners.add(listener); return { remove: () => native.listeners.delete(listener) }; } }, AccessibilityInfo: { announceForAccessibility: native.announce } }));
 vi.mock("@expo/ui", async () => { const React = await import("react"); return { Host: ({ children }: { children: ReactNode }) => React.createElement("div", {}, children) }; });
 vi.mock("@expo/ui/swift-ui/modifiers", () => ({ shapes: { rectangle: () => "rectangle", roundedRectangle: () => "rounded" },
-  ...Object.fromEntries(["accessibilityLabel", "accessibilityElement", "accessibilityAddTraits", "background", "padding", "font", "buttonStyle", "contentShape", "deleteDisabled", "disabled", "environment", "foregroundStyle", "frame", "interactiveDismissDisabled", "moveDisabled", "pickerStyle", "presentationDragIndicator", "strokeBorder", "tag"].map(key => [key, (value: unknown, detail?: unknown) => ({ key, value, detail })])) }));
+  ...Object.fromEntries(["accessibilityLabel", "accessibilityElement", "accessibilityIdentifier", "accessibilityAddTraits", "background", "padding", "font", "buttonStyle", "contentShape", "deleteDisabled", "disabled", "environment", "foregroundStyle", "frame", "interactiveDismissDisabled", "moveDisabled", "pickerStyle", "presentationDragIndicator", "strokeBorder", "tag"].map(key => [key, (value: unknown, detail?: unknown) => ({ key, value, detail })])) }));
 vi.mock("@expo/ui/swift-ui", async () => {
   const React = await import("react"); const container = ({ children }: { children: ReactNode }) => React.createElement("div", {}, children);
   return { Group: container, HStack: container, VStack: container, ZStack: container, Form: ({ children, modifiers = [] }: { children: ReactNode; modifiers?: Array<{ key: string; value: unknown; detail: unknown }> }) => {
@@ -29,6 +30,7 @@ vi.mock("@expo/ui/swift-ui", async () => {
     Button: ({ children, label, onPress, modifiers = [] }: { children?: ReactNode; label?: string; onPress: () => void; modifiers?: Array<{ key: string; value: unknown }> }) => {
       const title = label ?? String(modifiers.find(modifier => modifier.key === "accessibilityLabel")?.value);
       native.buttons.set(title, onPress);
+      native.buttonModifiers.set(title, modifiers);
       if (React.isValidElement<{ modifiers?: unknown[] }>(children)) native.targets.set(title, children.props.modifiers ?? []);
       return React.createElement("button", { onClick: onPress, disabled: modifiers.some(value => value.key === "disabled" && value.value === true) }, label ?? children);
     },
@@ -40,25 +42,34 @@ vi.mock("@expo/ui/swift-ui", async () => {
     useNativeState: (initial: string) => { const value = React.useRef(initial); return React.useMemo(() => ({ get: () => value.current, set: (next: string) => { value.current = next; } }), []); }
   };
 });
-afterEach(() => { native.state = "active"; native.sheet = undefined; native.buttons.clear(); native.targets.clear(); native.listeners.clear(); native.announce.mockReset(); });
+afterEach(() => { native.state = "active"; native.sheet = undefined; native.buttons.clear(); native.buttonModifiers.clear(); native.targets.clear(); native.listeners.clear(); native.announce.mockReset(); });
 
 const colors = { background: "#fff", surface: "#fff", ink: "#111", muted: "#777", accent: "#f90", border: "#ddd", negative: "#b00", brandBackground: "#ffe" };
 it("sizes the actual SwiftUI Find label and dispatches one enabled PDF action", async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   const host = document.body.appendChild(document.createElement("div")), root = createRoot(host), action = vi.fn();
-  const show = (disabled: boolean) => act(() => root.render(createElement(MobilePdfFindButton,
-    { label: "Find", accessibilityLabel: "Find in PDF", disabled, ink: colors.ink, surface: colors.surface, onPress: action })));
+  const show = async (disabled: boolean, selected: boolean) => {
+    await act(() => root.render(createElement(MobilePdfFindButton,
+      { label: "Find", accessibilityLabel: "Find in PDF", disabled, selected, ink: colors.ink, surface: colors.surface, onPress: action })));
+    expect(native.buttonModifiers.get("Find in PDF")?.filter(modifier => modifier.key.startsWith("accessibility"))).toEqual([
+      { key: "accessibilityElement", value: "ignore" },
+      { key: "accessibilityIdentifier", value: "files.pdf.find" },
+      { key: "accessibilityLabel", value: "Find in PDF" },
+      { key: "accessibilityAddTraits", value: selected ? ["isButton", "isSelected"] : ["isButton"] }
+    ]);
+  };
   try {
-    await show(true);
+    await show(true, false);
     host.querySelector("button")!.click();
     expect(action).not.toHaveBeenCalled();
-    await show(false);
+    await show(false, false);
     expect(native.targets.get("Find in PDF")).toEqual(expect.arrayContaining([
       expect.objectContaining({ key: "frame", value: { minWidth: 44, minHeight: 44 } }),
       expect.objectContaining({ key: "contentShape", value: "rectangle" })
     ]));
     expect(host.querySelectorAll("button")).toHaveLength(1);
     host.querySelector("button")!.click();
+    await show(false, true);
     expect(action).toHaveBeenCalledOnce();
   } finally { await act(() => root.unmount()); host.remove(); vi.unstubAllGlobals(); }
 });
