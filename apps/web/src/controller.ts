@@ -1926,8 +1926,8 @@ export function useAppController(): AppController {
     const automaticProfile = startupAutoConnectRef.current;
     if (automaticProfile === undefined) return;
     startupAutoConnectRef.current = undefined;
-    void connect(automaticProfile).catch(() => undefined);
-  }, [connect, state.ready]);
+    if (state.activeProfile === automaticProfile) void connect(automaticProfile).catch(() => undefined);
+  }, [connect, state.ready, state.activeProfile]);
 
   useEffect(() => {
     const owner = state.partnerWindowOwner, gateway = gatewayRef.current, profile = activeProfileRef.current;
@@ -1991,6 +1991,9 @@ export function useAppController(): AppController {
       selectedProfile
     );
     const releaseFailedLocalSelection = !shouldConnect && selectedProfile?.managedLocal === true;
+    // Publish the same startup selection as an immediately ready service.
+    // A disconnected render here exposes a second connect action during preflight.
+    if (shouldConnect) startupAutoConnectRef.current = reconciled.profile;
     if (releaseFailedLocalSelection) {
       activeProfileRef.current = undefined;
       connectionStateRef.current = "disconnected";
@@ -1999,10 +2002,10 @@ export function useAppController(): AppController {
       ...current,
       managedOrchestratorStatus: status,
       profiles: profilesWithManagedConnection(current.profiles, reconciled.profile),
+      ...(shouldConnect ? { activeProfile: reconciled.profile, connectionState: "connecting" as const } : {}),
       ...(releaseFailedLocalSelection ? { activeProfile: undefined, connectionState: "disconnected" as const } : {})
     }));
-    if (shouldConnect) await connect(reconciled.profile);
-  }, [connect]);
+  }, []);
 
   useEffect(() => window.jokoDesktop?.managedOrchestrator?.onDatabaseCorrupted?.(() => {
     void adoptManagedOrchestratorStatus({ state: "retryableError", reason: "databaseCorrupted" });

@@ -58,6 +58,72 @@ it("retains a cold offline inbox only for a saved unreachable owner and clears i
   expect(readAuthKey).not.toHaveBeenCalled();
 });
 
+function observeStartupGateways(): string[] {
+  const activeProfiles: string[] = [];
+  vi.mocked(createOrchestratorGateway).mockImplementation((profile, _key, callbacks) => {
+    if (callbacks.onExtensionUiEffect) activeProfiles.push(profile!.id);
+    return { connect: async () => { callbacks.onSnapshot?.(emptySnapshot()); callbacks.onState?.("connected"); }, disconnect: () => undefined,
+      taskSharingApi: () => undefined, inputHandoffApi: () => undefined, providerSharingApi: () => undefined,
+      partnerNetworkApi: () => undefined, partnerIdentityApi: () => undefined, providerGroupSettingsApi: () => undefined,
+      listPartners: async () => ({ partners: [] })
+    } as unknown as OrchestratorGateway;
+  });
+  return activeProfiles;
+}
+
+it.each(["restore", "cancel before ready", "cancel during preflight"] as const)(
+  "keeps the local chooser idle only after an interrupted managed startup (%s)", async mode => {
+    vi.useFakeTimers();
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
+    const connection = { profileId: "local", deviceId: "desktop", serverId: "local-node", name: "Local", origin: "http://127.0.0.1:4393" };
+    const getStatus = vi.fn().mockResolvedValueOnce({ state: "starting" }).mockResolvedValue({ state: "ready", connection });
+    vi.stubGlobal("jokoDesktop", { managedOrchestrator: { getStatus }, appInfo: { get: async () => ({ persistentCredentialStorage: true }) },
+      window: { setZoomFactor: async () => undefined }, discovery: { scan: async () => [] }, capabilities: [] });
+    let unlock!: () => void;
+    const locked = new Promise<void>(resolve => { unlock = resolve; });
+    const withConnectionEntryLock = vi.fn(async (_id: string, run: () => Promise<boolean>) => { await locked; return run(); });
+    vi.spyOn(LocalState, "open").mockResolvedValue({ taskTeams: emptyTaskTeams, listProfiles: async () => [], listMachineCaches: async () => [],
+      readPreferences: async () => ({ ...DEFAULT_UI_PREFERENCES, automaticConnectionTarget: { kind: "managedLocal" } }),
+      withConnectionEntryLock, readAuthKey: async () => "credential", loadEndpointTransport: LocalState.prototype.loadEndpointTransport,
+      saveProfile: async () => undefined, saveMachineCache: async () => undefined } as unknown as LocalState);
+    vi.mocked(probeOrchestratorOrigin).mockResolvedValue({
+      serverId: connection.serverId, displayName: connection.name, version: "1", apiVersion: "1", pairingEnabled: false });
+    const activeProfiles = observeStartupGateways();
+    let app!: AppController;
+    const readyStates: string[] = [];
+    function Probe() {
+      app = useAppController();
+      if (app.state.managedOrchestratorStatus?.state === "ready") readyStates.push(app.state.connectionState);
+      return null;
+    }
+    root = createRoot(document.body.appendChild(document.createElement("div")));
+    await act(async () => root!.render(<Probe />));
+    expect(app.state.managedOrchestratorStatus?.state).toBe("starting");
+    if (mode === "cancel before ready") app.cancelAutomaticConnectionAttempt();
+    await act(async () => vi.advanceTimersByTimeAsync(350));
+    expect(app.state.managedOrchestratorStatus?.state).toBe("ready");
+    expect(activeProfiles).toEqual([]);
+    if (mode === "cancel before ready") {
+      expect(withConnectionEntryLock).not.toHaveBeenCalled();
+    } else {
+      expect(withConnectionEntryLock).toHaveBeenCalledOnce();
+      expect(new Set(readyStates)).toEqual(new Set(["connecting"]));
+      expect(app.state.activeProfile).toMatchObject({ id: connection.profileId, managedLocal: true });
+      if (mode === "cancel during preflight") await act(async () => app.disconnect());
+    }
+    await act(async () => unlock());
+    if (mode === "restore") {
+      expect(app.state.connectionState).toBe("connected");
+      expect(activeProfiles).toEqual([connection.profileId]);
+    } else {
+      expect(app.state.connectionState).toBe("disconnected");
+      expect(app.state.activeProfile).toBeUndefined();
+      expect(app.state.profiles).toContainEqual(expect.objectContaining({ id: connection.profileId, managedLocal: true }));
+      expect(activeProfiles).toEqual([]);
+    }
+  });
+
 it("keeps the prepared backup when a preferred entrance probe finishes after return was disabled", async () => {
   vi.useFakeTimers();
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
@@ -166,15 +232,7 @@ it.each([
     const serverId = replaced && origin === source.origin ? "replacement" : profile.serverId;
     return { serverId, displayName: profile.name, version: "1", apiVersion: "1", pairingEnabled: false };
   });
-  const activeProfiles: string[] = [];
-  vi.mocked(createOrchestratorGateway).mockImplementation((profile, _key, callbacks) => {
-    if (callbacks.onExtensionUiEffect) activeProfiles.push(profile!.id);
-    return { connect: async () => { callbacks.onSnapshot?.(emptySnapshot()); callbacks.onState?.("connected"); }, disconnect: () => undefined,
-      taskSharingApi: () => undefined, inputHandoffApi: () => undefined, providerSharingApi: () => undefined,
-      partnerNetworkApi: () => undefined, partnerIdentityApi: () => undefined, providerGroupSettingsApi: () => undefined,
-      listPartners: async () => ({ partners: [] })
-    } as unknown as OrchestratorGateway;
-  });
+  const activeProfiles = observeStartupGateways();
   let app!: AppController; function Probe() { app = useAppController(); return null; }
   root = createRoot(document.body.appendChild(document.createElement("div")));
   await act(async () => root!.render(<Probe />));
