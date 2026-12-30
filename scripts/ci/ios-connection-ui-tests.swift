@@ -847,6 +847,7 @@ final class JokoConnectionUITests: XCTestCase {
         let reopened = try XCTUnwrap(pdfFixtureInput("ci-protected-pdf/reopened", method: "POST"))
         XCTAssertEqual(reopened["verified"], "true", "Reading the changed PDF must leave the original Runs intact.")
         try checkWorkspaceDiagram(returningTo: "Original workspace PDF task")
+        try checkWorkspaceHtml(returningTo: "Original workspace PDF task")
         try checkPrivateInput()
         try checkPairedModelFavorites()
         try checkPairedExternalImport()
@@ -1987,6 +1988,92 @@ final class JokoConnectionUITests: XCTestCase {
         _ = activeTaskTimeline(title)
         let receipt = try XCTUnwrap(pdfFixtureInput("ci-protected-pdf/diagram", method: "POST"))
         XCTAssertEqual(receipt["verified"], "true", "The original diagram bytes and the task's Run set must be unchanged.")
+    }
+
+    private func checkWorkspaceHtml(returningTo title: String) throws {
+        func observe(_ phase: String) throws -> [String: String] {
+            let result = try XCTUnwrap(pdfFixtureInput("ci-protected-pdf/guide-\(phase)", method: "POST"))
+            XCTAssertEqual(result["verified"], "true", "The guide must still belong to the same task and Run set.")
+            return result
+        }
+        let original = try observe("prepare")
+        tapModelControl(app.buttons["Files"].firstMatch, "Files on the original guide task")
+        tapModelControl(app.buttons["Open directory html-guide"].firstMatch, "the current guide directory")
+        tapModelControl(app.buttons["Preview file large.html"].firstMatch, "the original large HTML file")
+        let windows = app.windows.containing(.button, identifier: "Back to Files")
+        let owner = windows.firstMatch
+        let address = owner.textFields["Page address"].firstMatch
+        wait(address, "exists == true", timeout: 20)
+        XCTAssertEqual(windows.count, 1)
+        func checkAddress(_ expected: String) {
+            let changed = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", expected), object: address)
+            XCTAssertEqual(XCTWaiter.wait(for: [changed], timeout: 25), .completed, "Expected the original guide's page address.")
+        }
+        func content(_ label: String) -> XCUIElement {
+            owner.webViews.descendants(matching: .any).matching(NSPredicate(format: "label == %@", label)).firstMatch
+        }
+        func page(_ path: String, _ label: String, _ frame: String) {
+            checkAddress(path)
+            wait(content(label), "exists == true AND hittable == true", timeout: 45)
+            screenshot(frame)
+        }
+        let entry = "html-guide/large.html", chapter = "html-guide/assets/large.htm#chapter"
+        let link = "Open the guide", heading = "Large workspace chapter", revisedHeading = "Refreshed large workspace chapter"
+        page(entry, link, "guide-link")
+        tapPresentedButton(content(link), in: owner)
+        page(chapter, heading, "guide-chapter")
+        tapPresentedButton(owner.buttons["Previous page"].firstMatch, in: owner)
+        page(entry, link, "guide-back")
+        tapPresentedButton(owner.buttons["Next page"].firstMatch, in: owner)
+        page(chapter, heading, "guide-forward")
+        let revised = try observe("revise")
+        XCTAssertEqual(revised["digest"], original["digest"])
+        XCTAssertNotEqual(revised["chapter"], original["chapter"])
+        let nextFrame = owner.buttons["Next page"].firstMatch.frame
+        let refresh = owner.buttons.matching(identifier: "Refresh").allElementsBoundByIndex.filter { button in
+            let rect = button.frame
+            return rect.minX >= nextFrame.maxX && rect.minY < nextFrame.maxY && rect.maxY > nextFrame.minY
+                && rect.maxY <= address.frame.minY && button.isEnabled && button.isHittable
+        }
+        XCTAssertEqual(refresh.count, 1)
+        tapPresentedButton(try XCTUnwrap(refresh.first), in: owner)
+        page(chapter, revisedHeading, "guide-refreshed")
+
+        let site = try observe("website")
+        let port = try XCTUnwrap(site["port"])
+        let url = "http://127.0.0.1:\(port)/viewer"
+        replace(address, with: url)
+        address.typeText("\n")
+        page(url, "Isolated website fixture", "guide-website")
+        let back = owner.buttons["Back to file"].firstMatch
+        wait(back, "exists == true AND hittable == true")
+        wait(owner.buttons["Share address"].firstMatch, "exists == true AND enabled == true")
+        for label in ["Source", "Share large.html", "Add large.html to composer", "Copy path"] {
+            XCTAssertFalse(owner.buttons[label].firstMatch.exists)
+        }
+        tapPresentedButton(owner.buttons["Copy address"].firstMatch, in: owner)
+        wait(owner.staticTexts["Address copied."].firstMatch, "exists == true")
+        tap(address, atCenter: true)
+        wait(app.keyboards.firstMatch, "exists == true")
+        address.coordinate(withNormalizedOffset: CGVector(dx: 0.95, dy: 0.5)).tap()
+        address.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: url.count))
+        wait(address, "value == nil OR value == ''")
+        address.press(forDuration: 0.8)
+        let paste = try XCTUnwrap(visibleTextMenuAction("Paste"))
+        paste.tap()
+        checkAddress(url)
+        screenshot("guide-pasted")
+        tapPresentedButton(back, in: owner)
+        page(chapter, revisedHeading, "guide-returned")
+        XCTAssertFalse(owner.buttons["Share address"].firstMatch.exists)
+        XCTAssertTrue(owner.buttons["Share large.html"].firstMatch.exists)
+        tapPresentedButton(owner.buttons["Back to Files"].firstMatch, in: owner)
+        tapPresentedButton(app.buttons["Back to Task"].firstMatch)
+        _ = activeTaskTimeline(title)
+        let closed = try observe("closed")
+        XCTAssertEqual(closed["chapter"], revised["chapter"])
+        XCTAssertEqual(closed["digest"], original["digest"])
+        XCTAssertEqual(closed["privateHeaders"], "0")
     }
 
     private func checkProtectedWorkspacePdf(returningTo title: String) throws {

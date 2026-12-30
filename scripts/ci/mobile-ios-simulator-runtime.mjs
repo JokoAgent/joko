@@ -13,6 +13,7 @@ import { assertNoNativeModuleError, collectHostResources, collectRuntimeFailureD
   partnerWallpaperScreenshots, partnerWallpaperVerified,
   groupPhotoPhases, groupPhotoScreenshots, groupPhotoVerified, locateInstalledSimulatorApplication, locateSimulatorApplicationProcess,
   groupHtmlPhases, groupHtmlScreenshots, groupHtmlVerified,
+  workspaceHtmlPhases, workspaceHtmlScreenshots, workspaceHtmlVerified,
   pairedDraftPhases, pairedDraftScreenshots, pairedDraftVerified,
   privateInputPhases, privateInputScreenshots, privateInputVerified,
   readUiTestSummary, recoverSimulatorApplicationLaunch, terminalScreenshots, terminalVerified,
@@ -495,7 +496,7 @@ async function exportPreInputSetupFailure(screenshots, attachments, { expectedSh
 const modelPickerPhases = ["staged", "applied", "new-task"];
 const externalImportPhases = ["staged", "running", "completed"];
 const protectedPdfRunPhases = ["before", "after", "revise", "reopened"];
-const workspaceReadPhases = [...protectedPdfRunPhases, "diagram"];
+const workspaceReadPhases = [...protectedPdfRunPhases, "diagram", ...workspaceHtmlPhases];
 
 function startWorkspacePdfFixture() {
   const child = fork(join(root, "apps/e2e/src/ios-workspace-pdf-fixture.ts"), [], {
@@ -578,9 +579,12 @@ function startWorkspacePdfFixture() {
             inlineBytes: message.inlineBytes, pagedBytes: message.pagedBytes, pixelRequests: message.pixelRequests }
           : message.phase.endsWith("-set") ? { digest: message.digest } : {}) });
     } else if (message.kind === "protected-pdf-receipt" && protectedPdfRunRequests.has(message.phase)) {
-      const needsDigest = message.phase === "revise" || message.phase === "diagram";
+      const guide = workspaceHtmlPhases.includes(message.phase);
+      const needsDigest = message.phase === "revise" || message.phase === "diagram" || guide;
       const distinct = /^[0-9a-f]{64}$/u.test(message.digest) && message.digest !== inputs?.pdfSha256;
       protectedPdfRunReceipts.set(message.phase, { verified: String(message.verified === true && (!needsDigest || distinct)),
+        ...(guide ? { entryBytes: message.entryBytes, chapter: message.chapter, chapterBytes: message.chapterBytes,
+          visits: message.visits, privateHeaders: message.privateHeaders, port: message.port } : {}),
         ...(needsDigest && distinct ? { digest: message.digest } : {}) });
     } else if (message.kind === "computer-receipt" && computerRequests.has(message.phase)) {
       const { phase, verified, origin, publicKey, serverId, original, ledger, title, extension, code, digest } = message;
@@ -780,7 +784,7 @@ async function runConnectionUiTests(app, metroLocation, expectedSha, expectedHas
   const names = ["01-connection-page", "02-saved-nodes", "03-nearby", sdkRuntime === 'http-connect-native' ? "04-webrtc-unavailable" : "04-webrtc-mode", "04-invalid-address", "05-local-identity-error",
     "06-inspection-pending", "07-cancelled-draft-retained", "08-returned-address-draft", "09-dark-theme", "10-light-theme",
     ...(sdkRuntime === 'http-connect-native' ? ['11-http-connect-invitation'] : []),
-    ...(verifyWorkspacePdf ? [...terminalScreenshots, ...pdfScreenshots, ...diagramScreenshots, ...privateInputScreenshots, ...pairedDraftScreenshots, ...modelPickerScreenshots, ...externalImportScreenshots,
+    ...(verifyWorkspacePdf ? [...terminalScreenshots, ...pdfScreenshots, ...diagramScreenshots, ...workspaceHtmlScreenshots, ...privateInputScreenshots, ...pairedDraftScreenshots, ...modelPickerScreenshots, ...externalImportScreenshots,
       runtimeHandoffScreenshot, runtimeHandoffClosedScreenshot, ...protectedPdfScreenshots] : []),
     ...(verifyNarrowPartnerDirectory ? ["11-partner-directory-390"] : []), ...wallpaperScreenshots,
     ...(verifyWorkspacePdf ? ["ios-app-icon-choices", "ios-app-icon-portrait", "ios-app-icon-default", "ios-builtin-scenes",
@@ -1072,6 +1076,10 @@ async function runConnectionUiTests(app, metroLocation, expectedSha, expectedHas
     const terminal = terminalCalls && { calls: terminalCalls.length,
       passed: terminalCalls.length <= 128 && terminalVerified(terminalCalls, steps) };
     const protectedPdfRuns = workspacePdf?.protectedPdfRuns();
+    const workspaceHtml = protectedPdfRuns === undefined ? undefined : {
+      passed: workspaceHtmlVerified(protectedPdfRuns, steps),
+      observations: Object.fromEntries(workspaceHtmlPhases.map(phase => [phase, protectedPdfRuns[phase]]))
+    };
     const pdfTask = workspacePdf === undefined ? undefined : {
       pdfSha256: workspacePdf.inputs?.pdfSha256, revisedPdfSha256: protectedPdfRuns.revise?.digest,
       pairingRequests: workspacePdf.pairingRequests,
@@ -1138,13 +1146,13 @@ async function runConnectionUiTests(app, metroLocation, expectedSha, expectedHas
       passed: handoffReceipt?.verified === "true" && handoffFrame !== undefined && handoffClosedFrame !== undefined } : undefined;
     save("gui-steps.json", { sourceCommit: expectedSha, executableSha256: expectedHash, simulatorUdid: udid, bundleId, sdkRuntime,
       steps, screenshotCount, localIdentityRequests: requests, unexpectedRequests, pdfTask, modelPicker, externalImport, pairedDraft, wallpaper, runtimeHandoff,
-      terminal, groupPhoto, groupHtml, protectedPdf, diagram, computers, privateInput,
+      terminal, groupPhoto, groupHtml, protectedPdf, diagram, workspaceHtml, computers, privateInput,
       testExitSucceeded: !executionError, passed: !executionError && summary.result === "Passed" && summary.passedTests === 1
         && summary.failedTests === 0 && summary.skippedTests === 0 && steps.every(step => step.screenshotExported)
         && (!verifyWorkspacePdf || pdfTask?.passed === true && modelPicker?.passed === true && externalImport?.passed === true
           && pairedDraft?.passed === true && wallpaper?.passed === true && runtimeHandoff?.passed === true && groupPhoto?.passed === true
           && protectedPdf?.passed === true && diagram?.passed === true && computers?.passed === true && terminal?.passed === true
-          && privateInput?.passed === true && groupHtml?.passed === true) });
+          && privateInput?.passed === true && groupHtml?.passed === true && workspaceHtml?.passed === true) });
     if (executionError || summary.result !== "Passed") {
       try {
         exportFirstAddressFailure(screenshots, attachments, { requests, unexpectedRequests, steps, progress });
@@ -1159,7 +1167,7 @@ async function runConnectionUiTests(app, metroLocation, expectedSha, expectedHas
       || (verifyWorkspacePdf && (pdfTask?.passed !== true || modelPicker?.passed !== true || externalImport?.passed !== true
         || pairedDraft?.passed !== true || wallpaper?.passed !== true || runtimeHandoff?.passed !== true || groupPhoto?.passed !== true
         || protectedPdf?.passed !== true || diagram?.passed !== true || computers?.passed !== true || terminal?.passed !== true
-        || privateInput?.passed !== true || groupHtml?.passed !== true))) {
+        || privateInput?.passed !== true || groupHtml?.passed !== true || workspaceHtml?.passed !== true))) {
       throw new Error("The actual UI test or its complete screenshot/transport receipts did not pass; see gui-summary.json and gui-steps.json.");
     }
     // XCTest activates the already observed reopened occurrence. A replacement
@@ -1168,8 +1176,8 @@ async function runConnectionUiTests(app, metroLocation, expectedSha, expectedHas
     const pid = await assertIdentity("post-ui-test");
     return { passed: true, test: "JokoConnectionUITests/testConnectionPageInteractions", sourceCommit: expectedSha, sdkRuntime,
       executableSha256: expectedHash, simulatorUdid: udid, bundleId, pid, screenshotCount, pdfTask, modelPicker, externalImport, pairedDraft, wallpaper, runtimeHandoff,
-      terminal, groupPhoto, groupHtml, protectedPdf, diagram, computers, privateInput,
-      scope: pdfTask ? "Connection-page checks, native terminal output and closure, PDF copy and protected sharing, native diagram pinch and source return, private account verification, paired draft revisions, model favorites, cross-project history import, wallpaper reading appearance, group photos and isolated HTML attachments, the original runtime handoff, two paired computers and phone diagnostic consent."
+      terminal, groupPhoto, groupHtml, protectedPdf, diagram, workspaceHtml, computers, privateInput,
+      scope: pdfTask ? "Connection-page checks, native terminal output and closure, PDF copy and protected sharing, native diagram pinch and source return, large workspace HTML and isolated website visits, private account verification, paired draft revisions, model favorites, cross-project history import, wallpaper reading appearance, group photos and isolated HTML attachments, the original runtime handoff, two paired computers and phone diagnostic consent."
         : "Connection-page modes, address typing and validation, the local error and cancellation, retained draft, theme changes and selected CONNECT invitation configuration." };
   } catch (error) {
     uiFailed = true;

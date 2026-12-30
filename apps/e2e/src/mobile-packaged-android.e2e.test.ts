@@ -23,6 +23,7 @@ import { provisionNativeGroupHtml } from "./native-mobile-group-html-fixture.js"
 import { mobileImportCodexAnswer, mobileImportCodexKey, mobileImportCodexTitle, mobileImportPiTitle, nativeMobileImportFixture } from "./native-mobile-import-fixture.js";
 import { mobileFavoriteModel as favoriteModel, NativeMobileModelAdapter, nativeMobileModelProfile, provisionMobileModelFavorites } from "./native-mobile-model-fixture.js";
 import { nativeWorkspacePdf } from "./native-mobile-pdf-fixture.js";
+import { provisionWorkspaceGuide } from "./native-mobile-workspace-html-fixture.js";
 import { nativeWallpaperPrompt, nativeWallpaperReply } from "./native-mobile-wallpaper-fixture.js";
 import { assertMobileUsageComparison, diagnosticsPrompt, diagnosticsPurpose, interruptMobileCatalog, provisionMobileComputer } from "./native-mobile-computer-fixture.js";
 import { provisionNativeMobileDeviceTerminal } from "./native-mobile-device-terminal-fixture.js";
@@ -398,25 +399,13 @@ async function runNativeScenario(): Promise<void> {
   await writeFile(join(current.workspaceDirectory, "README.md"), "first\nfocus line\nlast\n");
   await writeFile(join(current.workspaceDirectory, protectedPdfName),
     await readFile(new URL(`../../mobile/fixtures/${protectedPdfName}`, import.meta.url)));
-  await mkdir(join(current.workspaceDirectory, "html-guide"));
+  const guide = await provisionWorkspaceGuide(current.workspaceDirectory);
   await writeFile(join(current.workspaceDirectory, "html-guide", "zoom.mmd"),
     "flowchart LR\nA[Plan] --> B[Zoom] --> C[Plan]\nstyle B fill:#176bcc,stroke:#176bcc,color:#fff\n");
   await writeFile(join(current.workspaceDirectory, "html-guide", "index.html"),
     '<meta name="viewport" content="width=device-width"><a style="display:block;padding:20px;font-size:24px" href="./details.html#chapter">Open the guide</a>');
   await writeFile(join(current.workspaceDirectory, "html-guide", "details.html"),
     '<meta name="viewport" content="width=device-width"><h1 id="chapter">Workspace guide chapter</h1>');
-  const assets = join(current.workspaceDirectory, "html-guide", "assets");
-  await mkdir(assets);
-  const padding = "<!--" + "x".repeat(2_100_000) + "-->";
-  await writeFile(join(current.workspaceDirectory, "html-guide", "large.html"),
-    '<meta name="viewport" content="width=device-width">' + padding
-    + '<a style="display:block;padding:20px;font-size:24px"></a><script src="assets/guide.js"></script>');
-  await writeFile(join(assets, "guide.js"), `fetch("assets/guide.json").then(response => response.json()).then(data => {
-    const link = document.querySelector("a"); link.href = data.href; link.textContent = data.label;
-  });`);
-  await writeFile(join(assets, "guide.json"), JSON.stringify({ href: "./assets/large.htm#chapter", label: "Open the guide" }));
-  await writeFile(join(assets, "large.htm"), '<meta name="viewport" content="width=device-width">' + padding
-    + '<h1 id="chapter">Large workspace chapter</h1>');
   const manager = await current.pair("Android fixture manager", DeviceKind.WEB);
   const sessionId = sessionIdFrom(await submit(manager.clients.operation, manager.connectionId,
     createSessionMutation({ backendId: profile.id, targetId: current.targetId(profile.id), displayName: taskName })));
@@ -957,6 +946,7 @@ async function runNativeScenario(): Promise<void> {
   await verifyPage("html-guide/assets/large.htm#chapter", "Large workspace chapter", "html-large-chapter");
   await tap("Previous page");
   await verifyPage("html-guide/large.html", "Open the guide", "html-large-back");
+  await guide.verify();
   await tap("Back to Files");
   await tap("Preview file index.html");
   await waitAddress("html-guide/index.html");

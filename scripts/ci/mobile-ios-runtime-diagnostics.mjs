@@ -27,6 +27,25 @@ export const groupPhotoScreenshots = ["local-group-photo", "network-group-photo"
 export const groupHtmlPhases = ["html-prepare", "html-closed"];
 export const groupHtmlScreenshots = ["group-html-inline", "group-html-paged", "group-html-source", "group-html-rendered", "group-html-reopened"];
 
+export const workspaceHtmlPhases = ["guide-prepare", "guide-revise", "guide-website", "guide-closed"];
+export const workspaceHtmlScreenshots = ["guide-link", "guide-chapter", "guide-back", "guide-forward", "guide-refreshed",
+  "guide-website", "guide-pasted", "guide-returned"];
+
+export function workspaceHtmlVerified(observations, steps) {
+  const [original, revised, website, closed] = workspaceHtmlPhases.map(key => observations[key]);
+  const digest = value => /^[a-f0-9]{64}$/u.test(value ?? "");
+  const large = value => /^[1-9]\d*$/u.test(value ?? "") && Number(value) > 2 * 1024 * 1024 && Number.isSafeInteger(Number(value));
+  return workspaceHtmlPhases.every(phase => {
+    const read = observations[phase];
+    return read?.verified === "true" && read.privateHeaders === "0" && read.digest === original?.digest
+      && read.entryBytes === original?.entryBytes && digest(read.chapter) && read.chapter !== read.digest && large(read.chapterBytes)
+      && (phase === "guide-closed" ? /^[1-9]\d*$/u.test(read.visits ?? "") : read.visits === "0");
+  }) && digest(original.digest) && large(original.entryBytes) && original.chapter !== revised.chapter
+    && [website, closed].every(read => read.chapter === revised.chapter && read.chapterBytes === revised.chapterBytes)
+    && /^[1-9]\d{0,4}$/u.test(website.port ?? "") && Number(website.port) <= 65535 && website.port === closed.port
+    && workspaceHtmlScreenshots.every(name => steps.some(step => step.name === name && step.screenshotExported));
+}
+
 export function groupHtmlVerified(observations, steps) {
   const source = observations["html-prepare"], closed = observations["html-closed"];
   const id = observations.prepare?.localId;

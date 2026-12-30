@@ -8,6 +8,7 @@ import { assertNoNativeModuleError, isSimulatorStartupTimeout, isUiRunnerAccessi
   partnerWallpaperScreenshots, partnerWallpaperVerified,
   groupPhotoScreenshots, groupPhotoVerified, pairedDraftScreenshots, pairedDraftVerified, terminalScreenshots, terminalVerified,
   groupHtmlScreenshots, groupHtmlVerified,
+  workspaceHtmlPhases, workspaceHtmlScreenshots, workspaceHtmlVerified,
   parseVirtualMemory, prepareSimulatorService, projectOwnedCrash, projectOwnedStartupLogs, readUiTestSummary,
   recoverSimulatorApplicationLaunch, requireSimulatorApplicationContainer, stopOwnedMetroGroup, stopOwnedPdfFixtureProcess, summarizeProcesses } from "./mobile-ios-runtime-diagnostics.mjs";
 
@@ -83,6 +84,33 @@ test("requires both original iOS groups, avatar digests, screenshots and verifie
   for (const kind of ["local", "network"]) {
     assert.equal(groupPhotoVerified({ ...receipts, prepare: { ...receipts.prepare, [kind + "Id"]: "" } }, steps), false);
     assert.equal(groupPhotoVerified({ ...receipts, [kind + "-set"]: { verified: "true", digest: "abc" } }, steps), false);
+  }
+});
+
+test("requires large iOS workspace HTML, the refreshed chapter and a credential-free website round trip", () => {
+  const first = { verified: "true", digest: "a1".repeat(32), chapter: "b2".repeat(32), entryBytes: "2100130",
+    chapterBytes: "2100100", visits: "0", privateHeaders: "0" };
+  const revised = { ...first, chapter: "c3".repeat(32), chapterBytes: "2100110" };
+  const site = { ...revised, port: "55323" };
+  const observations = { "guide-prepare": first, "guide-revise": revised, "guide-website": site, "guide-closed": { ...site, visits: "1" } };
+  const steps = ["guide-link", "guide-chapter", "guide-back", "guide-forward", "guide-refreshed",
+    "guide-website", "guide-pasted", "guide-returned"].map(name => ({ name, screenshotExported: true }));
+  assert.deepEqual(workspaceHtmlPhases, Object.keys(observations));
+  assert.deepEqual(workspaceHtmlScreenshots, steps.map(item => item.name));
+  assert.equal(workspaceHtmlVerified(observations, steps), true);
+  for (const phase of workspaceHtmlPhases) {
+    assert.equal(workspaceHtmlVerified({ ...observations, [phase]: undefined }, steps), false);
+    for (const change of [{ verified: "false" }, { entryBytes: "2097152" }, { chapterBytes: "2097152" },
+      { digest: "44".repeat(32) }, { privateHeaders: "1" }, { visits: phase === "guide-closed" ? "0" : "1" }]) {
+      assert.equal(workspaceHtmlVerified({ ...observations, [phase]: { ...observations[phase], ...change } }, steps), false);
+    }
+  }
+  assert.equal(workspaceHtmlVerified({ ...observations, "guide-prepare": revised }, steps), false);
+  for (const change of [{ chapter: first.chapter }, { port: "55324" }, { chapterBytes: first.chapterBytes }]) {
+    assert.equal(workspaceHtmlVerified({ ...observations, "guide-closed": { ...observations["guide-closed"], ...change } }, steps), false);
+  }
+  for (const missing of steps) {
+    assert.equal(workspaceHtmlVerified(observations, steps.map(step => ({ ...step, screenshotExported: step !== missing }))), false);
   }
 });
 

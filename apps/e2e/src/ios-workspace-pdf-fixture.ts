@@ -19,6 +19,7 @@ import { assertMobileUsageComparison, interruptMobileCatalog, provisionMobileCom
 import { provisionNativeMobileDeviceTerminal } from "./native-mobile-device-terminal-fixture.js";
 import { mobileFavoriteModel, nativeMobileModelProfile, provisionMobileModelFavorites } from "./native-mobile-model-fixture.js";
 import { nativeWorkspacePdf } from "./native-mobile-pdf-fixture.js";
+import { provisionWorkspaceGuide } from "./native-mobile-workspace-html-fixture.js";
 import { nativeWallpaperPrompt } from "./native-mobile-wallpaper-fixture.js";
 import { PdfTaskAdapter } from "./ios-workspace-pdf-adapter.js";
 import { createSessionMutation, sendInputMutation, sessionIdFrom, submit } from "./operations.js";
@@ -57,6 +58,14 @@ async function observePdfTask(): Promise<void> {
   let observeGroup: ((message: unknown) => void) | undefined;
   let pixelRequests = 0;
   const pixels = createServer((_request, response) => { ++pixelRequests; response.writeHead(204).end(); });
+  let visits = 0, privateHeaders = 0;
+  const site = createServer((request, response) => {
+    if (request.headers.authorization !== undefined || request.headers.cookie !== undefined || request.headers.referer !== undefined) ++privateHeaders;
+    if (request.method !== "GET" || request.url !== "/viewer") { response.writeHead(404).end(); return; }
+    ++visits;
+    response.writeHead(200, { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" }).end(
+      '<meta name="viewport" content="width=device-width"><h1>Isolated website fixture</h1>');
+  });
   let observeProtectedPdf: ((message: unknown) => void) | undefined;
   let checkOriginalUsage: (() => Promise<void>) | undefined;
   let computer: ReturnType<typeof provisionMobileComputer> | undefined;
@@ -285,15 +294,52 @@ async function observePdfTask(): Promise<void> {
     };
 
     let runsBeforeProtectedPdf: readonly string[] | undefined;
+    let guide: Awaited<ReturnType<typeof provisionWorkspaceGuide>> | undefined;
+    let guidePhase = "guide-prepare";
     observeProtectedPdf = message => {
       if (!openedForSimulator || !process.connected || !message || typeof message !== "object"
         || !("kind" in message) || message.kind !== "protected-pdf-read" || !("phase" in message)) return;
       const { phase } = message;
-      if (phase !== "before" && phase !== "after" && phase !== "revise" && phase !== "reopened" && phase !== "diagram") return;
+      if (typeof phase !== "string" || !["before", "after", "revise", "reopened", "diagram",
+        "guide-prepare", "guide-revise", "guide-website", "guide-closed"].includes(phase)) return;
       const ids = application.store.listRuns({ sessionId }).map(run => run.descriptor.id).sort();
       if (phase === "before") runsBeforeProtectedPdf ??= ids;
       const verified = !!runsBeforeProtectedPdf?.length && ids.length === runsBeforeProtectedPdf.length
         && ids.every((id, index) => id === runsBeforeProtectedPdf?.[index]);
+      if (verified && phase.startsWith("guide-")) {
+        const observe = async () => {
+          if (phase !== guidePhase) throw new Error("Unexpected guide observation.");
+          if (phase === "guide-prepare") {
+            guide = await provisionWorkspaceGuide(workspace);
+            guidePhase = "guide-revise";
+          }
+          if (!guide) throw new Error("Missing original workspace guide.");
+          const files = phase === "guide-revise" ? await guide.revise() : await guide.verify();
+          if (phase === "guide-revise") guidePhase = "guide-website";
+          if (phase === "guide-website") {
+            site.listen(0, "127.0.0.1");
+            await once(site, "listening");
+            guidePhase = "guide-closed";
+          }
+          const address = site.address();
+          if (phase === "guide-closed") {
+            await new Promise<void>((resolve, reject) => {
+              site.close(error => error ? reject(error) : resolve());
+              site.closeAllConnections();
+            });
+            guidePhase = "done";
+          }
+          if (privateHeaders !== 0 || (phase === "guide-closed" ? visits < 1 : visits !== 0)) throw new Error("Unexpected website access.");
+          return { ...files, visits: String(visits), privateHeaders: String(privateHeaders),
+            ...(address && typeof address !== "string" ? { port: String(address.port) } : {}) };
+        };
+        void observe().then(result => {
+          if (process.connected) process.send?.({ kind: "protected-pdf-receipt", phase, verified, ...result });
+        }, () => {
+          if (process.connected) process.send?.({ kind: "protected-pdf-receipt", phase, verified: false });
+        });
+        return;
+      }
       if (verified && phase === "diagram") {
         void readFile(diagram).then(saved => {
           if (process.connected) process.send?.({ kind: "protected-pdf-receipt", phase, verified: saved.equals(mermaid),
@@ -482,6 +528,7 @@ async function observePdfTask(): Promise<void> {
     if (observeRuntimeHandoff) process.off("message", observeRuntimeHandoff);
     if (observeGroup) process.off("message", observeGroup);
     if (pixels.listening) pixels.close();
+    if (site.listening) { site.close(); site.closeAllConnections(); }
     if (observeProtectedPdf) process.off("message", observeProtectedPdf);
     process.off("message", observeComputer);
     removePairingListener?.();
