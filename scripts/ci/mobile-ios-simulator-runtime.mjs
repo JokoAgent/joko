@@ -16,7 +16,7 @@ import { assertNoNativeModuleError, collectHostResources, collectRuntimeFailureD
   workspaceHtmlPhases, workspaceHtmlScreenshots, workspaceHtmlVerified,
   pairedDraftPhases, pairedDraftScreenshots, pairedDraftVerified,
   privateInputPhases, privateInputScreenshots, privateInputVerified,
-  readUiTestSummary, recoverSimulatorApplicationLaunch, terminalScreenshots, terminalVerified,
+  projectIconChanges, readUiTestSummary, recoverSimulatorApplicationLaunch, terminalScreenshots, terminalVerified,
   simulatorApplicationLookupLabels, simulatorProcessLookupLabels, stopOwnedMetroGroup, stopOwnedPdfFixtureProcess } from "./mobile-ios-runtime-diagnostics.mjs";
 
 const exec = promisify(execFile);
@@ -1046,6 +1046,15 @@ async function runConnectionUiTests(app, metroLocation, expectedSha, expectedHas
     }
     stage = "Apple UI-test evidence export";
     save("gui-summary.json", summary);
+    if (progress.some(item => item.attempt === testAttempt && item.checkpoint === "ios-app-icon-choices")) {
+      const end = Date.now();
+      const logs = await command("xcrun", ["simctl", "spawn", udid, "log", "show", "--style", "json",
+        "--last", Math.ceil((end - testStartedAt) / 1000) + "s", "--predicate",
+        'subsystem == "app.joko.mobile" AND category == "icon-selection"'], { timeout: 15_000 })
+        .then(value => JSON.parse(value)).catch(() => undefined);
+      save("gui-app-icon.json", { available: Array.isArray(logs),
+        observations: projectIconChanges(logs, { installedExecutable, simulatorUdid: udid, start: testStartedAt, end }) });
+    }
     if (verifyWorkspacePdf && summary.devicesAndConfigurations?.some(({ device }) => Number.parseInt(device?.osVersion, 10) >= 26)) {
       names.push(homeSearchScreenshot);
     }

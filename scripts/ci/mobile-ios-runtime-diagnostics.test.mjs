@@ -9,8 +9,22 @@ import { assertNoNativeModuleError, isSimulatorStartupTimeout, isUiRunnerAccessi
   groupPhotoScreenshots, groupPhotoVerified, pairedDraftScreenshots, pairedDraftVerified, terminalScreenshots, terminalVerified,
   groupHtmlScreenshots, groupHtmlVerified,
   workspaceHtmlPhases, workspaceHtmlScreenshots, workspaceHtmlVerified,
-  parseVirtualMemory, prepareSimulatorService, projectOwnedCrash, projectOwnedStartupLogs, readUiTestSummary,
+  parseVirtualMemory, prepareSimulatorService, projectIconChanges, projectOwnedCrash, projectOwnedStartupLogs, readUiTestSummary,
   recoverSimulatorApplicationLaunch, requireSimulatorApplicationContainer, stopOwnedMetroGroup, stopOwnedPdfFixtureProcess, summarizeProcesses } from "./mobile-ios-runtime-diagnostics.mjs";
+
+test("keeps only controlled icon request and readback values from this installation during GUI execution", () => {
+  const start = Date.now(), end = start + 10_000;
+  const owner = { start, end, installedExecutable: "/private/ios/simulator/owned/App/Joko.app/Joko", simulatorUdid: "owned" };
+  const entry = { subsystem: "app.joko.mobile", category: "icon-selection", processImagePath: "/ios/simulator/owned/App/Joko.app/Joko",
+    timestamp: new Date(end).toISOString(), eventMessage: "icon rejected 0 3 0 35" };
+  assert.deepEqual(projectIconChanges([entry, { ...entry, eventMessage: "icon read 0 0 0 0" }], owner), [
+    { phase: "rejected", requested: "default", actual: "portrait", state: 0, code: 35 },
+    { phase: "read", requested: "default", actual: "default", state: 0, code: 0 }
+  ]);
+  assert.deepEqual(projectIconChanges([{ ...entry, timestamp: new Date(start - 1).toISOString() },
+    { ...entry, eventMessage: "icon rejected 0 3 0 35 private" }, { ...entry, processImagePath: "/other/Joko.app/Joko" },
+    { ...entry, category: "unrelated" }, { ...entry, eventMessage: "icon read 7 0 0 0" }], owner), []);
+});
 
 test("requires the original task's private challenge, one check and confirmed cancellation on iOS", () => {
   const digest = "f1".repeat(32);

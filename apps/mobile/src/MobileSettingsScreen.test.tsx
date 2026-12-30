@@ -537,9 +537,9 @@ function deferred<T>() {
 
 describe("MobileSettingsScreen", () => {
   it("offers only compiled iOS app icons, serializes selection and reads back the system choice", async () => {
-    const state = { current: "", available: ["JokoPortrait", "Unknown", "JokoNight"], dark: true };
+    const state = { current: null as string | null, available: ["JokoPortrait", "Unknown", "JokoNight"], dark: true };
     const pending = deferred<void>();
-    const select = vi.fn(async (_name: string) => pending.promise);
+    const select = vi.fn(async (_name: string | null) => pending.promise);
     const read = vi.fn(async () => ({ ...state }));
     native.iconBinding.mockReturnValue({ read, select });
     const view = mount({ foreground: false });
@@ -571,7 +571,7 @@ describe("MobileSettingsScreen", () => {
       await act(async () => item("default").click());
       await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
     } finally { vi.useRealTimers(); }
-    expect(select).toHaveBeenLastCalledWith("");
+    expect(select).toHaveBeenLastCalledWith(null);
     expect(native.alert).toHaveBeenCalledWith("App icon", expect.stringContaining("Try again"));
     expect(item("open").textContent).toContain("Night");
     state.available = [];
@@ -581,9 +581,9 @@ describe("MobileSettingsScreen", () => {
   });
 
   it.each(["resolved", "rejected"])("reads a delayed return to the default icon without replaying a %s system request", async outcome => {
-    const current = { current: "JokoPortrait", available: ["JokoPortrait"], dark: true };
+    const current = { current: "JokoPortrait" as string | null, available: ["JokoPortrait"], dark: true };
     const read = vi.fn(async () => ({ ...current }))
-      .mockResolvedValueOnce(current).mockResolvedValueOnce(current).mockResolvedValueOnce({ ...current, current: "" });
+      .mockResolvedValueOnce(current).mockResolvedValueOnce(current).mockResolvedValueOnce({ ...current, current: null });
     const select = vi.fn(async () => { if (outcome === "rejected") throw new Error("Unconfirmed callback"); });
     native.iconBinding.mockReturnValue({ read, select });
     const view = mount();
@@ -595,12 +595,12 @@ describe("MobileSettingsScreen", () => {
     expect(item("open").disabled).toBe(true);
     await act(async () => { await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(3)); });
     expect(item("open").textContent).toContain("Default");
-    expect(select).toHaveBeenCalledExactlyOnceWith("");
+    expect(select).toHaveBeenCalledExactlyOnceWith(null);
     expect(item("open").disabled).toBe(false);
     expect(native.alert).not.toHaveBeenCalled();
   });
 
-  it.each([["", "portrait", "JokoPortrait", "Portrait"], ["JokoPortrait", "default", "", "Default"]] as const)(
+  it.each([[null, "portrait", "JokoPortrait", "Portrait"], ["JokoPortrait", "default", null, "Default"]] as const)(
     "reports the actual Home Screen change from %s to %s even when the completion rejects",
     async (from, choice, to, label) => {
       const current = { current: from, available: ["JokoPortrait"], dark: true };
@@ -619,11 +619,11 @@ describe("MobileSettingsScreen", () => {
     });
 
   it("hides iOS app icons when a read completes after the settings screen has left the foreground", async () => {
-    const pending = deferred<{ current: string; available: string[]; dark: boolean }>();
+    const pending = deferred<{ current: string | null; available: string[]; dark: boolean }>();
     native.iconBinding.mockReturnValue({ read: () => pending.promise, select: vi.fn() });
     const view = mount();
     view.rerender({ foreground: false });
-    await act(async () => pending.resolve({ current: "", available: ["JokoNight"], dark: false }));
+    await act(async () => pending.resolve({ current: null, available: ["JokoNight"], dark: false }));
     expect(view.container.querySelector('[data-testid="settings.appIcon.open"]')).toBeNull();
   });
 

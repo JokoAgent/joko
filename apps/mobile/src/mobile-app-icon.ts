@@ -1,12 +1,12 @@
 import { Platform } from "react-native";
 
-const names = { default: "", night: "JokoNight", compact: "JokoCompact", portrait: "JokoPortrait" } as const;
+const names = { default: null, night: "JokoNight", compact: "JokoCompact", portrait: "JokoPortrait" } as const;
 export type MobileAppIcon = keyof typeof names;
 const choices = Object.keys(names) as MobileAppIcon[];
 
 export interface MobileAppIconBinding {
-  read(): Promise<{ readonly current: string; readonly available: readonly string[]; readonly dark: boolean }>;
-  select(name: string): Promise<void>;
+  read(): Promise<{ readonly current: string | null; readonly available: readonly string[]; readonly dark: boolean }>;
+  select(name: string | null): Promise<void>;
 }
 
 export interface MobileAppIconState {
@@ -27,7 +27,7 @@ export async function readMobileAppIcon(binding: MobileAppIconBinding): Promise<
   try {
     const state = await binding.read();
     if (!Array.isArray(state.available)) return;
-    const available = choices.filter(key => key === "default" || state.available.includes(names[key]));
+    const available = choices.filter(key => names[key] === null || state.available.includes(names[key]));
     if (available.length < 2) return;
     const current = available.find(key => names[key] === state.current);
     if (!current) return;

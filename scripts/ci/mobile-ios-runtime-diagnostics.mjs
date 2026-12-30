@@ -450,6 +450,22 @@ export function projectOwnedCrash(report, owner) {
     termination: { namespace: known(namespaces, report.termination?.namespace), code: code(report.termination?.code) } };
 }
 
+export function projectIconChanges(records, { installedExecutable, simulatorUdid, start, end }) {
+  const pos = installedExecutable?.indexOf("/" + simulatorUdid + "/") ?? -1;
+  if (!Array.isArray(records) || !simulatorUdid || pos < 0 || !Number.isFinite(start) || !Number.isFinite(end)) return [];
+  const suffix = installedExecutable.slice(pos);
+  return records.flatMap(entry => {
+    if (entry?.subsystem !== "app.joko.mobile" || entry.category !== "icon-selection"
+      || typeof entry.processImagePath !== "string" || !entry.processImagePath.endsWith(suffix)) return [];
+    const when = Date.parse(entry.timestamp);
+    if (!Number.isFinite(when) || when < start || when > end) return [];
+    const hit = /^icon (read|unavailable|unchanged|request|rejected|completed) (-1|[0-3]) (-1|[0-3]) ([0-2]) (-?\d{1,10})$/u.exec(entry.eventMessage);
+    if (!hit) return [];
+    const icon = key => ["default", "night", "compact", "portrait"][Number(key)] ?? "unknown";
+    return [{ phase: hit[1], requested: icon(hit[2]), actual: icon(hit[3]), state: Number(hit[4]), code: Number(hit[5]) }];
+  });
+}
+
 export function projectOwnedStartupLogs(records, owner) {
   const startup = owner.startup;
   const marker = `/${owner.simulatorUdid}/`, start = owner.installedExecutable?.indexOf(marker) ?? -1;
