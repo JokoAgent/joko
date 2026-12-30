@@ -521,15 +521,15 @@ export function createSwipeRowRegistry(): SwipeRowRegistry {
   };
 }
 
-export const FULL_SWIPE_RATIO = 0.55;
+export const FULL_SWIPE_PERCENT = 55;
 
-export type SwipeRelease = "pin" | "archive" | "reveal-pin" | "reveal-options" | "close";
+export type SwipeRelease = "mark-read" | "archive" | "reveal-pin" | "reveal-options" | "close";
 
-export function resolveSwipeRelease(translationX: number, viewportWidth: number): SwipeRelease {
-  if (!Number.isFinite(translationX) || !Number.isFinite(viewportWidth) || viewportWidth <= 0) return "close";
-  const ratio = translationX / viewportWidth;
-  if (ratio >= FULL_SWIPE_RATIO) return "pin";
-  if (ratio <= -FULL_SWIPE_RATIO) return "archive";
+export function resolveSwipeRelease(translationX: number, rowWidth: number, armed?: "mark-read" | "archive"): SwipeRelease {
+  if (!Number.isFinite(translationX) || !Number.isFinite(rowWidth) || rowWidth <= 0) return "close";
+  const threshold = Math.min(248, Math.max(160, rowWidth * FULL_SWIPE_PERCENT / 100));
+  if (translationX >= threshold - (armed === "mark-read" ? 12 : 0)) return "mark-read";
+  if (-translationX >= threshold - (armed === "archive" ? 12 : 0)) return "archive";
   if (translationX >= 44) return "reveal-pin";
   if (translationX <= -44) return "reveal-options";
   return "close";

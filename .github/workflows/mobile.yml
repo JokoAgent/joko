@@ -134,6 +134,7 @@ jobs:
         run: >-
           pnpm --filter @joko/mobile exec vitest run --reporter=verbose
           src/MobileInteractionSheet.test.tsx src/MobileOfflineNotice.test.tsx src/MobileAccountResets.test.tsx
+          src/home-navigation.test.ts src/SwipeableSessionRow.test.tsx src/mobile-action-feedback.test.ts
           src/MobileCollaborationMessageCard.test.tsx src/MobileDelegatedTaskCard.test.tsx
           src/mobile-collaboration.test.ts src/MobileCollaborationSheet.test.tsx src/MobileCollaborationView.runtime.test.tsx
           src/MobileConversationSearchNative.ios.test.tsx src/MobileRemoteDesktopScreen.native.test.tsx

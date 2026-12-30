@@ -6,7 +6,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { MobileWindowGeometry } from "./mobile-window-geometry";
 import {
   DEFAULT_MOBILE_HOME_DISPLAY, mobilePartnerTasks, type MobileHomeContentFilters,
-  FULL_SWIPE_RATIO,
+  FULL_SWIPE_PERCENT,
   WIDE_SESSION_NAV_MIN_WIDTH,
   buildMobileHomeSections,
   mobileTaskInboxWakeAt,
@@ -500,13 +500,18 @@ describe("mobile navigation and swipe contracts", () => {
     registry.onRowClose("a");
   });
 
-  it("executes pin/archive only when release reaches 55 percent", () => {
-    expect(FULL_SWIPE_RATIO).toBe(0.55);
+  it("measures full swipes at 55 percent of the row within the phone and tablet limits", () => {
+    expect(FULL_SWIPE_PERCENT).toBe(55);
     expect(resolveSwipeRelease(219, 400)).toBe("reveal-pin");
-    expect(resolveSwipeRelease(220, 400)).toBe("pin");
+    expect(resolveSwipeRelease(220, 400)).toBe("mark-read");
     expect(resolveSwipeRelease(-219, 400)).toBe("reveal-options");
     expect(resolveSwipeRelease(-220, 400)).toBe("archive");
     expect(resolveSwipeRelease(20, 400)).toBe("close");
+    expect(resolveSwipeRelease(-159, 260)).toBe("reveal-options");
+    expect(resolveSwipeRelease(160, 260)).toBe("mark-read");
+    expect(resolveSwipeRelease(247, 1024)).toBe("reveal-pin");
+    expect(resolveSwipeRelease(-248, 1024)).toBe("archive");
+    for (const width of [0, -1, NaN, Infinity]) expect(resolveSwipeRelease(-300, width)).toBe("close");
   });
 
   it("claims only intentional horizontal gestures and closes drawers on a left release", () => {

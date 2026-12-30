@@ -1,5 +1,5 @@
-import { Animated, PanResponder, Pressable, StyleSheet, Text, View, useWindowDimensions } from "react-native";
-import { useEffect, useMemo, useRef, type ReactNode } from "react";
+import { Animated, PanResponder, Platform, Pressable, StyleSheet, Text, View } from "react-native";
+import { useEffect, useId, useMemo, useRef, type ReactNode } from "react";
 import { isWorkerHistory, type Session } from "@joko/contracts";
 import { resolveSwipeRelease, shouldClaimHorizontalSwipe, type SwipeRowRegistry } from "./home-navigation";
 import { useReducedMotion } from "./MobileDrawer";
@@ -43,11 +43,10 @@ export function SwipeableSessionRow({
   disabled = false,
   children
 }: SwipeableSessionRowProps) {
-  const { width } = useWindowDimensions();
+  const rowWidth = useRef(0);
   const reducedMotion = useReducedMotion();
   const translateX = useRef(new Animated.Value(0)).current;
-  const markReadOnRelease = useRef<(() => void) | undefined>(undefined);
-  const rowKey = session.sessionId;
+  const rowKey = useId() + ":" + session.sessionId;
   const leftDisabled = disabled || inbox?.offline === true;
   const primary = inbox?.primary;
   const hasPrimary = !inbox || session.archived || !!primary;
@@ -58,9 +57,9 @@ export function SwipeableSessionRow({
   // A swipe (and the ensuing spring) belongs to the exact action the user started.
   const owner = useMemo(() => Symbol(), [rowKey, registry, session.backendId, session.targetId, session.nativeBinding?.runtimeGeneration,
     session.version?.revision?.value, session.inboxCompletion?.retentionKey, session.pinned, disabled, primaryDisabled,
-    inbox?.scope, inbox?.offline, primaryLabel, secondaryLabel]);
+    inbox?.scope, inbox?.offline, primaryLabel, secondaryLabel, onMarkRead !== undefined]);
   const latest = useRef<symbol | undefined>(owner);
-  const started = useRef<symbol | undefined>(undefined);
+  const started = useRef<{ owner: symbol; read?: () => void; armed?: "mark-read" | "archive" } | undefined>(undefined);
   latest.current = owner;
 
   const animateTo = (value: number, onComplete?: () => void): void => {
@@ -78,7 +77,10 @@ export function SwipeableSessionRow({
       useNativeDriver: true
     }).start(({ finished }) => { if (finished) onComplete?.(); });
   };
-  const close = (): void => animateTo(0, () => registry.onRowClose(rowKey));
+  const close = (): void => {
+    started.current = undefined;
+    animateTo(0, () => registry.onRowClose(rowKey));
+  };
   const commit = (action: () => void): void => {
     if (latest.current !== owner || disabled) return;
     animateTo(0, () => {
@@ -107,22 +109,29 @@ export function SwipeableSessionRow({
   }, [disabled, registry, rowKey, translateX]);
 
   const panResponder = useMemo(() => PanResponder.create({
-    onMoveShouldSetPanResponder: (_event, gesture) => !disabled && (!leftDisabled || gesture.dx < 0) && shouldClaimHorizontalSwipe(gesture.dx, gesture.dy),
+    onMoveShouldSetPanResponder: (_event, gesture) => rowWidth.current > 0 && !disabled && (!leftDisabled || gesture.dx < 0) && shouldClaimHorizontalSwipe(gesture.dx, gesture.dy),
     onPanResponderGrant: () => {
-      started.current = owner;
-      markReadOnRelease.current = onMarkRead === undefined ? undefined : () => onMarkRead(session);
+      if (!rowWidth.current || latest.current !== owner || disabled) return;
+      started.current = { owner, read: onMarkRead && (() => onMarkRead(session)) };
       registry.onRowOpen(rowKey, close);
     },
-    onPanResponderMove: (_event, gesture) => translateX.setValue(Math.max(-width, Math.min(width, gesture.dx))),
+    onPanResponderMove: (_event, gesture) => {
+      const drag = started.current, width = rowWidth.current;
+      if (!drag || drag.owner !== owner || latest.current !== owner) return;
+      if (Platform.OS === "ios") {
+        const next = resolveSwipeRelease(gesture.dx, width, drag.armed);
+        drag.armed = next === "mark-read" || next === "archive" ? next : undefined;
+      }
+      translateX.setValue(Math.max(-width, Math.min(leftDisabled ? 0 : width, gesture.dx)));
+    },
     onPanResponderRelease: (_event, gesture) => {
-      const markRead = markReadOnRelease.current;
-      markReadOnRelease.current = undefined;
-      const original = started.current;
+      const drag = started.current;
       started.current = undefined;
-      if (original !== owner || latest.current !== owner || disabled || leftDisabled && gesture.dx > 0) return close();
-      switch (resolveSwipeRelease(gesture.dx, width)) {
-        case "pin":
-          commit(markRead ?? (() => onTogglePin(session)));
+      if (drag?.owner !== owner || latest.current !== owner || disabled || leftDisabled && gesture.dx > 0) return close();
+      switch (resolveSwipeRelease(gesture.dx, rowWidth.current, drag.armed)) {
+        case "mark-read":
+          if (drag.read) commit(drag.read);
+          else close();
           break;
         case "archive":
           submitPrimary();
@@ -137,11 +146,19 @@ export function SwipeableSessionRow({
           close();
       }
     },
-    onPanResponderTerminate: () => { started.current = undefined; markReadOnRelease.current = undefined; close(); }
-  }), [owner, disabled, leftDisabled, primary, primaryDisabled, hasPrimary, hasSecondary, onArchive, onMarkRead, onTogglePin,
-    reducedMotion, registry, rowKey, session, translateX, width]);
+    onPanResponderTerminate: close
+  }), [owner, disabled, leftDisabled, primary, primaryDisabled, hasPrimary, hasSecondary, onArchive, onMarkRead,
+    reducedMotion, registry, rowKey, session, translateX]);
 
-  return <View style={styles.shell}>
+  return <View style={styles.shell} onLayout={({ nativeEvent: { layout } }) => {
+    const width = Number.isFinite(layout.width) && layout.width > 0 ? layout.width : 0;
+    if (rowWidth.current === width) return;
+    started.current = undefined;
+    rowWidth.current = width;
+    translateX.stopAnimation();
+    translateX.setValue(0);
+    registry.onRowClose(rowKey);
+  }}>
     {!inbox?.offline && <View style={styles.leftActions}>
       {onMarkRead !== undefined && <Pressable accessibilityRole="button" accessibilityLabel={mobileMessage(locale, "home.markTaskRead")}
         accessibilityState={{ disabled }} disabled={disabled}
