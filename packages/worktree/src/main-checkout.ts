@@ -500,13 +500,18 @@ async function buildStashIdentityArgs(
   return prefix;
 }
 
+// The two halves of a Joko stash round trip must agree on working-tree
+// bytes. Host defaults can otherwise rewrite LF drafts on Windows. Keep
+// repository attributes and the user's config for all ordinary Git commands.
+const stashOptions = ["-c", "core.autocrlf=false"] as const;
+
 export async function applyReviewedStash(
   physicalMainRepo: string,
   stashCommit: string,
   execGit: GitExecFn,
   signal?: AbortSignal
 ): Promise<void> {
-  await execGit(physicalMainRepo, ["stash", "apply", "--index", stashCommit], {
+  await execGit(physicalMainRepo, [...stashOptions, "stash", "apply", "--index", stashCommit], {
     readOnly: false,
     signal
   });
@@ -670,7 +675,7 @@ export async function checkoutMainBranch(
         try {
           await exec(
             physicalMainRepo,
-            [...identityArgs, "stash", "push", "--include-untracked", "-m", stashMessage],
+            [...identityArgs, ...stashOptions, "stash", "push", "--include-untracked", "-m", stashMessage],
             { readOnly: false, signal: request.signal }
           );
         } catch (error) {

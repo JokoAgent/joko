@@ -1309,6 +1309,41 @@ describe("main-checkout inspection, linked worktrees probe, and branch switch / 
     expect(await git("stash", "list")).toBe("");
   });
 
+  it.each(["undo", "restore"] as const)("preserves draft bytes and the index under core.autocrlf on %s", { timeout: 60_000 }, async action => {
+    const { repo } = await createTempWorkspace();
+    const git = (...args: string[]) => runGitCmd(repo, args);
+    await git("config", "core.autocrlf", "true");
+    await git("branch", "topic");
+    const head = await git("rev-parse", "HEAD");
+    await writeFile(join(repo, "app.ts"), "index\r\n");
+    await git("add", "app.ts");
+    const index = await git("rev-parse", ":app.ts");
+    const drafts = new Map([
+      ["draft.txt", "preserve this Desktop draft\n"],
+      ["windows.txt", "unedited Windows file\r\n"],
+      ["mixed.txt", "first\nsecond\r\nlast"],
+      ["app.ts", "unsaved\r\nother\n"]
+    ]);
+    for (const [file, text] of drafts) await writeFile(join(repo, file), text);
+    const sourceRef = "refs/heads/topic";
+    const review = await reviewMainBranchCheckout(repo, sourceRef);
+    const result = await applyMainBranchCheckout(repo, { action: { kind: "switch", sourceRef, strategy: "stash" },
+      expectedRevision: review.revision, assertCurrent() {} });
+    expect(result).toMatchObject({ ok: true, previousBranch: "main", review: { status: { branch: "topic", dirtyFiles: 0 } } });
+    const stashCommit = result.stashCommit!;
+    if (action === "restore") await git("switch", "main");
+    const current = await reviewMainBranchCheckout(repo, "");
+    const restored = await applyMainBranchCheckout(repo, {
+      action: action === "restore" ? { kind: action, stashCommit } : { kind: action, previousBranch: "main", previousHead: head, stashCommit },
+      expectedRevision: current.revision, assertCurrent() {}
+    });
+    expect(restored).toMatchObject({ ok: true, review: { status: { branch: "main" } } });
+    for (const [file, text] of drafts) expect(await readFile(join(repo, file)), file).toEqual(Buffer.from(text));
+    expect(await git("rev-parse", ":app.ts")).toBe(index);
+    expect(await git("config", "core.autocrlf")).toBe("true");
+    expect(await git("stash", "list")).toBe("");
+  });
+
   it("restores only a reviewed Joko stash on its own branch and leaves unrelated stashes intact", { timeout: 60_000 }, async () => {
     const { repo } = await createTempWorkspace();
     const git = (...args: string[]) => runGitCmd(repo, args);
