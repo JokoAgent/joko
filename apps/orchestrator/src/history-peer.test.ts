@@ -308,6 +308,38 @@ describe("cross-device history discovery, search, and read", () => {
       hits: [{ messageId: "q-match", context: [{ id: "q-first" }, { id: "q-match", isHit: true }, { id: "q-last" }] }] } });
   });
 
+  it.each(["local", "dev-mac"])("keeps shared previews and live actions out of %s task results, matches and suggestions", async device => {
+    const { localStore, remoteStore, localProvider } = setupTwoNodes();
+    const store = device === "local" ? localStore : remoteStore;
+    seedNode(store, "fixture", [{ id: "review", title: "Budget review",
+      messages: [{ id: "ask", role: "user", text: "Confidential worksheet" }] }]);
+    store.createRun({ id: "review-run", sessionId: "review", state: "running", source: "user", createdAt: NOW });
+    store.appendEvent({ id: "called", sessionId: "review", runId: "review-run", backendId: "pi", targetId: "fixture-target",
+      traceId: "call", generation: 7, emittedAt: NOW + 100, payload: { type: "tool_start", callId: "c", name: "privateWorkbook", input: "{}" } });
+    const list = async (query: string) => {
+      const result = await callNested(localProvider, "list_tasks", { device, query, view: "working" });
+      expect(result).toMatchObject({ ok: true });
+      const data = result["data"] as { groups?: unknown[] };
+      return device === "local" ? data : data.groups![0];
+    };
+    const id = device === "local" ? "review" : "dev-mac::review";
+    const visible = { id, title: "Budget review", phase: "running" };
+    const details = { ...visible, preview: "Confidential worksheet", action: "privateWorkbook" };
+    expect(await list("worksheet privateWorkbook")).toMatchObject({ tasks: [details] });
+    const shares = new TaskShareStore(store);
+    shares.create({ sessionId: "review", shareId: "share", invitationSha256Hex: "b".repeat(64) });
+    const page = await list("Budget");
+    expect(page).toMatchObject({ tasks: [visible], totalMatching: 1 });
+    expect(JSON.stringify(page)).not.toMatch(/worksheet|privateWorkbook|"action"|"preview"/u);
+    for (const query of ["worksheet", "privateWorkbook"]) {
+      const miss = await list(query);
+      expect(miss).toMatchObject({ tasks: [], totalMatching: 0, queryMatched: false, recentInView: [visible] });
+      expect(JSON.stringify(miss)).not.toMatch(/worksheet|privateWorkbook|"action"|"preview"/u);
+    }
+    shares.end("share");
+    expect(await list("worksheet privateWorkbook")).toMatchObject({ tasks: [details] });
+  });
+
   it("binds task digests to the exact device and masks shared exchanges, tools, questions and queues", async () => {
     const { remoteStore, remoteProvider, localProvider } = setupTwoNodes();
     const digest = (id: string) => callNested(localProvider, "get_task_digest", { session_id: "dev-mac::" + id });

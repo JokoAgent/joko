@@ -1,10 +1,10 @@
 import { isInternalContinuation, redactSecrets, type SessionDescriptor } from "@joko/core";
-import { TaskShareStore, type OperationalStore } from "@joko/store";
+import type { OperationalStore } from "@joko/store";
 import { isActiveIncomingPairedWorker } from "./paired-worker-execution.js";
 import { readSessionCodeHostReferences } from "./session-code-host-context.js";
 import type { SessionRuntimeControlSnapshot, SessionRuntimeProfile } from "./session-runtime-control.js";
 import { lastAppliedRoute } from "./session-route-change.js";
-import { activeTurn, dispatchedBy, historyVisibility, taskUrl, type TaskHistoryContext } from "./task-history-list.js";
+import { activeTurn, dispatchedBy, historyVisibility, sharedTasks, taskUrl, type TaskHistoryContext } from "./task-history-list.js";
 import { helperQueueStates as queueStates, queueBlockPayload, queueHeadBlock } from "./task-control-runtime.js";
 
 type Row = Record<string, unknown>;
@@ -14,11 +14,6 @@ const age = (now: number, at: number) => Math.max(0, Math.floor((now - at) / 600
 function clip(text: string, maximum: number): string {
   const chars = Array.from(redactSecrets(text).replace(/\s+/gu, " ").trim());
   return chars.length <= maximum ? chars.join("") : chars.slice(0, maximum - 1).join("") + "…";
-}
-
-function sharedTasks(store: OperationalStore): ReadonlySet<string> {
-  return new Set(new TaskShareStore(store).list().filter(share => share.status === "active"
-    && store.findSession(share.sessionId)?.descriptor.createdAt === share.sessionCreatedAt).map(share => share.sessionId));
 }
 
 function lastExchange(store: OperationalStore, sessionId: string) {

@@ -2,7 +2,7 @@ import { inboxAutoRunHoldUntil } from "./task-inbox-auto-run.js";
 import { taskInboxRetention } from "./task-inbox-completion.js";
 import { classifyTaskInbox, taskSnoozeDeadline } from "@joko/contracts";
 import { isInternalContinuation, redactSecrets } from "@joko/core";
-import type { OperationalStore, StoredSession } from "@joko/store";
+import { TaskShareStore, type OperationalStore, type StoredSession } from "@joko/store";
 import { z } from "zod";
 import { incomingPairedWorker } from "./paired-worker-execution.js";
 import { sessionHandoffChildren } from "./session-handoff-links.js";
@@ -62,6 +62,11 @@ export function historyVisibility(store: OperationalStore, context: TaskHistoryC
     if (link) return profiles!.has(link.partnerId);
     return store.sessionCreationServiceKind(sessionId) !== "partner";
   };
+}
+
+export function sharedTasks(store: OperationalStore): ReadonlySet<string> {
+  return new Set(new TaskShareStore(store).list().filter(share => share.status === "active"
+    && store.findSession(share.sessionId)?.descriptor.createdAt === share.sessionCreatedAt).map(share => share.sessionId));
 }
 
 export function historySource(store: OperationalStore, sessionId: string, link: TaskHistoryOwner | undefined): string {
@@ -238,6 +243,7 @@ export function listHistoryTasks(
   const hiddenOrigin = !!origin && !origin.includes("::") && !visible(origin);
   const dispatched = origin ? dispatchedBy(store, context, origin) : undefined;
   const read = createTaskListReader(store, now);
+  const shared = sharedTasks(store);
   const counts = { inbox: 0, working: 0, needsAttention: 0, snoozed: 0, archived: 0 };
   const entries = [];
   for (const stored of store.listSessions({ includeArchived: true, excludeHidden: true })) {
@@ -269,9 +275,11 @@ export function listHistoryTasks(
     if (args.idle_at_least_minutes && idleMinutes < args.idle_at_least_minutes
       || args.active_within_minutes && at < now - args.active_within_minutes * 60000) continue;
 
-    const preview = message?.payload.type === "message_complete" && (message.payload.role === "assistant" || message.payload.role === "user")
+    // Exclude shared content before matching, counting hits or suggesting recent tasks.
+    const privateContent = shared.has(sessionId);
+    const preview = !privateContent && message?.payload.type === "message_complete" && (message.payload.role === "assistant" || message.payload.role === "user")
       ? short(message.payload.blocks.filter(block => block.kind === "text").map(block => block.text).join(" "), 320) : "";
-    const latest = running && run ? store.listEvents({ sessionId, runId: run.id, order: "desc", limit: 1 })[0]?.payload : undefined;
+    const latest = !privateContent && running && run ? store.listEvents({ sessionId, runId: run.id, order: "desc", limit: 1 })[0]?.payload : undefined;
     const action = latest?.type === "tool_start" ? short(latest.name, 96) : undefined;
     const project = task.projectId ? short(store.findTarget(task.projectId)?.descriptor.displayName ?? "", 128) : "";
     const title = short(task.title);
