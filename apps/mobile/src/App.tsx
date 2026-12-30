@@ -3205,6 +3205,9 @@ export function NewTaskScreen({ colors, state, locale, onBack, onCreated, onImpo
   };
   const worktreeOwnerKey = targetAvailable ? client.newTaskWorktreeOwnerKey?.(draft.targetId) : undefined;
   const onDemandBlocked = mobileCheckoutRequiresDirectory(draft.input, !!draft.taskModelGroup);
+  const [readyWorktree, setReadyWorktree] = useState<MobileNewTaskEditableDraft["worktree"]>();
+  const worktreeBlocked = switchingProjectBranch || restoringMode || !!draft.worktree && (
+    !!draft.worktree.onDemand && onDemandBlocked || !queueOffline && (!worktreeOwnerKey || draft.worktree !== readyWorktree));
   useEffect(() => {
     if (!draftReady || !targetAvailable || draft.taskModelGroup || !client.restoreNewTaskModel) return;
     let current = true;
@@ -4701,7 +4704,7 @@ export function NewTaskScreen({ colors, state, locale, onBack, onCreated, onImpo
   }, [pairedReady, pairedKey, profileId, draft, newTaskRevision, attachmentControls?.surfaceOwnerKey]);
 
   const submit = (): void => {
-    if (!identity || voice.busy || switchingProjectBranch || restoringMode) return;
+    if (!identity || voice.busy || worktreeBlocked) return;
     const submission = draftRef.current;
     if (submission.collaboration && !collaborationForm) { setError(mobileMessage(locale, "newTask.returnActive")); return; }
     const clearPaired = pairedReady && pairedKey ? prepareNewComposerClear(async signal => {
@@ -5088,7 +5091,7 @@ export function NewTaskScreen({ colors, state, locale, onBack, onCreated, onImpo
       value={draft.worktree} colors={colors} locale={locale}
       onDemandBlocked={onDemandBlocked}
       checkout={worktreeOwnerKey && !draft.worktree ? client.newTaskProjectCheckout?.(draft.targetId) : undefined}
-      onCheckoutBusy={setSwitchingProjectBranch}
+      onCheckoutBusy={setSwitchingProjectBranch} onReadySelection={setReadyWorktree}
       followSource={!draft.name && !draft.input.text && !draft.input.attachments.length && !retained && !pendingCreate}
       watchSource={(initial, signal) => client.watchTargetWorktreeSourcePreference(draft.targetId, initial, signal)}
       saveSource={(revision, sourceRef, signal) =>
@@ -5242,14 +5245,13 @@ export function NewTaskScreen({ colors, state, locale, onBack, onCreated, onImpo
         : mobileMessage(locale, "newTask.deliveryRecovery")}</Text>
     </View>}
     <Action testID="newTask.submit" label={mobileMessage(locale, queueOffline ? "newTask.queueOffline" : state.busy ? "newTask.creatingAndSending" : "newTask.createAndSend")}
-      disabled={!ownerReady || !draft.targetId || !targetAvailable || switchingProjectBranch || restoringMode
-        || !!draft.worktree?.onDemand && onDemandBlocked
+      disabled={!ownerReady || !draft.targetId || !targetAvailable || worktreeBlocked
         || (!draft.input.text.trim() && draft.input.attachments.length === 0)
         || state.busy || mentionBusy || attachmentBusy || voice.busy
         || retained !== undefined || (!queueOffline && (state.status !== "connected" || pendingCreate))}
       colors={colors} onPress={submit} />
     <Action label={mobileMessage(locale, "objective.new")} colors={colors}
-      disabled={!ownerReady || !targetAvailable || switchingProjectBranch || restoringMode || !!draft.worktree?.onDemand && onDemandBlocked
+      disabled={!ownerReady || !targetAvailable || worktreeBlocked
         || state.busy || attachmentBusy || voice.busy || retained !== undefined || pendingCreate}
       onPress={() => setNewObjectiveVisible(true)} />
     <Action label={mobileCollaborationCopy(locale)[collaborationForm ? "confirmed" : "configure"]} colors={colors}
@@ -5275,12 +5277,12 @@ export function NewTaskScreen({ colors, state, locale, onBack, onCreated, onImpo
     <MobileObjectiveSheet key={`new-objective-${profileId ?? "none"}-${draft.targetId}`} visible={newObjectiveVisible}
       readDefaults={(owner, signal) => client.readObjectiveDefaults(owner, draft.targetId, signal)}
       colors={colors} dark={colors.dark} locale={locale} initialText={draft.input.text.trim()}
-      disabled={!ownerReady || !targetAvailable || state.busy || attachmentBusy || voice.busy || retained !== undefined || pendingCreate}
+      disabled={!ownerReady || !targetAvailable || worktreeBlocked || state.busy || attachmentBusy || voice.busy || retained !== undefined || pendingCreate}
       onClose={() => setNewObjectiveVisible(false)} create={{
         ownerKey: client.newTaskObjectiveOwnerKey?.(draft.targetId) ?? "unavailable",
         submit: async input => {
           const currentIdentity = identity, source = draftRef.current, sourceOwner = client.newTaskObjectiveOwnerKey(source.targetId);
-          if (!currentIdentity || !sourceOwner) throw new Error(mobileMessage(locale, "newTask.returnActive"));
+          if (!currentIdentity || !sourceOwner || worktreeBlocked || source.worktree !== draft.worktree) throw new Error(mobileMessage(locale, "newTask.returnActive"));
           mobileNewTaskDrafts.save(currentIdentity, source); await mobileNewTaskDrafts.flush(currentIdentity);
           if (client.newTaskObjectiveOwnerKey(source.targetId) !== sourceOwner) throw new Error(mobileMessage(locale, "newTask.returnActive"));
           const result = await client.create(source.targetId, source.name, source.input, input, source.collaboration, undefined, source.worktree,

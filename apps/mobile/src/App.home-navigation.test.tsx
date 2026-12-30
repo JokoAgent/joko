@@ -227,7 +227,7 @@ const client = new Proxy({
   newTaskWorktreeMode: (targetId: string) => ({ ownerKey: targetId, read: () => readWorktreeMode(targetId),
     save: (mode: string) => saveWorktreeMode(targetId, mode) }),
   newTaskWorktreeOwnerKey: (targetId: string) => `worktree-${targetId}`,
-  loadNewTaskWorktree: async (targetId: string) => ({ targetId, eligibility: "eligible", canRefreshRemote: true,
+  loadNewTaskWorktree: async (targetId: string): Promise<import("./mobile-automation-authoring").MobileAutomationWorktreeProof> => ({ targetId, eligibility: "eligible", canRefreshRemote: true,
     sources: [{ ref: "refs/heads/review", displayName: "review", commit: "a".repeat(40), remote: false, current: false }] }),
   create: createNewTask, canQueueOfflineNewTask
 }, { get: (object, key) => key in object ? object[key as keyof typeof object] : () => undefined });
@@ -1734,15 +1734,59 @@ it("keeps a different source's new-task Worker form out of the phone screen and 
   } finally { projectNewTaskWorker.mockReset(); }
 });
 
-it.each([false, true])("restores and submits the Worktree branch with a selected model group (%s) and clears project choices on change", async withGroup => {
-  const consoleError = vi.spyOn(console, "error");
-  onTestFinished(() => consoleError.mockRestore());
+function prepareWorktreeProject() {
   state = { ...state, node: { serverId: "node", displayName: "Node", version: "1", apiVersion: "v1", health: 1, pairingEnabled: true },
     owner: create(SnapshotSchema, { ...state.owner!,
     backends: [create(BackendDescriptorSchema, { backendId: "backend", capabilities: { capabilities: [create(CapabilitySchema,
       { name: capabilityNames.inputText, support: CapabilitySupport.SUPPORTED })] } })],
     targets: [...state.owner!.targets.map(target => create(TargetSchema, { ...target, state: TargetState.ACTIVE })),
       create(TargetSchema, { targetId: "project-other", backendId: "backend", displayName: "Another project", state: TargetState.ACTIVE })] }) };
+}
+
+it.each([
+  ["branch", "Default source"], ["refresh", "Refresh remote before run"], ["on-demand", "Check out immediately"],
+  ["profile", "Full checkout"], ["project", "Isolated Worktree"]
+] as const)("blocks a retained Worktree online after loss of %s until explicit repair", async (loss, repair) => {
+  prepareWorktreeProject();
+  const identity = { profileId: "profile" };
+  const worktree = { refreshRemote: loss === "refresh", ...(loss === "branch" && { sourceRef: "refs/heads/gone" }),
+    ...(loss === "profile" && { sparseProfile: { id: "gone", revision: "a".repeat(64) } }),
+    ...(loss === "on-demand" && { onDemand: true as const }) };
+  newTaskDrafts.save(identity, { targetId: "project", name: "", input: plainTextMobileComposerDraft("Inspect"), worktree });
+  await newTaskDrafts.flush(identity);
+  const proof = vi.spyOn(client, "loadNewTaskWorktree").mockResolvedValue({
+    targetId: "project", eligibility: loss === "project" ? "unavailable" : "eligible", sources: [], canRefreshRemote: false });
+  onTestFinished(() => proof.mockRestore());
+  const form = () => createElement(NewTaskScreen, { colors, state, locale: "en", onBack, onCreated: onNew,
+    onImportedExistingTask() {}, showIncomingShareEmpty: false });
+  await act(async () => root.render(form()));
+  const send = message("newTask.createAndSend"), goal = message("objective.new");
+  expect(button(send).disabled).toBe(true);
+  expect(button(goal).disabled).toBe(true);
+  await press(send);
+  expect(createNewTask).not.toHaveBeenCalled();
+  expect(newTaskDrafts.readSync(identity)?.worktree).toEqual(worktree);
+  if (loss === "project") {
+    canQueueOfflineNewTask.mockImplementation(target => target === "project");
+    onTestFinished(() => { canQueueOfflineNewTask.mockImplementation(() => false); });
+    state = { ...state, status: "offline" };
+    await act(async () => root.render(form()));
+    expect(button(message("newTask.queueOffline")).disabled).toBe(false);
+    expect(newTaskDrafts.readSync(identity)?.worktree).toEqual(worktree);
+    state = { ...state, status: "connected" };
+    canQueueOfflineNewTask.mockImplementation(() => false);
+    await act(async () => root.render(form()));
+  }
+  await press(repair);
+  expect(button(send).disabled).toBe(false);
+  expect(button(goal).disabled).toBe(false);
+  expect(createNewTask).not.toHaveBeenCalled();
+});
+
+it.each([false, true])("restores and submits the Worktree branch with a selected model group (%s) and clears project choices on change", async withGroup => {
+  const consoleError = vi.spyOn(console, "error");
+  onTestFinished(() => consoleError.mockRestore());
+  prepareWorktreeProject();
   if (withGroup) taskModelGroupTransport.mockImplementation(targetId => targetId === "project" ? {
     ownerKey: "node/project", list: async () => ({ revision: "12", groups: [{ id: "writers", name: "Writers" }] }),
     preview: async () => undefined

@@ -6,7 +6,7 @@ import { editableProject, matchesProjectReceipt, mobileProjectMutation, projectD
   type MobileProjectApi, type MobileProjectCreationApi, type MobileProjectReview } from "./mobile-projects";
 import { projectCreationReceipt, reviewedProjectMutation, type ProjectCreationClient, type ProjectCreationReceipt } from "@joko/connection-transport";
 import { extensionCardFormDeliveryScope, isDrawioFilePath, pendingExtensionCardFormDelivery } from "@joko/contracts";
-import { encodeModelSpeed, decodeModelSpeed, MODEL_FAVORITES_INVALIDATION_SCOPE, sameSparseProfile, sparseProfileUnavailable } from "@joko/contracts";
+import { encodeModelSpeed, decodeModelSpeed, MODEL_FAVORITES_INVALIDATION_SCOPE, sameSparseProfile } from "@joko/contracts";
 import { viewedTaskAttentionMutation, viewedTaskAttentionReceipt, type ViewedPartnerConversation, type ViewedPartnerReply, type ViewedTaskAttention } from "@joko/contracts";
 import { DesktopVoiceConversationAction, ExtensionPackageAction } from "@joko/contracts";
 import { MobilePartnerVoiceAccessError, type MobilePartnerVoiceTransport } from "./mobile-partner-voice";
@@ -43,7 +43,7 @@ import { defaultMobileModelEffort, resolveMobileSharedRuntimeControls } from "./
 import { MobileNewTaskModelMemory, type MobileNewTaskSourceSelection } from "./mobile-new-task-model-memory";
 import { mobileTaskModelGroupChoice, type MobileTaskModelGroupChoice, type MobileTaskModelGroupMedia, type MobileTaskModelGroupTransport } from "./mobile-task-model-groups";
 import type { MobileNewTaskGroup } from "./new-task-draft-store";
-import { matchesMobileReservation, mobileCheckoutRequiresDirectory, mobileCheckoutReservation } from "./mobile-checkout-reservation";
+import { matchesMobileReservation, mobileCheckoutProblem, mobileCheckoutRequiresDirectory, mobileCheckoutReservation } from "./mobile-checkout-reservation";
 import { projectPathKey } from "@joko/connection-transport";
 import { mobileWorktreeBranch, type MobileBranchSync } from "./mobile-worktree-branch";
 import { NativeSessionCandidateState, type NativeSessionCandidate } from "@joko/contracts";
@@ -13150,15 +13150,14 @@ export class MobileClient {
     if (submission.worktree) {
       const proof = await this.loadNewTaskWorktree(target.targetId, signal);
       this.#assertNewTaskCreateAuthority(submission);
-      const { sourceRef, refreshRemote, sparseProfile } = submission.worktree;
-      if (submission.worktree.onDemand && (!proof.onDemandAvailable || mobileCheckoutRequiresDirectory(submission.input, !!submission.taskModelGroup))) {
+      const problem = mobileCheckoutProblem(proof, submission.worktree, mobileCheckoutRequiresDirectory(submission.input, !!submission.taskModelGroup));
+      if (problem === "onDemand") {
         throw new Error("On-demand checkout is unavailable for this draft. Review the project and first message.");
       }
-      if (sparseProfileUnavailable(proof.sparseProfiles, sparseProfile)) {
+      if (problem === "profile") {
         throw new Error("The selected checkout profile changed or is unavailable. Reload the options and review this draft.");
       }
-      if (proof.eligibility !== "eligible" || sourceRef !== undefined && !proof.sources.some(source => source.ref === sourceRef)
-        || refreshRemote && !proof.canRefreshRemote) {
+      if (problem) {
         throw new Error("The selected Worktree source is unavailable. Review the retained draft and reload its branches.");
       }
     }

@@ -1,5 +1,5 @@
 import type { WorktreeSourcePreference } from "@joko/connection-transport";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { resolveSparseProfile, sameSparseProfile, sparseProfileUnavailable } from "@joko/contracts";
 import { Pressable, StyleSheet, Text, TextInput, View } from "react-native";
 import { MobileProjectCheckout } from "./MobileProjectCheckout";
@@ -11,9 +11,10 @@ import type { MobileSupportedLocale } from "./mobile-locale-preference";
 import { mobileMessage } from "./mobile-messages";
 import type { MobilePartnersColors } from "./MobilePartnersScreen";
 import type { MobileNewTaskWorktree as WorktreeSelection } from "./new-task-draft-store";
+import { mobileCheckoutProblem } from "./mobile-checkout-reservation";
 import { mobileRadius } from "./mobile-surface-style";
 
-export function MobileNewTaskWorktree({ ownerKey, value, load, onChange, disabled, onDemandBlocked, branchSync, checkout, onCheckoutBusy, saveSource, watchSource, followSource, colors, locale }: {
+export function MobileNewTaskWorktree({ ownerKey, value, load, onChange, disabled, onDemandBlocked, branchSync, checkout, onCheckoutBusy, onReadySelection, saveSource, watchSource, followSource, colors, locale }: {
   readonly ownerKey: string | undefined;
   readonly value: WorktreeSelection | undefined;
   readonly load: (signal: AbortSignal) => Promise<MobileAutomationWorktreeProof>;
@@ -22,6 +23,7 @@ export function MobileNewTaskWorktree({ ownerKey, value, load, onChange, disable
   readonly onDemandBlocked?: boolean;
   readonly checkout?: import("@joko/connection-transport").ProjectCheckout;
   readonly onCheckoutBusy?: (busy: boolean) => void;
+  readonly onReadySelection?: (selected: WorktreeSelection | undefined) => void;
   readonly watchSource?: (initial: WorktreeSourcePreference, signal: AbortSignal) => AsyncIterable<WorktreeSourcePreference>;
   readonly followSource?: boolean;
   readonly saveSource?: (expectedRevision: string, sourceRef: string | undefined, signal: AbortSignal) =>
@@ -134,6 +136,12 @@ export function MobileNewTaskWorktree({ ownerKey, value, load, onChange, disable
   const catalog = proof?.sparseProfiles;
   const defaultProfile = resolveSparseProfile(catalog, undefined);
   const missing = !!proof && sparseProfileUnavailable(catalog, value?.sparseProfile);
+  const ready = value && proof && !loading && !switching && !saving && !error
+    && !mobileCheckoutProblem(proof, value, !!onDemandBlocked) ? value : undefined;
+  useLayoutEffect(() => {
+    onReadySelection?.(ready);
+    return () => onReadySelection?.(undefined);
+  }, [ready, onReadySelection]);
   const choice = (label: string, checked: boolean | undefined, onPress: () => void, unavailable = false) =>
     <Pressable accessibilityLabel={label} accessibilityRole={checked === undefined ? "button" : "checkbox"}
       accessibilityState={{ ...(checked === undefined ? {} : { checked }), disabled: locked || unavailable }}
@@ -192,7 +200,10 @@ export function MobileNewTaskWorktree({ ownerKey, value, load, onChange, disable
         </Text>
       </View>)}
       {choice(mobileMessage(locale, "automation.editor.refreshRemote"), value.refreshRemote,
-        () => onChange({ ...value, refreshRemote: !value.refreshRemote }), proof?.canRefreshRemote !== true)}
+        () => onChange({ ...value, refreshRemote: !value.refreshRemote }), !value.refreshRemote && proof?.canRefreshRemote !== true)}
+      {value.refreshRemote && proof && !proof.canRefreshRemote && <Text accessibilityRole="alert" style={{ color: colors.negative }}>
+        {locale === "zh-CN" ? "无法刷新远端。请关闭远端刷新或重新加载工作树选项。" : "Remote refresh is unavailable. Turn it off or reload Worktree options."}
+      </Text>}
       {proof?.eligibility === "eligible" && (missing || !!catalog?.profiles.length) && <>
         <Text style={{ color: colors.muted }}>{mobileMessage(locale, "newTask.checkout.profile")}</Text>
         {missing && <Text accessibilityRole="alert" style={{ color: colors.negative }}>

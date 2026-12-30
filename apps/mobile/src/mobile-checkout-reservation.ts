@@ -1,4 +1,6 @@
-import { SessionWorktreeState, type Session } from "@joko/contracts";
+import { SessionWorktreeState, sparseProfileUnavailable, type Session } from "@joko/contracts";
+import type { MobileAutomationWorktreeProof } from "./mobile-automation-authoring";
+import type { MobileNewTaskWorktree } from "./new-task-draft-store";
 import type { MobileComposerDraft } from "./mobile-composer-document";
 
 export interface MobileCheckoutReservation {
@@ -9,6 +11,16 @@ export interface MobileCheckoutReservation {
 
 export function mobileCheckoutRequiresDirectory(input: MobileComposerDraft, hasModelGroup: boolean): boolean {
   return hasModelGroup || input.mentions.length > 0 || input.text.trimStart().startsWith("/");
+}
+
+/** The form and the final preflight use the same rules. Offline drafts keep
+ * their original choice until the task computer can verify it. */
+export function mobileCheckoutProblem(proof: MobileAutomationWorktreeProof, selection: MobileNewTaskWorktree, requiresDirectory: boolean) {
+  if (selection.onDemand && (!proof.onDemandAvailable || requiresDirectory)) return "onDemand";
+  if (sparseProfileUnavailable(proof.sparseProfiles, selection.sparseProfile)) return "profile";
+  if (proof.eligibility !== "eligible" || selection.sourceRef !== undefined && !proof.sources.some(row => row.ref === selection.sourceRef)) return "source";
+  if (selection.refreshRemote && !proof.canRefreshRemote) return "refresh";
+  return undefined;
 }
 
 function isReservation(value: unknown): value is MobileCheckoutReservation {
