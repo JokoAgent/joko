@@ -173,6 +173,58 @@ it.each(["revoked", "replaced", "aborted"])("starts both game metadata reads on 
   expect(native.startOnDemand).not.toHaveBeenCalled();
 });
 
+it.each(["complete", "wrong offset", "short part", "retired"])(
+  "bounds reads to three after the first private preview chunk and checks every reply (%s)", async fault => {
+    const f = await fixture();
+    const html = "<p>Example</p>", entrySha256 = createHash("sha256").update(html).digest("hex");
+    const path = "level.bin.wasm", stride = shortcutPreviewLimits.chunkBytes;
+    const bytes = new Uint8Array(4 * stride + 7);
+    for (let index = 0; index < 5; index++) bytes.fill(index + 1, index * stride, (index + 1) * stride);
+    const resources = [{ path, byteLength: bytes.length, sha256: metadata(bytes, "").sha256Hex }];
+    const revision = createHash("sha256").update(shortcutPreviewIndex(entrySha256, true, false, resources)).digest("hex");
+    const response = create(ExtensionCardServicePollShortcutPreviewResponseSchema, {
+      active: true, revision, html, entrySha256, resources, immersive: true
+    });
+    let active = true;
+    const offsets: number[] = [];
+    let release!: () => void, started!: () => void;
+    const gate = new Promise<void>(resolve => { release = resolve; });
+    const inFlight = new Promise<void>(resolve => { started = resolve; });
+    const resource = async (value: string, name: string, sha256: string, offset: number, signal: AbortSignal) => {
+      expect([value, name, sha256]).toEqual([revision, path, resources[0]!.sha256]);
+      offsets.push(offset);
+      if (offset === stride) { started(); await gate; }
+      signal.throwIfAborted();
+      const broken = offset === 2 * stride;
+      return create(ExtensionCardServiceReadShortcutResourceResponseSchema, {
+        revision, sha256, offset: broken && fault === "wrong offset" ? stride : offset,
+        data: bytes.slice(offset, offset + stride - (broken && fault === "short part" ? 1 : 0))
+      });
+    };
+    const poll = vi.fn(async () => create(ExtensionCardServicePollShortcutPreviewResponseSchema, { active: true, revision }));
+    const owner = { sessionId: "task", clickId: "one", current: () => active, close: vi.fn(), resource, poll };
+    try {
+      await openShortcutDocument(owner, response, "en", "", f.controller.signal, f.fail);
+      const file = f.request(path);
+      await inFlight;
+      const waiting = offsets.slice();
+      if (fault === "retired") active = false;
+      release();
+      const result = await file;
+      expect(waiting).toEqual([0, stride, 2 * stride, 3 * stride]);
+      if (fault === "complete") {
+        expect(result.status).toBe(200);
+        expect(offsets).toEqual([...waiting, 4 * stride]);
+        expect(Buffer.concat(native.files.get(result.filename)!).equals(bytes)).toBe(true);
+        expect(f.fail).not.toHaveBeenCalled();
+      } else {
+        expect(result.status).toBe(404);
+        expect(offsets).toEqual(waiting);
+        expect(f.fail).toHaveBeenCalledOnce();
+      }
+    } finally { release(); f.controller.abort(); }
+  });
+
 it("serves a private game snapshot, validates localized resources in chunks and rejects changed bytes", async () => {
   const f = await fixture();
   const data = new Map([

@@ -51,13 +51,30 @@ export async function openShortcutDocument(access: TaskShortcutPreview, response
   const read = async (file: ExtensionCardPreviewResource, current: AbortSignal) => {
     assertCurrent(current);
     const bytes = new Uint8Array(file.byteLength);
-    for (let offset = 0; offset < bytes.length; offset += limits.chunkBytes) {
-      const result = await access.resource(revision, file.path, file.sha256, offset, current);
-      assertCurrent(current);
+    const stop = new AbortController();
+    const reading = AbortSignal.any([current, stop.signal]);
+    const part = async (offset: number) => {
+      assertCurrent(reading);
+      const result = await access.resource(revision, file.path, file.sha256, offset, reading);
+      assertCurrent(reading);
       if (result.revision !== revision || result.sha256 !== file.sha256 || result.offset !== offset
         || result.data.length !== Math.min(bytes.length - offset, limits.chunkBytes)) unavailable();
       bytes.set(result.data, offset);
+    };
+    try {
+      // Verify the first part before issuing up to three more at a time.
+      // Replies may arrive in any order, but each owns one exact byte range.
+      if (bytes.length) await part(0);
+      for (let offset = limits.chunkBytes; offset < bytes.length;) {
+        const batch = [];
+        for (; batch.length < 3 && offset < bytes.length; offset += limits.chunkBytes) batch.push(part(offset));
+        await Promise.all(batch);
+      }
+    } catch (error) {
+      stop.abort();
+      throw error;
     }
+    assertCurrent(current);
     if (digest(bytes) !== file.sha256) unavailable();
     return bytes;
   };
