@@ -4,6 +4,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AppController } from "../controller.js";
+import { translate } from "../i18n.js";
 import type {
   CleanupIdleWorktreesInput,
   WorktreeAutoCleanupDays,
@@ -13,7 +14,7 @@ import type {
   WorktreeRecycleRecordView
 } from "../model.js";
 import type { Translator } from "./types.js";
-import { WorktreeRecycleSettings, chunkCleanupIds } from "./WorktreeRecycleSettings.js";
+import { WorktreeCleanupResults, WorktreeRecycleSettings, chunkCleanupIds } from "./WorktreeRecycleSettings.js";
 
 const roots: Root[] = [];
 const t: Translator = (key, values) => values === undefined ? key : `${key}:${JSON.stringify(values)}`;
@@ -90,6 +91,80 @@ function makeController(
 }
 
 describe("WorktreeRecycleSettings disclosure & idle auto-cleanup", () => {
+  it.each(["en", "zh-CN"] as const)("explains missing snapshots and counts same-name branches in separate repositories in %s", async locale => {
+    const host = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(host);
+    roots.push(root);
+    const receipt = { removedCleanupIds: ["removed"], skipped: [], reclaimedBytes: 16,
+      deletedBranches: ["joko/ephemeral/task"], recoverySnapshots: [] };
+    await act(async () => root.render(<WorktreeCleanupResults t={(key, values) => translate(locale, key, values)}
+      receipts={[receipt, { ...receipt, removedCleanupIds: ["other"], skipped: [
+        { cleanupId: "keep", pathDisplay: "/task", reason: "snapshot-failed", message: "" }
+      ] }]} />));
+    expect(host.textContent).toContain(locale === "en" ? "deleted 2 merged" : "删除 2 个已合并分支");
+    expect(host.textContent).toContain("/task");
+    expect(host.textContent).toContain(locale === "en" ? "Could not save a recovery snapshot" : "无法保存恢复快照");
+    expect(host.textContent).not.toContain("snapshot-failed");
+  });
+
+  async function mountBatches() {
+    const policy = { enabled: false, idleDays: 14, deleteMergedBranches: true, customized: false } as const;
+    const candidates = Array.from({ length: 201 }, (_, i) => candidate("candidate-" + i));
+    const list = vi.fn<AppController["listWorktreeCleanupOverview"]>().mockResolvedValue({
+      policy, repos: [{ repoKey: "repo", repoDisplayName: "Project", repoPathDisplay: "/project", targetIds: ["target"],
+        candidates, safeCount: 201, cautionCount: 0, protectedCount: 0, safeReclaimableBytes: 201, safeReclaimableApproximate: false }],
+      totalSafeCount: 201, totalCautionCount: 0, totalProtectedCount: 0, totalReclaimableBytes: 201,
+      totalReclaimableApproximate: false, isMacOs: false, scannedAtMs: 1
+    });
+    const cleanup = vi.fn<AppController["cleanupIdleWorktrees"]>();
+    const controller = makeController(vi.fn(async () => []), undefined, {
+      listWorktreeCleanupOverview: list, setWorktreeAutoCleanupPolicy: vi.fn(), cleanupIdleWorktrees: cleanup
+    });
+    const host = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(host);
+    roots.push(root);
+    const show = (connectionGeneration: number) => act(async () => {
+      root.render(<WorktreeRecycleSettings controller={{ ...controller, state: { ...controller.state, connectionGeneration } }} t={t} />);
+    });
+    await show(1);
+    const clean = () => act(async () => [...host.querySelectorAll("button")]
+      .find(button => button.textContent?.includes("worktreeCleanup.cleanAllSafe"))!.click());
+    const result = { removedCleanupIds: ["candidate-0"], skipped: [{ cleanupId: "candidate-1", pathDisplay: "/busy",
+      reason: "active-session", message: "A task resumed" }], reclaimedBytes: 10, deletedBranches: [], recoverySnapshots: [] };
+    return { list, cleanup, show, clean, host, result };
+  }
+
+  it("retires the original cleanup before a second batch on a new connection to the same profile", async () => {
+    const f = await mountBatches();
+    const first = Promise.withResolvers<Awaited<ReturnType<AppController["cleanupIdleWorktrees"]>>>();
+    f.cleanup.mockReturnValueOnce(first.promise);
+    await f.clean();
+    expect(f.cleanup.mock.calls[0]?.[0].cleanupIds).toHaveLength(200);
+    await f.show(2);
+    expect(f.cleanup.mock.calls[0]?.[1]?.aborted).toBe(true);
+    await act(async () => first.resolve(f.result));
+    expect(f.list).toHaveBeenCalledTimes(2);
+    expect(f.cleanup).toHaveBeenCalledOnce();
+    expect(f.host.textContent).not.toContain("A task resumed");
+  });
+
+  it("retains earlier removal and skip receipts through a later failure and a failed reload", async () => {
+    const f = await mountBatches();
+    f.cleanup.mockResolvedValueOnce(f.result).mockRejectedValueOnce(new Error("lost reply"));
+    await f.clean();
+    expect(f.cleanup).toHaveBeenCalledTimes(2);
+    expect(f.host.querySelector('[role="status"]')?.textContent).toContain('"removed":1');
+    expect(f.host.textContent).toContain("/busy");
+    expect(f.host.textContent).toContain("A task resumed");
+    expect(f.host.textContent).toContain("worktreeRecycle.actionFailed");
+    expect(f.host.textContent).not.toContain("worktreeCleanup.cleanAllSafe");
+    f.list.mockRejectedValueOnce(new Error("offline"));
+    await act(async () => f.host.querySelector<HTMLButtonElement>('[aria-label="common.refresh"]')!.click());
+    expect(f.host.textContent).toContain("worktreeRecycle.loadFailed");
+    expect(f.host.textContent).toContain("A task resumed");
+    expect(f.cleanup).toHaveBeenCalledTimes(2);
+  });
+
   it("hides the Show details toggle when all rows are passive waiting/inUse records", async () => {
     const controller = makeController(vi.fn(async () => [
       row("passive-1", "waiting", "inUse"),
@@ -255,6 +330,17 @@ describe("WorktreeRecycleSettings disclosure & idle auto-cleanup", () => {
     const cleanUnpushedBtn = [...container.querySelectorAll<HTMLButtonElement>("button")]
       .find((btn) => btn.textContent?.includes("worktreeCleanup.cleanSelectedUnpushed"))!;
     await act(async () => cleanUnpushedBtn.click());
+    const press = (label: string) => act(async () => [...container.querySelectorAll("button")].find(btn => btn.textContent === label)!.click());
+    expect(cleanupIdleWorktrees).toHaveBeenCalledTimes(2);
+    await press("common.cancel");
+    expect(cleanupIdleWorktrees).toHaveBeenCalledTimes(2);
+    await act(async () => cleanUnpushedBtn.click());
+    await act(async () => { window.dispatchEvent(new Event("focus")); });
+    expect(container.textContent).not.toContain("worktreeBar.confirmUnpushed");
+    await act(async () => cleanUnpushedBtn.click());
+    await press("worktreeBar.confirm");
+    expect(cleanupIdleWorktrees).toHaveBeenCalledTimes(3);
+    expect(container.textContent).toContain("refs/joko/worktree-recovery/direct-cleanup/snap-1");
     expect(cleanupIdleWorktrees).toHaveBeenLastCalledWith(
       expect.objectContaining({
         cleanupIds: ["unpushed-clean"],

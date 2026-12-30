@@ -185,8 +185,71 @@ export function candidateBadges(candidate: WorktreeCleanupCandidateView, t: Tran
   return badges;
 }
 
+const skipReasons = new Map<string, Parameters<Translator>[0]>([
+  ["bare-or-not-repo", "worktreeCleanup.skipped.bare-or-not-repo"],
+  ["not-found", "worktreeCleanup.skipped.not-found"],
+  ["not-managed", "worktreeCleanup.skipped.not-managed"],
+  ["running-session", "worktreeCleanup.skipped.running-session"],
+  ["active-session", "worktreeCleanup.skipped.active-session"],
+  ["keep-sentinel", "worktreeCleanup.skipped.keep-sentinel"],
+  ["locked", "worktreeCleanup.skipped.locked"],
+  ["aliased-registration", "worktreeCleanup.skipped.aliased-registration"],
+  ["check-unavailable", "worktreeCleanup.skipped.check-unavailable"],
+  ["policy-disabled", "worktreeCleanup.skipped.policy-disabled"],
+  ["not-idle", "worktreeCleanup.skipped.not-idle"],
+  ["dirty", "worktreeCleanup.skipped.dirty"],
+  ["unpushed", "worktreeCleanup.skipped.unpushed"],
+  ["snapshot-failed", "worktreeCleanup.skipped.snapshot-failed"],
+  ["remove-failed", "worktreeCleanup.skipped.remove-failed"]
+]);
+
+export function WorktreeCleanupResults({ receipts, t }: {
+  readonly receipts: readonly CleanupIdleWorktreesResultView[];
+  readonly t: Translator;
+}) {
+  if (receipts.length === 0) return null;
+  return <div role="status" className="worktree-cleanup-overview__result">
+    {t("worktreeCleanup.resultSummary", {
+      removed: receipts.reduce((sum, receipt) => sum + receipt.removedCleanupIds.length, 0),
+      size: formatEstimatedWorktreeBytes(receipts.reduce((sum, receipt) => sum + receipt.reclaimedBytes, 0), false),
+      branches: receipts.reduce((sum, receipt) => sum + receipt.deletedBranches.length, 0)
+    })}
+    {receipts.flatMap(receipt => receipt.skipped).map(row => {
+      const key = skipReasons.get(row.reason);
+      const reason = key ? t(key) : row.reason;
+      return <p key={row.cleanupId}>
+        {row.pathDisplay ? t("worktreeBar.skipped", { path: row.pathDisplay, reason }) : reason}
+        {row.message && row.message !== reason && <span> {row.message}</span>}
+      </p>;
+    })}
+    {receipts.flatMap(receipt => receipt.recoverySnapshots).map(snapshot => <p key={snapshot.ref}>
+      {t("worktreeBar.recovery", { path: snapshot.pathDisplay })} <code>{snapshot.ref}</code>
+    </p>)}
+  </div>;
+}
+
+export function WorktreeCleanupConfirmation({ count, t, disabled, onCancel, onConfirm }: {
+  readonly count: number;
+  readonly t: Translator;
+  readonly disabled: boolean;
+  readonly onCancel: () => void;
+  readonly onConfirm: () => void;
+}) {
+  const panel = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => { panel.current?.scrollIntoView?.({ block: "nearest" }); }, []);
+  return <div ref={panel} className="worktree-cleanup-confirm">
+    <div role="alert">{t("worktreeBar.confirmUnpushed", { count })}</div>
+    <div className="worktree-cleanup-confirm__actions">
+      <Button autoFocus disabled={disabled} onClick={onCancel}>{t("common.cancel")}</Button>
+      <Button tone="danger" disabled={disabled} onClick={onConfirm}>{t("worktreeBar.confirm")}</Button>
+    </div>
+  </div>;
+}
+
 export function WorktreeRecycleSettings({ controller, t }: { readonly controller: AppController; readonly t: Translator }): JSX.Element {
-  const owner = JSON.stringify([controller.state.activeProfile?.id, controller.state.activeProfile?.serverId, controller.state.activeProfile?.origin]);
+  const { activeProfile, connectionGeneration } = controller.state;
+  const owner = JSON.stringify([activeProfile?.id, activeProfile?.serverId, activeProfile?.origin,
+    activeProfile?.deviceId, activeProfile?.endpointPublicKey, connectionGeneration]);
   return <WorktreeRecycleOwned key={owner} controller={controller} t={t} />;
 }
 
@@ -200,7 +263,8 @@ function WorktreeRecycleOwned({ controller, t }: { readonly controller: AppContr
   const [policyOverride, setPolicyOverride] = useState<WorktreeAutoCleanupPolicyView>();
   const [expandedRepos, setExpandedRepos] = useState<ReadonlySet<string>>(() => new Set());
   const [selectedUnpushedIds, setSelectedUnpushedIds] = useState<ReadonlySet<string>>(() => new Set());
-  const [lastCleanupResult, setLastCleanupResult] = useState<CleanupIdleWorktreesResultView>();
+  const [receipts, setReceipts] = useState<readonly CleanupIdleWorktreesResultView[]>([]);
+  const [confirming, setConfirming] = useState(false);
   const [error, setError] = useState<"load" | "action">();
   const [busy, setBusy] = useState(false);
   const [detailsOpen, setDetailsOpen] = useState(false);
@@ -221,6 +285,7 @@ function WorktreeRecycleOwned({ controller, t }: { readonly controller: AppContr
       return;
     }
     loading.current = true;
+    setConfirming(false);
     try {
       const recyclePromise = port.current.listWorktreeRecycleStatus(signal);
       const overviewPromise = supportsCleanupOverview
@@ -228,6 +293,7 @@ function WorktreeRecycleOwned({ controller, t }: { readonly controller: AppContr
         : Promise.resolve(undefined);
       const [recycleResult, overviewResult] = await Promise.all([recyclePromise, overviewPromise]);
       if (!signal.aborted) {
+        setConfirming(false);
         setRows(recycleResult);
         if (overviewResult !== undefined) {
           setOverview(overviewResult);
@@ -246,7 +312,7 @@ function WorktreeRecycleOwned({ controller, t }: { readonly controller: AppContr
         setError(undefined);
       }
     } catch {
-      if (!signal.aborted) setError("load");
+      if (!signal.aborted) { setConfirming(false); setError("load"); }
     } finally {
       loading.current = false;
       if (refreshQueued.current) {
@@ -264,7 +330,8 @@ function WorktreeRecycleOwned({ controller, t }: { readonly controller: AppContr
     setPolicyOverride(undefined);
     setExpandedRepos(new Set());
     setSelectedUnpushedIds(new Set());
-    setLastCleanupResult(undefined);
+    setReceipts([]);
+    setConfirming(false);
     setError(undefined);
     setBusy(false);
     setDetailsOpen(false);
@@ -346,40 +413,25 @@ function WorktreeRecycleOwned({ controller, t }: { readonly controller: AppContr
     setBusy(true);
     setError(undefined);
     try {
-      const removedCleanupIds: string[] = [];
-      const skipped: CleanupIdleWorktreesResultView["skipped"][number][] = [];
-      const deletedBranches = new Set<string>();
-      const recoverySnapshots: CleanupIdleWorktreesResultView["recoverySnapshots"][number][] = [];
-      let reclaimedBytes = 0;
-
+      setConfirming(false);
+      setReceipts([]);
+      const source = port.current;
       for (const chunk of chunkCleanupIds(cleanupIds, WORKTREE_CLEANUP_BATCH_LIMIT)) {
         if (signal.aborted) return;
-        const batchResult = await port.current.cleanupIdleWorktrees({
-          cleanupIds: chunk,
-          allowUnpushed,
-          deleteMergedBranches: effectivePolicy.deleteMergedBranches
+        const batchResult = await source.cleanupIdleWorktrees({
+          cleanupIds: chunk, allowUnpushed, deleteMergedBranches: effectivePolicy.deleteMergedBranches
         }, signal);
-        removedCleanupIds.push(...batchResult.removedCleanupIds);
-        skipped.push(...batchResult.skipped);
-        for (const branch of batchResult.deletedBranches) deletedBranches.add(branch);
-        recoverySnapshots.push(...batchResult.recoverySnapshots);
-        reclaimedBytes += batchResult.reclaimedBytes;
+        if (signal.aborted) return;
+        setReceipts(previous => [...previous, batchResult]);
       }
-
-      if (signal.aborted) return;
-      setLastCleanupResult({
-        removedCleanupIds,
-        skipped,
-        deletedBranches: [...deletedBranches],
-        recoverySnapshots,
-        reclaimedBytes
-      });
-      if (allowUnpushed) {
-        setSelectedUnpushedIds(new Set());
-      }
+      setSelectedUnpushedIds(new Set());
       await refresh();
     } catch {
-      if (!signal.aborted) setError("action");
+      if (!signal.aborted) {
+        setOverview(undefined);
+        setSelectedUnpushedIds(new Set());
+        setError("action");
+      }
     } finally {
       controlBusy.current = false;
       if (!signal.aborted) setBusy(false);
@@ -443,6 +495,7 @@ function WorktreeRecycleOwned({ controller, t }: { readonly controller: AppContr
   };
 
   const toggleUnpushedCandidate = (cleanupId: string, checked: boolean): void => {
+    setConfirming(false);
     setSelectedUnpushedIds((current) => {
       const next = new Set(current);
       if (checked) next.add(cleanupId);
@@ -477,6 +530,7 @@ function WorktreeRecycleOwned({ controller, t }: { readonly controller: AppContr
         </div>
       </div>
 
+      {connected && <WorktreeCleanupResults receipts={receipts} t={t} />}
       {supportsCleanupOverview && connected && error !== "load" && (
         <div className="worktree-cleanup-section">
           <WorktreeAutoCleanupControls
@@ -501,8 +555,8 @@ function WorktreeRecycleOwned({ controller, t }: { readonly controller: AppContr
                 <div className="worktree-cleanup-overview__actions">
                   {selectedUnpushedIds.size > 0 && (
                     <Button
-                      disabled={busy}
-                      onClick={() => { void runBatchCleanup([...selectedUnpushedIds], true); }}
+                      disabled={busy || confirming}
+                      onClick={() => setConfirming(true)}
                     >
                       {t("worktreeCleanup.cleanSelectedUnpushed", { count: selectedUnpushedIds.size })}
                     </Button>
@@ -519,15 +573,9 @@ function WorktreeRecycleOwned({ controller, t }: { readonly controller: AppContr
               {overview.isMacOs && (
                 <p className="worktree-cleanup-overview__footnote">{t("worktreeCleanup.macosApfsNote")}</p>
               )}
-              {lastCleanupResult !== undefined && (
-                <p className="worktree-cleanup-overview__result" role="status">
-                  {t("worktreeCleanup.resultSummary", {
-                    removed: lastCleanupResult.removedCleanupIds.length,
-                    size: formatBytes(lastCleanupResult.reclaimedBytes),
-                    branches: lastCleanupResult.deletedBranches.length
-                  })}
-                </p>
-              )}
+              {confirming && selectedUnpushedIds.size > 0 && <WorktreeCleanupConfirmation t={t} count={selectedUnpushedIds.size}
+                disabled={busy} onCancel={() => setConfirming(false)}
+                onConfirm={() => { void runBatchCleanup([...selectedUnpushedIds], true); }} />}
               {overview.repos.length > 0 && (
                 <ul className="worktree-cleanup-repos">
                   {overview.repos.map((repo: RepoWorktreeCleanupOverviewView) => {

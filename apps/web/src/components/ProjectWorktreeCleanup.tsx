@@ -5,7 +5,7 @@ import type { Translator } from "./types.js";
 import { Button, CheckboxControl, Spinner } from "./ui.js";
 import {
   candidateBadges, chunkCleanupIds, formatEstimatedWorktreeBytes, isCleanUnpushedManagedCandidate,
-  WORKTREE_CLEANUP_BATCH_LIMIT, WorktreeAutoCleanupControls
+  WORKTREE_CLEANUP_BATCH_LIMIT, WorktreeAutoCleanupControls, WorktreeCleanupConfirmation, WorktreeCleanupResults
 } from "./WorktreeRecycleSettings.js";
 
 type PolicyChange = Parameters<AppController["setWorktreeAutoCleanupPolicy"]>[0];
@@ -25,7 +25,6 @@ export function ProjectWorktreeCleanup({ controller, targetId, disabled, t, onRe
   const [error, setError] = useState<"load" | "action">();
   const [receipts, setReceipts] = useState<readonly CleanupIdleWorktreesResultView[]>([]);
   const lifetime = useRef<AbortSignal | undefined>(undefined);
-  const confirmation = useRef<HTMLDivElement>(null);
   const active = useRef(false);
   const api = useRef(controller);
   api.current = controller;
@@ -48,9 +47,6 @@ export function ProjectWorktreeCleanup({ controller, targetId, disabled, t, onRe
     void read(owner.signal);
     return () => owner.abort();
   }, [targetId]);
-  useLayoutEffect(() => {
-    if (confirming) confirmation.current?.scrollIntoView?.({ block: "nearest" });
-  }, [confirming]);
 
   const candidates = overview?.repos.flatMap(repo => repo.candidates) ?? [];
   const selected = candidates.filter(item => chosen.has(item.cleanupId));
@@ -101,19 +97,7 @@ export function ProjectWorktreeCleanup({ controller, targetId, disabled, t, onRe
   };
 
   return <div className="new-task-branch-popover__cleanup-summary" aria-busy={busy || (!overview && !error)}>
-    {receipts.length > 0 && <div role="status" className="worktree-cleanup-overview__result">
-      {t("worktreeCleanup.resultSummary", {
-        removed: receipts.reduce((sum, receipt) => sum + receipt.removedCleanupIds.length, 0),
-        size: formatEstimatedWorktreeBytes(receipts.reduce((sum, receipt) => sum + receipt.reclaimedBytes, 0), false),
-        branches: new Set(receipts.flatMap(receipt => receipt.deletedBranches)).size
-      })}
-      {receipts.flatMap(receipt => receipt.skipped).map(row => <p key={row.cleanupId}>
-        {t("worktreeBar.skipped", { path: row.pathDisplay, reason: row.message || row.reason })}
-      </p>)}
-      {receipts.flatMap(receipt => receipt.recoverySnapshots).map(snapshot => <p key={snapshot.ref}>
-        {t("worktreeBar.recovery", { path: snapshot.pathDisplay })} <code>{snapshot.ref}</code>
-      </p>)}
-    </div>}
+    <WorktreeCleanupResults receipts={receipts} t={t} />
     {error && <div role="alert" className="inline-error">
       {t(error === "load" ? "worktreeRecycle.loadFailed" : "worktreeRecycle.actionFailed")}
       <Button disabled={locked} onClick={() => { if (lifetime.current) void read(lifetime.current); }}>{t("common.retry")}</Button>
@@ -158,13 +142,8 @@ export function ProjectWorktreeCleanup({ controller, targetId, disabled, t, onRe
         })}
       </ul>}
       {overview.isMacOs && <p className="muted">{t("worktreeCleanup.macosApfsNote")}</p>}
-      {confirming ? <div ref={confirmation} className="new-task-branch-popover__cleanup-confirm">
-        <div role="alert">{t("worktreeBar.confirmUnpushed", { count: unpublished.length })}</div>
-        <div className="new-task-branch-popover__cleanup-actions">
-          <Button autoFocus disabled={locked} onClick={() => setConfirming(false)}>{t("common.cancel")}</Button>
-          <Button tone="danger" disabled={locked || !selected.length} onClick={() => { void run(); }}>{t("worktreeBar.confirm")}</Button>
-        </div>
-      </div> : <div className="new-task-branch-popover__cleanup-actions">
+      {confirming ? <WorktreeCleanupConfirmation t={t} count={unpublished.length} disabled={locked || !selected.length}
+        onCancel={() => setConfirming(false)} onConfirm={() => { void run(); }} /> : <div className="new-task-branch-popover__cleanup-actions">
         <Button tone="primary" disabled={locked || !selected.length} onClick={() => { void run(); }}>
           {t("worktreeBar.cleanSelected", { count: selected.length })}
         </Button>

@@ -298,6 +298,55 @@ mountedIt("cleans only selected worktrees and reports a recoverable unpushed com
   expect(node.adapter().sendCalls).toHaveLength(0);
   expect(errors).toEqual([]);
   if (evidence) await page.screenshot({ path: resolve(evidence, "branch-receipt-390.png"), fullPage: true });
+
+  const recycle = await checkout("5", "recycle");
+  await writeFile(join(recycle, "file.txt"), "settings recovery\n");
+  await git(recycle, "commit", "-am", "second local decision");
+  const second = await git(recycle, "rev-parse", "HEAD");
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await setBrowserColorScheme(page, "dark");
+  await page.goto(new URL("/#/settings/about/worktreeRecycle", page.url()).href);
+  const settings = page.locator(".worktree-recycle");
+  await settings.locator(".worktree-cleanup-repo__toggle").click();
+  await settings.getByRole("checkbox", { name: "Include unpushed worktree joko/ephemeral/recycle with recovery snapshot" }).click();
+  const choose = settings.getByRole("button", { name: "Clean selected unpushed (1)" });
+  await choose.click();
+  await settings.getByRole("button", { name: "Cancel", exact: true }).click();
+  expect(requests).toHaveLength(2);
+  expect(await git(recycle, "rev-parse", "HEAD")).toBe(second);
+  await choose.click();
+  await settings.getByRole("button", { name: "Confirm cleanup", exact: true }).click();
+  const recovery = settings.locator(".worktree-cleanup-overview__result");
+  const secondRef = await recovery.locator("code").innerText();
+  expect(secondRef).not.toBe(ref);
+  expect(await git(repository, "rev-parse", secondRef + "^1")).toBe(second);
+  expect(await git(repository, "show", secondRef + ":file.txt")).toBe("settings recovery");
+  expect(await git(repository, "rev-parse", ref + "^1")).toBe(unpushed);
+  await expect(readFile(join(recycle, ".git"))).rejects.toMatchObject({ code: "ENOENT" });
+  await expect.poll(() => settings.getByRole("checkbox", { name: /Include unpushed worktree/u }).count()).toBe(0);
+  expect(await git(locked, "rev-parse", "HEAD")).toBe(base);
+  expect(await git(retained, "rev-parse", "HEAD")).toBe(base);
+  expect(requests.map(path => path.split("/").at(-1))).toEqual(Array(3).fill("CleanupIdleWorktrees"));
+  expect(node.adapter().sendCalls).toHaveLength(0);
+  expect(errors).toEqual([]);
+  await recovery.scrollIntoViewIfNeeded();
+  expect(await recovery.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+  if (evidence) await page.screenshot({ path: resolve(evidence, "settings-receipt-1280.png") });
+
+  // The earlier overview was safe. A later edit must survive a cleanup from that very view.
+  const cleanSafe = settings.getByRole("button", { name: "Clean all safe (1)", exact: true });
+  await cleanSafe.waitFor();
+  await writeFile(join(retained, "file.txt"), "edited after preview\n");
+  await cleanSafe.click();
+  await expect.poll(() => recovery.innerText(), { timeout: 15_000 }).toContain("The worktree has uncommitted changes.");
+  expect(await recovery.innerText()).toContain("Cleaned 0 worktree(s)");
+  await settings.getByText("DIRTY (1)", { exact: true }).waitFor();
+  expect(await readFile(join(retained, "file.txt"), "utf8")).toBe("edited after preview\n");
+  expect(await git(locked, "rev-parse", "HEAD")).toBe(base);
+  expect(requests.map(path => path.split("/").at(-1))).toEqual(Array(4).fill("CleanupIdleWorktrees"));
+  expect(node.adapter().sendCalls).toHaveLength(0);
+  expect(errors).toEqual([]);
+  if (evidence) await page.screenshot({ path: resolve(evidence, "settings-skipped-1280.png") });
 });
 
 mountedIt("updates the selected branch through the production page and recovers its lost admission ACK without a second update", { timeout: 90_000 }, async () => {

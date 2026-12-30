@@ -7861,6 +7861,21 @@ const en = {
   ,"worktreeBar.clutterCounts": "Local branches {branches} · Worktrees {worktrees}"
   ,"worktreeBar.direct": "Direct cleanup"
   ,"worktreeBar.review": "AI review"
+  ,"worktreeCleanup.skipped.bare-or-not-repo": "The repository has no usable checkout."
+  ,"worktreeCleanup.skipped.not-found": "The worktree is no longer available."
+  ,"worktreeCleanup.skipped.not-managed": "This worktree is managed outside Joko."
+  ,"worktreeCleanup.skipped.running-session": "A task is running here."
+  ,"worktreeCleanup.skipped.active-session": "A task is using this worktree."
+  ,"worktreeCleanup.skipped.keep-sentinel": "The worktree has a keep marker."
+  ,"worktreeCleanup.skipped.locked": "Git has locked the worktree."
+  ,"worktreeCleanup.skipped.aliased-registration": "Multiple registrations point to this worktree."
+  ,"worktreeCleanup.skipped.check-unavailable": "Could not verify the worktree status."
+  ,"worktreeCleanup.skipped.policy-disabled": "Automatic cleanup is off."
+  ,"worktreeCleanup.skipped.not-idle": "The worktree was used recently."
+  ,"worktreeCleanup.skipped.dirty": "The worktree has uncommitted changes."
+  ,"worktreeCleanup.skipped.unpushed": "The worktree has unpushed commits."
+  ,"worktreeCleanup.skipped.snapshot-failed": "Could not save a recovery snapshot."
+  ,"worktreeCleanup.skipped.remove-failed": "Git could not remove this worktree."
   ,"worktreeBar.skipped": "Skipped {path}. {reason}"
   ,"worktreeBar.recovery": "Recovery reference for {path}"
   ,"worktreeBar.confirmUnpushed": "Selected worktrees with unpushed commits ({count}) will be removed after saving recovery snapshots. Continue?"
@@ -13386,6 +13401,21 @@ const zhBase: Record<MessageKey, string> = {
   "worktreeBar.clutterCounts": "{branches} 个本地分支 · {worktrees} 个工作树",
   "worktreeBar.direct": "直接清理",
   "worktreeBar.review": "AI 评估",
+  "worktreeCleanup.skipped.bare-or-not-repo": "仓库没有可用的检出目录。",
+  "worktreeCleanup.skipped.not-found": "工作树已不可用。",
+  "worktreeCleanup.skipped.not-managed": "此工作树由 Joko 以外的工具管理。",
+  "worktreeCleanup.skipped.running-session": "工作树中有任务正在运行。",
+  "worktreeCleanup.skipped.active-session": "仍有任务使用此工作树。",
+  "worktreeCleanup.skipped.keep-sentinel": "工作树设有保留标记。",
+  "worktreeCleanup.skipped.locked": "Git 已锁定此工作树。",
+  "worktreeCleanup.skipped.aliased-registration": "多个登记项指向同一工作树。",
+  "worktreeCleanup.skipped.check-unavailable": "无法检查工作树状态。",
+  "worktreeCleanup.skipped.policy-disabled": "自动清理已关闭。",
+  "worktreeCleanup.skipped.not-idle": "工作树近期有活动。",
+  "worktreeCleanup.skipped.dirty": "工作树有未提交的更改。",
+  "worktreeCleanup.skipped.unpushed": "工作树有未推送的提交。",
+  "worktreeCleanup.skipped.snapshot-failed": "无法保存恢复快照。",
+  "worktreeCleanup.skipped.remove-failed": "Git 无法移除此工作树。",
   "worktreeBar.skipped": "已跳过 {path}。{reason}",
   "worktreeBar.recovery": "{path} 的恢复引用",
   "worktreeBar.confirmUnpushed": "选中的工作树中有 {count} 个包含未推送的提交。将先为它们保存恢复快照，再执行移除。继续吗？",

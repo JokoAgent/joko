@@ -6387,7 +6387,10 @@ html[data-desktop-platform="darwin"] .runtime-process-window__titlebar { padding
 .worktree-cleanup-overview__counts { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; font-size: var(--text-12); font-variant-numeric: tabular-nums; color: var(--text-soft); }
 .worktree-cleanup-overview__actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .worktree-cleanup-overview__footnote, .worktree-cleanup-overview__result { margin: 0; padding: 6px 0; font-size: var(--text-11); color: var(--text-faint); }
-.worktree-cleanup-overview__result { color: var(--green); }
+.worktree-cleanup-overview__result { color: var(--green); overflow-wrap: anywhere; }
+.worktree-cleanup-overview__result p { color: var(--text); margin: 4px 0; }
+.worktree-cleanup-confirm { display: grid; gap: 8px; padding: 8px 0; font-size: var(--text-12); }
+.worktree-cleanup-confirm__actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .worktree-cleanup-repos, .worktree-cleanup-candidates { list-style: none; margin: 0; padding: 0; }
 .worktree-cleanup-repo { border-top: 1px solid var(--line); }
 .worktree-cleanup-repo__header { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 0; }
@@ -6482,9 +6485,7 @@ html[data-desktop-platform="darwin"] .runtime-process-window__titlebar { padding
 .new-task-branch-popover__cleanup-summary summary { cursor: pointer; font-size: var(--text-12); }
 .new-task-branch-popover__cleanup-summary .worktree-cleanup-candidates { max-height: 224px; overflow: auto; margin: 0; padding: 4px 0; list-style: none; }
 .new-task-branch-popover__cleanup-summary .worktree-cleanup-candidate { display: flex; align-items: flex-start; gap: 8px; }
-.new-task-branch-popover__cleanup-summary .worktree-cleanup-overview__result p { color: var(--text); margin: 4px 0; }
 .new-task-branch-popover__cleanup-stats { display: flex; flex-wrap: wrap; gap: 10px; font-size: var(--text-11); color: var(--text-soft); }
 .new-task-branch-popover__cleanup-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
-.new-task-branch-popover__cleanup-confirm { display: grid; gap: 8px; padding: 8px 0; font-size: var(--text-12); }
 .new-task-branch-popover__review { min-width: 0; display: grid; justify-items: start; gap: 8px; margin: 0; padding: 8px 0 0; border: 0; border-top: 1px solid var(--line); }
 .new-task-branch-popover__review legend { padding: 0 8px 0 0; font-size: var(--text-12); font-weight: 600; }
