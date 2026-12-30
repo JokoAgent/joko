@@ -2279,6 +2279,14 @@ windowsPackagedIt("converges conversation settings across real application windo
   });
   expect((await submit(manager.clients.operation, manager.connectionId, archiveMutation(openedTask, true))).state).toBe(OperationState.SUCCEEDED);
   await waitFor(cachedTasks, tasks => tasks.some(task => task.id === openedTask && task.archived), "the remote archive to enter the machine cache");
+  // The main window can publish the shared IndexedDB cache before this reader
+  // has rendered the archive. Check the original window's own task actions too.
+  const readerActions = reader.locator(".session-header-menu");
+  await readerActions.locator("summary").click();
+  await readerActions.getByRole("menuitem", { name: "Unarchive task", exact: true }).waitFor({ state: "visible" });
+  await readerActions.locator("summary").click();
+  await loadedTimeline.getByText(loadedMessage, { exact: true }).waitFor({ state: "visible" });
+  expect(new URL(reader.url()).searchParams.get("bootSession")).toBe(openedTask);
   expect(await loadedTimeline.getByText(loadedMessage, { exact: true }).isVisible()).toBe(true);
   expect((await submit(manager.clients.operation, manager.connectionId, deleteMutation(openedTask))).state).toBe(OperationState.SUCCEEDED);
   await loadedTimeline.waitFor({ state: "detached" });
