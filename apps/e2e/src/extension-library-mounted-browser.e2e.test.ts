@@ -176,9 +176,8 @@ describe("mounted Extension Library main-view bridge", () => {
     await expect(owner.clients.extension.openExtensionHostUi({ ...selection, selectedText: "test",
       placement: { case: "contributionId", value: "selected-user" } })).rejects.toMatchObject({ code: Code.PermissionDenied });
     const dynamic = { ...action, contributionId: "options-list" };
-    const list = () => owner.clients.extension.listExtensionHostUiItems(dynamic);
     await expect(fixture.anonymous.extension.listExtensionHostUiItems(dynamic)).rejects.toMatchObject({ code: Code.Unauthenticated });
-    const initial = await list();
+    const initial = await owner.clients.extension.listExtensionHostUiItems(dynamic);
     expect(initial.items.map(item => [item.value, item.disabled])).toEqual([["two", false], ["locked", true]]);
     const invoke = { ...action, placement: { case: "contributionId" as const, value: "options-list" }, selectionToken: initial.selectionToken };
     for (const value of ["locked", "hidden", "forged"]) await expect(owner.clients.extension.invokeExtensionHostUi({ ...invoke, value }))
@@ -251,6 +250,15 @@ describe("mounted Extension Library main-view bridge", () => {
     await expect(owner.clients.extension.openExtensionHostUi({ ...currentRequest, placement: { case: "pageId", value: dashboard.pageId } }))
       .rejects.toMatchObject({ code: Code.PermissionDenied });
     await expect(owner.clients.extension.invokeExtensionHostUi({ ...invoke, value: "two" })).rejects.toMatchObject({ code: Code.FailedPrecondition });
+    // Opening the original task activates the newly approved plugin catalog once.
+    // Pin that generation for the remaining controls, including settings reads.
+    const activated = (await owner.clients.session.getSession({ sessionId })).session!;
+    const expectedSessionGeneration = activated.nativeBinding!.runtimeGeneration;
+    expect(expectedSessionGeneration).toBe(liveGeneration + 1n);
+    await expect(owner.clients.extension.listExtensionHostUiItems(dynamic)).rejects.toMatchObject({ code: Code.FailedPrecondition });
+    await expect(owner.clients.extension.invokeExtensionHostUi({ ...invoke, value: "two", expectedSessionGeneration }))
+      .rejects.toMatchObject({ code: Code.FailedPrecondition });
+    const list = () => owner.clients.extension.listExtensionHostUiItems({ ...dynamic, expectedSessionGeneration });
     if (targetCase === "views") {
       await composer.getByRole("combobox", { name: "Plugin priority" }).selectOption("high");
       await approveTool();
