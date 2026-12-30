@@ -3429,6 +3429,8 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
       }
       if (error instanceof SessionHelperError) {
         switch (error.code) {
+          case "CONFLICT": return reject(PeerFailure.RUNTIME_CONFLICT);
+          case "ROUTE_UNAVAILABLE": return reject(PeerFailure.ROUTE_UNAVAILABLE);
           case "REQUEST_CONFLICT": return reject(PeerFailure.REQUEST_CONFLICT);
           case "TASK_BUSY": return reject(PeerFailure.TASK_BUSY);
           case "CHECKPOINT_UNAVAILABLE": return reject(PeerFailure.CHECKPOINT_UNAVAILABLE);

@@ -234,6 +234,9 @@ it("controls tasks on the original authorized service in order and never resends
       tool("get_session_runtime", { session_id: q(later) }),
       tool("set_session_runtime", { session_id: q(later), expected_generation: generation, effort: selected }),
       tool("set_session_runtime", { session_id: q(later), expected_generation: generation, effort: "low" }),
+      tool("set_session_runtime", { session_id: q(later), expected_generation: generation, permission_mode: "ask" }),
+      tool("set_session_runtime", { session_id: q(later), expected_generation: generation + 1,
+        provider_device_id: "local", model: "missing-on-original-computer" }),
       tool("get_session_runtime", { session_id: q(later) }),
       tool("complete_sessions", { session_ids: [q(unknown), q(later)] }),
       tool("archive_sessions", { session_ids: [q(later)] }),
@@ -265,18 +268,21 @@ it("controls tasks on the original authorized service in order and never resends
     expect(replies[11]).toMatchObject({ ok: true, data: { session_id: q(later), status: "applied", effective_boundary: "immediate",
       generation: generation + 1, effective: { ...model, effort: selected } } });
     expect(replies[12]).toMatchObject({ ok: false, errorCode: "CONFLICT" });
-    expect(replies[13]).toMatchObject({ ok: true, data: { session_id: q(later), generation: generation + 1,
+    expect(replies[13]).toMatchObject({ ok: false, errorCode: "CONFLICT" });
+    expect(replies[14]).toMatchObject({ ok: false, errorCode: "ROUTE_UNAVAILABLE" });
+    expect(replies[15]).toMatchObject({ ok: true, data: { session_id: q(later), generation: generation + 1,
       effective: { ...model, effort: selected }, pending: null } });
     expect(await runtime()).toMatchObject({ generation: prior.generation + 1n, effective: { effort: selected } });
+    expect(store.getSession(later).descriptor.permissionMode).toBe("bypassPermissions");
     expect(store.listRuns({ sessionId: later })).toEqual([]);
-    expect(replies[14]).toMatchObject({ ok: false, errorCode: "REMOTE_RESULT_UNKNOWN", data: {
+    expect(replies[16]).toMatchObject({ ok: false, errorCode: "REMOTE_RESULT_UNKNOWN", data: {
       partial: true, changed: [], failed_session_id: q(unknown), remaining_session_ids: [q(later)]
     } });
-    expect(replies[15]).toMatchObject({ ok: false, errorCode: "REMOTE_DISABLED", data: { partial: false, changed: [] } });
-    expect(replies[16]).toMatchObject({ ok: false, errorCode: "REMOTE_DISABLED" });
+    expect(replies[17]).toMatchObject({ ok: false, errorCode: "REMOTE_DISABLED", data: { partial: false, changed: [] } });
+    expect(replies[18]).toMatchObject({ ok: false, errorCode: "REMOTE_DISABLED" });
     expect(JSON.stringify(replies)).not.toContain("Private late result");
-    expect(issued).toHaveLength(17);
-    expect(new Set(issued).size).toBe(17);
+    expect(issued).toHaveLength(19);
+    expect(new Set(issued).size).toBe(19);
     expect(local.application.store.getSession(untouched).descriptor.archived).toBe(false);
     for (const id of [first, unknown]) expect(store.getSession(id).descriptor.archived).toBe(true);
     for (const id of [pinned, later]) {

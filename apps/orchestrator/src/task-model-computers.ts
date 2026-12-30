@@ -1,5 +1,6 @@
 import { networkHash, type OperationalStore, type PendingRuntimeHandoff } from "@joko/store";
 import { captureCompanionSource, type CompanionRouting } from "./partner-network-models.js";
+import { SessionHelperError } from "./session-helper-error.js";
 import { helperProviderDevice, type HelperModelCatalog } from "./session-helper-models.js";
 import type { SessionRuntimePatch, SessionRuntimeProfile } from "./session-runtime-control.js";
 
@@ -7,8 +8,8 @@ type Route = Pick<SessionRuntimeProfile, "backendId" | "providerId" | "modelId">
 type SourceProof = NonNullable<PendingRuntimeHandoff["modelSource"]>;
 type RuntimeCatalog = (controller: string, device: string) => HelperModelCatalog | undefined;
 
-const unavailable = () => Object.assign(new Error("Refresh the available model computers and select one authorized source for this model."),
-  { code: "ROUTE_UNAVAILABLE" });
+const unavailable = () => new SessionHelperError("ROUTE_UNAVAILABLE",
+  "Refresh the available model computers and select one authorized source for this model.");
 
 /** Only the model supply moves. The original task, project and owner stay
  * together, and the device relation or received grant must survive dispatch. */
