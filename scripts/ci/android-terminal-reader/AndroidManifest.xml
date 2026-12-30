@@ -12,4 +12,5 @@
     </application>
     <instrumentation android:name=".TerminalReader" android:targetPackage="app.joko.test.terminalreader" />
     <instrumentation android:name=".DiagramPinch" android:targetPackage="app.joko.test.terminalreader" />
+    <instrumentation android:name=".MobileWindow" android:targetPackage="app.joko.test.terminalreader" />
 </manifest>

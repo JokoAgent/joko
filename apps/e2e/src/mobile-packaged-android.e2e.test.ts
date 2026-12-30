@@ -30,6 +30,7 @@ import { nativeWallpaperPrompt, nativeWallpaperReply } from "./native-mobile-wal
 import { assertMobileUsageComparison, diagnosticsPrompt, diagnosticsPurpose, interruptMobileCatalog, provisionMobileComputer } from "./native-mobile-computer-fixture.js";
 import { provisionNativeMobileDeviceTerminal } from "./native-mobile-device-terminal-fixture.js";
 import { confirmDeviceTerminal, readDeviceTerminal } from "./android-terminal-reader.js";
+import { checkMobileHome, normalizeNativeXmlAttributes, parseAndroidHierarchy, readMobileWindow } from "./android-window.js";
 import { qrChooserAction } from "./android-qr-chooser.js";
 import { createSessionMutation, pauseQueueMutation, queueRunIdFrom, resumeQueueMutation, sendInputMutation, sessionIdFrom, submit } from "./operations.js";
 
@@ -194,6 +195,7 @@ type AndroidEvidence = {
   website?: { addressEntered: boolean; copiedAddressVerified: boolean; requestCount: number; requestsWithCredentials: number };
   groupHtml?: { files: Array<{ name: string; size: number; sha256Hex: string }>; pixelRequests: number; sameProcess: boolean; pastedSourceSha256?: string };
   workspacePdf?: { name: string; originalSha256: string; revisedSha256: string };
+  appWindow?: { matchedHome: true; reads: number; elapsedMs: number };
   terminalReader?: { sha256: string; installedSha256: string; exactRow: boolean };
   steps: EvidenceStep[];
 };
@@ -2155,6 +2157,13 @@ async function verifyAndroidAutomationDraft(manager: PairedClient): Promise<void
   };
   const before = await catalog();
   const view = await returnToAndroidTasks();
+  if (readerInstalled) {
+    // Compare the same unmoved Home controls against a system dump before using
+    // app-only reads. System choosers always require the full system hierarchy.
+    const reference = await view.refresh();
+    checkMobileHome(reference, await mobileWindow());
+    evidence!.appWindow = { matchedHome: true, reads: 0, elapsedMs: 0 };
+  }
   await view.tap("Open menu", true);
   await view.tap("Automations", true);
   const open = async () => {
@@ -3312,8 +3321,27 @@ async function inspectTaskActions(screenWidth: number): Promise<void> {
   throw new Error("The native task action sheet did not expose: " + required.filter(label => !observed.has(label)).join(", "));
 }
 
+async function mobileWindow(deadline?: number): Promise<readonly AndroidUiNode[]> {
+  if (!ownedAvd || !readerInstalled) throw new Error("An isolated AVD and verified window reader are required.");
+  const output = await adbOutput(deadline, ["shell", "am", "instrument", "-w", "-r", readerPackage + "/.MobileWindow"],
+    3 * 1024 * 1024);
+  return readMobileWindow(output.toString("utf8"));
+}
+
 async function nodes(deadline?: number): Promise<readonly AndroidUiNode[]> {
-  return (await nativeHierarchy(deadline)).filter((node) => node.packageName === packageName);
+  const observation = evidence?.appWindow;
+  if (!observation) return (await nativeHierarchy(deadline)).filter(node => node.packageName === packageName);
+  const step = activeStep, started = elapsed();
+  const result = await mobileWindow(deadline);
+  const duration = elapsed() - started;
+  observation.reads++;
+  observation.elapsedMs += duration;
+  if (step) {
+    const timing = step.hierarchy ??= { reads: 0, elapsedMs: 0 };
+    timing.reads++;
+    timing.elapsedMs += duration;
+  }
+  return result;
 }
 
 async function nativeHierarchy(deadline?: number): Promise<readonly AndroidUiNode[]> {
@@ -3324,16 +3352,7 @@ async function nativeHierarchy(deadline?: number): Promise<readonly AndroidUiNod
     timing.reads++;
     timing.elapsedMs += elapsed() - started;
   }
-  const parsed = parseAndroidUiNodes(normalizeNativeXmlAttributes(output));
-  if (parsed.truncated) throw new Error("The native Android hierarchy exceeded its bounded node budget.");
-  return parsed.nodes;
-}
-
-function normalizeNativeXmlAttributes(xml: string): string {
-  // Android's serializer uses single-quoted attributes for literal JSON text.
-  // Preserve its complete value and existing entities for the shared parser.
-  return xml.replace(/(\s[\w:-]+)=(?:"[^"]*"|'([^']*)')/gu, (attribute, name: string, single: string | undefined) =>
-    single === undefined ? attribute : `${name}="${single.replaceAll('"', '&quot;')}"`);
+  return parseAndroidHierarchy(output);
 }
 
 async function waitForInitialNodeAddress(isPreInput: () => boolean): Promise<void> {

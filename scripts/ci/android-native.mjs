@@ -36,7 +36,7 @@ function buildTerminalReader(temporary, environment) {
   const readerJar = join(temporary, "reader.jar");
   run(join(jdk, "javac"), ["--release", "11", "-classpath", platform, "-d", classes,
     join(source, "TerminalReader.java"), join(source, "QrReceiver.java"), join(source, "DiagramPinch.java"),
-    join(source, "DiagramSurface.java")]);
+    join(source, "DiagramSurface.java"), join(source, "MobileWindow.java")]);
   // Include javac's nested classes in D8, keeping the host-only test outside the archive.
   run(join(jdk, "jar"), ["--create", "--file", readerJar, "-C", classes, "."]);
   run(join(jdk, "javac"), ["--release", "11", "-classpath", readerJar, "-d", classes, join(source, "DiagramSurfaceTest.java")]);
