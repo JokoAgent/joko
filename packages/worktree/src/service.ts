@@ -506,7 +506,8 @@ export class EphemeralWorktreeService {
         accepted.sourceRef,
         accepted.refreshRemote === true,
         control,
-        accepted.handoffBase
+        accepted.handoffBase,
+        accepted.handoffBase && !accepted.sourceRef ? options?.readHandoffSource?.(detection.repositoryRoot) : undefined
       );
 
       const sparseProfile = accepted.sparseProfile ?? await inheritedSparseSelection(detection.repositoryRoot, control);

@@ -314,9 +314,21 @@ it("fences model pages and new task delivery against another source or an invali
   await expect(grouped()).rejects.toMatchObject({ code: "REMOTE_RESULT_UNKNOWN" });
   groupReceipt("medium", true);
   await expect(grouped()).resolves.toMatchObject({ effort: "medium", speed: { case: "fastMode", value: true } });
+  expect(f.methods.dispatch).toHaveBeenCalledTimes(12);
+  const preferred = () => remote.message!.createTask!("new", create(TaskControlPeerCreateSchema, {
+    task: { ...task, useWorktree: true, worktreeSource: { case: "preferredBase", value: true } }, delivery
+  }));
+  checkout("refs/heads/local-ahead", true);
+  await expect(preferred()).resolves.toMatchObject({ worktreeBaseRef: "refs/heads/local-ahead", worktreeBaseFetched: true });
+  checkout("refs/heads/local-ahead", false);
+  await expect(preferred()).resolves.toMatchObject({ worktreeBaseRef: "refs/heads/local-ahead", worktreeBaseFetched: false });
+  await expect(branch()).rejects.toMatchObject({ code: "REMOTE_RESULT_UNKNOWN" });
+  checkout("refs/remotes/origin/release");
+  await expect(preferred()).rejects.toMatchObject({ code: "REMOTE_RESULT_UNKNOWN" });
+  expect(f.methods.dispatch).toHaveBeenCalledTimes(16);
   f.revoke();
   await expect(send()).rejects.toMatchObject({ code: "REMOTE_ACCESS_REVOKED" });
-  expect(f.methods.dispatch).toHaveBeenCalledTimes(12);
+  expect(f.methods.dispatch).toHaveBeenCalledTimes(16);
 });
 
 it("accepts exactly one prepared reply from the original authenticated agent, task, queue and route", async () => {

@@ -22,7 +22,11 @@ export function validHandoffReceipt(task: TaskControlPeerNewTask, created: TaskC
   const source = task.worktreeSource;
   const { worktreeBaseRef: ref, worktreeBaseFetched: fetched } = created;
   if (!source.case) return ref === undefined && fetched === undefined;
-  if (!ref || !safeRef(ref) || ref.startsWith("refs/remotes/") !== (fetched !== undefined)) return false;
+  if (!ref || !safeRef(ref)) return false;
+  // Only an implicit preference can retain a local branch while reporting
+  // whether its upstream was refreshed. Explicit local bases never fetch.
+  if (source.case === "preferredBase" && ref.startsWith("refs/heads/")) return true;
+  if (ref.startsWith("refs/remotes/") !== (fetched !== undefined)) return false;
   return source.case === "preferredBase" || [source.value, "refs/heads/" + source.value, "refs/remotes/" + source.value].includes(ref);
 }
 

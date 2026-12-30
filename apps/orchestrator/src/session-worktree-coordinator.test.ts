@@ -56,6 +56,33 @@ afterEach(async () => {
 });
 
 describe("SessionWorktreeCoordinator lifecycle", () => {
+  test("uses the original project's preferred handoff base only for a new non-explicit lease", { timeout: 45_000 }, async () => {
+    const f = await createProjectFixture();
+    const targetId = "project", target = f.store.getTarget(targetId).descriptor;
+    const client = createClient(contract.WorktreeService, f.transport);
+    const cwd = f.repositoryRoot, ref = "refs/heads/remembered";
+    const original = (await git(cwd, ["rev-parse", "HEAD"])).trim();
+    await git(cwd, ["config", "core.autocrlf", "false"]);
+    await git(cwd, ["checkout", "-b", "remembered"]);
+    await writeFile(join(cwd, "tracked.txt"), "chosen for handoff\n");
+    await git(cwd, ["commit", "-am", "remembered branch"]);
+    const commit = (await git(cwd, ["rev-parse", "HEAD"])).trim();
+    await git(cwd, ["checkout", "main"]);
+    const probe = await client.probeTargetWorktree({ targetId }, f.auth);
+    const preference = (await client.setTargetWorktreeSourcePreference({ targetId, sourceRef: ref,
+      expectedRevision: probe.sourcePreference!.revision }, f.auth)).preference!;
+    const choose = (sessionId: string, sourceRef?: string) =>
+      f.worktrees.acquire({ sessionId, target, handoffBase: true, refreshRemote: true, ...(sourceRef && { sourceRef }) });
+    const first = await choose("remembered-handoff");
+    expect(first).toMatchObject({ sourceRef: ref, sourceCommit: commit, sourceRefreshed: false });
+    expect(await readFile(join(first.path, "tracked.txt"), "utf8")).toBe("chosen for handoff\n");
+    expect(await choose("explicit-handoff", "main")).toMatchObject({ sourceCommit: original, sourceRef: "refs/heads/main" });
+    expect((await f.worktrees.acquire({ sessionId: "ordinary", target })).sourceCommit).toBe(original);
+    await client.setTargetWorktreeSourcePreference({ targetId, expectedRevision: preference.revision }, f.auth);
+    expect(await choose("remembered-handoff")).toMatchObject({ leaseId: first.leaseId, sourceCommit: commit });
+    expect((await choose("next-handoff")).sourceCommit).toBe(original);
+  });
+
   async function createProjectFixture(hasSessionTerminals: (id: string) => boolean = () => false,
     auxiliaryText?: import("./worktree-naming.js").WorktreeNamingRoute) {
     const root = await mkdtemp(join(tmpdir(), "joko-cancel-create-"));

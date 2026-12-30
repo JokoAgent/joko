@@ -17,6 +17,8 @@ interface WorktreeRestoreOptions extends WorktreeCallOptions {
 }
 
 export interface WorktreeAcquireOptions extends WorktreeRestoreOptions {
+  /** Read the task computer's saved branch for a new handoff, after verifying the repository. */
+  readonly readHandoffSource?: (repositoryRoot: string) => string | undefined;
   /** Restore only this durable lease, without ever creating a replacement. */
   readonly expectedLease?: WorktreeExactReleaseRequest;
   /** Check that the caller still owns an automatic restore before advancing a rebuilt branch. */

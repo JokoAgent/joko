@@ -1,5 +1,6 @@
 import { lstat, realpath, stat } from "node:fs/promises";
 import { JokoError } from "@joko/core";
+import { canRememberSource, repositoryPreference } from "./worktree-source-preference.js";
 import { worktreeRestoreMessage, type WorktreeRestoreFailureCode } from "@joko/contracts";
 import { readWorkerWorkspaceBinding, workerDirectoryCurrent, workerWorkspaceTarget, WORKER_WORKSPACE_PLAN_KEY, WORKER_WORKSPACE_BINDING_KEY,
   type WorkerWorkspaceBinding, type WorkerWorkspacePlan } from "./collaboration-worker-workspace.js";
@@ -590,7 +591,17 @@ export class SessionWorktreeCoordinator {
       cwd: input.target.workspaceRoot,
       ...(input.sourceRef === undefined ? {} : { sourceRef: input.sourceRef }),
       refreshRemote: input.refreshRemote === true
-    }, input);
+    }, {
+      ...input,
+      readHandoffSource: root => {
+        input.signal?.throwIfAborted();
+        input.assertCurrent?.();
+        const target = this.#store.getTarget(input.target.id);
+        if (!canRememberSource(target) || !input.target.trusted || input.target.remoteWorkspace || input.target.managed
+          || relative(target.descriptor.workspaceRoot, input.target.workspaceRoot) !== "") return undefined;
+        return repositoryPreference(this.#store, target, root).preference.sourceRef;
+      }
+    });
     if (!result.ok) throw new SessionWorktreeCoordinatorError(result.error.code);
     return this.#registerAcquisition(input, input.target, result.value);
   }

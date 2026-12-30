@@ -3453,6 +3453,47 @@ describe("EphemeralWorktreeService", () => {
     } finally { service.dispose(); }
   });
 
+  test("selects the preferred handoff base from the actual upstream without losing local commits or trusting deleted refs",
+    { timeout: 60_000 }, async () => {
+    const fixture = await createRepositoryFixture(), cwd = fixture.repositoryRoot;
+    const remote = join(fixture.root, "remote.git"), original = (await git(cwd, ["rev-parse", "HEAD"])).trim();
+    await git(fixture.root, ["clone", "--bare", cwd, remote]);
+    await git(cwd, ["remote", "add", "upstream", remote]);
+    await git(cwd, ["branch", "topic"]);
+    await git(cwd, ["push", "-u", "upstream", "topic:release"]);
+    const advance = async (parent: string, message: string) => (await git(cwd, [
+      "-c", "user.name=Handoff", "-c", "user.email=h@example.invalid", "commit-tree", "HEAD^{tree}", "-p", parent, "-m", message
+    ])).trim();
+    const remoteCommit = await advance(original, "remote");
+    await git(cwd, ["push", remote, remoteCommit + ":refs/heads/release"]);
+    const localRef = "refs/heads/topic", trackingRef = "refs/remotes/upstream/release";
+    const service = new EphemeralWorktreeService({ storageRoot: fixture.storageRoot });
+    unwrap(await service.initialize());
+    const choose = async (sessionId: string, preferred = localRef) => unwrap(await service.acquire({
+      sessionId, cwd, refreshRemote: true, handoffBase: true
+    }, { readHandoffSource: root => { expect(root).toBe(cwd); return preferred; } })).lease.source;
+    try {
+      expect(await choose("ahead-remote")).toMatchObject({ ref: trackingRef, commit: remoteCommit, refreshed: true, remote: "upstream" });
+      expect((await git(cwd, ["rev-parse", localRef])).trim()).toBe(original);
+      const local = await advance(remoteCommit, "local");
+      await git(cwd, ["update-ref", localRef, local, original]);
+      expect(await choose("ahead-local")).toMatchObject({ ref: localRef, commit: local, refreshed: true });
+      const divergent = await advance(remoteCommit, "divergent");
+      await git(cwd, ["push", remote, divergent + ":refs/heads/release"]);
+      expect(await choose("divergent")).toMatchObject({ ref: trackingRef, commit: divergent, refreshed: true });
+      await git(cwd, ["remote", "set-url", "upstream", join(fixture.root, "offline.git")]);
+      expect(await choose("offline-local")).toMatchObject({ ref: localRef, commit: local, refreshed: false, remote: "upstream" });
+      await git(cwd, ["update-ref", localRef, original, local]);
+      expect(await choose("offline-tracking")).toMatchObject({ ref: trackingRef, commit: divergent, refreshed: false });
+      await git(cwd, ["remote", "set-url", "upstream", remote]);
+      await git(cwd, ["push", remote, ":refs/heads/release"]);
+      expect(await choose("gone-remote")).toMatchObject({ ref: localRef, commit: original, refreshed: false });
+      expect((await choose("gone-preference", trackingRef)).commit).toBe(original);
+      expect((await git(cwd, ["rev-parse", trackingRef])).trim()).toBe(divergent);
+      expect((await git(cwd, ["branch", "--show-current"])).trim()).toBe("main");
+    } finally { service.dispose(); }
+  });
+
   test("resolves handoff bases on the task host and only reuses the requested tracking ref after a failed fetch", { timeout: 40_000 }, async () => {
     const fixture = await createRepositoryFixture();
     const cwd = fixture.repositoryRoot, remoteRoot = join(fixture.root, "upstream.git");

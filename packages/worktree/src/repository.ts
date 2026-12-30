@@ -77,7 +77,8 @@ export async function resolveWorktreeSource(
   sourceRef: string | undefined,
   refreshRemote: boolean,
   control: WorktreeOperationControl,
-  handoffBase = false
+  handoffBase = false,
+  preferred?: string
 ): Promise<WorktreeSourceResolution> {
   if (sourceRef !== undefined) {
     const root = detection.repositoryRoot;
@@ -94,7 +95,7 @@ export async function resolveWorktreeSource(
       }
       if (accepted.startsWith(REMOTE_REF_PREFIX)) {
         if (accepted.endsWith("/HEAD")) throw new WorktreeServiceError("INVALID_ARGUMENT", "Choose a specific tracking branch.");
-        return refreshSelectedRemoteSource(root, accepted, control, true);
+        return refreshSelectedRemoteSource(root, accepted, control, "handoff");
       }
     }
     const commit = await resolveCommit(root, accepted, control);
@@ -106,6 +107,11 @@ export async function resolveWorktreeSource(
       return refreshSelectedRemoteSource(root, accepted, control);
     }
     return Object.freeze({ ref: accepted, commit, refreshed: false, strategy: "explicit" });
+  }
+
+  if (handoffBase && preferred) {
+    const saved = await preferredHandoffSource(detection.repositoryRoot, preferred, control);
+    if (saved) return saved;
   }
 
   const remotes = await listRemotes(detection.repositoryRoot, control);
@@ -222,10 +228,52 @@ export async function resolveWorktreeSource(
   });
 }
 
+// A saved local branch can track a differently named upstream. Refresh only
+// the configured tracking ref. Neither the local branch nor HEAD is moved.
+async function preferredHandoffSource(root: string, ref: string, control: WorktreeOperationControl): Promise<WorktreeSourceResolution | undefined> {
+  const local = ref.startsWith("refs/heads/");
+  if ((!local && !ref.startsWith(REMOTE_REF_PREFIX)) || ref.endsWith("/HEAD")
+    || ref.length > MAXIMUM_WORKTREE_SOURCE_REF_CHARACTERS || await optionalGit(["check-ref-format", ref], root, control) === null) return;
+  if (await optionalGit(["symbolic-ref", "--quiet", ref], root, control) !== null) {
+    throw new WorktreeServiceError("REPOSITORY_UNSAFE", "A saved branch must be a direct ref.");
+  }
+  const commit = local ? await resolveCommit(root, ref, control) : null;
+  let tracking = ref;
+  if (local) {
+    const rows = await optionalGit(["for-each-ref", "--format=%(refname)%09%(upstream)", ref], root, control);
+    const upstream = rows?.split(/\r?\n/u).find(row => row.startsWith(ref + "\t"))?.split("\t")[1];
+    if (upstream?.startsWith(REMOTE_REF_PREFIX)) tracking = upstream;
+    else {
+      const remotes = await listRemotes(root, control);
+      const remote = remotes.includes("origin") ? "origin" : remotes.length === 1 ? remotes[0] : undefined;
+      if (!remote) return commit ? { ref, commit, refreshed: false, strategy: "explicit" } : undefined;
+      tracking = REMOTE_REF_PREFIX + remote + "/" + ref.slice("refs/heads/".length);
+    }
+  }
+  let candidate: WorktreeSourceResolution;
+  try {
+    candidate = await refreshSelectedRemoteSource(root, tracking, control, "preferred");
+  } catch (error) {
+    if (!isWorktreeServiceError(error) || error.code !== "SOURCE_NOT_FOUND") throw error;
+    control.check();
+    if (!commit) return;
+    const remote = (await listRemotes(root, control)).filter(name => tracking.startsWith(REMOTE_REF_PREFIX + name + "/"))
+      .sort((a, b) => b.length - a.length)[0];
+    return { ref, commit, refreshed: false, strategy: "explicit", ...(remote && { remote, reason: "remote_refresh_failed" }) };
+  }
+  if (!commit || commit === candidate.commit) return candidate;
+  const ancestor = async (left: string, right: string) => (await runGit(["merge-base", "--is-ancestor", left, right],
+    root, control, { expectedExitCodes: [0, 1] })).exitCode === 0;
+  // A verified update wins a divergence. Offline, use the cache only when it
+  // contains the local work. A locally advanced branch keeps its exact commit.
+  const keepLocal = candidate.refreshed ? await ancestor(candidate.commit, commit) : !await ancestor(commit, candidate.commit);
+  return keepLocal ? { ...candidate, ref, commit, reason: candidate.refreshed ? "local_ahead_of_remote" : "remote_refresh_failed" } : candidate;
+}
+
 async function refreshSelectedRemoteSource(root: string, ref: string, control: WorktreeOperationControl,
-  handoffBase = false): Promise<WorktreeSourceResolution> {
+  mode: "selected" | "handoff" | "preferred" = "selected"): Promise<WorktreeSourceResolution> {
   const cached = await optionalGit(["show-ref", "--verify", "--hash", ref], root, control);
-  if (cached === null && !handoffBase) {
+  if (cached === null && mode === "selected") {
     throw new WorktreeServiceError("SOURCE_NOT_FOUND", "The selected tracking ref no longer exists.");
   }
   if (await optionalGit(["symbolic-ref", "--quiet", ref], root, control) !== null) {
@@ -258,10 +306,13 @@ async function refreshSelectedRemoteSource(root: string, ref: string, control: W
       "--no-write-fetch-head", "--refmap=", "--", remote, `+${source}:${ref}`], root, control,
     { timeoutCapMs: REMOTE_REFRESH_STEP_MS, environment: { GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "Never" } });
   } catch (error) {
-    if (!handoffBase || !(error instanceof GitCommandError) && !(isWorktreeServiceError(error) && error.code === "OPERATION_TIMEOUT")) throw error;
+    if (mode === "selected" || !(error instanceof GitCommandError) && !(isWorktreeServiceError(error) && error.code === "OPERATION_TIMEOUT")) throw error;
     // The fetch can hit its own cap. Never reuse a ref after the enclosing
     // operation expired, was revoked, or observed a different local copy.
     control.check();
+    if (mode === "preferred" && error instanceof GitCommandError && error.stderr.includes("couldn't find remote ref")) {
+      throw new WorktreeServiceError("SOURCE_NOT_FOUND", "The saved upstream branch has been removed.");
+    }
     if (!cached || await optionalGit(["symbolic-ref", "--quiet", ref], root, control) !== null
       || await resolveCommit(root, ref, control) !== cached) {
       throw new WorktreeServiceError("SOURCE_NOT_FOUND", "No confirmed local copy of this branch is available.");
