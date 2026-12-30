@@ -59,6 +59,7 @@ type DirectoryState = {
   readonly ownerKey?: string;
   readonly status: "offline" | "loading" | "ready" | "error";
   readonly refreshing: boolean;
+  readonly refreshFailed?: true;
   readonly catalog?: MobileExtensionCatalog;
 };
 
@@ -347,12 +348,17 @@ function MobileExtensionComputerDirectory({ computers, ...props }:
   const readingSurface = mobileReadingSurface(colors);
   const loading = showInstalled && scoped.some(source => !results.has(source.key))
     || showMarket && !!target && market?.key !== marketKey;
+  const refresh = () => {
+    if (loading || opening) return;
+    setOpenFailed(false);
+    setAttempt(value => value + 1);
+  };
   return <View style={[styles.screen, { backgroundColor: colors.canvas ?? colors.background }]} testID="extensions.computers">
     <View style={[styles.header, readingSurface]}>
       <Action label={mobileMessage(locale, "common.back")} colors={colors} onPress={props.onBack} />
       <Text style={[styles.grow, styles.title, { color: colors.ink }]}>{mobileMessage(locale, "extension.title")}</Text>
       <Action label={mobileMessage(locale, "extension.refresh")} colors={colors} disabled={loading || opening}
-        onPress={() => { setOpenFailed(false); setAttempt(value => value + 1); }} testID="extensions.computers.refresh" />
+        onPress={refresh} testID="extensions.computers.refresh" />
     </View>
     {showInstalled && <View style={styles.computerFilters}>
       <ScrollView horizontal keyboardShouldPersistTaps="handled" contentContainerStyle={styles.computerFilterActions}>
@@ -398,10 +404,10 @@ function MobileExtensionComputerDirectory({ computers, ...props }:
     {(!supported.length || unavailable.length > 0 || openFailed) && <ConnectComputer
       locale={locale} colors={colors} disabled={opening} onConnectComputer={props.onConnectComputer} />}
     {opening && <ActivityIndicator color={colors.accent} accessibilityLabel={mobileMessage(locale, "extension.detailLoading")} />}
-    <FlatList data={rows} keyboardShouldPersistTaps="handled" keyExtractor={({ computer, extension }) => JSON.stringify([computer.key, extension.extensionId])}
+    <FlatList data={rows} keyboardShouldPersistTaps="handled" refreshing={loading} onRefresh={refresh} keyExtractor={({ computer, extension }) => JSON.stringify([computer.key, extension.extensionId])}
       contentContainerStyle={rows.length ? styles.rows : styles.emptyList}
       ListEmptyComponent={<Centered colors={colors} loading={loading} text={mobileMessage(locale,
-        loading ? "extension.loading" : unavailable.length === scoped.length && scoped.length > 0
+        loading ? "extension.loading" : unavailable.length > 0 || !supported.length
           ? "extension.error" : searching || browse ? "extension.noResults" : "extension.computers.empty")} />}
       renderItem={({ item: { computer, extension } }) => <Pressable accessibilityRole="button"
         accessibilityLabel={mobileMessage(locale, "extension.computers.open", { name: extension.name, computer: computer.name })}
@@ -523,7 +529,7 @@ function MobileExtensionsOnComputer({
     }, () => {
       if (controller.signal.aborted || transportRef.current?.ownerKey !== ownerKey) return;
       setDirectory((current) => current.ownerKey === ownerKey && current.catalog
-        ? { ...current, status: "ready", refreshing: false }
+        ? { ...current, status: "ready", refreshing: false, refreshFailed: true }
         : { ownerKey, status: "error", refreshing: false });
     });
     return () => controller.abort();
@@ -777,6 +783,9 @@ function MobileExtensionsOnComputer({
   }, [taskChoices, taskQuery]);
 
   const readingSurface = mobileReadingSurface(colors);
+  const refresh = () => {
+    if (transport && !visibleDirectory.refreshing && !mutation) setAttempt(value => value + 1);
+  };
   const directoryPane = <View style={[styles.pane, wide && styles.directoryPane]} testID="extensions.directory">
     {transport?.browse && !query.trim() && <Action colors={colors} label={mobileMessage(locale,
       browseAvailable ? "extension.package.installedOnly" : "extension.package.browse")}
@@ -788,7 +797,7 @@ function MobileExtensionsOnComputer({
         <Text style={[styles.caption, { color: colors.muted }]}>{mobileMessage(locale, "extension.menuDescription")}</Text>
       </View>
       <Action label={mobileMessage(locale, "extension.refresh")} colors={colors}
-        onPress={() => setAttempt((value) => value + 1)} disabled={!transport || visibleDirectory.refreshing || mutation !== undefined}
+        onPress={refresh} disabled={!transport || visibleDirectory.refreshing || mutation !== undefined}
         testID="extensions.refresh" />
     </View>
     {visibleDirectory.status === "offline"
@@ -818,11 +827,17 @@ function MobileExtensionsOnComputer({
               {query.length > 0 && <Action label={mobileMessage(locale, "common.clear")} colors={colors}
                 onPress={() => setQuery("")} />}
             </View>
+            {visibleDirectory.refreshFailed && filtered.length > 0 && <Text accessibilityRole="alert"
+              style={[styles.notice, styles.caption, readingSurface, { color: colors.negative }]}>
+              {mobileMessage(locale, "extension.refreshFailed")}
+            </Text>}
             {offers.controls}
             <FlatList keyboardShouldPersistTaps="handled" contentContainerStyle={filtered.length === 0 ? styles.emptyList : styles.rows}
+              refreshing={visibleDirectory.refreshing} onRefresh={refresh}
               data={filtered} keyExtractor={(extension) => extension.extensionId}
-              ListEmptyComponent={<Centered colors={colors} text={mobileMessage(locale,
-                includeAvailable ? "extension.noResults" : "extension.empty")} />}
+              ListEmptyComponent={<Centered colors={colors} error={visibleDirectory.refreshFailed} text={mobileMessage(locale,
+                visibleDirectory.refreshing ? "extension.loading" : visibleDirectory.refreshFailed ? "extension.error"
+                  : includeAvailable ? "extension.noResults" : "extension.empty")} />}
               renderItem={({ item: extension }) => <Pressable accessibilityRole="button"
                 accessibilityLabel={mobileMessage(locale, "extension.openAccessibility", { name: extension.name })}
                 accessibilityState={{ selected: extension.extensionId === visibleDetail.extensionId }}

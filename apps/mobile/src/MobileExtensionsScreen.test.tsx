@@ -22,7 +22,9 @@ const native = vi.hoisted(() => ({
   state: "active",
   listeners: new Set<(state: string) => void>(),
   back: undefined as undefined | (() => boolean),
-  alert: vi.fn()
+  alert: vi.fn(),
+  refresh: undefined as undefined | (() => void),
+  refreshing: false
 }));
 
 vi.mock("react-native", async () => {
@@ -62,12 +64,18 @@ vi.mock("react-native", async () => {
       native.back = handler;
       return { remove: () => { if (native.back === handler) native.back = undefined; } };
     } },
-    FlatList: ({ data, renderItem, ListEmptyComponent }: {
+    FlatList: ({ data, renderItem, ListEmptyComponent, onRefresh, refreshing }: {
+      onRefresh?: () => void;
+      refreshing?: boolean;
       data: readonly unknown[];
       renderItem: (value: { item: unknown; index: number }) => React.ReactNode;
       ListEmptyComponent?: React.ReactNode;
-    }) => React.createElement("div", {}, data.length === 0 ? ListEmptyComponent
-      : data.map((item, index) => React.createElement(React.Fragment, { key: index }, renderItem({ item, index })))),
+    }) => {
+      native.refresh = onRefresh;
+      native.refreshing = !!refreshing;
+      return React.createElement("div", {}, data.length === 0 ? ListEmptyComponent
+        : data.map((item, index) => React.createElement(React.Fragment, { key: index }, renderItem({ item, index }))));
+    },
     Modal: element("div"),
     Pressable: element("button"),
     ScrollView: element("div"),
@@ -240,6 +248,8 @@ afterEach(() => {
   root = undefined as unknown as Root;
   native.width = 390;
   native.back = undefined;
+  native.refresh = undefined;
+  native.refreshing = false;
   native.alert.mockReset();
   native.state = "active"; native.listeners.clear(); vi.useRealTimers();
   onBack.mockReset();
@@ -513,6 +523,65 @@ describe("MobileExtensionsScreen", () => {
     expect(container.querySelector('button[aria-label="All categories"]')).toBeNull();
     expect(row("Mail")).toBeTruthy();
     expect(row("Maps")).toBeNull();
+  });
+
+  it("distinguishes a failed available directory from no matches and restores it with pull to refresh", async () => {
+    const active = transport("home", catalog([mail]));
+    const available = { ...calendar, installed: false, installState: "available" as const, updateAvailable: false };
+    let complete!: (result: MobileExtensionCatalog) => void;
+    active.browse = vi.fn<NonNullable<MobileExtensionTransport["browse"]>>()
+      .mockRejectedValueOnce(new Error("private transport details"))
+      .mockImplementationOnce(() => new Promise(resolve => { complete = resolve; }))
+      .mockRejectedValueOnce(new Error("private transport details"))
+      .mockResolvedValue(catalog([]));
+    await render(active);
+    await press("Browse available Extensions");
+    expect(container.textContent).toContain("Extensions could not be loaded.");
+    expect(container.textContent).not.toContain("No Extensions match");
+    expect(container.textContent).not.toContain("private transport details");
+    await act(async () => native.refresh!());
+    expect(native.refreshing).toBe(true);
+    expect(container.textContent).not.toContain("No Extensions match");
+    await act(async () => complete(catalog([mail, available])));
+    expect(native.refreshing).toBe(false);
+    expect(container.querySelector('button[aria-label="View Calendar"]')).toBeTruthy();
+    await press("Refresh Extensions");
+    expect(container.textContent).toContain("Couldn't refresh Extensions");
+    expect(container.querySelector('button[aria-label="View Calendar"]')).toBeTruthy();
+    await act(async () => native.refresh!());
+    expect(container.textContent).not.toContain("Couldn't refresh Extensions");
+    expect(container.querySelector('button[aria-label="View Calendar"]')).toBeNull();
+    expect(active.browse).toHaveBeenCalledTimes(4);
+  });
+
+  it("refreshes both original directories on search and does not report an offline market as empty", async () => {
+    const home = { key: "home-key", profileId: "home", name: "Home" };
+    const office = { key: "office-key", profileId: "office", name: "Office" };
+    let offline = true;
+    const available = { ...calendar, installed: false, installState: "available" as const, updateAvailable: false };
+    const read = vi.fn<MobileExtensionComputers["read"]>(async (source, _signal, scope) => {
+      if (source === office && scope === "all" && offline) throw new Error("offline");
+      return { isCurrent: () => true, catalog: catalog(scope === "installed" ? [mail] : [available]) };
+    });
+    const computers = { revision: "online", sources: [home, office], activeProfileId: home.profileId,
+      selectMarket: vi.fn(), read, open: vi.fn() };
+    await render(transport(), computers);
+    await press("Browse available Extensions");
+    await press("Available extensions on Home");
+    await press("Browse on Office");
+    expect(container.textContent).toContain("Unavailable: Office");
+    expect(container.textContent).not.toContain("No Extensions match");
+    await changeInput("Search Extensions", "a");
+    expect(container.querySelector('button[aria-label="View Mail on Home"]')).toBeTruthy();
+    offline = false;
+    read.mockClear();
+    await act(async () => native.refresh!());
+    expect(read).toHaveBeenCalledTimes(3);
+    for (const source of [home, office]) expect(read).toHaveBeenCalledWith(source, expect.any(AbortSignal), "installed");
+    expect(read).toHaveBeenCalledWith(office, expect.any(AbortSignal), "all");
+    expect(container.querySelector('button[aria-label="View Calendar on Office"]')).toBeTruthy();
+    expect(container.textContent).not.toContain("Unavailable: Office");
+    expect(computers.open).not.toHaveBeenCalled();
   });
 
   it("searches installed and available Extensions together on a single computer", async () => {

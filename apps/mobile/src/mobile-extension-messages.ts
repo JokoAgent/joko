@@ -52,6 +52,7 @@ const rows = [
   ["extension.noResults", "No Extensions match this search.", "没有匹配此搜索的扩展。", "沒有符合此搜尋的擴充功能。", "検索に一致する拡張機能はありません。", "검색과 일치하는 확장이 없습니다."],
   ["extension.offline", "Reconnect to browse Extensions.", "重新连接后可浏览扩展。", "重新連線後可瀏覽擴充功能。", "再接続して拡張機能を参照してください。", "다시 연결하여 확장을 살펴보세요."],
   ["extension.error", "Extensions could not be loaded.", "无法加载扩展。", "無法載入擴充功能。", "拡張機能を読み込めませんでした。", "확장을 불러올 수 없습니다."],
+  ["extension.refreshFailed", "Couldn't refresh Extensions. Showing previous results.", "扩展刷新失败，当前显示上次的结果。", "擴充功能重新整理失敗，目前顯示上次的結果。", "拡張機能を更新できませんでした。前回の結果を表示しています。", "확장을 새로 고칠 수 없어 이전 결과를 표시합니다."],
   ["extension.refresh", "Refresh Extensions", "刷新扩展", "重新整理擴充功能", "拡張機能を更新", "확장 새로고침"],
   ["extension.recovered", "The node recovered its Extension catalog from a damaged saved copy. Review current entries before relying on them.", "节点已从损坏的已保存副本恢复扩展目录。请先检查当前条目。", "節點已從損壞的已儲存副本復原擴充功能目錄。請先檢查目前項目。", "ノードは破損した保存データから拡張機能カタログを復旧しました。現在の項目を確認してください。", "노드가 손상된 저장본에서 확장 카탈로그를 복구했습니다. 현재 항목을 확인하세요."],
   ["extension.openAccessibility", "View {name}", "查看{name}", "檢視{name}", "{name}を表示", "{name} 보기"],
