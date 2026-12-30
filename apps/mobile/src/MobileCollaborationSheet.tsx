@@ -32,7 +32,7 @@ export function MobileCollaborationSheet(props: {
   const owner = props.api?.ownerKey ?? props.configure?.ownerKey, copy = mobileCollaborationCopy(props.locale);
   const [view, setView] = useState<MobileCollaborationView>(), [draft, setForm] = useState<MobileWorkerForm>();
   const [devices, setDevices] = useState<readonly DevicePeerDescriptor[]>([]);
-  const [execution, setExecution] = useState<{ device: string; targets: readonly MobileWorkerTarget[] }>();
+  const [execution, setExecution] = useState<{ device: string; targets: readonly MobileWorkerTarget[]; leadForm?: MobileWorkerForm }>();
   const routing = useRef(0);
   const [loading, setLoading] = useState(true), [busy, setBusy] = useState(false), [error, setError] = useState<string>();
   const [showForm, setShowForm] = useState(false);
@@ -123,15 +123,30 @@ export function MobileCollaborationSheet(props: {
     if (!projectsFor || !signal || props.disabled || busy || signal.aborted) return;
     const before = form, original = owner;
     const current = () => token === routing.current && mounted.current && context.current.owner === original && !signal.aborted;
-    const replace = (target: MobileWorkerTarget | undefined) => { if (target) setForm({ ...defaultForm(target, view?.settings),
-      ...(before && { role: before.role, initialTask: before.initialTask }) }); };
+    const replace = (selection: MobileWorkerForm) => setForm({ ...selection, ...(before && { role: before.role, initialTask: before.initialTask }) });
     setError(undefined);
-    if (!id) { const local = api ?? configure!; setExecution(undefined); replace(local.targets.find(item => item.id === local.initialTargetId) ?? local.targets[0]); return; }
+    if (!id) {
+      if (!execution) return;
+      setConfirmation(undefined);
+      setExecution(undefined);
+      if (execution.leadForm) replace(execution.leadForm);
+      else {
+        const local = api ?? configure!;
+        const target = local.targets.find(item => item.id === local.initialTargetId) ?? local.targets[0];
+        if (target) replace(defaultForm(target, view?.settings));
+      }
+      return;
+    }
     const device = devices.find(item => item.route?.targetDeviceId === id);
     if (!device?.route) return;
-    setExecution({ device: id, targets: [] });
+    const leadForm = execution ? execution.leadForm : before;
+    setConfirmation(undefined);
+    setExecution({ device: id, targets: [], leadForm });
     try { const projects = await projectsFor(device.route, signal);
-      if (current()) { setExecution({ device: id, targets: projects }); replace(projects[0]); }
+      if (current()) {
+        setExecution({ device: id, targets: projects, leadForm });
+        if (projects[0]) replace(defaultForm(projects[0], view?.settings));
+      }
     } catch (failure) { if (current()) setError(errorText(failure, props.locale)); }
   };
   const fullAccess = form?.permissionMode === PermissionMode.BYPASS_PERMISSIONS && selected?.permissionModes.includes(form.permissionMode);

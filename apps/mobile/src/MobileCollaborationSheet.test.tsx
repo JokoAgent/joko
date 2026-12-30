@@ -94,6 +94,37 @@ describe("mobile collaboration native form controller", () => {
         backendId: "native-E", serverId: "server-E", supportsWorkingDirectory: true }, model: { providerId: "provider-E", modelId: "model-E", fastMode: "ultrafast" }, permissionMode: PermissionMode.ASK }), expect.any(AbortSignal));
     expect(value.enable).not.toHaveBeenCalled();
   });
+  it.each(["android", "ios"] as const)("restores the Lead computer selection after a remote Worker preset on %s and checks the group again", async platform => {
+    vi.spyOn(Platform, "OS", "get").mockReturnValue(platform);
+    const value = api();
+    const device = create(DevicePeerDescriptorSchema, { displayName: "Remote E", route: { targetDeviceId: "E", relationId: "C-E",
+      targetDeviceRevision: { value: 2n }, relationRevision: { value: 3n }, routeGeneration: 4n } });
+    const remote = mobileExecutionTargets(create(ListCollaborationExecutionTargetsResponseSchema, {
+      catalog: { serverId: "server-E", supportsWorkerCommands: true, targets: [{ targetId: "target", displayName: "Remote project", backendId: "native-E",
+        backendGeneration: 6n, revision: { value: 5n }, models: [{ providerId: "provider-E", modelId: "model-E" }] }] }
+    }), device.route!);
+    const original = { role: "Reviewer", initialTask: "Read this", targetId: "review", taskModelGroupId: "review-group", permissionMode: PermissionMode.AUTO };
+    const group = { revision: "5", groups: [{ id: "review-group", name: "Review" }] };
+    const pending = Promise.withResolvers<typeof group>();
+    const list = vi.fn(() => pending.promise).mockResolvedValueOnce(group);
+    const local = { ...value.targets[0]!, id: "review", backendId: "second", modelGroups: { ownerKey: "lead", list } };
+    await render({ ...value, targets: [...value.targets, local], restore: async () => original,
+      devices: async () => [device], projects: async () => remote });
+    const choose = async (id: string) => {
+      if (platform === "android") return press(id ? "Remote E" : "Lead computer");
+      const picker = host.querySelector<HTMLSelectElement>('select[aria-label="Execution computer"]')!;
+      await act(async () => { picker.value = id; picker.dispatchEvent(new Event("change", { bubbles: true })); });
+    };
+    await choose("E");
+    expect(host.textContent).toContain("Remote project");
+    await choose("");
+    await press("Enable collaboration");
+    expect(value.enable).not.toHaveBeenCalled();
+    expect(list).toHaveBeenCalledTimes(2);
+    await act(async () => pending.resolve({ ...group, revision: "6" }));
+    await press("Enable collaboration");
+    expect(value.enable).toHaveBeenCalledExactlyOnceWith(original, expect.any(AbortSignal));
+  });
   it.each(["android", "ios"] as const)("edits the existing Worker on %s without substituting a lost model or the original workspace Backend", async platform => {
     vi.spyOn(Platform, "OS", "get").mockReturnValue(platform);
     const tree = create(CollaborationGoalTreeSchema, {
