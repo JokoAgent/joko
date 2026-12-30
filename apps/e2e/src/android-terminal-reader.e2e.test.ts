@@ -1,6 +1,6 @@
 import { execFile } from "node:child_process";
 import { expect, it, vi } from "vitest";
-import { readDeviceTerminal } from "./android-terminal-reader.js";
+import { confirmDeviceTerminal, readDeviceTerminal } from "./android-terminal-reader.js";
 
 const open = "INSTRUMENTATION_STATUS: terminalControl=open,11,22\r\n";
 const input = "INSTRUMENTATION_STATUS: terminalControl=input,333,444\r\n";
@@ -64,4 +64,18 @@ it("propagates a failed input without replaying or sending on repeated reader up
     return Buffer.from(open + input + input + send);
   }, tap)).rejects.toThrow("Tap failed");
   expect(tap).toHaveBeenCalledTimes(2);
+});
+
+it("requires the exact visible reply after Send in the same terminal surface and never prints row contents", () => {
+  const expected = "Original PTY reply abc123def0";
+  const report = ["originalDevice=true", "originalTerminal=true", "surfaces=1", "webChildren=1", "visibleRows=36",
+    "afterSend=true", "outputFocused=true", "row=" + expected].map(value => "INSTRUMENTATION_RESULT: " + value).join("\r\n")
+    + "\r\nINSTRUMENTATION_CODE: -1\r\n";
+  confirmDeviceTerminal(report, expected);
+  for (const bad of [report.replace("originalDevice=true", "originalDevice=false"), report.replace("surfaces=1", "surfaces=2"),
+    report.replace("afterSend=true", "afterSend=false"), report.replace("originalTerminal=true", "originalTerminal=false"),
+    report.replace("abc123def0", "0123456789"), report.replace("CODE: -1", "CODE: 0"), report + report]) {
+    expect(() => confirmDeviceTerminal(bad, expected)).toThrow(/Missing the exact original device PTY row.*visibleRows=36/u);
+    expect(() => confirmDeviceTerminal(bad, expected)).not.toThrow(/abc123def0|0123456789|Original PTY reply/u);
+  }
 });

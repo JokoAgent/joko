@@ -23,10 +23,7 @@ export async function readDeviceTerminal(
     }
   });
   const finished = report.then(buffer => {
-    // Neither raw instrumentation output nor command arguments belong in the log.
-    const fields = buffer.toString("utf8").matchAll(
-      /^INSTRUMENTATION_RESULT: (originalDevice|buttons|fields|completeTree|nodeCount|webView|webChildren|focused|announced)=(true|false|\d{1,5}|open|input|send)\r?$/gmu);
-    return Array.from(fields, field => field[1] + "=" + field[2]).join(", ");
+    return terminalDiagnostics(buffer.toString("utf8"));
   });
   const drive = async () => {
     for (const [index, control] of controls.entries()) {
@@ -39,4 +36,23 @@ export async function readDeviceTerminal(
   if (reading.status === "rejected") throw reading.reason;
   if (action.status === "rejected") throw action.reason;
   return reading.value.toString("utf8");
+}
+
+// Only structural observations can be sent to CI diagnostics. Keep the
+// random reply and command inside the process that owns the test fixture.
+function terminalDiagnostics(report: string): string {
+  const fields = report.matchAll(
+    /^INSTRUMENTATION_RESULT: (originalDevice|originalTerminal|buttons|fields|completeTree|nodeCount|surfaces|visibleRows|webView|webChildren|focused|outputFocused|afterSend|announced)=(true|false|\d{1,5}|open|input|send)\r?$/gmu);
+  return Array.from(fields, field => field[1] + "=" + field[2]).join(", ");
+}
+
+export function confirmDeviceTerminal(report: string, expected: string): void {
+  const rows = [...report.matchAll(/^INSTRUMENTATION_RESULT: row=(Original PTY reply [a-f0-9]{10})\r?$/gmu)];
+  if (!/^INSTRUMENTATION_CODE: -1\r?$/mu.test(report) || rows.length !== 1 || rows[0]![1] !== expected
+    || !/^INSTRUMENTATION_RESULT: originalDevice=true\r?$/mu.test(report)
+    || !/^INSTRUMENTATION_RESULT: originalTerminal=true\r?$/mu.test(report)
+    || !/^INSTRUMENTATION_RESULT: afterSend=true\r?$/mu.test(report)
+    || !/^INSTRUMENTATION_RESULT: surfaces=1\r?$/mu.test(report)) {
+    throw new Error("Missing the exact original device PTY row. " + terminalDiagnostics(report));
+  }
 }

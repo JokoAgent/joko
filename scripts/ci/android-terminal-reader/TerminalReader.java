@@ -9,6 +9,8 @@ import android.os.Bundle;
 import android.os.SystemClock;
 import android.view.accessibility.AccessibilityNodeInfo;
 import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.regex.Pattern;
 
 /** Keep a single accessibility client connected while the WebView publishes
@@ -70,7 +72,8 @@ public final class TerminalReader extends Instrumentation {
         automation.setServiceInfo(info);
         boolean opened = false, entering = false, sending = false;
         Rect originalSend = new Rect();
-        boolean focused = false;
+        int terminalWindow = -1;
+        boolean focused = false, outputFocused = false;
         long deadline = SystemClock.elapsedRealtime() + (coldStart ? 45000 : 25000);
         Bundle result = new Bundle();
         boolean pdf = "pdf-field".equals(mode) || "pdf-open".equals(mode);
@@ -87,7 +90,14 @@ public final class TerminalReader extends Instrumentation {
                 ArrayDeque<AccessibilityNodeInfo> pending = new ArrayDeque<>();
                 pending.add(root);
                 boolean webView = false;
-                boolean liveTree = false;
+                // Native WebViews and their virtual document roots can both
+                // report the WebView class. Keep their ancestry, not the
+                // child count of whichever node happened to be visited last.
+                HashSet<AccessibilityNodeInfo> inDocument = new HashSet<>();
+                ArrayList<AccessibilityNodeInfo> visibleRows = new ArrayList<>();
+                AccessibilityNodeInfo terminalSurface = null;
+                int surfaces = 0, webChildren = 0;
+                boolean fixtureTitle = false, closeTerminal = false;
                 boolean originalTask = false;
                 boolean originalDevice = false;
                 int matches = 0;
@@ -96,7 +106,20 @@ public final class TerminalReader extends Instrumentation {
                 int visited = 0;
                 while (!pending.isEmpty() && ++visited <= 4096) {
                     AccessibilityNodeInfo node = pending.remove();
+                    boolean descendant = inDocument.contains(node);
+                    boolean surface = false;
                     if ("app.joko.mobile".equals(String.valueOf(node.getPackageName())) && node.isVisibleToUser()) {
+                        if (opened) {
+                            fixtureTitle |= labelled(node, "Terminal fixture computer");
+                            closeTerminal |= labelled(node, "Close terminal");
+                            surface = "android.webkit.WebView".equals(String.valueOf(node.getClassName()));
+                            if (surface && !descendant) {
+                                surfaces++;
+                                terminalSurface = node;
+                                webChildren += node.getChildCount();
+                            }
+                            if (descendant && sending && !node.isPassword()) visibleRows.add(node);
+                        }
                         webView |= "android.webkit.WebView".equals(String.valueOf(node.getClassName()));
                         if (draft) {
                             // Never treat the labelled WebView container as an empty editor.
@@ -126,8 +149,6 @@ public final class TerminalReader extends Instrumentation {
                                 buttons++;
                                 node.getBoundsInScreen(button);
                             }
-                        } else if (sending && readReply(node, result)) {
-                            return;
                         } else if (!opened) {
                             // The shell can retain unrelated WebViews. Authorize the
                             // action by the visible device identity, never focus those views.
@@ -145,36 +166,55 @@ public final class TerminalReader extends Instrumentation {
                         } else if (opened && node.isEnabled() && node.isClickable() && labelled(node, "Send")) {
                             buttons++;
                             node.getBoundsInScreen(button);
-                        } else if ("android.webkit.WebView".equals(String.valueOf(node.getClassName()))) {
-                            // The first focus action may be refused while Chromium
-                            // is creating its accessibility provider. A refusal
-                            // does not mean that the virtual rows are ready.
-                            if (!focused) {
-                                focused = node.isAccessibilityFocused()
-                                        || node.performAction(AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS);
-                                result.putBoolean("focused", focused);
-                            }
-                            liveTree |= node.getChildCount() > 0;
-                            // Query the live virtual provider as well as walking
-                            // the tree. Never accept a substring or send input.
-                            result.putInt("webChildren", node.getChildCount());
-                            for (AccessibilityNodeInfo candidate : node.findAccessibilityNodeInfosByText("Original PTY reply")) {
-                                if (sending && readReply(candidate, result)) return;
-                            }
                         }
                     }
                     for (int i = 0; i < node.getChildCount() && pending.size() < 4096; ++i) {
                         AccessibilityNodeInfo child = node.getChild(i);
-                        if (child != null) pending.add(child);
+                        if (child != null) {
+                            if (surface || descendant) inDocument.add(child);
+                            pending.add(child);
+                        }
                     }
                 }
                 result.putBoolean("webView", webView);
                 result.putInt("nodeCount", visited);
+                boolean originalTerminal = opened && pending.isEmpty() && fixtureTitle && closeTerminal
+                        && fields == 1 && surfaces == 1 && terminalSurface != null
+                        && (terminalWindow == -1 || terminalWindow == root.getWindowId());
                 if (!pdf && !draft) {
+                    result.putBoolean("originalTerminal", originalTerminal);
+                    result.putInt("surfaces", surfaces);
+                    result.putInt("visibleRows", visibleRows.size());
+                    result.putInt("webChildren", webChildren);
+                    result.putBoolean("focused", focused);
                     if (!opened) result.putBoolean("originalDevice", originalDevice);
                     result.putInt("buttons", buttons);
                     result.putInt("fields", fields);
                     result.putBoolean("completeTree", pending.isEmpty());
+                }
+                if (originalTerminal) {
+                    // Typing and dismissing the keyboard can take accessibility
+                    // focus away from the original document. Request it again
+                    // after the exact command has left the editor, without
+                    // moving input focus or tapping any control a second time.
+                    if (!entering && !focused) {
+                        focused = terminalSurface.isAccessibilityFocused()
+                                || terminalSurface.performAction(AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS);
+                    }
+                    if (sending && matches == 0) {
+                        if (!outputFocused) {
+                            outputFocused = terminalSurface.isAccessibilityFocused()
+                                    || terminalSurface.performAction(AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS);
+                        }
+                        result.putBoolean("outputFocused", outputFocused);
+                        result.putBoolean("afterSend", true);
+                        for (AccessibilityNodeInfo candidate : visibleRows) {
+                            if (readReply(candidate, result)) return;
+                        }
+                        for (AccessibilityNodeInfo candidate : terminalSurface.findAccessibilityNodeInfosByText("Original PTY reply")) {
+                            if (candidate.getWindowId() == terminalWindow && readReply(candidate, result)) return;
+                        }
+                    }
                 }
                 if (draft) {
                     result.putBoolean("originalTask", originalTask);
@@ -198,8 +238,9 @@ public final class TerminalReader extends Instrumentation {
                     if (!opened && originalDevice) {
                         opened = true;
                         announce("open", button);
-                    } else if (opened && liveTree && fields == 1 && !field.isEmpty()) {
+                    } else if (originalTerminal && webChildren > 0 && !field.isEmpty()) {
                         if (!entering) {
+                            terminalWindow = root.getWindowId();
                             entering = true;
                             originalSend.set(button);
                             announce("input", field);

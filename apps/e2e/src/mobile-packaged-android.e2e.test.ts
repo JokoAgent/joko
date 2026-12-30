@@ -28,7 +28,7 @@ import { provisionWorkspaceGuide } from "./native-mobile-workspace-html-fixture.
 import { nativeWallpaperPrompt, nativeWallpaperReply } from "./native-mobile-wallpaper-fixture.js";
 import { assertMobileUsageComparison, diagnosticsPrompt, diagnosticsPurpose, interruptMobileCatalog, provisionMobileComputer } from "./native-mobile-computer-fixture.js";
 import { provisionNativeMobileDeviceTerminal } from "./native-mobile-device-terminal-fixture.js";
-import { readDeviceTerminal } from "./android-terminal-reader.js";
+import { confirmDeviceTerminal, readDeviceTerminal } from "./android-terminal-reader.js";
 import { qrChooserAction } from "./android-qr-chooser.js";
 import { createSessionMutation, pauseQueueMutation, queueRunIdFrom, resumeQueueMutation, sendInputMutation, sessionIdFrom, submit } from "./operations.js";
 
@@ -520,14 +520,7 @@ async function runNativeScenario(): Promise<void> {
       await interaction("text-entry", () => adb("shell", "input", "text", "'" + command.replace(" ", "%s") + "'"));
       if (await androidKeyboardVisible()) await interaction("system-back", () => adb("shell", "input", "keyevent", "KEYCODE_BACK"));
     });
-    const rows = [...report.matchAll(/^INSTRUMENTATION_RESULT: row=(Original PTY reply [a-f0-9]{10})\r?$/gmu)];
-    if (!/^INSTRUMENTATION_CODE: -1\r?$/mu.test(report) || rows.length !== 1 || rows[0]![1] !== nativeTerminal.output) {
-      const count = /^INSTRUMENTATION_RESULT: nodeCount=(\d+)/mu.exec(report)?.[1];
-      const webView = /^INSTRUMENTATION_RESULT: webView=true\r?$/mu.test(report);
-      const children = /^INSTRUMENTATION_RESULT: webChildren=(\d+)\r?$/mu.exec(report)?.[1];
-      const focused = /^INSTRUMENTATION_RESULT: focused=true\r?$/mu.test(report);
-      throw new Error(`Missing the exact original device PTY row (node count ${count ?? "unknown"}, WebView ${webView}, children ${children ?? "unknown"}, focused ${focused}).`);
-    }
+    confirmDeviceTerminal(report, nativeTerminal.output);
     evidence!.terminalReader!.exactRow = true;
   } else {
     await tap("Open terminal");
