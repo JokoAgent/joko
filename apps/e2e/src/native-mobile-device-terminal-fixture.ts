@@ -12,8 +12,8 @@ export async function provisionNativeMobileDeviceTerminal(fixture: OrchestratorE
   const document = join(fixture.rootDirectory, "native-terminal-reply.txt");
   if (!/^\/[A-Za-z0-9._/-]+$/u.test(document)) throw new Error("The native terminal fixture requires a shell-safe POSIX path.");
   await writeFile(document, output + "\n");
-  const { name } = await registerNativeTerminalComputer(fixture);
-  return { name, output, command: "cat " + document };
+  const { name, targetDeviceId } = await registerNativeTerminalComputer(fixture);
+  return { name, targetDeviceId, output, command: "cat " + document };
 }
 
 export async function registerNativeTerminalComputer(fixture: OrchestratorE2eFixture) {

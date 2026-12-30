@@ -509,8 +509,10 @@ async function runNativeScenario(): Promise<void> {
     // A one-shot hierarchy dump between these actions would displace the reader.
     const command = nativeTerminal.command;
     if (!/^cat \/[A-Za-z0-9._/-]+$/u.test(command)) throw new Error("Unexpected terminal fixture command.");
+    expect(nativeTerminal.targetDeviceId).toMatch(/^[a-f0-9-]{36}$/u);
     const report = await readDeviceTerminal(onOutput => adbOutput(undefined,
-      ["shell", "am", "instrument", "-w", "-r", "-e", "command", "'" + command + "'", readerPackage + "/.TerminalReader"],
+      ["shell", "am", "instrument", "-w", "-r", "-e", "deviceId", nativeTerminal.targetDeviceId,
+        "-e", "command", "'" + command + "'", readerPackage + "/.TerminalReader"],
       2 * 1024 * 1024, onOutput, 55_000), async (control, x, y) => {
       await interaction("tap", () => adb("shell", "input", "tap", x, y));
       if (control !== "input") return;

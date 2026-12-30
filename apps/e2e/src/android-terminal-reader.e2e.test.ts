@@ -45,6 +45,17 @@ it.each([[open + send, "input"], [open + input, "send"]])("requires every contro
   expect(tap).toHaveBeenCalledTimes(missing === "input" ? 1 : 2);
 });
 
+it("reports only terminal control counts and owner checks on a reader timeout", async () => {
+  const tap = vi.fn(async () => {});
+  const report = ["INSTRUMENTATION_RESULT: originalDevice=true", "INSTRUMENTATION_RESULT: buttons=1",
+    "INSTRUMENTATION_RESULT: completeTree=true", "INSTRUMENTATION_RESULT: announced=open",
+    "INSTRUMENTATION_RESULT: row=private", "INSTRUMENTATION_RESULT: fields=1 secret",
+    "INSTRUMENTATION_RESULT: focused=private", "INSTRUMENTATION_CODE: 0"].join("\r\n");
+  await expect(readDeviceTerminal(async () => Buffer.from(report), tap)).rejects.toEqual(
+    new Error("The terminal reader ended before locating open. originalDevice=true, buttons=1, completeTree=true, announced=open"));
+  expect(tap).not.toHaveBeenCalled();
+});
+
 it("propagates a failed input without replaying or sending on repeated reader updates", async () => {
   const tap = vi.fn(async (control: string) => { if (control === "input") throw new Error("Tap failed"); });
   await expect(readDeviceTerminal(async output => {
