@@ -2120,6 +2120,35 @@ windowsPackagedIt("converges conversation settings across real application windo
   expect(activeFixture.application.store.listQueueItems({ sessionId: created.descriptor.id })).toHaveLength(1);
   console.info("Packaged settings: fresh task consumed the instruction and real worktree.");
 
+  const checkout = activeFixture.application.store.findSessionWorktree(created.descriptor.id);
+  if (!checkout?.path || checkout.state !== "active" || checkout.path !== created.descriptor.worktree?.path
+    || await realpath(checkout.path) === await realpath(projectDirectory)) throw new Error("Missing independent task checkout.");
+  const name = "same-name.txt";
+  await writeFile(join(projectDirectory, name), "Registered project bytes\n", { flag: "wx" });
+  await writeFile(join(projectDirectory, "main-only.txt"), "Project only\n", { flag: "wx" });
+  await writeFile(join(checkout.path, name), "Desktop task checkout bytes\n", { flag: "wx" });
+  await writeFile(join(checkout.path, "checkout-only.txt"), "Checkout only\n", { flag: "wx" });
+  await second.evaluate(id => { location.hash = "/files/" + encodeURIComponent(id); }, created.descriptor.id);
+  const fileDocument = second.locator(".workspace-files-route__document");
+  await fileDocument.waitFor({ timeout: 30_000 });
+  const tree = (path: string) => second.locator(`[data-workspace-tree-row][data-relative-path="${path}"]`);
+  const fileNavigation = second.getByRole("button", { name: "Open navigation", exact: true });
+  if (await fileNavigation.isVisible()) await fileNavigation.click();
+  await tree("checkout-only.txt").waitFor();
+  expect(await tree("main-only.txt").count()).toBe(0);
+  await tree(name).click();
+  await fileDocument.getByText("Desktop task checkout bytes", { exact: true }).waitFor();
+  expect(await fileDocument.textContent()).not.toContain("Registered project bytes");
+  expect(await secondWindowOwner()).toEqual(originalOwner);
+  expect(activeFixture.application.store.findSessionWorktree(created.descriptor.id)).toMatchObject({ state: "active", path: checkout.path });
+  expect(await readFile(join(projectDirectory, name), "utf8")).toBe("Registered project bytes\n");
+  if (process.env.RUNNER_TEMP) {
+    const folder = join(process.env.RUNNER_TEMP, "joko-packaged-evidence", "project-checkout");
+    await mkdir(folder, { recursive: true });
+    await second.screenshot({ path: join(folder, "task-files.png") });
+  }
+  console.info("Packaged Files read the isolated task copy in the original window.");
+
   await settings(main, "personalization");
   await reloadPairedDesktop(main);
   await settings(main, "personalization");
