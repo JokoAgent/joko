@@ -2916,21 +2916,25 @@ async function inspectAndroidModelFavorites(name: "task-model-favorites" | "new-
   const filter = await (name === "new-task-model-favorites" ? scrollToNode(testProvider, label) : waitNode(testProvider, label));
   await interaction("tap", () => tapNode(filter));
   const favorites = new AndroidScreen();
-  await favorites.wait(node => node.contentDescription === filter.contentDescription && node.selected === true, "selected native provider filter");
   const saved = (node: AndroidUiNode) => node.enabled && node.clickable && /Test Text.*Saved favorite/u.test(node.contentDescription ?? "");
-  await favorites.wait(node => saved(node) && /Effort Off/iu.test(node.contentDescription ?? ""), "native favorite with reasoning off");
+  const off = (node: AndroidUiNode) => saved(node) && /Effort Off/iu.test(node.contentDescription ?? "");
+  const offLabel = "native favorite with reasoning off";
   const mediumFast = (node: AndroidUiNode) => saved(node) && /Effort Medium.*Fast/iu.test(node.contentDescription ?? "");
   const mediumFastLabel = "native favorite with medium effort and fast mode";
   const results = "new-task-model-results";
   const form = "newTask.form";
   const submit = "newTask.submit";
   try {
+    await favorites.wait(node => node.contentDescription === filter.contentDescription && node.selected === true, "selected native provider filter");
     if (name === "new-task-model-favorites") {
-      // The first row can be visible through a sliver of the nested list.
-      // Expose the list from the form gutter before swiping inside it.
+      // The source filter can be visible with both favorites below the fold.
+      // Expose the results from the form gutter before looking for either row.
       await favorites.scroll(node => mediumFast(node) || node.resourceId?.endsWith(submit) === true,
         "the second favorite or the end of the model panel", "later", form, false, true);
+      await favorites.scroll(off, offLabel, "earlier", results, true, true);
       await favorites.scroll(mediumFast, mediumFastLabel, "later", results, true, true);
+    } else {
+      await favorites.wait(off, offLabel);
     }
     const visible = await waitFor(nodes, items => items.some(mediumFast), mediumFastLabel, 15_000);
     expect(visible.some(node => /Test Multimodal/u.test(node.contentDescription ?? ""))).toBe(false);
