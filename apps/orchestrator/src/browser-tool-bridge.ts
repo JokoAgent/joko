@@ -1728,7 +1728,7 @@ export class BrowserToolBridgeProvider implements BridgeToolProvider {
           ok: false,
           action: stepAction,
           errorCode: "BROWSER_RUNTIME_ACTION_FAILED",
-          message: error instanceof Error ? error.message : String(error)
+          message: redactModelText(error instanceof Error ? error.message : String(error))
         });
         failed = true;
         break;
@@ -1764,11 +1764,21 @@ export class BrowserToolBridgeProvider implements BridgeToolProvider {
       steps: done
     };
     if (failed) {
-      const errorPayload = { ok: false, action: "batch", ...summary };
+      const last = done.at(-1);
+      const errorCode = isRecord(last) && typeof last["errorCode"] === "string"
+        ? last["errorCode"].slice(0, 256) : "BROWSER_RUNTIME_ACTION_FAILED";
+      const errorPayload = { ok: false, action: "batch", errorCode, ...summary };
+      const text = serializeBrowserPayload(errorPayload);
+      const bytes = Buffer.byteLength(text, "utf8");
+      const limited = bytes > MAXIMUM_UNIFIED_RESULT_BYTES;
+      const receipt = limited ? {
+        ...errorPayload, truncated: true, bytes, limit: MAXIMUM_UNIFIED_RESULT_BYTES,
+        steps: done.map(compactBatchStep)
+      } : errorPayload;
       return {
-        ...publicTextResult(errorPayload, true), ...outputs,
-        content: [...publicTextResult(errorPayload, true).content, ...images],
-        structuredContent: errorPayload
+        isError: true, ...outputs,
+        content: [{ type: "text", text: limited ? serializeBrowserPayload(receipt) : text }, ...images],
+        structuredContent: receipt
       };
     }
     const result = images.length > 0 ? this.#mixedResult("batch", summary, images) : this.#result("batch", summary);
@@ -3366,6 +3376,21 @@ export class BrowserToolBridgeProvider implements BridgeToolProvider {
       return result();
     });
   }
+}
+
+/** Preserve small receipts, especially the failed step, even when an earlier read was huge. */
+function compactBatchStep(step: unknown): unknown {
+  if (!isRecord(step)) return null;
+  const text = serializeBrowserPayload(step);
+  const bytes = Buffer.byteLength(text, "utf8");
+  if (bytes <= Math.floor((MAXIMUM_UNIFIED_RESULT_BYTES - 4096) / BATCH_MAX_STEPS)) return step;
+  const targetId = extractResultTargetId(isRecord(step["data"]) ? step["data"] : undefined);
+  const compact: Record<string, unknown> = { ok: step["ok"] === true, truncated: true, bytes };
+  if (targetId) compact["targetId"] = targetId.slice(0, 512);
+  for (const key of ["action", "errorCode", "error", "reason", "message"]) {
+    if (typeof step[key] === "string") compact[key] = step[key].slice(0, 384);
+  }
+  return compact;
 }
 
 function serializeBrowserPayload(value: unknown): string {

@@ -2188,6 +2188,31 @@ describe("BrowserToolBridgeProvider batch, cdp, read, and afterSnapshot", () => 
     expect(browser.snapshot).not.toHaveBeenCalled();
   });
 
+  it.each([false, true])("reports the original batch failure in both receipts after a completed step (large=%s)", async large => {
+    const call = vi.fn(async (req: Record<string, unknown>) => {
+      const action = String(req["action"]);
+      if (action === "tabs") return { ok: true, action, data: { tabs: [{ title: "选项 ".repeat(large ? 42_000 : 1) }] } };
+      return { ok: false, action, errorCode: "BROWSER_RUNTIME_INVALID_REQUEST",
+        message: "The original tab closed.", data: { error: "TAB_CLOSED" } };
+    });
+    const { bridge } = fixture(undefined, undefined, { activeMode: () => "user-browser", userBrowser: { call } });
+    const result = await bridge.callTool("browser", { action: "batch", targetId: "ext-a", steps: [
+      { action: "tabs" }, { action: "act", request: { kind: "click", selector: "#next" } }, { action: "tabs" }
+    ] });
+    expect(result.isError).toBe(true);
+    const text = (result.content[0] as { text: string }).text;
+    expect(Buffer.byteLength(text)).toBeLessThanOrEqual(200_000);
+    expect(JSON.parse(text)).toEqual(result.structuredContent);
+    expect(result.structuredContent).toMatchObject({
+      ok: false, action: "batch", errorCode: "BROWSER_RUNTIME_INVALID_REQUEST",
+      total: 3, completed: 1, failedStep: 1,
+      steps: [{ ok: true, action: "tabs" },
+        { ok: false, action: "act", error: "TAB_CLOSED", message: "The original tab closed." }],
+      ...(large ? { truncated: true } : {})
+    });
+    expect(call).toHaveBeenCalledTimes(2);
+  });
+
   it("executes batch steps with targetId propagation, fail-fast stopping, and rejects invalid batch shapes", async () => {
     const { bridge, browser } = fixture();
     await expect(bridge.callTool("browser", {
@@ -2237,7 +2262,7 @@ describe("BrowserToolBridgeProvider batch, cdp, read, and afterSnapshot", () => 
     expect((browser.readPageText as ReturnType<typeof vi.fn>).mock.calls[0]?.[0]).toBe("page-1");
 
     // Fail-fast stops remaining steps when one fails.
-    (browser.act as ReturnType<typeof vi.fn>).mockRejectedValueOnce(new Error("Element missing"));
+    (browser.act as ReturnType<typeof vi.fn>).mockRejectedValueOnce(new Error("Element missing, token=hidden-batch-value"));
     const failed = await bridge.callTool("browser", {
       action: "batch",
       targetId: "page-1",
@@ -2250,10 +2275,12 @@ describe("BrowserToolBridgeProvider batch, cdp, read, and afterSnapshot", () => 
     expect(failed.structuredContent).toMatchObject({
       ok: false,
       action: "batch",
+      errorCode: "BROWSER_RUNTIME_ACTION_FAILED",
       completed: 0,
       total: 2,
       failedStep: 0
     });
+    expect(JSON.stringify(failed)).not.toContain("hidden-batch-value");
     expect((browser.readPageText as ReturnType<typeof vi.fn>).mock.calls.length).toBe(1);
   });
 
