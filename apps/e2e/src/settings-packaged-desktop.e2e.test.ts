@@ -15,7 +15,7 @@ import { createConnectTransport } from "@connectrpc/connect-node";
 import { type DesktopLocalAsrApi, VoiceInputState, VoiceInputTerminalOutcome } from "@joko/contracts";
 import { buildMenubarView, capabilityNames, partnerPortraitSvg, portraitLooks, ConnectionService, CreateTargetMutationSchema, DEFAULT_MENUBAR_SETTINGS, MENU_BAR_MESSAGES, ModelInputModality,
   OperationMutationSchema, OperationService, RunState, SetWorkspaceTrustMutationSchema, TargetWorkspaceInputSchema, OperationState, ProviderApiCompatibility, ProviderKind,
-  NewTaskCheckoutMode, TaskSharingService, WorkspaceKind, WorktreeEligibility } from "@joko/contracts";
+  EntityKind, NewTaskCheckoutMode, TaskSharingService, WorkspaceKind, WorktreeEligibility } from "@joko/contracts";
 import { WorkspaceTextFileWriteError } from "@joko/orchestrator";
 import { _electron, type ElectronApplication, type Locator, type Page } from "playwright-core";
 import { afterEach, expect, it, vi } from "vitest";
@@ -1929,7 +1929,17 @@ windowsPackagedIt("converges conversation settings across real application windo
     }) }
   }));
   if (project.result?.payload.case !== "target") throw new Error("Settings project creation returned no Target.");
-  const targetId = project.result.payload.value.targetId;
+  const { targetId, workspaceId, version } = project.result.payload.value;
+  // CreateTarget registers an untrusted folder. Exercise the Owner's explicit
+  // grant before reading the computer default or exposing an isolated root.
+  expect(activeFixture.application.store.getTarget(targetId).descriptor.trusted).toBe(false);
+  expect((await manager.clients.worktree.probeTargetWorktree({ targetId })).checkoutDefault).toBeUndefined();
+  const trust = await submit(manager.clients.operation, manager.connectionId, create(OperationMutationSchema, {
+    preconditions: [{ entity: { kind: EntityKind.TARGET, id: targetId }, expectedRevision: version!.revision! }],
+    payload: { case: "setWorkspaceTrust", value: create(SetWorkspaceTrustMutationSchema, { workspaceId, trusted: true }) }
+  }));
+  expect(trust.state, trust.error?.message).toBe(OperationState.SUCCEEDED);
+  expect(activeFixture.application.store.getTarget(targetId).descriptor.trusted).toBe(true);
   const projectProbe = await manager.clients.worktree.probeTargetWorktree({ targetId });
   expect(projectProbe).toMatchObject({ targetId, eligibility: WorktreeEligibility.ELIGIBLE,
     checkoutDefault: { mode: NewTaskCheckoutMode.ON_DEMAND, atRepositoryRoot: true, sequence: 0n } });
@@ -2129,6 +2139,12 @@ windowsPackagedIt("converges conversation settings across real application windo
   const checkout = activeFixture.application.store.findSessionWorktree(created.descriptor.id);
   if (!checkout?.path || checkout.state !== "active" || checkout.path !== created.descriptor.worktree?.path
     || await realpath(checkout.path) === await realpath(projectDirectory)) throw new Error("Missing independent task checkout.");
+  const registered = await waitFor(async () => {
+    const { snapshot } = await manager.clients.event.getSnapshot({ scope: { kind: { case: "session", value: { sessionId: created.descriptor.id } } } });
+    return snapshot?.workspaces.find(candidate => candidate.workspaceId === checkout.workspaceId);
+  }, value => value !== undefined, "the fresh task's original checkout to appear in the Owner snapshot");
+  expect(registered).toMatchObject({ trusted: true, targetId, serverPathDisplay: checkout.path });
+  expect(registered?.workspaceId).not.toBe(workspaceId);
   const name = "same-name.txt";
   await writeFile(join(projectDirectory, name), "Registered project bytes\n", { flag: "wx" });
   await writeFile(join(projectDirectory, "main-only.txt"), "Project only\n", { flag: "wx" });
@@ -2136,7 +2152,17 @@ windowsPackagedIt("converges conversation settings across real application windo
   await writeFile(join(checkout.path, "checkout-only.txt"), "Checkout only\n", { flag: "wx" });
   await second.evaluate(id => { location.hash = "/files/" + encodeURIComponent(id); }, created.descriptor.id);
   const fileDocument = second.locator(".workspace-files-route__document");
-  await fileDocument.waitFor({ timeout: 30_000 });
+  try {
+    await fileDocument.waitFor({ timeout: 30_000 });
+  } catch (cause) {
+    const route = new URL(second.url()).hash;
+    const owner = await secondWindowOwner();
+    const alerts = await second.locator('[role="alert"],.error-banner').allTextContents();
+    throw new Error("Packaged task Files did not mount. " + JSON.stringify({
+      route, owner, taskId: created.descriptor.id, workspaceId: registered?.workspaceId,
+      requests: workspaceRequests.get(second), pageErrors, alerts
+    }), { cause });
+  }
   const tree = (path: string) => second.locator(`[data-workspace-tree-row][data-relative-path="${path}"]`);
   const fileNavigation = second.getByRole("button", { name: "Open navigation", exact: true });
   if (await fileNavigation.isVisible()) await fileNavigation.click();
