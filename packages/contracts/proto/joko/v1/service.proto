@@ -3227,6 +3227,8 @@ message ListExtensionsRequest {
   PageRequest page = 5;
   optional string target_id = 6;
   bool include_project_disabled = 7;
+  // Task controls must belong to the generation visible before and after live catalog discovery.
+  optional uint64 expected_session_generation = 8;
 }
 
 message ListExtensionProjectsRequest {}

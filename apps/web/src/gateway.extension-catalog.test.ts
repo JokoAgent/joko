@@ -79,7 +79,8 @@ describe("Extension catalog gateway", () => {
       source: "local",
       installed: true,
       query: "review",
-      sessionId: "runtime-session"
+      sessionId: "runtime-session",
+      expectedSessionGeneration: 42n
     });
 
     expect(result.revision).toBe(9n);
@@ -87,7 +88,9 @@ describe("Extension catalog gateway", () => {
       "extension_00000000000000000000000000000001",
       "extension_00000000000000000000000000000002"
     ]);
-    expect(requests.filter((request) => request.method === "listExtensions")).toHaveLength(4);
+    const pages = requests.filter((request) => request.method === "listExtensions");
+    expect(pages).toHaveLength(4);
+    expect(pages.map(page => page.input.expectedSessionGeneration)).toEqual([42n, 42n, 42n, 42n]);
     expect(requests.find((request) => request.method === "listExtensions")?.input).toMatchObject({
       source: ExtensionCatalogSource.LOCAL,
       installed: true,

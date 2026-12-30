@@ -8490,6 +8490,7 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     readonly installed?: boolean;
     readonly query?: string;
     readonly sessionId?: string;
+    readonly expectedSessionGeneration?: bigint;
     readonly targetId?: string;
     readonly includeProjectDisabled?: boolean;
     readonly signal?: AbortSignal;
@@ -8514,6 +8515,7 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
           ...(options.installed === undefined ? {} : { installed: options.installed }),
           query: options.query ?? "",
           ...(options.sessionId === undefined ? {} : { sessionId: options.sessionId }),
+          ...(options.expectedSessionGeneration === undefined ? {} : { expectedSessionGeneration: options.expectedSessionGeneration }),
           ...(options.targetId === undefined ? {} : { targetId: options.targetId }),
           includeProjectDisabled: options.includeProjectDisabled ?? false,
           page: { pageSize: 500, pageToken }

@@ -6400,6 +6400,17 @@ export function createConnectServices(application: OrchestratorApplication, proj
     },
     listExtensions: async (request, context) => {
       authenticate(context);
+      const sessionId = request.sessionId === undefined ? undefined : nonBlankRequest(request.sessionId, "session_id");
+      const expected = request.expectedSessionGeneration === undefined ? undefined
+        : safeContractGeneration(request.expectedSessionGeneration, "expected_session_generation");
+      const requireOriginalTask = () => {
+        if (expected === undefined) return;
+        if (!sessionId) throw invalidArgument("A task generation requires a session_id.");
+        if (dependencies.store.getSession(sessionId).descriptor.binding.generation !== expected) {
+          throw new ConnectError("The original plugin command task changed.", Code.FailedPrecondition);
+        }
+      };
+      requireOriginalTask();
       if (dependencies.extensionCatalog === undefined) {
         return {
           extensions: [],
@@ -6408,12 +6419,11 @@ export function createConnectServices(application: OrchestratorApplication, proj
           page: emptyPage(request.page)
         };
       }
-      const sessionId = request.sessionId === undefined
-        ? undefined
-        : nonBlankRequest(request.sessionId, "session_id");
       const query = request.query.trim().toLocaleLowerCase("en-US");
       if (query.length > 256) throw invalidArgument("query exceeds the supported length");
       const snapshot = await currentExtensionCatalog(dependencies, sessionId, request.includeProjectDisabled || request.targetId !== undefined);
+      // Live command discovery may itself activate a different Backend generation.
+      requireOriginalTask();
       const targetId = request.targetId === undefined ? undefined : nonBlankRequest(request.targetId, "target_id");
       if (targetId !== undefined && sessionId !== undefined && dependencies.store.getSession(sessionId).descriptor.targetId !== targetId) {
         throw invalidArgument("Extension Session belongs to a different project.");

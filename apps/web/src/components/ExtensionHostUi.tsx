@@ -184,15 +184,17 @@ export function ExtensionHostUiScope({ controller, session, enabled = true, stat
     try { return await invoke(); }
     finally { setPending(list => list.filter(candidate => candidate !== item)); }
   };
-  const sessionId = session?.id;
+  const sessionId = session?.id, generation = session?.generation;
   useEffect(() => {
-    if (!active || !sessionId) return;
+    if (!active || !sessionId || generation === undefined) return;
     const abort = new AbortController();
-    void current.current.listExtensions({ sessionId, installed: true, signal: abort.signal }).then(catalog => {
+    void current.current.listExtensions({
+      sessionId, expectedSessionGeneration: generation, installed: true, signal: abort.signal
+    }).then(catalog => {
       if (!abort.signal.aborted) setVerified({ owner, entries: catalog.extensions });
     }).catch(() => undefined);
     return () => abort.abort();
-  }, [active, owner, sessionId]);
+  }, [active, owner, sessionId, generation]);
   // Retire selection and in-flight reads on the same render that changes ownership.
   const candidates = !active ? [] : sessionId === undefined ? snapshot.extensions : verified?.owner === owner ? verified.entries : [];
   const approved = candidates.filter(approvedHostUi);

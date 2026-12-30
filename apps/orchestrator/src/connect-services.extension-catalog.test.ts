@@ -233,6 +233,33 @@ describe("Connect Extension catalog boundary", () => {
       await rm(root, { recursive: true, force: true });
     }
   });
+  it("rejects a task catalog both before discovery and when live discovery changes the generation", async () => {
+    let generation = 1;
+    const getCommands = vi.fn(async () => { generation = 2; return []; });
+    const entry = extensionEntry({});
+    const services = createConnectServices(stubApplication({
+      store: {
+        getSession: () => ({ descriptor: { backendId: "pi", binding: { generation } } }),
+        getBackend: () => ({ descriptor: { capabilities: new Map() } })
+      },
+      piResources: { list: () => [] },
+      extensionCatalog: { reconcile: () => catalog(entry), snapshot: () => catalog(entry) },
+      sessionHost: { getCommands }
+    }));
+    const list = (expectedSessionGeneration: bigint, sessionId?: string) =>
+      invoke<contract.ListExtensionsResponse>(services.extension.listExtensions, {
+        installed: true, sessionId, expectedSessionGeneration, query: "", page: { pageSize: 10, pageToken: "" }
+      });
+    await expect(list(1n)).rejects.toMatchObject({ code: Code.InvalidArgument });
+    await expect(list(0n, "original")).rejects.toMatchObject({ code: Code.InvalidArgument });
+    await expect(list(2n, "original")).rejects.toMatchObject({ code: Code.FailedPrecondition });
+    expect(getCommands).not.toHaveBeenCalled();
+    await expect(list(1n, "original")).rejects.toMatchObject({ code: Code.FailedPrecondition });
+    expect(getCommands).toHaveBeenCalledExactlyOnceWith("original");
+    expect((await list(2n, "original")).extensions.map(item => item.extensionId)).toEqual([entry.id]);
+    expect(getCommands).toHaveBeenCalledTimes(2);
+  });
+
   it("maps a filtered runtime-backed catalog and preserves its owner and revision identity", async () => {
     const base = extensionEntry({
       recommendations: [{

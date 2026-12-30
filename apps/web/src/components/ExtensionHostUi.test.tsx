@@ -66,6 +66,36 @@ it("reviews plugin controls only on a verified task, cancels stale confirmation 
   expect(reviewHostUi).toHaveBeenCalledOnce();
 });
 
+it("requests plugin controls only for the rendered generation and retires the old review on activation", async () => {
+  const root = createRoot(document.body.appendChild(document.createElement("div")));
+  roots.push(root);
+  const review = { ...entry, hostUi: undefined, hostUiPromptDeferred: false,
+    setup: { state: "ready", attemptId: "completed", fields: [{ id: "extension-host-ui", kind: "confirmation" }] },
+    permissions: [{ id: "extension-host-ui", granted: false, description: "Adds a task button" }] };
+  const reviewHostUi = vi.fn();
+  const listExtensions = vi.fn(async (_options: { expectedSessionGeneration?: bigint }) => ({ extensions: [review] }));
+  listExtensions.mockRejectedValueOnce(new Error("The runtime activated a new generation."));
+  const controller = { state: { activeProfile: { id: "profile", serverId: "server" }, connectionState: "connected",
+    connectionGeneration: 1, snapshot: { extensionCatalogRevision: 3n, extensions: [review] } }, listExtensions,
+    extensionSettingsApi: () => ({ reviewHostUi, checkOriginal: vi.fn(), pending: async () => undefined })
+  } as unknown as AppController;
+  const render = (generation: bigint) => act(async () => root.render(<ExtensionHostUiScope controller={controller} t={t}
+    session={{ id: "original", generation } as SessionView}><ExtensionControlPrompt t={t} /></ExtensionHostUiScope>));
+  const enable = () => Array.from(document.querySelectorAll("button")).find(item => item.textContent === "Enable controls");
+  await render(1n);
+  expect(enable()).toBeUndefined();
+  await render(2n);
+  await act(async () => enable()!.click());
+  const dialog = document.querySelector('[role="alertdialog"]');
+  expect(dialog).not.toBeNull();
+  await render(2n);
+  expect(document.querySelector('[role="alertdialog"]')).toBe(dialog);
+  await render(3n);
+  expect(document.querySelector('[role="alertdialog"]')).toBeNull();
+  expect(listExtensions.mock.calls.map(([request]) => request.expectedSessionGeneration)).toEqual([1n, 2n, 3n]);
+  expect(reviewHostUi).not.toHaveBeenCalled();
+});
+
 it("keeps only approved status slots for the original paired device and retires them on revocation", async () => {
   const root = createRoot(document.body.appendChild(document.createElement("div")));
   roots.push(root);

@@ -57,11 +57,13 @@ export function useExtensionViewCommands(controller: AppController, connectionOw
   useEffect(() => {
     if (!enabled || !taskKey || !focused) return;
     const abort = new AbortController();
-    void current.current.listExtensions({ sessionId: focused.id, installed: true, signal: abort.signal }).then(value => {
+    void current.current.listExtensions({
+      sessionId: focused.id, expectedSessionGeneration: focused.generation, installed: true, signal: abort.signal
+    }).then(value => {
       if (!abort.signal.aborted) setVerified({ key: taskKey, entries: value.extensions.filter(hasCommands) });
     }).catch(() => undefined);
     return () => abort.abort();
-  }, [enabled, focused?.id, taskKey]);
+  }, [enabled, focused?.id, focused?.generation, taskKey]);
   useEffect(() => {
     setSelected(previous => previous?.owner === owner ? previous : undefined);
   }, [owner]);

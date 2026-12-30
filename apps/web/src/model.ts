@@ -7564,6 +7564,7 @@ export interface OperationApi extends VoiceDictionaryPeerApi, PersonalDevelopmen
     readonly installed?: boolean;
     readonly query?: string;
     readonly sessionId?: string;
+    readonly expectedSessionGeneration?: bigint;
     readonly targetId?: string;
     readonly includeProjectDisabled?: boolean;
     readonly signal?: AbortSignal;

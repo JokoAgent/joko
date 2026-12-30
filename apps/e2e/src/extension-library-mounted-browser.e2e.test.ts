@@ -95,6 +95,8 @@ describe("mounted Extension Library main-view bridge", () => {
       const first = await getExtension();
       expect(first.hostUi).toBeUndefined();
       expect(first.hostUiPromptDeferred).toBe(false);
+      const generation = async () => (await owner.clients.session.getSession({ sessionId })).session!.nativeBinding!.runtimeGeneration;
+      const beforeActivation = await generation();
       browser = await chromium.launch({ executablePath: requiredEnvironment("JOKO_BROWSER_EXECUTABLE"), headless: true });
       const page = await browser.newPage({ locale: "en-US", viewport: { width: 1260, height: 860 }, reducedMotion: "reduce" });
       page.setDefaultTimeout(12_000);
@@ -109,9 +111,19 @@ describe("mounted Extension Library main-view bridge", () => {
         expect(page.url()).toBe(fixture!.baseUrl + "/" + route);
         await review.click();
         await confirmation.waitFor();
+        expect(await review.evaluate(button => button.closest("main")?.dataset.inputSessionGeneration)).toBe(String(await generation()));
       };
       await openReview();
       expect(await confirmation.getByRole("button", { name: "Cancel" }).evaluate(element => document.activeElement === element)).toBe(true);
+      const live = await generation();
+      expect(live).toBeGreaterThan(beforeActivation);
+      await expect(owner.clients.extension.listExtensions({ sessionId, installed: true, expectedSessionGeneration: beforeActivation }))
+        .rejects.toMatchObject({ code: Code.FailedPrecondition });
+      await expect(owner.clients.extension.listExtensions({ expectedSessionGeneration: live }))
+        .rejects.toMatchObject({ code: Code.InvalidArgument });
+      const current = await owner.clients.extension.listExtensions({ sessionId, installed: true, expectedSessionGeneration: live });
+      expect(current.extensions.find(item => item.extensionId === extensionId)?.revision).toEqual(first.revision);
+      expect(await confirmation.isVisible()).toBe(true);
       await page.goto(fixture.baseUrl + "/#/settings/tools");
       await confirmation.waitFor({ state: "detached" });
       expect((await getExtension()).revision).toEqual(first.revision);
