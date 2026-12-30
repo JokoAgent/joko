@@ -86,6 +86,25 @@ describe("ComputerProcessSnapshotReader", () => {
     expect(redactProcessCommand('editor --secret "one two')).toBe("editor --secret [redacted]");
   });
 
+  it("reads only the requested Windows PID and never reuses it as a complete process table", async () => {
+    const target = { ProcessId: 7, Name: "chrome.exe", CommandLine: 'chrome.exe "--disk-cache-dir=C:\\My Project\\cache"' };
+    const other = { ...target, ProcessId: 8 };
+    const runner = runnerReturning(result(JSON.stringify([target, other])));
+    const reader = new ComputerProcessSnapshotReader({ platform: "win32", runner,
+      pathExists: path => path === "C:\\My Project\\pnpm-workspace.yaml" });
+    const data = { data: { windows: [{ pid: 7, title: "Same" }, { pid: 8, title: "Same" }] } };
+    expect(await reader.enrichAndFilter(data, { pid: 7, workspace_root: "C:\\My Project", process_name: "chrome", query: "Same" }))
+      .toMatchObject({ data: { windows: [{ pid: 7, identity: { kind: "browser", workspace_root: "C:\\My Project" } }] } });
+    expect(runner.run.mock.calls[0]![0].arguments.at(-1)).toContain('Get-CimInstance Win32_Process -Filter "ProcessId=7"');
+    expect(await reader.enrichAndFilter(data, {})).toMatchObject({ data: { windows: [
+      { pid: 7, process: { name: "chrome.exe" } }, { pid: 8, process: { name: "chrome.exe" } }
+    ] } });
+    expect(runner.run).toHaveBeenCalledTimes(2);
+    expect(runner.run.mock.calls[1]![0].arguments.at(-1)).not.toContain("-Filter");
+    expect(await reader.enrichAndFilter(data, { pid: 9 })).toMatchObject({ data: { windows: [] } });
+    expect(runner.run).toHaveBeenCalledTimes(2);
+  });
+
   it("uses the complete quoted workspace even when a sibling with a shorter name exists", async () => {
     const reader = new ComputerProcessSnapshotReader({
       platform: "win32",

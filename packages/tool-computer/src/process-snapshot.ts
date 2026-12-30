@@ -52,11 +52,16 @@ export class ComputerProcessSnapshotReader {
     const nestedWindows = Array.isArray(data?.["windows"]) ? data["windows"] : undefined;
     const rawWindows = directWindows ?? nestedWindows;
     if (rawWindows === undefined) return payload;
-    const windows = rawWindows.filter(isRecord);
+    const pidFilter = validPid(arguments_["pid"]);
+    const windows = rawWindows.filter(isRecord).filter(window => pidFilter === undefined || window["pid"] === pidFilter);
     const needsSnapshot = windows.some((window) => validPid(window["pid"]) !== undefined);
-    const snapshot = observed ?? (needsSnapshot
-      ? await this.#snapshot(hasProcessFilter(arguments_), signal)
-      : { available: true, processes: new Map<number, ProcessSnapshotEntry>() });
+    // A targeted read must not enumerate unrelated Windows commands or
+    // replace the complete snapshot used by subsequent unscoped calls.
+    const snapshot = observed ?? (!needsSnapshot
+      ? { available: true, processes: new Map<number, ProcessSnapshotEntry>() }
+      : this.#platform === "win32" && pidFilter !== undefined
+        ? await this.#read(signal, pidFilter)
+        : await this.#snapshot(hasProcessFilter(arguments_), signal));
     const workspaceCache = new Map<string, string | undefined>();
     const enriched = await Promise.all(windows.map(async (window) => {
       const pid = validPid(window["pid"]);
@@ -143,7 +148,7 @@ export class ComputerProcessSnapshotReader {
     return snapshot;
   }
 
-  async #read(signal?: AbortSignal): Promise<ProcessSnapshot> {
+  async #read(signal?: AbortSignal, pid?: number): Promise<ProcessSnapshot> {
     if (this.#platform === "unsupported") return { available: false, processes: new Map() };
     try {
       const result = this.#platform === "win32"
@@ -154,7 +159,8 @@ export class ComputerProcessSnapshotReader {
               "-NoProfile",
               "-NonInteractive",
               "-Command",
-              "Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,Name,ExecutablePath,CommandLine | ConvertTo-Json -Compress"
+              "Get-CimInstance Win32_Process" + (pid === undefined ? "" : ` -Filter "ProcessId=${pid}"`)
+                + " | Select-Object ProcessId,ParentProcessId,Name,ExecutablePath,CommandLine | ConvertTo-Json -Compress"
             ],
             timeoutMs: 4_000,
             signal,

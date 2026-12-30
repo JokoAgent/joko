@@ -237,10 +237,19 @@ if (packagedComputer) it("writes only the fresh browser field identified by the 
     await mkdir(workspace);
     await writeFile(join(workspace, "pnpm-workspace.yaml"), "packages: []\n");
     server = await chromium.launchServer({ executablePath: chrome, host: "127.0.0.1", headless: false,
-      args: ["--force-renderer-accessibility=complete", "--disk-cache-dir=" + join(workspace, "cache")] });
-    const pid = server.process().pid;
-    if (!pid) throw new Error("Missing the isolated browser PID.");
+      args: ["--enable-automation", "--force-renderer-accessibility=complete", "--disk-cache-dir=" + join(workspace, "cache")] });
     const browser = await chromium.connect(server.wsEndpoint());
+    // Bind to the browser on this launch pipe, never a renderer or a
+    // different Chrome window selected by a global title search.
+    const host = await browser.newBrowserCDPSession();
+    const processes = (await host.send("SystemInfo.getProcessInfo")).processInfo.filter(row => row.type === "browser");
+    expect(processes).toHaveLength(1);
+    const pid = processes[0]!.id;
+    expect(pid).toBeGreaterThan(0);
+    const args = (await host.send("Browser.getBrowserCommandLine")).arguments;
+    expect(args.includes("--disk-cache-dir=" + join(workspace, "cache"))).toBe(true);
+    console.info("Isolated browser", { version: browser.version(), sameLauncher: server.process().pid === pid });
+    await host.detach();
     const page = await browser.newPage();
     const title = "Joko field " + randomUUID();
     await page.setContent(`<title>${title}</title><input aria-label="Untouched" value="keep">
@@ -252,19 +261,29 @@ if (packagedComputer) it("writes only the fresh browser field identified by the 
     const tools = provider;
     const session = await tools.openSession("browser-field-" + pid);
     const signal = AbortSignal.timeout(90_000);
-    const windows = async (workspace_root: string) => {
+    const windows = async (workspace_root?: string) => {
       const result = await tools.callTool(session, "list_windows", {
-        pid, on_screen_only: true, process_name: "chrome", query: title, workspace_root
+        pid, on_screen_only: true, ...(workspace_root && { process_name: "chrome", query: title, workspace_root })
       }, signal);
       expect(result.isError).not.toBe(true);
       const rows = result.structuredContent?.["windows"];
       if (!Array.isArray(rows)) throw new Error("No window list for the isolated process.");
       return rows;
     };
+    const original = await waitFor(async () => (await windows()).filter(row => row.pid === pid).map(row => ({
+      id: row.window_id, titled: row.title?.includes(title) === true, named: row.process?.name?.toLowerCase() === "chrome.exe",
+      inWorkspace: row.process?.command?.includes(workspace) === true, identified: row.identity?.workspace_root === workspace
+    })), rows => rows.some(row => row.titled), "the Chromium window title in its original process", 15_000);
+    const matching = original.filter(row => row.titled);
+    expect(matching).toHaveLength(1);
+    console.info("Isolated window", matching[0]);
     const found = await waitFor(() => windows(workspace), rows => rows.length > 0, "the original browser and workspace", 15_000);
     expect(found).toHaveLength(1);
     const [window] = found;
     expect(window.pid).toBe(pid);
+    expect(window.window_id).toBe(matching[0]!.id);
+    expect(window.title).toContain(title);
+    expect(window.process.name.toLowerCase()).toBe("chrome.exe");
     expect(window.window_id).toBeGreaterThan(0);
     expect(window.identity?.kind).toBe("browser");
     expect(window.identity?.workspace_root).toBe(workspace);
