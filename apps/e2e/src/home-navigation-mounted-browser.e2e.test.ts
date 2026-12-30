@@ -36,6 +36,9 @@ mountedIt("previews a task suggestion without mutating the draft and sends only 
       if (width === 390) await closeCompactNavigationDrawer(page);
       await setBrowserColorScheme(page, theme);
       await expect.poll(() => suggestions.count()).toBe(width === 390 ? 2 : 4);
+      const gap = await pane.evaluate(el => el.querySelector("h1")!.getBoundingClientRect().top
+        - el.querySelector("header")!.getBoundingClientRect().bottom);
+      expect(gap).toBe(width === 390 ? 16 : 32);
       const row = suggestions.last();
       const description = await row.evaluate(button => button.ownerDocument.getElementById(button.getAttribute("aria-describedby")!)?.textContent);
       expect(description?.trim().length).toBeGreaterThan(0);
