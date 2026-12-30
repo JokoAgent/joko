@@ -1,5 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
+import { execFile } from "node:child_process";
 import { join } from "node:path";
+import { promisify } from "node:util";
 import { create, type MessageInitShape } from "@bufbuild/protobuf";
 import { Code, ConnectError } from "@connectrpc/connect";
 import {
@@ -225,6 +227,12 @@ export async function provisionMobileComputer(platform: "android" | "ios") {
       check(phase: "paired" | "original" | "returned" | "discarded"): void } | undefined;
     let invitations: { shareId: string; selected: string; retained: string } | undefined;
     let recipient: RealPiSystemFixture | undefined;
+    const branchPhases = ["prepare", "switched", "restored", "source", "reset"] as const;
+    let branchCheck: { connectionId: string; scope: string; main: string; topic: string; step: number;
+      binding: string; sequence: bigint } | undefined;
+    const projectGit = async (...args: string[]) => (await promisify(execFile)("git", args, {
+      cwd: fixture.workspaceDirectory, windowsHide: true
+    })).stdout.trim();
     let screenConnection: string | undefined;
     let originalShortcut: { cardId: string; revision: string; connectionId: string } | undefined;
     return {
@@ -410,6 +418,49 @@ export async function provisionMobileComputer(platform: "android" | "ios") {
           throw new Error("The Worker setup changed the pairing, team, model group, favorites or original task.");
         }
         workerRead = phase === "configured" ? { ...read, next: "remembered" } : undefined;
+      },
+      async checkWorktree(phase: typeof branchPhases[number]) {
+        const targetId = "workspace-real-pi", topic = "mobile-topic";
+        const probe = () => owner.clients.worktree.probeTargetWorktree({ targetId });
+        const connectionId = phone().id;
+        if (phase === "prepare") {
+          if (branchCheck) throw new Error("The paired Git project was already initialized.");
+          await projectGit("init", "-b", "main");
+          await projectGit("config", "user.email", "phone@example.test");
+          await projectGit("config", "user.name", "Phone test");
+          await projectGit("add", "README.md");
+          await projectGit("commit", "-m", "Original phone project");
+          const main = await projectGit("rev-parse", "HEAD");
+          const tip = await projectGit("commit-tree", "HEAD^{tree}", "-p", main, "-m", "Independent checkout source");
+          await projectGit("branch", topic, tip);
+          const initial = await probe();
+          if (!initial.onDemandAvailable || !initial.sourcePreference?.projectBinding
+            || initial.sourcePreference.sourceRef !== undefined || initial.sourcePreference.sequence !== 0n) {
+            throw new Error("The paired project does not have a clean, trusted Worktree source.");
+          }
+          branchCheck = { connectionId, scope: groupScope(), main, topic: tip, step: 0,
+            binding: initial.sourcePreference.projectBinding, sequence: 0n };
+        }
+        const check = branchCheck;
+        if (!check || branchPhases[check.step] !== phase || check.connectionId !== connectionId) {
+          throw new Error("The paired Worktree observation is out of order or belongs to a different phone.");
+        }
+        const expected = phase === "switched" ? topic : "main";
+        const head = phase === "switched" ? check.topic : check.main;
+        const expectedSource = phase === "source" ? "refs/heads/" + topic : undefined;
+        const result = await probe(), preference = result.sourcePreference;
+        if (result.currentBranch !== expected || result.headCommit !== head || !result.onDemandAvailable
+          || !preference || preference.projectBinding !== check.binding || preference.sourceRef !== expectedSource
+          || (phase === "source" || phase === "reset" ? preference.sequence <= check.sequence : preference.sequence !== check.sequence)
+          || await projectGit("branch", "--show-current") !== expected || await projectGit("rev-parse", "HEAD") !== head
+          || await projectGit("status", "--porcelain") || await projectGit("rev-parse", topic) !== check.topic
+          || await projectGit("rev-parse", "main") !== check.main || (await projectGit("worktree", "list", "--porcelain"))
+            .split("\n").filter(line => line.startsWith("worktree ")).length !== 1
+          || groupScope() !== check.scope || phone().id !== check.connectionId) {
+          throw new Error("Unexpected original checkout, source preference or phone task activity at " + phase + ".");
+        }
+        check.sequence = preference.sequence;
+        check.step++;
       },
       prepareAutomationSwitch(first: OrchestratorE2eFixture) {
         if (automation || first.application.serverId === inputs.serverId) throw new Error("Missing two independent Automation computers.");

@@ -115,6 +115,11 @@ async function observePdfTask(): Promise<void> {
       else if (phase === "favorite-removed") current.verifyGroupFavorite("removed");
       else if (phase === "worker-configured") current.verifyWorkerPreferences("configured");
       else if (phase === "worker-remembered") current.verifyWorkerPreferences("remembered");
+      else if (phase === "branch-prepare") await current.checkWorktree("prepare");
+      else if (phase === "branch-switched") await current.checkWorktree("switched");
+      else if (phase === "branch-restored") await current.checkWorktree("restored");
+      else if (phase === "branch-source") await current.checkWorktree("source");
+      else if (phase === "branch-reset") await current.checkWorktree("reset");
       else if (phase === "automation-prepare") return current.prepareAutomationSwitch(fixture);
       else if (phase === "automation-paired") current.verifyAutomationSwitch("paired");
       else if (phase === "automation-original") current.verifyAutomationSwitch("original");

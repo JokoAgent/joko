@@ -13,7 +13,7 @@ import {
   ExtensionCardServiceDispatchTaskShortcutRequestSchema, ExtensionCardServiceDispatchTaskShortcutResponseSchema,
   ExtensionCardServiceReadMediaRequestSchema, ExtensionCardServiceReadMediaResponseSchema,
   InteractionState, ModelInputModality, OperationMutationSchema, OperationState, PermissionDecisionKind, ProviderApiCompatibility, ProviderKind, RunState,
-  PermissionMode, PhoneDiagnosticDecision, encodeMobileDiagnosticJournal, readPluginSettingSnapshot, TaskModelGroupSchema, TaskModelGroupStrategy
+  PermissionMode, PhoneDiagnosticDecision, encodeMobileDiagnosticJournal, readPluginSettingSnapshot, TargetBranchCheckoutStrategy, TaskModelGroupSchema, TaskModelGroupStrategy
 } from "@joko/contracts";
 import { createE2eClients } from "./connect-clients.js";
 import { RunningPeerAgent, authorizePeer, createPeerTargetMutation, requiredRoute, stopPeerBroker, waitForPeer } from "./device-peer-system-fixture.js";
@@ -689,6 +689,30 @@ describe("mounted Extension Library main-view bridge", () => {
       computer.verifyWorkerPreferences("configured");
       computer.verifyWorkerPreferences("remembered");
       expect(() => computer.verifyWorkerPreferences("configured")).toThrow("Worker setup");
+      const targetId = "workspace-real-pi", sourceRef = "refs/heads/mobile-topic";
+      await computer.checkWorktree("prepare");
+      await expect(computer.checkWorktree("switched")).rejects.toThrow("Unexpected original checkout");
+      const { review } = await clients.worktree.reviewTargetBranchCheckout({ targetId, sourceRef });
+      expect(review).toMatchObject({ destination: "mobile-topic", files: [], blocked: "" });
+      const { operation: change } = await clients.worktree.applyTargetBranchCheckout({
+        targetId, expectedRevision: review!.revision, operationId: randomUUID(),
+        action: { case: "switchBranch", value: { sourceRef, strategy: TargetBranchCheckoutStrategy.CLEAN } }
+      });
+      expect(change).toMatchObject({ ok: true, previousBranch: "main" });
+      await computer.checkWorktree("switched");
+      const { operation: undo } = await clients.worktree.applyTargetBranchCheckout({
+        targetId, expectedRevision: change!.review!.revision, operationId: randomUUID(),
+        action: { case: "undoOperationId", value: change!.operationId }
+      });
+      expect(undo).toMatchObject({ ok: true, undoApplied: true });
+      await computer.checkWorktree("restored");
+      const { sourcePreference } = await clients.worktree.probeTargetWorktree({ targetId });
+      const { preference } = await clients.worktree.setTargetWorktreeSourcePreference({
+        targetId, expectedRevision: sourcePreference!.revision, sourceRef
+      });
+      await computer.checkWorktree("source");
+      await clients.worktree.setTargetWorktreeSourcePreference({ targetId, expectedRevision: preference!.revision });
+      await computer.checkWorktree("reset");
       const original = await OrchestratorE2eFixture.start();
       try {
         const mobile = await original.pair("Diagnostic client", DeviceKind.MOBILE);

@@ -1285,6 +1285,7 @@ final class JokoConnectionUITests: XCTestCase {
         returnToPairedHome(from: title)
         try checkPhoneGroupFavorite { phase in _ = try observe(phase) }
         try checkPhoneWorkerChoices { phase in _ = try observe(phase) }
+        try checkPhoneProjectBranches { phase in _ = try observe(phase) }
         try checkAutomationComputers { phase in try observe(phase) }
         let invitations = try observe("invitations")
         let selected = "Revoke invitation " + (try XCTUnwrap(invitations["selected"]))
@@ -1408,6 +1409,51 @@ final class JokoConnectionUITests: XCTestCase {
         tapPresentedButton(back)
         wait(app.buttons["Open menu"].firstMatch, "exists == true AND hittable == true")
         try observe("favorite-removed")
+    }
+
+    private func checkPhoneProjectBranches(observe: (String) throws -> Void) throws {
+        try observe("branch-prepare")
+        openPairedPiProject()
+        func reveal(_ label: String, checked: Bool? = nil) -> XCUIElement {
+            let controls = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", label))
+            let control = controls.firstMatch
+            var condition = "exists == true AND enabled == true"
+            if let checked = checked {
+                condition += checked ? " AND value == 'checkbox, checked'" : " AND value == 'checkbox, unchecked'"
+            }
+            wait(control, condition, timeout: 25)
+            XCTAssertEqual(controls.count, 1)
+            for _ in 0..<6 where !control.isHittable || !app.frame.contains(control.frame) {
+                if control.frame.midY < app.frame.midY { app.swipeDown() } else { app.swipeUp() }
+            }
+            waitForStableLayout(control, requireButton: true)
+            return control
+        }
+        tapPresentedButton(reveal("Switch project branch · main"))
+        tapPresentedButton(reveal("mobile-topic"))
+        let undo = reveal("Undo switch")
+        screenshot("branch-switched")
+        try observe("branch-switched")
+        tapPresentedButton(undo)
+        _ = reveal("Switch project branch · main")
+        screenshot("branch-restored")
+        try observe("branch-restored")
+        tapPresentedButton(reveal("Isolated Worktree", checked: false))
+        _ = reveal("Check out on demand", checked: true)
+        screenshot("branch-on-demand")
+        tapPresentedButton(reveal("Check out immediately", checked: false))
+        _ = reveal("Check out immediately", checked: true)
+        tapPresentedButton(reveal("mobile-topic", checked: false))
+        _ = reveal("mobile-topic", checked: true)
+        screenshot("branch-source")
+        try observe("branch-source")
+        tapPresentedButton(reveal("Default source", checked: false))
+        _ = reveal("Default source", checked: true)
+        tapPresentedButton(reveal("Isolated Worktree", checked: true))
+        _ = reveal("Isolated Worktree", checked: false)
+        try observe("branch-reset")
+        tapPresentedButton(reveal("Back to Tasks"))
+        wait(app.buttons["Open menu"].firstMatch, "exists == true AND hittable == true")
     }
 
     private func checkAutomationComputers(observe: (String) throws -> [String: String]) throws {

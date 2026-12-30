@@ -104,6 +104,8 @@ const evidenceSteps = {
     "one-favorite-write-per-toggle", "group-in-model-favorites", "unchanged-group-and-specific-model", "original-connection-and-no-extra-run"] },
   "restore-worker-choices": { action: "collaboration", assertions: ["original-paired-pi-project", "reviewer-in-configured-draft",
     "fresh-role-after-removal", "explicit-ask-and-original-group-remembered", "unchanged-pairing-goals-tasks-and-runs"] },
+  "check-project-branches": { action: "worktree", assertions: ["original-paired-pi-project", "switch-and-undo-exact-commits",
+    "on-demand-and-immediate", "saved-and-cleared-source-on-original-node", "no-new-worktree-task-or-run"] },
   "switch-automation-computers": { action: "automation", assertions: ["both-authenticated-list-owners", "original-template-on-both-computers",
     "selected-pairing-after-return", "no-save-or-extra-run-on-either-computer"] },
   "withdraw-account-invitation": { action: "account-sharing", assertions: ["original-account", "both-invitations-actionable-together",
@@ -147,6 +149,7 @@ type EvidenceScreenshot = "header" | "device-terminal" | "actions" | "timeline" 
   | "shortcut-guide" | "shortcut-blue" | "shortcut-gold" | "shortcut-minimized" | "shortcut-restored" | "shortcut-row-restored" | "play-plugin-shortcut-error"
   | "group-favorite-menu" | "group-favorite-saved" | "group-favorite-filter" | "group-favorite-removed" | "toggle-group-favorite-error"
   | "worker-configured" | "worker-remembered" | "restore-worker-choices-error"
+  | "branch-switched" | "branch-restored" | "branch-on-demand" | "branch-source" | "check-project-branches-error"
   | "automation-original" | "automation-returned" | "switch-automation-computers-error"
   | "browse-computer-extensions-error" | "consent-to-task-diagnostics-error" | "withdraw-account-invitation-error" | WallpaperFrame;
 type EvidenceResult = "running" | "passed" | "failed";
@@ -1224,7 +1227,7 @@ async function runNativeScenario(): Promise<void> {
       if (failedStep === "browse-computer-extensions" || failedStep === "consent-to-task-diagnostics" || failedStep === "withdraw-account-invitation"
         || failedStep === "read-account-member-note" || failedStep === "view-plugin-screen" || failedStep === "play-plugin-shortcut"
         || failedStep === "read-group-html" || failedStep === "leave-automation-draft" || failedStep === "toggle-group-favorite"
-        || failedStep === "restore-worker-choices" || failedStep === "switch-automation-computers")
+        || failedStep === "restore-worker-choices" || failedStep === "check-project-branches" || failedStep === "switch-automation-computers")
         await screenshot(`${failedStep}-error`).catch(() => undefined);
       failActiveStep();
       await persistEvidence();
@@ -1531,6 +1534,10 @@ async function verifyAndroidComputers(first: OrchestratorE2eFixture, manager: Pa
 
     await beginStep("restore-worker-choices");
     await verifyAndroidWorkerChoices(second);
+    await completeStep();
+
+    await beginStep("check-project-branches");
+    await verifyAndroidProjectBranches(second);
     await completeStep();
 
     await beginStep("switch-automation-computers");
@@ -1856,6 +1863,45 @@ async function verifyAndroidWorkerChoices(second: Awaited<ReturnType<typeof prov
   await view.scroll(action("Back to Tasks"), "return to paired Home", "earlier", "newTask.form");
   await view.tap("Back to Tasks");
   await view.wait(action("Open menu"), "the same paired Home after the Worker settings");
+}
+
+async function verifyAndroidProjectBranches(second: Awaited<ReturnType<typeof provisionMobileComputer>>): Promise<void> {
+  await second.checkWorktree("prepare");
+  const view = await openPairedPiProject();
+  const reveal = (label: string, checked?: boolean, direction: "earlier" | "later" = "later") =>
+    view.scroll(item => item.enabled && item.clickable && shows(item, label)
+      && item.bounds.y2 - item.bounds.y1 >= 72
+      && (checked === undefined || item.className === "android.widget.CheckBox" && (item.checked === true) === checked),
+      label, direction, "newTask.form", true, true);
+  const press = async (label: string, checked?: boolean, direction?: "earlier" | "later") => {
+    const control = await reveal(label, checked, direction);
+    await interaction("tap", () => tapNode(control));
+  };
+  await press("Switch project branch · main");
+  await press("mobile-topic");
+  await reveal("Undo switch");
+  await screenshot("branch-switched");
+  await second.checkWorktree("switched");
+  await press("Undo switch");
+  await reveal("Switch project branch · main", undefined, "earlier");
+  await screenshot("branch-restored");
+  await second.checkWorktree("restored");
+  await press("Isolated Worktree", false, "earlier");
+  await reveal("Check out on demand", true);
+  await screenshot("branch-on-demand");
+  await press("Check out immediately", false);
+  await reveal("Check out immediately", true);
+  await press("mobile-topic", false);
+  await reveal("mobile-topic", true);
+  await screenshot("branch-source");
+  await second.checkWorktree("source");
+  await press("Default source", false, "earlier");
+  await reveal("Default source", true, "earlier");
+  await press("Isolated Worktree", true, "earlier");
+  await reveal("Isolated Worktree", false, "earlier");
+  await second.checkWorktree("reset");
+  await press("Back to Tasks", undefined, "earlier");
+  await view.wait(item => item.enabled && shows(item, "Open menu"), "the same paired Home after Worktree review");
 }
 
 async function verifyAndroidAutomationSwitch(first: OrchestratorE2eFixture, second: Awaited<ReturnType<typeof provisionMobileComputer>>) {
