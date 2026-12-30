@@ -306,6 +306,98 @@ describe("MobileExtensionsScreen", () => {
     expect(remove?.closest('[data-native-background="#fff"]')).toBeTruthy();
   });
 
+  it("searches available Extensions on the filtered computer without switching and ignores the former target", async () => {
+    const home = { key: "home-key", profileId: "home", name: "Home" };
+    const office = { key: "office-key", profileId: "office", name: "Office" };
+    const available = { ...calendar, installed: false, updateAvailable: false, installState: "available" as const };
+    const installed = extensionFixture({ extensionId: "extension_" + "2".repeat(32), name: "Notes", updateAvailable: false, installState: "installed" });
+    const active = transport("home-owner");
+    active.browse = vi.fn(async () => catalog([{ ...available, name: "Calendar at Home" }]));
+    const other = transport("office-owner");
+    other.browse = vi.fn(async () => catalog([mail, available]));
+    const snapshot = (entries: readonly MobileExtension[]) => ({ isCurrent: () => true, catalog: catalog(entries) });
+    let finish!: () => void;
+    const read = vi.fn<MobileExtensionComputers["read"]>(async (source, _signal, scope) => {
+      if (scope === "installed") return snapshot([mail, installed]);
+      if (source === home) await new Promise<void>(resolve => { finish = resolve; });
+      return snapshot([mail, installed, source === home ? { ...available, name: "Calendar at Home" } : available]);
+    });
+    let opened!: () => void;
+    const computers = { revision: "online", sources: [home, office], activeProfileId: home.profileId, read,
+      open: vi.fn<MobileExtensionComputers["open"]>(() => new Promise(resolve => {
+        opened = () => resolve({ ownerKey: other.ownerKey, catalog: catalog([mail, available]), extension: available });
+      })) };
+    await render(active, computers);
+    await changeInput("Search Extensions", "Cal");
+    expect(read).toHaveBeenLastCalledWith(home, expect.any(AbortSignal), "all");
+    const previous = read.mock.calls.at(-1)![1];
+    await press("Office");
+    expect(previous.aborted).toBe(true);
+    await act(async () => finish());
+    expect(read).toHaveBeenLastCalledWith(office, expect.any(AbortSignal), "all");
+    expect(container.textContent).not.toContain("Calendar at Home");
+    expect(container.querySelector('button[aria-label="View Mail on Office"]')).toBeNull();
+    expect(computers.open).not.toHaveBeenCalled();
+    await press("View Calendar on Office");
+    expect(computers.open).toHaveBeenCalledExactlyOnceWith(office, available, expect.any(AbortSignal));
+    await render(other, computers);
+    await act(async () => opened());
+    expect(container.textContent).toContain(available.description);
+    expect(other.browse).toHaveBeenCalledOnce();
+    await press("Back to Extensions");
+    expect((container.querySelector('input[aria-label="Search Extensions"]') as HTMLInputElement).value).toBe("Cal");
+    await changeInput("Search Extensions", "a");
+    expect(container.querySelectorAll('button[aria-label="View Mail on Office"]')).toHaveLength(1);
+    expect(container.querySelector('button[aria-label="View Calendar on Office"]')).toBeTruthy();
+    await changeInput("Search Extensions", "");
+    await press("Browse available Extensions");
+    expect(container.querySelector('button[aria-label="View Calendar on Office"]')).toBeTruthy();
+    expect(container.querySelector('button[aria-label="View Mail on Office"]')?.textContent).toContain("Update available");
+    expect(container.querySelector('button[aria-label="View Notes on Office"]')).toBeNull();
+    expect(active.browse).not.toHaveBeenCalled();
+    await press("Show installed Extensions");
+    expect(container.querySelector('button[aria-label="View Notes on Office"]')).toBeTruthy();
+    expect(container.querySelector('button[aria-label="View Mail on Office"]')).toBeTruthy();
+    expect(container.querySelector('button[aria-label="View Calendar on Office"]')).toBeNull();
+  });
+
+  it("keeps installed results on the named computer when its available packages cannot be read", async () => {
+    const home = { key: "home-key", profileId: "home", name: "Home" };
+    const office = { key: "office-key", profileId: "office", name: "Office" };
+    const active = transport();
+    active.browse = vi.fn(async () => catalog([calendar]));
+    const read = vi.fn<MobileExtensionComputers["read"]>(async (source, _signal, scope) => {
+      if (scope === "all" && source === office) throw new Error("offline");
+      return { isCurrent: () => true, catalog: catalog(source === home ? [calendar] : [mail]) };
+    });
+    const computers = { revision: "online", sources: [home, office], activeProfileId: home.profileId, read, open: vi.fn() };
+    await render(active, computers);
+    await press("Office");
+    await changeInput("Search Extensions", "a");
+    expect(container.textContent).toContain("Unavailable: Office");
+    expect(container.querySelector('button[aria-label="View Mail on Office"]')).toBeTruthy();
+    expect(container.textContent).not.toContain("Calendar");
+    expect(read.mock.calls.filter(([, , scope]) => scope === "all").map(([source]) => source.key)).toEqual([office.key]);
+    expect(active.browse).not.toHaveBeenCalled();
+    expect(computers.open).not.toHaveBeenCalled();
+  });
+
+  it("searches installed and available Extensions together on a single computer", async () => {
+    const active = transport("single", catalog([mail]));
+    const available = { ...calendar, installed: false, installState: "available" as const };
+    active.browse = vi.fn(async () => catalog([mail, available]));
+    await render(active);
+    expect(active.browse).not.toHaveBeenCalled();
+    await changeInput("Search Extensions", "a");
+    expect(container.querySelector('button[aria-label="View Mail"]')).toBeTruthy();
+    await press("View Calendar");
+    expect(active.detail).toHaveBeenCalledExactlyOnceWith(available, expect.any(AbortSignal));
+    await press("Back to Extensions");
+    await changeInput("Search Extensions", "");
+    expect(container.querySelector('button[aria-label="View Calendar"]')).toBeNull();
+    expect(active.browse).toHaveBeenCalledOnce();
+  });
+
   it("shows same-name Extensions by computer, preserves reachable results and removes only from the opened source", async () => {
     const home = { key: "home-key", profileId: "home", name: "Home" };
     const office = { key: "office-key", profileId: "office", name: "Office" };

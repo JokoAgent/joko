@@ -1031,6 +1031,7 @@ function fakeNetwork(): MobileNetwork {
     listPartnerSessions: vi.fn(async () => create(ListPartnerSessionsResponseSchema, { sessions: [] })),
     acknowledgePartnerReply: vi.fn(async () => { throw new Error("Unexpected Partner read."); }),
     listExtensions: vi.fn(async () => ({ revision: 1n, recoveredFromCorruption: false, extensions: [] })),
+    browseExtensions: vi.fn(async () => ({ revision: 1n, recoveredFromCorruption: false, extensions: [] })),
     getExtension: vi.fn(async () => { throw new Error("No Extension fixture was configured."); }),
     getExtensionForRuntime: vi.fn(async () => { throw new Error("No runtime-scoped Extension fixture was configured."); }),
     openExtensionMainView: vi.fn(async () => { throw new Error("No Extension main-view fixture was configured."); }),
@@ -4048,7 +4049,7 @@ describe("mobile Extension catalog authority", () => {
   it("loads both paired Extension computers without switching and removes a lookalike only on its original computer", async () => {
     const { app, saved, remote, network, computers, original, local, extension } = await pairedExtensionComputers();
     const signal = new AbortController().signal;
-    const observed = await Promise.all([computers.read(local, signal), computers.read(original, signal)]);
+    const observed = await Promise.all([computers.read(local, signal, "installed"), computers.read(original, signal, "installed")]);
     expect(observed.map(value => value?.catalog.extensions)).toEqual([[extension], [extension]]);
     expect(vi.mocked(network.listExtensions).mock.calls.map(call => call[0].connectionId).sort())
       .toEqual([credential.connectionId, remote.connectionId].sort());
@@ -4063,13 +4064,36 @@ describe("mobile Extension catalog authority", () => {
     expect(operationOwner).toMatchObject({ connectionId: remote.connectionId });
     expect(mutation.payload).toMatchObject({ case: "removeExtensionPackage",
       value: { extensionId: extension.extensionId, expectedRevision: { value: extension.revision } } });
-    expect((await app.extensionComputers()!.read(local, signal))?.catalog.extensions).toEqual([extension]);
+    expect((await app.extensionComputers()!.read(local, signal, "installed"))?.catalog.extensions).toEqual([extension]);
+  });
+
+  it("reads available packages on the selected paired Extension computer and rechecks their original install state before switching", async () => {
+    const { app, saved, remote, network, computers, original, extension } = await pairedExtensionComputers();
+    const available = { ...extension, installed: false, installState: "available" as const };
+    const signal = new AbortController().signal;
+    const catalog = { revision: 1n, recoveredFromCorruption: false, extensions: [available] };
+    const browse = vi.mocked(network.browseExtensions).mockResolvedValue(catalog);
+    const observed = await computers.read(original, signal, "all");
+    expect(observed?.catalog.extensions).toEqual([available]);
+    expect(app.state.activeProfileId).toBe(credential.profileId);
+    expect(saved.automaticProfile()).toBe(credential.profileId);
+    browse.mockResolvedValueOnce({ ...catalog, extensions: [extension] });
+    await expect(computers.open(original, available, signal)).rejects.toThrow("changed on its original computer");
+    expect(app.state.activeProfileId).toBe(credential.profileId);
+    expect(network.getExtension).not.toHaveBeenCalled();
+    vi.mocked(network.getExtension).mockResolvedValueOnce(available);
+    const opened = await computers.open(original, available, signal);
+    expect(opened.ownerKey).toBe(app.extensionCatalogTransport()!.ownerKey);
+    expect(opened.extension).toEqual(available);
+    expect(browse.mock.calls.map(([value]) => value.connectionId)).toEqual(Array(4).fill(remote.connectionId));
+    expect(vi.mocked(network.getExtension).mock.calls[0]![0].connectionId).toBe(remote.connectionId);
+    expect(network.submit).not.toHaveBeenCalled();
   });
 
   it("refuses a replaced or revoked paired Extension computer before adopting it", async () => {
     const { app, remote, network, computers, original, extension, phone, remoteOwner } = await pairedExtensionComputers();
     const signal = new AbortController().signal;
-    const returned = await computers.read(original, signal);
+    const returned = await computers.read(original, signal, "installed");
     expect(returned?.catalog.extensions).toEqual([extension]);
     vi.mocked(network.listExtensions).mockResolvedValueOnce({ revision: 2n, recoveredFromCorruption: false,
       extensions: [{ ...extension, revision: 2n }] });

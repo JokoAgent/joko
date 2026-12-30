@@ -404,7 +404,7 @@ export interface MobileNetwork {
   controlPartnerSessionTask?(credential: PairedCredential, requestId: string, partnerId: string, partnerRevision: bigint, task: PartnerSessionTaskView,
     action: "pause" | "resume" | "cancel", signal?: AbortSignal): Promise<PartnerSessionTaskView>;
   listExtensions(credential: PairedCredential, signal?: AbortSignal): Promise<MobileExtensionCatalog>;
-  browseExtensions?(credential: PairedCredential, signal?: AbortSignal): Promise<MobileExtensionCatalog>;
+  browseExtensions(credential: PairedCredential, signal?: AbortSignal): Promise<MobileExtensionCatalog>;
   getExtensionPackagePreview?(credential: PairedCredential, expected: MobileExtension, backendId: string,
     signal?: AbortSignal): Promise<MobileExtensionPackagePreview>;
   getExtension(credential: PairedCredential, extensionId: string, signal?: AbortSignal): Promise<MobileExtension>;

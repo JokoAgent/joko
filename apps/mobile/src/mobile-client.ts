@@ -3520,11 +3520,12 @@ export class MobileClient {
         ? profile.serverId : profile.origin;
       return { key: keyOf(profile), profileId: profile.profileId, name: others.length ? label + " · " + suffix : label };
     });
-    const exactCatalog = async (source: MobileExtensionComputer, signal: AbortSignal) => {
+    const exactCatalog = async (source: MobileExtensionComputer, signal: AbortSignal, scope: "installed" | "all") => {
       return this.#withSavedComputer(source.profileId, signal, async ({ profile, network, request, isCurrent, check, prove }) => {
         if (keyOf(profile) !== source.key) throw new CredentialIdentityError();
         const before = await prove();
-        const catalog = await network.listExtensions(before.credential, request).catch(error => {
+        const catalog = await (scope === "all" ? network.browseExtensions(before.credential, request)
+          : network.listExtensions(before.credential, request)).catch(error => {
           check();
           if ((error as { code?: number })?.code === Code.Unimplemented) return undefined;
           throw error;
@@ -3532,26 +3533,26 @@ export class MobileClient {
         const after = await prove(before.credential);
         if (before.key !== after.key) throw new CredentialIdentityError();
         return catalog && { credential: after.credential, catalog: {
-          ...catalog, extensions: catalog.extensions.filter(extension => extension.installed)
+          ...catalog, extensions: scope === "all" ? catalog.extensions : catalog.extensions.filter(extension => extension.installed)
         }, isCurrent };
       });
     };
     return {
       revision: JSON.stringify([this.#epoch, this.#connectionAttemptEpoch, this.#state.status]),
-      sources,
-      read: async (source, signal) => {
-        const result = await exactCatalog(source, signal);
+      sources, activeProfileId: this.#activeProfileId,
+      read: async (source, signal, scope) => {
+        const result = await exactCatalog(source, signal, scope);
         return result && { catalog: result.catalog, isCurrent: result.isCurrent };
       },
       open: async (source, expected, signal) => {
         const exact = (extensions: readonly MobileExtension[]) => {
           const matches = extensions.filter(extension => extension.extensionId === expected.extensionId);
-          if (matches.length !== 1 || !matches[0]!.installed || mobileExtensionKey(matches[0]!) !== mobileExtensionKey(expected)) {
+          if (matches.length !== 1 || matches[0]!.installed !== expected.installed || mobileExtensionKey(matches[0]!) !== mobileExtensionKey(expected)) {
             throw new Error("The selected Extension changed on its original computer.");
           }
           return matches[0]!;
         };
-        const original = await exactCatalog(source, signal);
+        const original = await exactCatalog(source, signal, expected.installed ? "installed" : "all");
         if (!original) throw new Error("Extensions are unavailable on the original computer.");
         exact(original.catalog.extensions);
         if (this.#activeProfileId !== source.profileId || this.#state.status !== "connected") {
@@ -3570,7 +3571,8 @@ export class MobileClient {
         };
         check();
         if (!transport) throw new CredentialIdentityError();
-        const catalog = await transport.list(signal);
+        if (!expected.installed && !transport.browse) throw new Error("Extension packages are unavailable on this computer.");
+        const catalog = expected.installed ? await transport.list(signal) : await transport.browse!(signal);
         check();
         const extension = await transport.detail(exact(catalog.extensions), signal);
         check();
@@ -4477,7 +4479,7 @@ export class MobileClient {
         && capability.options.kind.value.resourceKinds.includes("package")))
       .map(backend => ({ backendId: backend.backendId, name: backend.displayName })) : [];
     const browse = (signal: AbortSignal) => owned(signal, current =>
-      (this.network.browseExtensions ?? this.network.listExtensions)(context.credential, current));
+      this.network.browseExtensions(context.credential, current));
     const previewPackage = (expected: MobileExtension, backendId: string, signal: AbortSignal) => owned(signal, async current => {
       const fresh = await readExactDetail(expected, current, false);
       if (!this.network.getExtensionPackagePreview || !packageBackends().some(backend => backend.backendId === backendId)
@@ -4514,7 +4516,7 @@ export class MobileClient {
         requireCurrent(current);
         if (!result.definitive) throw new Error("The package change result is unknown. Check its original operation; it was not resent.");
         if (!result.accepted || result.operation?.state !== OperationState.SUCCEEDED) throw new Error(result.operation?.error?.message || "The package change was rejected.");
-        return await (this.network.browseExtensions ?? this.network.listExtensions)(context.credential, current);
+        return await this.network.browseExtensions(context.credential, current);
       } finally { this.#releaseMutation(action); }
     });
     const settingsOwnerCurrent = () => !this.#disposed && this.#credential === context.credential

@@ -149,7 +149,8 @@ export interface MobileExtensionComputerSelection {
 export interface MobileExtensionComputers {
   readonly revision: string;
   readonly sources: readonly MobileExtensionComputer[];
-  read(source: MobileExtensionComputer, signal: AbortSignal): Promise<MobileExtensionComputerCatalog | undefined>;
+  readonly activeProfileId?: string;
+  read(source: MobileExtensionComputer, signal: AbortSignal, scope: "installed" | "all"): Promise<MobileExtensionComputerCatalog | undefined>;
   open(source: MobileExtensionComputer, extension: MobileExtension, signal: AbortSignal): Promise<MobileExtensionComputerSelection>;
 }
 

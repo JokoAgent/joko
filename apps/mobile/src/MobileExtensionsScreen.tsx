@@ -190,7 +190,9 @@ function MobileExtensionComputerDirectory({ computers, ...props }:
   const [attempt, setAttempt] = useState(0);
   const [opening, setOpening] = useState(false);
   const [openFailed, setOpenFailed] = useState(false);
-  const [view, setView] = useState<"browse" | { readonly computer: MobileExtensionComputer; readonly selection: MobileExtensionComputerSelection }>();
+  const [view, setView] = useState<{ readonly computer: MobileExtensionComputer; readonly selection: MobileExtensionComputerSelection }>();
+  const [browse, setBrowse] = useState(false);
+  const [market, setMarket] = useState<{ readonly key: string; readonly result?: MobileExtensionComputerCatalog }>();
   const sourcesKey = JSON.stringify(computers.sources.map(source => source.key));
 
   useEffect(() => {
@@ -199,7 +201,7 @@ function MobileExtensionComputerDirectory({ computers, ...props }:
     const abort = new AbortController();
     setResults(new Map());
     const loaded = async (source: MobileExtensionComputer) => {
-      try { return await captured.read(source, abort.signal) ?? "unsupported"; }
+      try { return await captured.read(source, abort.signal, "installed") ?? "unsupported"; }
       catch { return "unavailable"; }
     };
     // Keep the paired directory moving when one computer is slow or offline.
@@ -222,9 +224,8 @@ function MobileExtensionComputerDirectory({ computers, ...props }:
     setView(undefined);
     setAttempt(value => value + 1);
   };
-  const scopedView = typeof view === "object" ? view : undefined;
-  const viewCurrent = scopedView === undefined || props.transport?.ownerKey === scopedView.selection.ownerKey
-    && computers.sources.some(source => source.key === scopedView.computer.key);
+  const viewCurrent = !view || props.transport?.ownerKey === view.selection.ownerKey
+    && computers.sources.some(source => source.key === view.computer.key);
   useEffect(() => {
     if (viewCurrent || !view) return;
     setView(undefined);
@@ -256,22 +257,54 @@ function MobileExtensionComputerDirectory({ computers, ...props }:
     }
   };
 
-  if (view && viewCurrent) return <MobileExtensionsOnComputer
-    {...props} key={scopedView?.selection.ownerKey ?? "browse"} onBack={returnToComputers}
-    initial={scopedView?.selection} computerName={scopedView?.computer.name} initialBrowse={view === "browse"} />;
-
   const supported = computers.sources.filter(source => results.get(source.key) !== "unsupported");
   const selected = supported.some(source => source.key === filter) ? filter : "";
   const scoped = supported.filter(source => !selected || source.key === selected);
+  const searching = query.trim().length > 0;
+  const showInstalled = searching || !browse;
+  const showMarket = searching || browse;
+  const target = selected ? scoped[0] : scoped.find(source => source.profileId === computers.activeProfileId)
+    ?? scoped.find(source => typeof results.get(source.key) === "object") ?? scoped[0];
+  const targetKey = !view && showMarket ? target?.key : undefined;
+  const marketKey = JSON.stringify([targetKey, computers.revision, attempt]);
+
+  useEffect(() => {
+    setMarket(undefined);
+    const computer = current.current.sources.find(source => source.key === targetKey);
+    if (!computer) return;
+    const abort = new AbortController();
+    const publish = (result?: MobileExtensionComputerCatalog) => {
+      if (!abort.signal.aborted) setMarket({ key: marketKey, result });
+    };
+    void current.current.read(computer, abort.signal, "all").then(publish, () => publish());
+    return () => abort.abort();
+  }, [marketKey, targetKey]);
+
+  if (view && viewCurrent) return <MobileExtensionsOnComputer
+    {...props} key={view.selection.ownerKey} onBack={returnToComputers}
+    initial={view.selection} computerName={view.computer.name} initialQuery={query} />;
+
+  const available = market?.key === marketKey ? market.result : undefined;
   const unavailable: string[] = [];
-  const rows = scoped.flatMap(computer => {
+  const rows = (showInstalled ? scoped : []).flatMap(computer => {
     const result = results.get(computer.key);
     if (result === "unavailable") unavailable.push(computer.name);
     return typeof result === "object" && result.isCurrent()
       ? filterMobileExtensions(result.catalog.extensions, query).map(extension => ({ computer, extension })) : [];
   });
+  if (showMarket && target && market?.key === marketKey) {
+    if (available?.isCurrent()) {
+      const packages = available.catalog.extensions.filter(extension => !extension.installed || extension.updateAvailable);
+      for (const extension of filterMobileExtensions(packages, query)) {
+        if (showInstalled && extension.installed && rows.some(row => row.computer.key === target.key
+          && row.extension.extensionId === extension.extensionId)) continue;
+        rows.push({ computer: target, extension });
+      }
+    } else if (!unavailable.includes(target.name)) unavailable.push(target.name);
+  }
   const readingSurface = mobileReadingSurface(colors);
-  const loading = scoped.some(source => !results.has(source.key));
+  const loading = showInstalled && scoped.some(source => !results.has(source.key))
+    || showMarket && !!target && market?.key !== marketKey;
   return <View style={[styles.screen, { backgroundColor: colors.canvas ?? colors.background }]} testID="extensions.computers">
     <View style={[styles.header, readingSurface]}>
       <Action label={mobileMessage(locale, "common.back")} colors={colors} onPress={props.onBack} />
@@ -280,7 +313,7 @@ function MobileExtensionComputerDirectory({ computers, ...props }:
         onPress={() => { setOpenFailed(false); setAttempt(value => value + 1); }} testID="extensions.computers.refresh" />
     </View>
     <View style={styles.computerFilters}>
-      <ScrollView horizontal contentContainerStyle={styles.computerFilterActions}>
+      <ScrollView horizontal keyboardShouldPersistTaps="handled" contentContainerStyle={styles.computerFilterActions}>
         <Action label={mobileMessage(locale, "extension.computers.all")} colors={colors} selected={!selected}
           disabled={opening} onPress={() => setFilter("")} />
         {supported.map(computer => <Action key={computer.key} label={computer.name} colors={colors} selected={selected === computer.key}
@@ -291,6 +324,7 @@ function MobileExtensionComputerDirectory({ computers, ...props }:
       <TextInput value={query} onChangeText={setQuery} accessibilityLabel={mobileMessage(locale, "extension.search")}
         placeholder={mobileMessage(locale, "extension.search")} placeholderTextColor={colors.muted} autoCorrect={false}
         style={[styles.searchInput, { color: colors.ink }]} />
+      {query.length > 0 && <Action label={mobileMessage(locale, "common.clear")} colors={colors} onPress={() => setQuery("")} />}
     </View>
     {unavailable.length > 0 && <Text accessibilityRole="alert" style={[styles.notice, styles.caption, readingSurface, { color: colors.muted }]}>
       {mobileMessage(locale, "extension.computers.unavailable", { names: unavailable.join(", ") })}
@@ -301,11 +335,11 @@ function MobileExtensionComputerDirectory({ computers, ...props }:
     {(!supported.length || unavailable.length > 0 || openFailed) && <ConnectComputer
       locale={locale} colors={colors} disabled={opening} onConnectComputer={props.onConnectComputer} />}
     {opening && <ActivityIndicator color={colors.accent} accessibilityLabel={mobileMessage(locale, "extension.detailLoading")} />}
-    <FlatList data={rows} keyExtractor={({ computer, extension }) => JSON.stringify([computer.key, extension.extensionId])}
+    <FlatList data={rows} keyboardShouldPersistTaps="handled" keyExtractor={({ computer, extension }) => JSON.stringify([computer.key, extension.extensionId])}
       contentContainerStyle={rows.length ? styles.rows : styles.emptyList}
       ListEmptyComponent={<Centered colors={colors} loading={loading} text={mobileMessage(locale,
         loading ? "extension.loading" : unavailable.length === scoped.length && scoped.length > 0
-          ? "extension.error" : query.trim() ? "extension.noResults" : "extension.computers.empty")} />}
+          ? "extension.error" : searching || browse ? "extension.noResults" : "extension.computers.empty")} />}
       renderItem={({ item: { computer, extension } }) => <Pressable accessibilityRole="button"
         accessibilityLabel={mobileMessage(locale, "extension.computers.open", { name: extension.name, computer: computer.name })}
         disabled={opening} onPress={() => void open(computer, extension)}
@@ -314,12 +348,15 @@ function MobileExtensionComputerDirectory({ computers, ...props }:
         {extension.iconUrl && <Image accessible={false} source={{ uri: extension.iconUrl }} style={styles.monogram} resizeMode="contain" />}
         <View style={styles.grow}>
           <Text style={[styles.label, { color: colors.ink }]}>{extension.name}</Text>
-          <Text style={[styles.caption, { color: colors.muted }]}>{[computer.name, source(extension, locale), extension.marketCategory, extension.version].filter(Boolean).join(" · ")}</Text>
+          <Text style={[styles.caption, { color: colors.muted }]}>{[computer.name, !extension.installed ? mobileMessage(locale, "extension.available")
+            : extension.updateAvailable ? mobileMessage(locale, "extension.updateAvailable") : undefined,
+            source(extension, locale), extension.marketCategory, extension.version].filter(Boolean).join(" · ")}</Text>
         </View>
         <Text style={[styles.chevron, { color: colors.muted }]}>›</Text>
       </Pressable>} />
-    {props.transport?.browse && <View style={styles.computerFilters}>
-      <Action colors={colors} label={mobileMessage(locale, "extension.package.browse")} disabled={opening} onPress={() => setView("browse")} />
+    {target && !searching && <View style={styles.computerFilters}>
+      <Action colors={colors} label={mobileMessage(locale, browse ? "extension.package.installedOnly" : "extension.package.browse")}
+        disabled={opening} onPress={() => setBrowse(value => !value)} />
     </View>}
   </View>;
 }
@@ -329,7 +366,7 @@ function MobileExtensionsOnComputer({
   locale,
   transport,
   initial,
-  initialBrowse = false,
+  initialQuery = "",
   computerName,
   onConnectComputer,
   onBack,
@@ -337,7 +374,7 @@ function MobileExtensionsOnComputer({
   onOpenTask
 }: MobileExtensionsScreenProps & {
   readonly initial?: MobileExtensionComputerSelection;
-  readonly initialBrowse?: boolean;
+  readonly initialQuery?: string;
   readonly computerName?: string;
 }) {
   const { width } = useWindowDimensions();
@@ -353,8 +390,9 @@ function MobileExtensionsOnComputer({
   const useOccurrence = useRef<symbol | undefined>(undefined);
   const useInFlight = useRef(false);
   const [attempt, setAttempt] = useState(0);
-  const [query, setQuery] = useState("");
-  const [browseAvailable, setBrowseAvailable] = useState(initialBrowse);
+  const [query, setQuery] = useState(initialQuery);
+  const [browseAvailable, setBrowseAvailable] = useState(initial?.extension.installed === false);
+  const includeAvailable = browseAvailable || query.trim().length > 0;
   const [directory, setDirectory] = useState<DirectoryState>(() => initial
     ? { ownerKey: initial.ownerKey, catalog: initial.catalog, status: "ready", refreshing: false } : emptyDirectory);
   const [detail, setDetail] = useState<DetailState>(() => initial
@@ -383,7 +421,7 @@ function MobileExtensionsOnComputer({
   }, [detail.ownerKey, detail.extension?.extensionId, detail.extension?.setup.attemptId]);
 
   useEffect(() => {
-    if (initial && initial.ownerKey === ownerKey && attempt === 0 && !browseAvailable) return;
+    if (initial && initial.ownerKey === ownerKey && attempt === 0 && browseAvailable === !initial.extension.installed) return;
     detailAbort.current?.abort();
     mutationAbort.current?.abort();
     detailOccurrence.current = undefined;
@@ -413,7 +451,7 @@ function MobileExtensionsOnComputer({
     setDirectory((current) => current.ownerKey === ownerKey && current.catalog
       ? { ...current, status: "ready", refreshing: true }
       : { ownerKey, status: "loading", refreshing: false });
-    void (browseAvailable && active.browse ? active.browse(controller.signal) : active.list(controller.signal)).then((catalog) => {
+    void (includeAvailable && active.browse ? active.browse(controller.signal) : active.list(controller.signal)).then((catalog) => {
       if (controller.signal.aborted || transportRef.current?.ownerKey !== ownerKey) return;
       setDirectory({ ownerKey, status: "ready", refreshing: false, catalog });
       setDetail(current => current.ownerKey === ownerKey && current.extensionId !== undefined
@@ -426,7 +464,7 @@ function MobileExtensionsOnComputer({
         : { ownerKey, status: "error", refreshing: false });
     });
     return () => controller.abort();
-  }, [attempt, browseAvailable, ownerKey, packageReceiptRevision]);
+  }, [attempt, includeAvailable, ownerKey, packageReceiptRevision]);
 
   useEffect(() => () => {
     listAbort.current?.abort();
@@ -650,7 +688,9 @@ function MobileExtensionsOnComputer({
   const visibleMainView = mainView?.ownerKey === ownerKey ? mainView : undefined;
   const visibleLibrary = libraryView?.ownerKey === ownerKey ? libraryView : undefined;
   const extensions = visibleDirectory.catalog?.extensions ?? [];
-  const filtered = useMemo(() => filterMobileExtensions(extensions, query), [extensions, query]);
+  const filtered = useMemo(() => filterMobileExtensions(
+    includeAvailable ? extensions : extensions.filter(item => item.installed), query
+  ), [extensions, includeAvailable, query]);
   const selected = visibleDetail.extensionId
     ? extensions.find((extension) => extension.extensionId === visibleDetail.extensionId)
     : undefined;
@@ -673,7 +713,7 @@ function MobileExtensionsOnComputer({
 
   const readingSurface = mobileReadingSurface(colors);
   const directoryPane = <View style={[styles.pane, wide && styles.directoryPane]} testID="extensions.directory">
-    {transport?.browse && <Action colors={colors} label={mobileMessage(locale,
+    {transport?.browse && !query.trim() && <Action colors={colors} label={mobileMessage(locale,
       browseAvailable ? "extension.package.installedOnly" : "extension.package.browse")}
       disabled={mutation !== undefined} onPress={() => setBrowseAvailable(value => !value)} />}
     <View style={[styles.header, readingSurface]}>
@@ -713,7 +753,7 @@ function MobileExtensionsOnComputer({
               {query.length > 0 && <Action label={mobileMessage(locale, "common.clear")} colors={colors}
                 onPress={() => setQuery("")} />}
             </View>
-            <FlatList contentContainerStyle={filtered.length === 0 ? styles.emptyList : styles.rows}
+            <FlatList keyboardShouldPersistTaps="handled" contentContainerStyle={filtered.length === 0 ? styles.emptyList : styles.rows}
               data={filtered} keyExtractor={(extension) => extension.extensionId}
               ListEmptyComponent={<Centered colors={colors} text={mobileMessage(locale,
                 query.trim() ? "extension.noResults" : "extension.empty")} />}
@@ -731,7 +771,7 @@ function MobileExtensionsOnComputer({
                   <Text style={[styles.label, { color: colors.ink }]} numberOfLines={2}>{extension.name}</Text>
                   <Text style={[styles.caption, { color: colors.muted }]} numberOfLines={1}>
                     {[source(extension, locale), extension.marketCategory, extension.version, mobileMessage(locale,
-                      extension.enabled ? "extension.enabled" : "extension.disabled")].filter(Boolean).join(" · ")}
+                      !extension.installed ? "extension.available" : extension.enabled ? "extension.enabled" : "extension.disabled")].filter(Boolean).join(" · ")}
                   </Text>
                   <Text style={[styles.caption, { color: colors.muted }]}>{mobileMessage(locale, "extension.setup")}: {setupState(extension, locale)}</Text>
                 </View>
@@ -771,7 +811,7 @@ function MobileExtensionsOnComputer({
             {transport && <MobileExtensionPackages extension={extension} transport={transport} colors={colors} locale={locale}
               disabled={selectedBusy || mutation !== undefined || pending.length > 0 || visibleDirectory.refreshing}
               onChanged={catalog => {
-                const visible = browseAvailable ? catalog : { ...catalog, extensions: catalog.extensions.filter(item => item.installed) };
+                const visible = includeAvailable ? catalog : { ...catalog, extensions: catalog.extensions.filter(item => item.installed) };
                 setDirectory({ ownerKey, status: "ready", refreshing: false, catalog: visible });
                 closeDetail();
               }} />}
