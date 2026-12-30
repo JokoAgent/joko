@@ -1824,6 +1824,84 @@ if (-not [JokoDisplayTestWindow]::ShowWindowAsync($nativeWindow, 9)) { throw 'Th
   }
 }
 
+packagedIt("recovers a reviewed branch switch after a cold Desktop launch and undoes it on the original project", {
+  timeout: 180_000
+}, async () => {
+  const host = await OrchestratorE2eFixture.start({ profiles: [PI_LIKE_PROFILE], initialWorkspaceKind: "project" });
+  fixture = host;
+  const root = host.workspaceDirectory, targetId = host.targetId();
+  await git(root, ["init", "-b", "main"]);
+  await git(root, ["config", "user.email", "desktop@example.test"]);
+  await git(root, ["config", "user.name", "Desktop owner"]);
+  await git(root, ["add", "README.md"]);
+  await git(root, ["commit", "-m", "original project"]);
+  await git(root, ["branch", "desktop-topic"]);
+  const draft = join(root, "unpublished.txt");
+  await writeFile(draft, "preserve this Desktop draft\n");
+  const owner = (await host.pair("Desktop checkout observer")).clients.worktree;
+  const probe = () => owner.probeTargetWorktree({ targetId });
+  const original = await probe();
+  expect(original).toMatchObject({ currentBranch: "main", eligibility: WorktreeEligibility.ELIGIBLE });
+  const folder = process.env.RUNNER_TEMP && join(process.env.RUNNER_TEMP, "joko-packaged-evidence", "project-checkout");
+  if (folder) await mkdir(folder, { recursive: true });
+  const observe = (page: Page) => {
+    const calls: string[] = [];
+    page.on("request", request => {
+      if (new URL(request.url()).pathname.endsWith("/ApplyTargetBranchCheckout")) calls.push(request.method());
+    });
+    return calls;
+  };
+  const branchLabel = (page: Page) => page.locator(".new-task-worktree-capsule__branch");
+  const first = await launchSettingsDesktop();
+  const page = await first.application.firstWindow({ timeout: 60_000 });
+  await pairSettingsDesktop(page, host);
+  await selectEnglish(page);
+  const initialCalls = observe(page);
+  const isolation = await newTaskIsolation(page, targetId);
+  if (await isolation.isChecked()) await isolation.click();
+  await page.locator('[data-worktree-mode="main"]').waitFor();
+  await page.locator(".new-task-branch-popover__item").filter({ hasText: "desktop-topic" }).click();
+  const review = page.getByRole("alertdialog", { name: "Uncommitted changes in main workspace" });
+  await review.getByText(/unpublished\.txt/u).waitFor();
+  expect(await probe()).toMatchObject({ currentBranch: "main", headCommit: original.headCommit });
+  expect(initialCalls).toEqual([]);
+  if (folder) await page.screenshot({ path: join(folder, "review.png") });
+  await review.getByRole("button", { name: "Stash & switch", exact: true }).click();
+  await selected(branchLabel(page), "desktop-topic");
+  await page.getByRole("button", { name: "Undo", exact: true }).waitFor();
+  expect(await probe()).toMatchObject({ currentBranch: "desktop-topic", headCommit: original.headCommit });
+  await expect(readFile(draft)).rejects.toMatchObject({ code: "ENOENT" });
+  expect(initialCalls).toEqual(["POST"]);
+  await closeDesktop(false, "quit");
+
+  const next = await launchSettingsDesktop(first.profilePath);
+  const reopened = await next.application.firstWindow({ timeout: 60_000 });
+  const resumedCalls = observe(reopened);
+  await connectSavedDesktop(reopened);
+  const mode = await newTaskIsolation(reopened, targetId);
+  expect(await mode.isChecked()).toBe(false);
+  await selected(branchLabel(reopened), "desktop-topic");
+  const receipt = reopened.locator(".new-task-branch-popover__undo").filter({ hasText: "Switched from main" });
+  const undo = receipt.getByRole("button", { name: "Undo", exact: true });
+  await undo.waitFor();
+  expect(resumedCalls).toEqual([]);
+  if (folder) await reopened.screenshot({ path: join(folder, "recovered.png") });
+  await undo.click();
+  await selected(branchLabel(reopened), "main");
+  expect(await probe()).toMatchObject({ currentBranch: "main", headCommit: original.headCommit });
+  expect(await readFile(draft, "utf8")).toBe("preserve this Desktop draft\n");
+  expect(resumedCalls).toEqual(["POST"]);
+  await reopened.keyboard.press("Escape");
+  await git(root, ["switch", "-c", "external"]);
+  await reopened.locator(".new-task-worktree-capsule__trigger").click();
+  await selected(branchLabel(reopened), "external");
+  await selected(reopened.locator(".new-task-branch-popover__item.is-selected strong"), "external");
+  expect(await reopened.locator(".new-task-branch-popover__undo button").count()).toBe(0);
+  expect(resumedCalls).toEqual(["POST"]);
+  expect(host.application.store.listSessions({ targetId })).toHaveLength(0);
+  if (folder) await reopened.screenshot({ path: join(folder, "external.png") });
+});
+
 windowsPackagedIt("converges conversation settings across real application windows and consumes fresh creation preferences", {
   timeout: 240_000
 }, async () => {
@@ -2354,6 +2432,10 @@ async function selectEnglish(page: Page): Promise<void> {
 
 async function reloadPairedDesktop(page: Page): Promise<void> {
   await page.reload({ waitUntil: "domcontentloaded" });
+  await connectSavedDesktop(page);
+}
+
+async function connectSavedDesktop(page: Page): Promise<void> {
   const shell = page.locator(".app");
   const connect = page.locator(".connection-screen").getByRole("button", { name: "Connect", exact: true });
   await shell.or(connect).first().waitFor({ state: "visible", timeout: 30_000 });
