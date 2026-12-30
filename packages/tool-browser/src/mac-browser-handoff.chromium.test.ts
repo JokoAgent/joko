@@ -2,9 +2,79 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { chromium } from "playwright-core";
+import { chromium, type BrowserContext } from "playwright-core";
 import { expect, it, onTestFailed, vi } from "vitest";
 import { startMacBrowserHandoff } from "./mac-browser-handoff.js";
+
+it.skipIf(!process.env.JOKO_BROWSER_EXECUTABLE)("delivers a fresh external link to a second isolated Chromium profile without loading it in the managed one", async () => {
+  const executable = process.env.JOKO_BROWSER_EXECUTABLE!;
+  const root = await mkdtemp(join(tmpdir(), "joko-browser external-"));
+  const profile = join(root, "managed");
+  const signal = new AbortController();
+  const deliveries: string[] = [];
+  const server = createServer((request, response) => {
+    if (request.url === "/destination") deliveries.push(request.headers.cookie ?? "");
+    response.setHeader("Content-Type", "text/html");
+    response.end("<title>Original link</title><p id='section'>External destination</p>");
+  });
+  const contexts: BrowserContext[] = [];
+  try {
+    await new Promise<void>((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(0, "127.0.0.1", resolve);
+    });
+    const address = server.address();
+    if (!address || typeof address === "string") throw new Error("Missing browser test address");
+    const origin = "http://127.0.0.1:" + address.port;
+    const destination = origin + "/destination#section";
+    const launch = async (directory: string, marker: string) => {
+      const context = await chromium.launchPersistentContext(directory, { executablePath: executable, headless: true, args: ["--enable-automation"] });
+      contexts.push(context);
+      await context.addCookies([{ name: "profile", value: marker, url: origin }]);
+      return context;
+    };
+    const managed = await launch(profile, "managed");
+    const recipient = await launch(join(root, "recipient"), "recipient");
+    const original = managed.pages()[0]!;
+    const other = recipient.pages()[0]!;
+    let controlled = false;
+    await original.goto(origin + "/task");
+    const app = "/Applications/Test.app";
+    const open = vi.fn(async (_app: string, url?: string) => {
+      if (url !== destination) throw new Error("Unexpected destination");
+      await other.goto(url);
+    });
+    expect(await startMacBrowserHandoff(managed, {
+      executable, profile, signal: signal.signal, blocked: () => controlled, allowExternalLinks: true
+    }, { appFor: () => app, running: async () => false, open })).toBe(true);
+    const pipe = await managed.browser()!.newBrowserCDPSession();
+    const { targetId } = await pipe.send("Target.createTarget", { url: destination });
+    await expect.poll(() => deliveries, { timeout: 8_000 }).toEqual(["profile=recipient"]);
+    await expect.poll(async () => (await pipe.send("Target.getTargets")).targetInfos.some(info => info.targetId === targetId),
+      { timeout: 5_000 }).toBe(false);
+    expect(open).toHaveBeenCalledExactlyOnceWith(app, destination);
+    expect(other.url()).toBe(destination);
+    expect(await other.title()).toBe("Original link");
+    expect(original.url()).toBe(origin + "/task");
+    expect(deliveries).toEqual(["profile=recipient"]);
+
+    controlled = true;
+    const [page] = await Promise.all([
+      managed.waitForEvent("page", { timeout: 5_000 }),
+      pipe.send("Target.createTarget", { url: destination })
+    ]);
+    await page.waitForURL(destination, { timeout: 5_000 });
+    expect(await page.title()).toBe("Original link");
+    expect(deliveries).toEqual(["profile=recipient", "profile=managed"]);
+    expect(open).toHaveBeenCalledOnce();
+    await pipe.detach();
+  } finally {
+    signal.abort();
+    await Promise.all(contexts.map(context => context.close()));
+    server.close();
+    await rm(root, { recursive: true, force: true });
+  }
+}, 30_000);
 
 it.skipIf(!process.env.JOKO_BROWSER_EXECUTABLE)("attaches to the exact Chromium pipe and leaves managed page navigations and popups on their own profile", async () => {
   const started = Date.now();
