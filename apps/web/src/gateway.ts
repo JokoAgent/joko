@@ -113,7 +113,7 @@ import { toPartnerWorkingPhase, workingStatusTurnKey, type SessionWorkingStatus 
 import { createClient, ConnectError, Code, type Client, type Interceptor, type Transport } from "@connectrpc/connect";
 import { databaseWarningPort, taskArchivePort, createTaskShortcutAccess, createExternalSessionImportClient, createProjectCreationClient, newComposerDraftPort, pairedDraftPort, watchPairedDraftPresence, type ExternalSessionImportClient, type PairedDraftPort, type PairedDraftPresenceState } from "@joko/connection-transport";
 import { StateImpact } from "@joko/contracts";
-import { watchWorktreeSourcePreference, readWorktreeSourcePreference, writeWorktreeSourcePreference, projectCheckout, readProjectDirectoryReview, readReviewedSshDirectoryPage, reviewedProjectDirectories, type ProjectDirectoryReview, type ProjectDirectoryChange } from "@joko/connection-transport";
+import { watchWorktreePreferences, readCheckoutDefault, writeCheckoutDefault, readWorktreeSourcePreference, writeWorktreeSourcePreference, projectCheckout, readProjectDirectoryReview, readReviewedSshDirectoryPage, reviewedProjectDirectories, type ProjectDirectoryReview, type ProjectDirectoryChange } from "@joko/connection-transport";
 import { createConnectTransport, createConnectionFetch, endpointIdentityTimeoutMs, endpointTransportForNewDevice, rememberEndpointTrust, trustedEndpointPublicKey, trustedEndpointTransport, trustedEndpointTransportKind, type EndpointTrust } from "@joko/connection-transport";
 import { assertTrustedEndpointServerId, EndpointTrustError, formatTrustedNodeInvitation, irohTransportForRecipient, isEndpointTrustError, isLoopbackEndpoint, normalizeEndpointPublicKey, observeEndpointTrustFailure, pairingVerificationOrigin, requireIrohRelayInvitationRequest, type NewDeviceAuthorizationOptions, type NodePairingInvitation } from "@joko/connection-transport/trust";
 import { createWebTaskSharingApi } from "./task-sharing-api.js";
@@ -4863,10 +4863,18 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     return result.name;
   }
 
-  watchTargetWorktreeSourcePreference(targetId: string, initial: import("@joko/connection-transport").WorktreeSourcePreference, signal: AbortSignal): AsyncIterable<import("@joko/connection-transport").WorktreeSourcePreference> {
+  watchTargetWorktreePreferences(targetId: string, initial: import("@joko/connection-transport").WorktreeSourcePreference, checkoutDefault: import("@joko/connection-transport").CheckoutDefault | undefined,
+    signal: AbortSignal): AsyncIterable<import("@joko/connection-transport").WorktreePreferenceUpdate> {
     if (this.#taskSharing || !this.#profile) throw new GatewayError("A normal node connection is required.");
     const scope = this.captureActionScope(signal);
-    return watchWorktreeSourcePreference(scope.transport, targetId, initial, scope.signal);
+    return watchWorktreePreferences(scope.transport, targetId, initial, scope.signal, checkoutDefault);
+  }
+
+  async setNewTaskCheckoutDefault(targetId: string, previous: import("@joko/connection-transport").CheckoutDefault,
+    mode: import("@joko/connection-transport").WorktreePreference, signal: AbortSignal): Promise<import("@joko/connection-transport").CheckoutDefault> {
+    if (this.#taskSharing || !this.#profile) throw new GatewayError("A normal node connection is required.");
+    const scope = this.captureActionScope(signal);
+    return writeCheckoutDefault(scope.transport, targetId, previous, mode, scope.signal);
   }
 
   async setTargetWorktreeSourcePreference(targetId: string, expectedRevision: string, sourceRef: string | undefined, signal: AbortSignal): Promise<import("@joko/connection-transport").WorktreeSourcePreference> {
@@ -4886,6 +4894,7 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
       targetId: response.targetId,
       eligibility: mapWorktreeEligibility(response.eligibility),
       ...(response.sourcePreference && { sourcePreference: readWorktreeSourcePreference(targetId, response.sourcePreference) }),
+      ...(response.checkoutDefault && { checkoutDefault: readCheckoutDefault(targetId, response.sourcePreference?.projectBinding, response.checkoutDefault) }),
       ...(response.onDemandAvailable && { onDemandAvailable: true as const }),
       ...(response.repositoryRootDisplay === "" ? {} : { repositoryRoot: response.repositoryRootDisplay }),
       ...(response.currentBranch === "" ? {} : { currentBranch: response.currentBranch }),

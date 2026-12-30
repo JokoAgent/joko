@@ -15,7 +15,7 @@ import { createConnectTransport } from "@connectrpc/connect-node";
 import { type DesktopLocalAsrApi, VoiceInputState, VoiceInputTerminalOutcome } from "@joko/contracts";
 import { buildMenubarView, capabilityNames, partnerPortraitSvg, portraitLooks, ConnectionService, CreateTargetMutationSchema, DEFAULT_MENUBAR_SETTINGS, MENU_BAR_MESSAGES, ModelInputModality,
   OperationMutationSchema, OperationService, RunState, SetWorkspaceTrustMutationSchema, TargetWorkspaceInputSchema, OperationState, ProviderApiCompatibility, ProviderKind,
-  TaskSharingService, WorkspaceKind, WorktreeEligibility } from "@joko/contracts";
+  NewTaskCheckoutMode, TaskSharingService, WorkspaceKind, WorktreeEligibility } from "@joko/contracts";
 import { WorkspaceTextFileWriteError } from "@joko/orchestrator";
 import { _electron, type ElectronApplication, type Locator, type Page } from "playwright-core";
 import { afterEach, expect, it, vi } from "vitest";
@@ -1931,7 +1931,12 @@ windowsPackagedIt("converges conversation settings across real application windo
   if (project.result?.payload.case !== "target") throw new Error("Settings project creation returned no Target.");
   const targetId = project.result.payload.value.targetId;
   const projectProbe = await manager.clients.worktree.probeTargetWorktree({ targetId });
-  expect(projectProbe).toMatchObject({ targetId, eligibility: WorktreeEligibility.ELIGIBLE });
+  expect(projectProbe).toMatchObject({ targetId, eligibility: WorktreeEligibility.ELIGIBLE,
+    checkoutDefault: { mode: NewTaskCheckoutMode.ON_DEMAND, atRepositoryRoot: true, sequence: 0n } });
+  const chosen = await manager.clients.worktree.setNewTaskCheckoutDefault({
+    targetId, expectedRevision: projectProbe.checkoutDefault!.revision, mode: NewTaskCheckoutMode.MAIN
+  });
+  expect(chosen.checkoutDefault).toMatchObject({ mode: NewTaskCheckoutMode.MAIN, targetId });
   const sessionIds: string[] = [];
   for (const displayName of ["Settings window A", "Settings window B"]) {
     sessionIds.push(sessionIdFrom(await submit(manager.clients.operation, manager.connectionId,
@@ -2087,6 +2092,7 @@ windowsPackagedIt("converges conversation settings across real application windo
   // The seventh field reaches an already mounted creation page, then the actual service.
   const mainIsolation = await newTaskIsolation(main, targetId);
   const secondIsolation = await newTaskIsolation(second, targetId);
+  for (const isolation of [mainIsolation, secondIsolation]) await checked(isolation, false);
   await mainIsolation.check();
   for (const isolation of [mainIsolation, secondIsolation]) await checked(isolation, true);
   await second.keyboard.press("Escape");
@@ -2200,13 +2206,14 @@ windowsPackagedIt("converges conversation settings across real application windo
     } finally { database.close(); }
   }, originalOwner.profileId);
   for (const key of ["composerSendShortcut", "messageNavRailEnabled", "streamFadeEnabled",
-    "webLinkOpenPreference", "localLinkOpenPreference", "newSessionWorktreeEnabled"]) {
+    "webLinkOpenPreference", "localLinkOpenPreference", "checkoutDefault"]) {
     expect(persisted).not.toHaveProperty(key);
   }
   expect(persisted["personalizationPrompts"]).toBeUndefined();
   const directory = projectProbe.repositoryRootDisplay.replace(/\\/gu, "/").replace(/^[A-Z]:/u, drive => drive.toLowerCase());
   const projectKey = createHash("sha256").update(JSON.stringify([ownerPin, directory])).digest("hex");
   expect(persisted["worktreeModeByProject"]).toEqual({ [projectKey]: "main" });
+  expect((await manager.clients.worktree.probeTargetWorktree({ targetId })).checkoutDefault).toEqual(chosen.checkoutDefault);
   expect(activeFixture.adapter().sendCalls).toHaveLength(1);
   expect(pageErrors).toEqual([]);
   console.info("Packaged settings: reload and default restores verified.");

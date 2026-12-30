@@ -31,9 +31,9 @@ it("does not replace a newly selected project when an older model source project
   let finish!: (id: string) => void;
   const save = vi.fn(async (_draft: NewSessionLocalDraft) => undefined);
   const controller = { state: { activeProfile: { id: "connection", serverId: "node", origin: "http://127.0.0.1", deviceId: "device" }, snapshot, route: { kind: "newSession" },
-    connectionGeneration: 1, navigationRevision: 1, connectionState: "connected", preferences: { locale: "en", newSessionWorktreeEnabled: false } },
+    connectionGeneration: 1, navigationRevision: 1, connectionState: "connected", preferences: { locale: "en" } },
     readNewSessionDraft: vi.fn(async () => undefined), saveNewSessionDraft: save, prepareTargetWorkspace: vi.fn(async () => undefined), probeTargetWorktree: vi.fn(async () => ({ eligibility: "unavailable" })),
-    listTargetWorktreeSources: vi.fn(async () => []), refreshProviderModels: vi.fn(async () => undefined), setNewSessionWorktreeEnabled: vi.fn(async () => undefined),
+    listTargetWorktreeSources: vi.fn(async () => []), refreshProviderModels: vi.fn(async () => undefined), setProjectWorktreeEnabled: vi.fn(async () => undefined),
     createTarget: vi.fn(() => new Promise<string>(resolve => { finish = resolve; })) } as unknown as AppController;
   const container = document.body.appendChild(document.createElement("div")), root = createRoot(container); roots.push(root);
   const render = (targetId: string) => <NewSessionPage controller={controller} snapshot={snapshot} initialTargetId={targetId} navigationOpen t={key => key}
@@ -86,7 +86,7 @@ it.each([
   const save = vi.fn(async (_draft: NewSessionLocalDraft) => undefined);
   const controller = { state: { activeProfile: { id: "connection", serverId: "node", origin: "http://127.0.0.1", deviceId: "device" },
     snapshot, route: { kind: "newSession" }, navigationRevision: 1, connectionState: "connected",
-    preferences: { locale: "en", newSessionWorktreeEnabled: false } },
+    preferences: { locale: "en" } },
     readNewSessionDraft: vi.fn(async () => undefined), saveNewSessionDraft: save,
     listTargetWorktreeSources: vi.fn(async () => []), refreshProviderModels: vi.fn(async () => undefined)
   } as unknown as AppController;
@@ -106,7 +106,7 @@ it("initializes a future task from exact model effort preferences only when no e
   setModelConfiguration("node", "primary", "provider", "first", { effort: "high" });
   const snapshot: AppSnapshot = { ...emptySnapshot(), backends: [{ id: "primary", name: "Primary", version: "1", health: "healthy", instanceGeneration: 1, capabilities: new Map([...["input.text", "model.switch", "model.effort"].map(name => [name, { name, supported: true, options: [] as string[] }] as const), ["permission.modes", { name: "permission.modes", supported: true, options: ["ask"] }]]) }], targets: [{ id: "target", backendId: "primary", name: "Target", workspaceId: "workspace", workspaceName: "Workspace", revision: 1n, trusted: true, pinned: false, archived: false }], models: [{ ...model("primary", "first"), metadata: { defaultEffort: "low" } }] };
   const save = vi.fn(async () => undefined);
-  const controller = { state: { activeProfile: { id: "connection", serverId: "node", origin: "http://127.0.0.1", deviceId: "device" }, snapshot, route: { kind: "newSession" }, navigationRevision: 1, connectionState: "connected", preferences: { locale: "en", newSessionWorktreeEnabled: false } }, readNewSessionDraft: vi.fn(async () => undefined), saveNewSessionDraft: save, prepareTargetWorkspace: vi.fn(async () => undefined), probeTargetWorktree: vi.fn(async () => ({ eligibility: "unavailable" })), listTargetWorktreeSources: vi.fn(async () => []), refreshProviderModels: vi.fn(async () => undefined), setNewSessionWorktreeEnabled: vi.fn(async () => undefined) } as unknown as AppController;
+  const controller = { state: { activeProfile: { id: "connection", serverId: "node", origin: "http://127.0.0.1", deviceId: "device" }, snapshot, route: { kind: "newSession" }, navigationRevision: 1, connectionState: "connected", preferences: { locale: "en" } }, readNewSessionDraft: vi.fn(async () => undefined), saveNewSessionDraft: save, prepareTargetWorkspace: vi.fn(async () => undefined), probeTargetWorktree: vi.fn(async () => ({ eligibility: "unavailable" })), listTargetWorktreeSources: vi.fn(async () => []), refreshProviderModels: vi.fn(async () => undefined), setProjectWorktreeEnabled: vi.fn(async () => undefined) } as unknown as AppController;
   const container = document.body.appendChild(document.createElement("div")); const root = createRoot(container); roots.push(root);
   await act(async () => root.render(<NewSessionPage controller={controller} snapshot={snapshot} navigationOpen t={key => key} onOpenNavigation={() => undefined} onClose={() => undefined} onSubmit={vi.fn()} />));
   await vi.waitFor(() => expect(save).toHaveBeenLastCalledWith(expect.objectContaining({ modelId: "first", effort: "high" })));
@@ -132,7 +132,7 @@ it("uses the current Backend default for a new task when its remembered model ha
   const save = vi.fn(async (_draft: NewSessionLocalDraft) => undefined), onSubmit = vi.fn(async () => undefined);
   const mount = async (snapshot: AppSnapshot, draft?: NewSessionLocalDraft) => {
     const controller = { state: { activeProfile: { id: "connection", serverId: "node", origin: "http://127.0.0.1", deviceId: "device" }, snapshot,
-      route: { kind: "newSession" }, connectionGeneration: 1, navigationRevision: 1, connectionState: "connected", preferences: { locale: "en", newSessionWorktreeEnabled: false } },
+      route: { kind: "newSession" }, connectionGeneration: 1, navigationRevision: 1, connectionState: "connected", preferences: { locale: "en" } },
     readNewSessionDraft: vi.fn(async () => draft), saveNewSessionDraft: save, prepareTargetWorkspace: vi.fn(async () => undefined),
     probeTargetWorktree: vi.fn(async () => ({ eligibility: "unavailable" })), listTargetWorktreeSources: vi.fn(async () => []),
     refreshProviderModels: vi.fn(async () => undefined) } as unknown as AppController;
@@ -186,9 +186,9 @@ it("uses the actual New Task picker preference for future tasks and preserves th
   const draft: NewSessionLocalDraft = { selection: { kind: "target", targetId: "target-primary" }, nativeStart: { kind: "fresh" }, providerId: "provider", modelId: "first", effort: "low",
     fastMode: false, permissionMode: "auto", planMode: false, text: "Keep my input", editorDocument: { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: "Keep my input" }] }] }, mentions: [], inlineMentionRanges: [], attachments: [] };
   const save = vi.fn(async (_draft: NewSessionLocalDraft) => undefined), onSubmit = vi.fn(async () => undefined);
-  const makeController = (saved?: NewSessionLocalDraft) => ({ state: { activeProfile: { id: "connection", serverId: "node", origin: "http://127.0.0.1", deviceId: "device" }, snapshot, route: { kind: "newSession" }, navigationRevision: 1, connectionState: "connected", preferences: { locale: "en", newSessionWorktreeEnabled: false } },
+  const makeController = (saved?: NewSessionLocalDraft) => ({ state: { activeProfile: { id: "connection", serverId: "node", origin: "http://127.0.0.1", deviceId: "device" }, snapshot, route: { kind: "newSession" }, navigationRevision: 1, connectionState: "connected", preferences: { locale: "en" } },
     readNewSessionDraft: vi.fn(async () => saved), saveNewSessionDraft: save, prepareTargetWorkspace: vi.fn(async () => undefined), probeTargetWorktree: vi.fn(async () => ({ eligibility: "unavailable" })),
-    listTargetWorktreeSources: vi.fn(async () => []), refreshProviderModels: vi.fn(async () => undefined), setNewSessionWorktreeEnabled: vi.fn(async () => undefined)
+    listTargetWorktreeSources: vi.fn(async () => []), refreshProviderModels: vi.fn(async () => undefined), setProjectWorktreeEnabled: vi.fn(async () => undefined)
   } as unknown as AppController);
   const mount = async (controller: AppController) => {
     const container = document.body.appendChild(document.createElement("div")), root = createRoot(container); roots.push(root);
@@ -251,7 +251,7 @@ it("reads the controlled computer's default on first cross-machine New Task, res
       state: {
         activeProfile: { id: "profile-b", serverId: "computer-b", origin: "http://127.0.0.1:2", deviceId: "dev-a" },
         snapshot, route: { kind: "newSession" }, connectionGeneration: 2, navigationRevision: 1, connectionState: "connected",
-        preferences: { locale: "en", newSessionWorktreeEnabled: false }
+        preferences: { locale: "en" }
       },
       appDefaultModelUi: {
         watchAppDefaultModel: vi.fn(), syncAppDefaultModel: vi.fn(), claimAppDefaultModel: vi.fn(),
@@ -260,7 +260,7 @@ it("reads the controlled computer's default on first cross-machine New Task, res
       readNewSessionDraft: vi.fn(async () => saved), saveNewSessionDraft: save,
       prepareTargetWorkspace: vi.fn(async () => undefined), probeTargetWorktree: vi.fn(async () => ({ eligibility: "unavailable" })),
       listTargetWorktreeSources: vi.fn(async () => []), refreshProviderModels: vi.fn(async () => undefined),
-      setNewSessionWorktreeEnabled: vi.fn(async () => undefined),
+      setProjectWorktreeEnabled: vi.fn(async () => undefined),
       createTarget: vi.fn(async (_workspaceId: string, backendId: string) => `target-${backendId}`)
     } as unknown as AppController;
     return { controller, save };

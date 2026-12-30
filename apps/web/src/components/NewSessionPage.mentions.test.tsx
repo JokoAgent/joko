@@ -158,7 +158,7 @@ async function renderPage(
     state: {
       connectionState: "connected",
       snapshot: snapshotValue,
-      preferences: { locale: "en", composerSendShortcut: "enter", newSessionWorktreeEnabled: false }
+      preferences: { locale: "en", composerSendShortcut: "enter" }
     },
     readNewSessionDraft: vi.fn(async () => editorDocument === undefined ? draft()
       : { ...draft(), editorDocument, text: composerDocumentPlainText(editorDocument) }),
@@ -167,7 +167,7 @@ async function renderPage(
     probeTargetWorktree: vi.fn(async (targetId: string) => ({ targetId, eligibility: "unavailable", canRefreshRemote: false })),
     listTargetWorktreeSources: vi.fn(async () => []),
     listWorkspaceFiles: vi.fn(listWorkspaceFiles),
-    setNewSessionWorktreeEnabled: vi.fn(async () => undefined)
+    setProjectWorktreeEnabled: vi.fn(async () => undefined)
   } as unknown as AppController;
   const container = document.body.appendChild(document.createElement("div"));
   const root = createRoot(container);

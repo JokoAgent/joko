@@ -661,7 +661,7 @@ async function mount(local = false) {
     ...(local ? { managedOrchestratorStatus: { state: "ready", connection: {
       profileId: profile.id, deviceId: profile.deviceId, serverId: profile.serverId, name: profile.name, origin: profile.origin
     } } } : {}),
-    snapshot, preferences: { locale: "en", composerSendShortcut: "enter", newSessionWorktreeEnabled: false }
+    snapshot, preferences: { locale: "en", composerSendShortcut: "enter" }
   } as unknown as ControllerState;
   const createTarget = vi.fn<(_draft: unknown) => Promise<string>>();
   const createRemoteTarget = vi.fn<(_draft: unknown) => Promise<string>>();
@@ -689,7 +689,7 @@ async function mount(local = false) {
     prepareTargetWorkspace: vi.fn(async () => undefined),
     probeTargetWorktree: vi.fn(async (targetId: string) => ({ targetId, eligibility: "unavailable", canRefreshRemote: false })),
     listTargetWorktreeSources: vi.fn(async () => []),
-    setNewSessionWorktreeEnabled: vi.fn(async () => undefined),
+    setProjectWorktreeEnabled: vi.fn(async () => undefined),
     createTarget, createRemoteTarget, createDevicePeerTarget, listRemoteHosts, inspectRemoteHostDirectory,
     listDevicePeers, listDevicePeerRecentDirectories, listDevicePeerDirectories, inspectDevicePeerDirectory,
     getRemoteHostCapabilities: vi.fn(async () => ({ management: true, catalog: true,

@@ -7821,9 +7821,11 @@ const en = {
   ,"worktreeBar.immediate": "Immediately"
   ,"worktreeBar.onDemandHint": "Start with a read-only snapshot. Editing, building or testing checks out the pinned commit in a new worktree."
   ,"worktreeBar.unavailable": "On-demand checkout is unavailable for these task settings or input. Choose immediate checkout or the main workspace."
-  ,"worktreeBar.global": "Global default"
-  ,"worktreeBar.follow": "Use global default"
-  ,"worktreeBar.following": "Using global default"
+  ,"worktreeBar.global": "Default on this computer"
+  ,"worktreeBar.subdirectory": "Subdirectories use the main directory"
+  ,"worktreeBar.resetSubdirectory": "Use the main directory"
+  ,"worktreeBar.follow": "Use computer default"
+  ,"worktreeBar.following": "Using computer default"
   ,"worktreeBar.main": "Main workspace"
   ,"worktreeBar.directPrompt": "Before checkout, send a message without commands or mentions. You can ask the assistant to check out this project."
   ,"worktreeBar.pinnedTitle": "Read-only snapshot · {commit}"
@@ -7839,7 +7841,7 @@ const en = {
   ,"worktreeBar.useNewWorktree": "Use new worktree"
   ,"worktreeBar.dirtySourceWarning": "Existing worktree on {branch} has {count} uncommitted file(s) that won't be included in a new copy."
   ,"worktreeBar.enterExistingWorktree": "Enter existing worktree"
-  ,"worktreeBar.sourceUpdatesStopped": "Source updates stopped. Refresh the project."
+  ,"worktreeBar.sourceUpdatesStopped": "Checkout settings stopped syncing. Refresh the project."
   ,"worktreeBar.useSavedBranch": "Use saved branch · {branch}"
   ,"worktreeBar.sourceSaveFailed": "Could not confirm the source branch. Refresh and retry."
   ,"worktreeBar.fetchedCommits": "Commits fetched {count}"
@@ -13381,9 +13383,11 @@ const zhBase: Record<MessageKey, string> = {
   "worktreeBar.immediate": "立即检出",
   "worktreeBar.onDemandHint": "先读取固定提交的快照。需要编辑、构建或测试时，再把该提交检出到独立工作树。",
   "worktreeBar.unavailable": "当前任务设置或输入不支持按需检出。请选择立即检出或使用主工作区。",
-  "worktreeBar.global": "全局默认",
-  "worktreeBar.follow": "恢复跟随全局",
-  "worktreeBar.following": "跟随全局",
+  "worktreeBar.global": "此电脑的默认设置",
+  "worktreeBar.subdirectory": "子目录默认使用主目录",
+  "worktreeBar.resetSubdirectory": "恢复使用主目录",
+  "worktreeBar.follow": "跟随此电脑的默认设置",
+  "worktreeBar.following": "跟随此电脑的默认设置",
   "worktreeBar.main": "主工作区",
   "worktreeBar.directPrompt": "检出前请直接发送消息，先移除命令或提及。可以让助手检出当前项目。",
   "worktreeBar.pinnedTitle": "只读快照 · {commit}",
@@ -13399,7 +13403,7 @@ const zhBase: Record<MessageKey, string> = {
   "worktreeBar.useNewWorktree": "使用新建工作树",
   "worktreeBar.dirtySourceWarning": "分支 {branch} 的已有工作树中有 {count} 个未提交文件，新建副本不会包含这些修改。",
   "worktreeBar.enterExistingWorktree": "进入已有工作树",
-  "worktreeBar.sourceUpdatesStopped": "来源分支同步已中断，请刷新。",
+  "worktreeBar.sourceUpdatesStopped": "工作树设置同步已中断，请刷新项目。",
   "worktreeBar.useSavedBranch": "使用项目保存的分支 · {branch}",
   "worktreeBar.sourceSaveFailed": "未能确认来源分支，请刷新后重试。",
   "worktreeBar.fetchedCommits": "已获取提交 {count}",

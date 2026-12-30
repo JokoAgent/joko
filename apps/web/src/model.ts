@@ -6343,6 +6343,7 @@ export type WorktreeEligibilityView = "eligible" | "notGitRepository" | "already
 
 export interface TargetWorktreeProbeView {
   readonly sourcePreference?: import("@joko/connection-transport").WorktreeSourcePreference;
+  readonly checkoutDefault?: import("@joko/connection-transport").CheckoutDefault;
   readonly onDemandAvailable?: true;
   readonly sparseProfiles?: WorktreeSparseCatalog;
   readonly targetId: string;
@@ -7310,7 +7311,10 @@ export interface OperationApi extends VoiceDictionaryPeerApi, PersonalDevelopmen
   resolveTargetLinkedWorktree(targetId: string, worktreeKey: string, signal?: AbortSignal): Promise<ResolvedTargetLinkedWorktreeView>;
   projectCheckout(targetId: string): import("@joko/connection-transport").ProjectCheckout;
   suggestWorktreeName?(targetId: string, revision: bigint, taskText: string, signal: AbortSignal): Promise<string | undefined>;
-  watchTargetWorktreeSourcePreference(targetId: string, initial: import("@joko/connection-transport").WorktreeSourcePreference, signal: AbortSignal): AsyncIterable<import("@joko/connection-transport").WorktreeSourcePreference>;
+  watchTargetWorktreePreferences(targetId: string, initial: import("@joko/connection-transport").WorktreeSourcePreference, checkoutDefault: import("@joko/connection-transport").CheckoutDefault | undefined,
+    signal: AbortSignal): AsyncIterable<import("@joko/connection-transport").WorktreePreferenceUpdate>;
+  setNewTaskCheckoutDefault(targetId: string, previous: import("@joko/connection-transport").CheckoutDefault,
+    mode: import("@joko/connection-transport").WorktreePreference, signal: AbortSignal): Promise<import("@joko/connection-transport").CheckoutDefault>;
   setTargetWorktreeSourcePreference(targetId: string, expectedRevision: string, sourceRef: string | undefined, signal: AbortSignal): Promise<import("@joko/connection-transport").WorktreeSourcePreference>;
   probeTargetWorktree(targetId: string, signal?: AbortSignal): Promise<TargetWorktreeProbeView>;
   listTargetWorktreeSources(targetId: string, signal?: AbortSignal): Promise<readonly WorktreeSourceView[]>;

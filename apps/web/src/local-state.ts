@@ -175,9 +175,6 @@ export interface UiPreferences extends AppearancePreferences {
   readonly showPartnerReplyQuotes?: boolean;
   /** Enables local OS notifications for new durable task-attention edges. */
   readonly sessionNotificationsEnabled: boolean;
-  /** Default for fresh project tasks; eligibility still fails closed per Target. */
-  readonly newSessionWorktreeEnabled: boolean;
-  readonly newSessionWorktreeOnDemand: boolean;
   /** A mode applies only to its paired node and registered project directory. */
   readonly worktreeModeByProject: Readonly<Record<string, WorktreePreference>>;
   /** Local to a paired node and repository. null selects the whole checkout. */
@@ -239,8 +236,6 @@ export const DEFAULT_UI_PREFERENCES: UiPreferences = {
   streamFadeEnabled: true,
   showPartnerReplyQuotes: true,
   sessionNotificationsEnabled: true,
-  newSessionWorktreeEnabled: false,
-  newSessionWorktreeOnDemand: false,
   worktreeModeByProject: {},
   worktreeProfilesByProject: {},
   worktreeClutterSnoozedUntilByTarget: {},
@@ -271,8 +266,6 @@ const UI_PREFERENCE_KEYS = [
   "navigationMode",
   "navigationOpen",
   "navigationWidth",
-  "newSessionWorktreeEnabled",
-  "newSessionWorktreeOnDemand",
   "worktreeModeByProject",
   "worktreeProfilesByProject",
   "worktreeClutterSnoozedUntilByTarget",
@@ -358,9 +351,6 @@ export function normalizeUiPreferences(value: unknown): UiPreferences {
     || typeof record["streamFadeEnabled"] !== "boolean"
     || typeof record['showPartnerReplyQuotes'] !== 'boolean'
     || typeof record["sessionNotificationsEnabled"] !== "boolean"
-    || typeof record["newSessionWorktreeEnabled"] !== "boolean"
-    || typeof record["newSessionWorktreeOnDemand"] !== "boolean"
-    || record["newSessionWorktreeOnDemand"] && !record["newSessionWorktreeEnabled"]
     || !samePersistedValue(worktreeModeByProject, record["worktreeModeByProject"])
     || !samePersistedValue(worktreeProfilesByProject, record["worktreeProfilesByProject"])
     || !samePersistedValue(worktreeClutterSnoozedUntilByTarget, record["worktreeClutterSnoozedUntilByTarget"])
@@ -392,8 +382,6 @@ export function normalizeUiPreferences(value: unknown): UiPreferences {
     streamFadeEnabled: record["streamFadeEnabled"],
     showPartnerReplyQuotes: record['showPartnerReplyQuotes'],
     sessionNotificationsEnabled: record["sessionNotificationsEnabled"],
-    newSessionWorktreeEnabled: record["newSessionWorktreeEnabled"],
-    newSessionWorktreeOnDemand: record["newSessionWorktreeOnDemand"],
     worktreeModeByProject,
     worktreeProfilesByProject,
     worktreeClutterSnoozedUntilByTarget,
@@ -537,8 +525,6 @@ function persistedUiPreferences(value: UiPreferences): { -readonly [Key in keyof
   if (value.streamFadeEnabled) delete persisted.streamFadeEnabled;
   if (value.showPartnerReplyQuotes !== false) delete persisted.showPartnerReplyQuotes;
   if (value.sessionNotificationsEnabled) delete persisted.sessionNotificationsEnabled;
-  if (!value.newSessionWorktreeEnabled) delete persisted.newSessionWorktreeEnabled;
-  if (!value.newSessionWorktreeOnDemand) delete persisted.newSessionWorktreeOnDemand;
   if (Object.keys(value.worktreeModeByProject).length === 0) delete persisted.worktreeModeByProject;
   if (Object.keys(value.worktreeProfilesByProject).length === 0) delete persisted.worktreeProfilesByProject;
   if (Object.keys(value.worktreeClutterSnoozedUntilByTarget).length === 0) delete persisted.worktreeClutterSnoozedUntilByTarget;
@@ -2869,7 +2855,7 @@ export function withProjectWorktreeProfile(
   return normalizeWorktreeProfiles(next);
 }
 
-export type WorktreePreference = "main" | "immediate" | "on-demand";
+export type WorktreePreference = import("@joko/connection-transport").WorktreePreference;
 
 function normalizeProjectModes(value: unknown): UiPreferences["worktreeModeByProject"] {
   if (!value || typeof value !== "object" || Array.isArray(value)) return {};
@@ -2885,17 +2871,9 @@ export function projectWorktreeOverride(
   return preferences.worktreeModeByProject?.[projectKey];
 }
 
-export function globalWorktreePreference(preferences: Partial<UiPreferences>): WorktreePreference {
-  return !preferences.newSessionWorktreeEnabled ? "main" : preferences.newSessionWorktreeOnDemand ? "on-demand" : "immediate";
-}
-
 export function withWorktreePreference(
-  current: UiPreferences, projectKey: string | undefined, mode: WorktreePreference | "follow"
+  current: UiPreferences, projectKey: string, mode: WorktreePreference | "follow"
 ): UiPreferences {
-  if (projectKey === undefined) {
-    if (mode === "follow") throw new Error("The global checkout choice must be explicit.");
-    return { ...current, newSessionWorktreeEnabled: mode !== "main", newSessionWorktreeOnDemand: mode === "on-demand" };
-  }
   if (!/^[a-f0-9]{64}$/u.test(projectKey)) throw new Error("A paired project is required for worktree preferences.");
   const projects = { ...current.worktreeModeByProject };
   delete projects[projectKey];

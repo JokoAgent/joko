@@ -760,15 +760,15 @@ it.each([
     bootstrap: {
       composerSendShortcut: "modifier-enter" as const, messageNavRailEnabled: false,
       streamFadeEnabled: false, webLinkOpenPreference: "sidebar" as const, localLinkOpenPreference: "external" as const,
-      personalizationPrompts: { "owner-a": "Use concise answers.", "owner-b": "Explain tradeoffs." }, newSessionWorktreeEnabled: true
+      personalizationPrompts: { "owner-a": "Use concise answers.", "owner-b": "Explain tradeoffs." }, worktreeModeByProject: { [worktreePreferenceKey("owner", "/review")]: "on-demand" as const }
     },
     stale: {
       composerSendShortcut: "enter" as const, messageNavRailEnabled: false, streamFadeEnabled: false,
-      personalizationPrompts: { "owner-a": "Retired instructions." }, newSessionWorktreeEnabled: true
+      personalizationPrompts: { "owner-a": "Retired instructions." }, worktreeModeByProject: { [worktreePreferenceKey("owner", "/review")]: "on-demand" as const }
     },
     newest: {
       composerSendShortcut: "modifier-enter" as const, messageNavRailEnabled: true, streamFadeEnabled: true,
-      personalizationPrompts: { "owner-b": "Explain tradeoffs." }, newSessionWorktreeEnabled: false
+      personalizationPrompts: { "owner-b": "Explain tradeoffs." }, worktreeModeByProject: {}
     }
   }
 ])("closes $name bootstrap hints and drops failed, stale, or retired reads", async ({ publish, bootstrap, stale, newest, channelName, kind }) => {
@@ -895,7 +895,7 @@ it.each([
       await controller.setStreamFadeEnabled(false);
       await controller.setLinkOpenPreference("web", "sidebar");
       await controller.setLinkOpenPreference("local", "external");
-      await controller.setNewSessionWorktreeEnabled(true);
+      await controller.setWorktreePreference(worktreePreferenceKey("owner", "/review"), "on-demand");
     },
     applySecond: async (controller: AppController) => {
       await controller.setComposerSendShortcut("enter");
@@ -905,20 +905,20 @@ it.each([
       await controller.resetStreamFadeEnabled();
       await controller.resetLinkOpenPreference("web");
       await controller.resetLinkOpenPreference("local");
-      await controller.setNewSessionWorktreeEnabled(false);
+      await controller.setWorktreePreference(worktreePreferenceKey("owner", "/review"), "follow");
     },
     externalFirst: { homeUsageDashboardByOwner: { "owner-a": false }, personalizationPrompts: { "owner-a": "Use concise answers.", "owner-b": "Explain tradeoffs." } },
     externalSecond: { homeUsageDashboardByOwner: { "owner-a": true }, personalizationPrompts: { "owner-b": "Explain tradeoffs." } },
     firstProjection: {
       composerSendShortcut: "modifier-enter", messageNavRailEnabled: false, streamFadeEnabled: false,
       worktreeModelNaming: true, showIgnoredDirectories: true, homeUsageDashboardByOwner: { "owner-a": false },
-      webLinkOpenPreference: "sidebar", localLinkOpenPreference: "external", newSessionWorktreeEnabled: true,
+      webLinkOpenPreference: "sidebar", localLinkOpenPreference: "external", worktreeModeByProject: { [worktreePreferenceKey("owner", "/review")]: "on-demand" as const },
       personalizationPrompts: { "owner-a": "Use concise answers.", "owner-b": "Explain tradeoffs." }
     },
     secondProjection: {
       composerSendShortcut: "enter", messageNavRailEnabled: true, streamFadeEnabled: true,
       worktreeModelNaming: false, showIgnoredDirectories: false, homeUsageDashboardByOwner: { "owner-a": true },
-      webLinkOpenPreference: "external", localLinkOpenPreference: "sidebar", newSessionWorktreeEnabled: false,
+      webLinkOpenPreference: "external", localLinkOpenPreference: "sidebar", worktreeModeByProject: {},
       personalizationPrompts: { "owner-b": "Explain tradeoffs." }
     }
   },
@@ -930,8 +930,8 @@ it.each([
     applySecond: (controller: AppController) => controller.setProjectWorktreeEnabled(worktreePreferenceKey("node", "D:\\Projects\\Current"), false),
     externalFirst: { worktreeModeByProject: { [worktreePreferenceKey("node", "d:/Projects/Other")]: "immediate" as const } },
     externalSecond: {},
-    firstProjection: { newSessionWorktreeEnabled: false, worktreeModeByProject: { [worktreePreferenceKey("node", "d:/Projects/Current")]: "immediate" as const, [worktreePreferenceKey("node", "d:/Projects/Other")]: "immediate" as const } },
-    secondProjection: { newSessionWorktreeEnabled: false, worktreeModeByProject: { [worktreePreferenceKey("node", "d:/Projects/Current")]: "main" as const, [worktreePreferenceKey("node", "d:/Projects/Other")]: "immediate" as const } }
+    firstProjection: { worktreeModeByProject: { [worktreePreferenceKey("node", "d:/Projects/Current")]: "immediate" as const, [worktreePreferenceKey("node", "d:/Projects/Other")]: "immediate" as const } },
+    secondProjection: { worktreeModeByProject: { [worktreePreferenceKey("node", "d:/Projects/Current")]: "main" as const, [worktreePreferenceKey("node", "d:/Projects/Other")]: "immediate" as const } }
   }
 ])("hot-converges $name after queued local preference mutations", async ({ changed, publish, applyFirst, applySecond, externalFirst, externalSecond, firstProjection, secondProjection }) => {
   vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() }));

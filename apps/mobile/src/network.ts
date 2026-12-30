@@ -2,7 +2,7 @@ import { remoteDesktopPeerKey } from "./remote-desktop-peer";
 import { Code, ConnectError, createClient, type Interceptor, type Transport } from "@connectrpc/connect";
 import { mapSparseProfiles, type WorktreeSparseCatalog } from "@joko/contracts";
 import type { MobileBranchRpc } from "./mobile-worktree-branch";
-import { watchWorktreeSourcePreference, readWorktreeSourcePreference, writeWorktreeSourcePreference, projectCheckout, type ProjectCheckout, createProjectCreationClient, type ProjectCreationClient } from "@joko/connection-transport";
+import { watchWorktreePreferences, readCheckoutDefault, readWorktreeSourcePreference, writeWorktreeSourcePreference, projectCheckout, type ProjectCheckout, createProjectCreationClient, type ProjectCreationClient } from "@joko/connection-transport";
 import { isViewedPartnerReply, type ViewedPartnerPrivateThread, type ViewedPartnerReply } from "@joko/contracts";
 import type { DiscoverNativeSessionsResponse, NativeSessionCandidate } from "@joko/contracts";
 import { projectAutomationPreview, type ProjectAutomationPreview } from "@joko/contracts";
@@ -661,6 +661,7 @@ export interface ScheduleHistoryPage {
 
 export interface MobileTargetWorktreeProbe {
   readonly sourcePreference?: import("@joko/connection-transport").WorktreeSourcePreference;
+  readonly checkoutDefault?: import("@joko/connection-transport").CheckoutDefault;
   readonly onDemandAvailable?: boolean;
   readonly sparseProfiles?: WorktreeSparseCatalog;
   readonly targetId: string;
@@ -3557,13 +3558,17 @@ export const mobileNetwork: MobileNetwork = {
       targetId,
       eligibility: mobileWorktreeEligibility(response.eligibility),
       ...(response.sourcePreference && { sourcePreference: readWorktreeSourcePreference(targetId, response.sourcePreference) }),
+      ...(response.checkoutDefault && { checkoutDefault: readCheckoutDefault(targetId, response.sourcePreference?.projectBinding, response.checkoutDefault) }),
       ...(response.onDemandAvailable && { onDemandAvailable: true }),
       ...(includeSparseProfiles && response.sparseProfiles && { sparseProfiles: mapSparseProfiles(response.sparseProfiles) }),
       canRefreshRemote: response.canRefreshRemote
     };
   },
-  watchTargetWorktreeSourcePreference: (credential, targetId, initial, signal) =>
-    watchWorktreeSourcePreference(credentialTransport(credential), targetId, initial, signal),
+  async *watchTargetWorktreeSourcePreference(credential, targetId, initial, signal) {
+    for await (const update of watchWorktreePreferences(credentialTransport(credential), targetId, initial, signal)) {
+      if (update.sourcePreference) yield update.sourcePreference;
+    }
+  },
   setTargetWorktreeSourcePreference: (credential, targetId, expectedRevision, sourceRef, signal) =>
     writeWorktreeSourcePreference(credentialTransport(credential), targetId, expectedRevision, sourceRef, signal),
   projectCheckout: (credential, input) => projectCheckout({ ...input, transport: credentialTransport(credential) }),

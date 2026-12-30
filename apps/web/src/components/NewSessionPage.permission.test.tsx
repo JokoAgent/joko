@@ -272,14 +272,14 @@ function controller(snapshotValue: AppSnapshot): AppController {
     state: {
       connectionState: "connected",
       snapshot: snapshotValue,
-      preferences: { locale: "en", composerSendShortcut: "enter", newSessionWorktreeEnabled: false }
+      preferences: { locale: "en", composerSendShortcut: "enter" }
     },
     readNewSessionDraft: vi.fn(async () => draft()),
     saveNewSessionDraft: vi.fn(async () => undefined),
     prepareTargetWorkspace: vi.fn(async () => undefined),
     probeTargetWorktree: vi.fn(async (targetId: string) => ({ targetId, eligibility: "unavailable", canRefreshRemote: false })),
     listTargetWorktreeSources: vi.fn(async () => []),
-    setNewSessionWorktreeEnabled: vi.fn(async () => undefined)
+    setProjectWorktreeEnabled: vi.fn(async () => undefined)
   } as unknown as AppController;
 }
 

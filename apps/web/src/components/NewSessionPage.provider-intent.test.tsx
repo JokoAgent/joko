@@ -43,8 +43,8 @@ it("applies an exact one-time Provider intent after draft hydration and keeps un
     text: "Saved text", editorDocument: plainTextToComposerDocument("Saved text"), mentions: [], inlineMentionRanges: [], attachments: [attachment] };
   const read = vi.fn(async () => draft), save = vi.fn(async (_draft: NewSessionLocalDraft) => undefined), submit = vi.fn();
   let controller = { state: { activeProfile: profile, snapshot, connectionGeneration: 4, connectionState: "connected", route: { kind: "newSession" },
-    navigationRevision: 1, preferences: { locale: "en", newSessionWorktreeEnabled: false } }, readNewSessionDraft: read, saveNewSessionDraft: save,
-    refreshProviderModels: vi.fn(async () => undefined), setNewSessionWorktreeEnabled: vi.fn(async () => undefined) } as unknown as AppController;
+    navigationRevision: 1, preferences: { locale: "en" } }, readNewSessionDraft: read, saveNewSessionDraft: save,
+    refreshProviderModels: vi.fn(async () => undefined), setProjectWorktreeEnabled: vi.fn(async () => undefined) } as unknown as AppController;
   const request = (backendId: string, requestId: string): NewSessionModelRequest => ({ backendId, requestId, profile, providerId: "same-provider",
     modelId: "same-model", connectionGeneration: 4, snapshotGeneration: "2" });
   const container = document.body.appendChild(document.createElement("div")); root = createRoot(container);

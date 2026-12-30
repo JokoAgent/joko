@@ -277,7 +277,7 @@ function controller(route: AppRoute, connectionState: ControllerState["connectio
     prepareTargetWorkspace: vi.fn(async () => undefined),
     probeTargetWorktree: vi.fn(async (targetId: string) => ({ targetId, eligibility: "unavailable", canRefreshRemote: false })),
     listTargetWorktreeSources: vi.fn(async () => []),
-    setNewSessionWorktreeEnabled: vi.fn(async () => undefined)
+    setProjectWorktreeEnabled: vi.fn(async () => undefined)
   } as unknown as AppController;
   return {
     value,

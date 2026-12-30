@@ -113,6 +113,53 @@ describe("WorktreeService idle auto-cleanup & main-checkout RPCs", () => {
     }
   }
 
+  it("shares the computer checkout default across trusted projects and fences edits on the reviewed target",
+    { timeout: 30_000 }, () => withRepository(async ({ service, store, repoDir, coordinator, ctx, host, backendId }) => {
+      const targetId = "target-main";
+      const first = await service.probeTargetWorktree(create(contract.ProbeTargetWorktreeRequestSchema, { targetId }), ctx);
+      const { IMMEDIATE, MAIN, ON_DEMAND, UNSPECIFIED } = contract.NewTaskCheckoutMode;
+      expect(first.checkoutDefault).toMatchObject({ sequence: 0n, atRepositoryRoot: true, mode: ON_DEMAND,
+        projectBinding: first.sourcePreference!.projectBinding });
+      const revision = first.checkoutDefault!.revision!;
+      const phone = store.createConnection({ id: "phone-default", name: "Phone", authKeyDigest: "digest-default" });
+      const other = createWorktreeConnectService(coordinator, store, () => ({ connectionId: phone.id, authKeyDigest: phone.authKeyDigest }));
+      const write = (expectedRevision: string, mode: contract.NewTaskCheckoutMode, id = targetId) =>
+        other.setNewTaskCheckoutDefault(create(contract.SetNewTaskCheckoutDefaultRequestSchema, { targetId: id, expectedRevision, mode }), ctx);
+      const project = { id: "nested", backendId, displayName: "Nested", workspaceRoot: join(repoDir, "sub"), managed: false };
+      await mkdir(project.workspaceRoot);
+      await host.registerTarget({ ...project, trusted: false });
+      const nested = create(contract.ProbeTargetWorktreeRequestSchema, { targetId: project.id });
+      expect((await service.probeTargetWorktree(nested, ctx)).checkoutDefault).toBeUndefined();
+      await expect(write(revision, MAIN, project.id)).rejects.toMatchObject({ code: Code.PermissionDenied });
+      await host.registerTarget({ ...project, trusted: true });
+      const before = await service.probeTargetWorktree(nested, ctx);
+      expect(before.checkoutDefault).toMatchObject({ atRepositoryRoot: false, mode: ON_DEMAND });
+      await expect(write(revision, MAIN, project.id)).rejects.toMatchObject({ code: Code.Aborted });
+      await expect(write(revision, UNSPECIFIED)).rejects.toMatchObject({ code: Code.InvalidArgument });
+      const stream = service.watchTargetWorktreePreferences(create(contract.WatchTargetWorktreePreferencesRequestSchema, {
+        targetId: project.id, projectBinding: before.sourcePreference!.projectBinding
+      }), ctx)[Symbol.asyncIterator]();
+      expect((await stream.next()).value.checkoutDefault).toEqual(before.checkoutDefault);
+      const next = stream.next();
+      const saved = (await write(revision, IMMEDIATE)).checkoutDefault!;
+      expect(saved.sequence).toBeGreaterThan(first.checkoutDefault!.sequence!);
+      expect(saved).toMatchObject({ mode: IMMEDIATE, sequence: store.getSetting("service", "new-task", "checkout-default").revision,
+        atRepositoryRoot: true });
+      const notice = (await next).value;
+      expect(notice.checkoutDefault).toMatchObject({ mode: IMMEDIATE, sequence: saved.sequence, atRepositoryRoot: false });
+      expect(notice.sourcePreference).toEqual(before.sourcePreference);
+      await stream.return?.();
+      await expect(write(revision, MAIN)).rejects.toMatchObject({ code: Code.Aborted });
+      expect((await write(saved.revision!, IMMEDIATE)).checkoutDefault).toEqual(saved);
+      const off = (await write(saved.revision!, MAIN)).checkoutDefault!;
+      expect(off.sequence).toBeGreaterThan(saved.sequence!);
+      expect(off).toMatchObject({ mode: MAIN, sequence: store.getSetting("service", "new-task", "checkout-default").revision });
+      store.revokeConnection(phone.id);
+      await expect(write(off.revision!, ON_DEMAND)).rejects.toMatchObject({ code: Code.Unauthenticated });
+      expect((await service.probeTargetWorktree(nested, ctx)).checkoutDefault).toMatchObject({ mode: MAIN, sequence: off.sequence });
+      expect(await git(repoDir, ["status", "--porcelain"])).toBe("");
+    }));
+
   it("streams only the original repository source preference and closes on revocation",
     { timeout: 30_000 }, () => withRepository(async ({ service, store, repoDir, coordinator, ctx }) => {
       const targetId = "target-main";
@@ -121,18 +168,18 @@ describe("WorktreeService idle auto-cleanup & main-checkout RPCs", () => {
       let revoke: (() => void) | undefined;
       const other = createWorktreeConnectService(coordinator, store, () => ({ connectionId: phone.id, authKeyDigest: phone.authKeyDigest }),
         { onRevoked: (id, stop) => { expect(id).toBe(phone.id); revoke = stop; return () => { revoke = undefined; }; } });
-      const watch = (projectBinding: string) => other.watchTargetWorktreeSourcePreference(
-        create(contract.WatchTargetWorktreeSourcePreferenceRequestSchema, { targetId, projectBinding }), ctx)[Symbol.asyncIterator]();
+      const watch = (projectBinding: string) => other.watchTargetWorktreePreferences(
+        create(contract.WatchTargetWorktreePreferencesRequestSchema, { targetId, projectBinding }), ctx)[Symbol.asyncIterator]();
       await expect(watch("0".repeat(64)).next()).rejects.toMatchObject({ code: Code.Aborted });
       const stream = watch(first.projectBinding!);
       const write = async (expectedRevision: string, sourceRef?: string) => (await service.setTargetWorktreeSourcePreference(
         create(contract.SetTargetWorktreeSourcePreferenceRequestSchema, { targetId, sourceRef, expectedRevision }), ctx)).preference!;
       const saved = await write(first.revision!, "refs/heads/main");
-      expect((await stream.next()).value).toMatchObject({ preference: { revision: saved.revision, sourceRef: "refs/heads/main" } });
+      expect((await stream.next()).value).toMatchObject({ sourcePreference: { revision: saved.revision, sourceRef: "refs/heads/main" } });
       const clearing = stream.next();
       const cleared = await write(saved.revision!);
       const notification = await clearing;
-      expect(notification.value.preference).toEqual(cleared);
+      expect(notification.value.sourcePreference).toEqual(cleared);
       expect(cleared.sequence).toBeGreaterThan(saved.sequence!);
       const end = stream.next();
       store.revokeConnection(phone.id);

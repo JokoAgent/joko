@@ -2,6 +2,7 @@ import { execFile } from "node:child_process";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
+import { NewTaskCheckoutMode } from "@joko/contracts";
 import { PI_LIKE_PROFILE } from "@joko/testkit";
 import { chromium, type Browser, type Page } from "playwright-core";
 import { afterEach, expect, it } from "vitest";
@@ -178,15 +179,24 @@ mountedIt("follows the global on-demand choice after a project override and send
   await picker.click();
   const choice = (scope: string, name: string) => page.getByRole("radiogroup", { name: scope, exact: true })
     .getByRole("radio", { name, exact: true });
-  const global = choice("Global default", "On demand"), timing = choice("Checkout timing", "On demand");
+  const global = choice("Default on this computer", "On demand"), timing = choice("Checkout timing", "On demand");
+  const observer = (await node.pair("Other checkout settings reader")).clients.worktree;
+  const probe = async () => (await observer.probeTargetWorktree({ targetId })).checkoutDefault;
+  const initial = await probe();
+  expect(initial).toMatchObject({ mode: NewTaskCheckoutMode.ON_DEMAND, atRepositoryRoot: true, sequence: 0n });
+  await expect.poll(() => global.isChecked()).toBe(true);
+  await observer.setNewTaskCheckoutDefault({ targetId, expectedRevision: initial!.revision, mode: NewTaskCheckoutMode.MAIN });
+  await expect.poll(() => choice("Default on this computer", "Main workspace").isChecked()).toBe(true);
+  await pane.locator('[data-worktree-mode="main"]').waitFor();
   await global.click();
+  await expect.poll(probe).toMatchObject({ mode: NewTaskCheckoutMode.ON_DEMAND });
   await pane.locator('[data-worktree-mode="new"]').waitFor();
   await expect.poll(() => timing.isChecked()).toBe(true);
   await choice("Checkout timing", "Immediately").click();
   await expect.poll(() => timing.isChecked()).toBe(false);
   expect(await global.isChecked()).toBe(true);
-  await page.getByRole("button", { name: "Use global default", exact: true }).click();
-  await page.getByText("Using global default", { exact: true }).waitFor();
+  await page.getByRole("button", { name: "Use computer default", exact: true }).click();
+  await page.getByText("Using computer default", { exact: true }).waitFor();
   await expect.poll(() => timing.isChecked()).toBe(true);
   await page.keyboard.press("Escape");
   const message = "Inspect the pinned project before starting work";
@@ -201,7 +211,7 @@ mountedIt("follows the global on-demand choice after a project override and send
     for (const theme of ["light", "dark"] as const) {
       await setBrowserColorScheme(page, theme);
       if (await picker.getAttribute("aria-expanded") !== "true") await picker.click();
-      await page.getByText("Using global default", { exact: true }).waitFor();
+      await page.getByText("Using computer default", { exact: true }).waitFor();
       await expect.poll(() => timing.isChecked()).toBe(true);
       // Reopening first renders the saved selection while branch discovery
       // temporarily disables changes. Disabled buttons cannot receive focus.

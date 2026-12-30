@@ -1,4 +1,4 @@
-import { canRememberSource, repositoryPreference, sourceKey } from "./worktree-source-preference.js";
+import { canRememberSource, checkoutDefault, repositoryPreference, sourceKey, storeCheckoutDefault } from "./worktree-source-preference.js";
 import { create } from "@bufbuild/protobuf";
 import { ProjectionPulse } from "./projection-pulse.js";
 import { supportsProjectCheckout } from "./session-project-checkout.js";
@@ -26,7 +26,7 @@ import {
 const DEFAULT_PAGE_SIZE = 100;
 const MAXIMUM_PAGE_SIZE = 500;
 
-const sourceObservers = new WeakMap<OperationalStore, Map<string, Set<ProjectionPulse>>>();
+const preferenceObservers = new WeakMap<OperationalStore, Map<string, Set<ProjectionPulse>>>();
 
 export interface WorktreeConnectServiceOptions {
   readonly auxiliary?: WorktreeNamingRoute;
@@ -56,6 +56,23 @@ export function createWorktreeConnectService(
   const requireConnectionFence = (context: HandlerContext): (() => void) => {
     const owner = authenticate(context) as { readonly connectionId?: string; readonly authKeyDigest?: string } | undefined;
     return requireOwnerFence(owner);
+  };
+
+  const preferenceProject = async (targetId: string, context: HandlerContext, assertOwner: () => void) => {
+    const target = store.getTarget(targetId);
+    if (!canRememberSource(target)) throw new ConnectError("Select a trusted local project.", Code.PermissionDenied);
+    const assertCurrent = () => {
+      context.signal.throwIfAborted();
+      assertOwner();
+      if (store.getTarget(targetId).revision !== target.revision) throw new ConnectError("The original project changed.", Code.Aborted);
+    };
+    const service = requireCoordinator(coordinator);
+    assertCurrent();
+    const probe = await service.probe(target.descriptor);
+    assertCurrent();
+    const root = probe.repositoryRoot;
+    if (probe.eligibility !== "eligible" || !root) throw new ConnectError("The repository is unavailable.", Code.FailedPrecondition);
+    return { target, root, assertCurrent, service };
   };
 
   return {
@@ -132,6 +149,9 @@ export function createWorktreeConnectService(
       }
       return create(contract.ProbeTargetWorktreeResponseSchema, {
         sourcePreference,
+        ...(sourcePreference && probe.repositoryRoot && {
+          checkoutDefault: checkoutDefault(store, target, probe.repositoryRoot, sourcePreference.projectBinding)
+        }),
         ...(probe.eligibility === "eligible" && store.getTarget(target.descriptor.id).revision === target.revision
           && supportsProjectCheckout(target.descriptor, store.getBackend(target.descriptor.backendId).descriptor.adapterKind)
           ? { onDemandAvailable: true } : {}),
@@ -145,26 +165,16 @@ export function createWorktreeConnectService(
       });
     }),
 
-    watchTargetWorktreeSourcePreference: async function* (request, context) {
+    watchTargetWorktreePreferences: async function* (request, context) {
       const owner = authenticate(context) as { connectionId?: string; authKeyDigest?: string } | undefined;
       const assertOwner = requireOwnerFence(owner);
       const targetId = publicTargetId(request.targetId);
-      const target = store.getTarget(targetId);
-      if (!canRememberSource(target)) throw new ConnectError("Select a trusted local project.", Code.PermissionDenied);
-      const assertActive = () => {
-        context.signal.throwIfAborted();
-        assertOwner();
-        if (store.getTarget(targetId).revision !== target.revision) throw new ConnectError("The original project changed.", Code.Aborted);
-      };
-      assertActive();
-      const probe = await worktreeRpc(() => requireCoordinator(coordinator).probe(target.descriptor));
-      assertActive();
-      const root = probe.repositoryRoot;
-      if (probe.eligibility !== "eligible" || !root) throw new ConnectError("The repository is unavailable.", Code.FailedPrecondition);
+      const { target, root, assertCurrent } = await worktreeRpc(() => preferenceProject(targetId, context, assertOwner));
+      assertCurrent();
       const { preference, scope } = repositoryPreference(store, target, root);
       if (preference.projectBinding !== request.projectBinding) throw new ConnectError("The project changed. Refresh first.", Code.Aborted);
-      const byRepository = sourceObservers.get(store) ?? new Map<string, Set<ProjectionPulse>>();
-      sourceObservers.set(store, byRepository);
+      const byRepository = preferenceObservers.get(store) ?? new Map<string, Set<ProjectionPulse>>();
+      preferenceObservers.set(store, byRepository);
       const observers = byRepository.get(scope) ?? new Set<ProjectionPulse>();
       byRepository.set(scope, observers);
       const pulse = new ProjectionPulse(context.signal);
@@ -175,11 +185,13 @@ export function createWorktreeConnectService(
         // probe and subscription cannot be missed. Coalesce to the latest row.
         let previous: string | undefined;
         do {
-          assertActive();
-          const current = repositoryPreference(store, target, root).preference;
-          if (current.revision !== previous) {
-            previous = current.revision;
-            yield create(contract.WatchTargetWorktreeSourcePreferenceResponseSchema, { preference: current });
+          assertCurrent();
+          const sourcePreference = repositoryPreference(store, target, root).preference;
+          const mode = checkoutDefault(store, target, root, sourcePreference.projectBinding);
+          const revision = sourcePreference.revision + mode.revision;
+          if (revision !== previous) {
+            previous = revision;
+            yield create(contract.WatchTargetWorktreePreferencesResponseSchema, { sourcePreference, checkoutDefault: mode });
           }
         } while (await pulse.next());
       } finally {
@@ -190,27 +202,38 @@ export function createWorktreeConnectService(
       }
     },
 
+    setNewTaskCheckoutDefault: async (request, context) => worktreeRpc(async () => {
+      const assertOwner = requireConnectionFence(context);
+      const { mode, expectedRevision } = request;
+      if (!/^[a-f0-9]{64}$/u.test(expectedRevision) || ![contract.NewTaskCheckoutMode.MAIN,
+        contract.NewTaskCheckoutMode.IMMEDIATE, contract.NewTaskCheckoutMode.ON_DEMAND].includes(mode)) {
+        throw new ConnectError("Select a checkout mode on the original project.", Code.InvalidArgument);
+      }
+      const { target, root, assertCurrent } = await preferenceProject(publicTargetId(request.targetId), context, assertOwner);
+      const { result, changed } = store.transaction(() => {
+        assertCurrent();
+        const { projectBinding } = repositoryPreference(store, target, root).preference;
+        const previous = checkoutDefault(store, target, root, projectBinding);
+        if (previous.revision !== expectedRevision) throw new ConnectError("The computer default changed. Refresh first.", Code.Aborted);
+        const changed = previous.mode !== mode;
+        if (changed) storeCheckoutDefault(store, mode);
+        return { result: create(contract.SetNewTaskCheckoutDefaultResponseSchema, {
+          checkoutDefault: checkoutDefault(store, target, root, projectBinding)
+        }), changed };
+      });
+      if (changed) preferenceObservers.get(store)?.forEach(observers => observers.forEach(observer => observer.notify()));
+      return result;
+    }),
+
     setTargetWorktreeSourcePreference: async (request, context) => worktreeRpc(async () => {
       const assertOwner = requireConnectionFence(context);
       const targetId = publicTargetId(request.targetId);
-      const target = store.getTarget(targetId);
       const { sourceRef, expectedRevision } = request;
       if (!/^[a-f0-9]{64}$/u.test(expectedRevision) || (sourceRef !== undefined
         && (sourceRef.length > 1024 || !/^refs\/(heads|remotes)\/[^\p{Cc}\u2028\u2029]+$/u.test(sourceRef)))) {
         throw new ConnectError("Select an exact source branch from the current project.", Code.InvalidArgument);
       }
-      if (!canRememberSource(target)) throw new ConnectError("Select a trusted local project.", Code.PermissionDenied);
-      const assertCurrent = () => {
-        context.signal.throwIfAborted();
-        assertOwner();
-        if (store.getTarget(targetId).revision !== target.revision) throw new ConnectError("The original project changed.", Code.Aborted);
-      };
-      const service = requireCoordinator(coordinator);
-      assertCurrent();
-      const probe = await service.probe(target.descriptor);
-      assertCurrent();
-      const root = probe.repositoryRoot;
-      if (probe.eligibility !== "eligible" || !root) throw new ConnectError("The repository is unavailable.", Code.FailedPrecondition);
+      const { target, root, service, assertCurrent } = await preferenceProject(targetId, context, assertOwner);
       if (sourceRef !== undefined) {
         const sources = await service.listSources(target.descriptor);
         assertCurrent();
@@ -228,7 +251,7 @@ export function createWorktreeConnectService(
           { preference: repositoryPreference(store, target, root).preference });
         return { result, changedScope: changed ? scope : undefined };
       });
-      if (changedScope) sourceObservers.get(store)?.get(changedScope)?.forEach(observer => observer.notify());
+      if (changedScope) preferenceObservers.get(store)?.get(changedScope)?.forEach(observer => observer.notify());
       return result;
     }),
 

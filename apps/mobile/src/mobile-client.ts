@@ -12683,7 +12683,7 @@ export class MobileClient {
     return { targetId, eligibility: probe.eligibility, canRefreshRemote: probe.canRefreshRemote,
       ...(probe.eligibility === "eligible" && probe.sourcePreference && !this.#joinedTask
         && this.#state.owner?.scope?.kind.case === "owner" && this.#newTaskAuthority(targetId, this.#state.owner)?.workspace?.trusted
-        && { sourcePreference: probe.sourcePreference }),
+        && { sourcePreference: probe.sourcePreference, checkoutDefault: probe.checkoutDefault }),
       ...(probe.eligibility === "eligible" && probe.onDemandAvailable
         && this.#newTaskAuthority(targetId, this.#state.owner)?.workspace?.trusted && { onDemandAvailable: true }),
       ...(probe.sparseProfiles && { sparseProfiles: probe.sparseProfiles }),

@@ -485,8 +485,7 @@ export interface AppController extends OperationApi {
   setPartnerReplyQuotesVisible?(enabled: boolean): Promise<void>;
   resetStreamFadeEnabled(): Promise<void>;
   setSessionNotificationsEnabled(enabled: boolean): Promise<void>;
-  setNewSessionWorktreeEnabled(enabled: boolean): Promise<void>;
-  setWorktreePreference(projectKey: string | undefined, mode: WorktreePreference | "follow"): Promise<void>;
+  setWorktreePreference(projectKey: string, mode: WorktreePreference | "follow"): Promise<void>;
   setProjectWorktreeEnabled(projectKey: string, enabled: boolean): Promise<void>;
   setProjectWorktreeProfile(projectKey: string, profile: import("./model.js").WorktreeSparseProfileSelection | null): Promise<void>;
   snoozeWorktreeClutter(targetKey: string, untilMs?: number): Promise<void>;
@@ -5862,7 +5861,6 @@ export function useAppController(): AppController {
     setPartnerReplyQuotesVisible: showPartnerReplyQuotes => updatePreferences({ showPartnerReplyQuotes }),
     resetStreamFadeEnabled: () => updatePreferences({ streamFadeEnabled: true }),
     setSessionNotificationsEnabled,
-    setNewSessionWorktreeEnabled: enabled => mutatePreferences(current => withWorktreePreference(current, undefined, enabled ? "immediate" : "main")),
     setWorktreePreference: (key, mode) => mutatePreferences(current => withWorktreePreference(current, key, mode)),
     setProjectWorktreeProfile: (projectKey, profile) => mutatePreferences(current => ({
       ...current, worktreeProfilesByProject: withProjectWorktreeProfile(current.worktreeProfilesByProject, projectKey, profile)
@@ -6047,8 +6045,10 @@ export function useAppController(): AppController {
     projectCheckout: targetId => gateway().projectCheckout(targetId),
     suggestWorktreeName: async (targetId, revision, text, signal) => preferencesRef.current.worktreeModelNaming
       ? gateway().suggestWorktreeName?.(targetId, revision, text, signal) : undefined,
-    watchTargetWorktreeSourcePreference: (targetId, initial, signal) =>
-      gateway().watchTargetWorktreeSourcePreference(targetId, initial, signal),
+    watchTargetWorktreePreferences: (targetId, initial, checkoutDefault, signal) =>
+      gateway().watchTargetWorktreePreferences(targetId, initial, checkoutDefault, signal),
+    setNewTaskCheckoutDefault: (targetId, previous, mode, signal) =>
+      gateway().setNewTaskCheckoutDefault(targetId, previous, mode, signal),
     setTargetWorktreeSourcePreference: (targetId, expectedRevision, sourceRef, signal) =>
       gateway().setTargetWorktreeSourcePreference(targetId, expectedRevision, sourceRef, signal),
     probeTargetWorktree: (targetId, signal) => gateway().probeTargetWorktree(targetId, signal),

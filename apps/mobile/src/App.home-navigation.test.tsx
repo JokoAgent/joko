@@ -1734,6 +1734,40 @@ it("keeps a different source's new-task Worker form out of the phone screen and 
   } finally { projectNewTaskWorker.mockReset(); }
 });
 
+it.each([
+  ["on-demand", true, true, undefined, "on-demand"], ["main", true, true, undefined, "main"],
+  ["immediate", true, true, undefined, "immediate"], ["on-demand", true, false, undefined, "main"],
+  ["on-demand", false, true, undefined, "immediate"], ["on-demand", true, true, "main", "main"],
+  ["main", true, true, "on-demand", "on-demand"]
+] as const)("inherits the original computer checkout default %s (capable %s, root %s, local %s)", async (mode, capable, atRepositoryRoot, local, expected) => {
+  prepareWorktreeProject();
+  const identity = { profileId: "profile" };
+  newTaskDrafts.save(identity, { targetId: "project", name: "Review", input: plainTextMobileComposerDraft("Keep my input") });
+  await newTaskDrafts.flush(identity);
+  const proof = vi.spyOn(client, "loadNewTaskWorktree").mockImplementation(async targetId => ({
+    targetId, eligibility: "eligible", sources: [], canRefreshRemote: false, onDemandAvailable: capable,
+    checkoutDefault: { mode, atRepositoryRoot, sequence: mode === "on-demand" ? 0n : 3n,
+      projectBinding: "a".repeat(64), revision: "b".repeat(64) }
+  }));
+  onTestFinished(() => proof.mockRestore());
+  readWorktreeMode.mockClear();
+  saveWorktreeMode.mockClear();
+  await act(async () => root.render(createElement(NewTaskScreen, { colors, state, locale: "en", onBack, onCreated: onNew,
+    onImportedExistingTask() {}, showIncomingShareEmpty: false })));
+  expect(readWorktreeMode).not.toHaveBeenCalled();
+  expect(newTaskDrafts.readSync(identity)?.worktree).toBeUndefined();
+  readWorktreeMode.mockResolvedValueOnce(local);
+  await press(mobileMessage("en", "newTask.projectAccessibility", { name: "Another project" }));
+  expect(readWorktreeMode).toHaveBeenCalledExactlyOnceWith("project-other");
+  const saved = newTaskDrafts.readSync(identity);
+  expect(saved?.targetId).toBe("project-other");
+  expect(saved?.input.text).toBe("Keep my input");
+  expect(saved?.worktree).toEqual(expected === "main" ? undefined :
+    { refreshRemote: false, ...(expected === "on-demand" && { onDemand: true }) });
+  expect(saveWorktreeMode).not.toHaveBeenCalled();
+  expect(createNewTask).not.toHaveBeenCalled();
+});
+
 function prepareWorktreeProject() {
   state = { ...state, node: { serverId: "node", displayName: "Node", version: "1", apiVersion: "v1", health: 1, pairingEnabled: true },
     owner: create(SnapshotSchema, { ...state.owner!,

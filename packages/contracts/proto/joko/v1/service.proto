@@ -574,7 +574,8 @@ service BrowserService {
 service WorktreeService {
   rpc SuggestWorktreeName(SuggestWorktreeNameRequest) returns (SuggestWorktreeNameResponse);
   rpc ProbeTargetWorktree(ProbeTargetWorktreeRequest) returns (ProbeTargetWorktreeResponse);
-  rpc WatchTargetWorktreeSourcePreference(WatchTargetWorktreeSourcePreferenceRequest) returns (stream WatchTargetWorktreeSourcePreferenceResponse);
+  rpc WatchTargetWorktreePreferences(WatchTargetWorktreePreferencesRequest) returns (stream WatchTargetWorktreePreferencesResponse);
+  rpc SetNewTaskCheckoutDefault(SetNewTaskCheckoutDefaultRequest) returns (SetNewTaskCheckoutDefaultResponse);
   rpc SetTargetWorktreeSourcePreference(SetTargetWorktreeSourcePreferenceRequest) returns (SetTargetWorktreeSourcePreferenceResponse);
   rpc ListTargetWorktreeSources(ListTargetWorktreeSourcesRequest) returns (ListTargetWorktreeSourcesResponse);
   rpc GetTargetWorktreeBranchStatus(GetTargetWorktreeBranchStatusRequest) returns (GetTargetWorktreeBranchStatusResponse);
@@ -2011,7 +2012,7 @@ enum WorktreeEligibility {
 
 message ProbeTargetWorktreeRequest {
   string target_id = 1;
-  // Legacy callers do not require a repository configuration read.
+  // Only request the repository configuration for a checkout selector.
   bool include_sparse_profiles = 2;
 }
 
@@ -2028,6 +2029,7 @@ message ProbeTargetWorktreeResponse {
   optional bool on_demand_available = 8;
   // Available on the original trusted local project.
   TargetWorktreeSourcePreference source_preference = 9;
+  NewTaskCheckoutDefault checkout_default = 10;
 }
 
 message TargetWorktreeSourcePreference {
@@ -2040,13 +2042,42 @@ message TargetWorktreeSourcePreference {
   uint64 sequence = 5;
 }
 
-message WatchTargetWorktreeSourcePreferenceRequest {
+message WatchTargetWorktreePreferencesRequest {
   string target_id = 1;
   string project_binding = 2;
 }
 
-message WatchTargetWorktreeSourcePreferenceResponse {
-  TargetWorktreeSourcePreference preference = 1;
+message WatchTargetWorktreePreferencesResponse {
+  TargetWorktreeSourcePreference source_preference = 1;
+  NewTaskCheckoutDefault checkout_default = 2;
+}
+
+enum NewTaskCheckoutMode {
+  NEW_TASK_CHECKOUT_MODE_UNSPECIFIED = 0;
+  NEW_TASK_CHECKOUT_MODE_MAIN = 1;
+  NEW_TASK_CHECKOUT_MODE_IMMEDIATE = 2;
+  NEW_TASK_CHECKOUT_MODE_ON_DEMAND = 3;
+}
+
+// The original computer owns this default. Scope edits to the project in
+// which the user reviewed it. Client-specific project overrides stay local.
+message NewTaskCheckoutDefault {
+  string target_id = 1;
+  string project_binding = 2;
+  NewTaskCheckoutMode mode = 3;
+  string revision = 4;
+  uint64 sequence = 5;
+  bool at_repository_root = 6;
+}
+
+message SetNewTaskCheckoutDefaultRequest {
+  string target_id = 1;
+  string expected_revision = 2;
+  NewTaskCheckoutMode mode = 3;
+}
+
+message SetNewTaskCheckoutDefaultResponse {
+  NewTaskCheckoutDefault checkout_default = 1;
 }
 
 message SetTargetWorktreeSourcePreferenceRequest {

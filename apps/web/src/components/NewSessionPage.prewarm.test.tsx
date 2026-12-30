@@ -38,7 +38,7 @@ async function renderDraft(queue?: NonNullable<AppController["queuedTaskCreation
   const create = vi.fn(async (_draft: NewSessionDraft) => ({ sessionId: `prepared-${++creations}`, generation: 1n }));
   const discard = vi.fn(async (_sessionId: string, _draftId: string, _operationId: string) => undefined);
   const api = { state: { activeProfile: { id: "connection", serverId: "node", deviceId: "device", origin: "https://node.example" }, snapshot,
-    connectionGeneration: 1, navigationRevision: 1, connectionState: "connected", route: { kind: "newSession" }, preferences: { locale: "en", newSessionWorktreeEnabled: false } },
+    connectionGeneration: 1, navigationRevision: 1, connectionState: "connected", route: { kind: "newSession" }, preferences: { locale: "en" } },
     readNewSessionDraft: vi.fn(async () => undefined), saveNewSessionDraft: save,
     ...(queue === undefined ? {} : { queuedTaskCreations: {
       canStart: () => true, canQueue: () => false, list: async () => restore
@@ -170,12 +170,13 @@ it.each([
   const sourceRef = preference && !onDemand && !live ? preferred : main;
   const projectBinding = "d".repeat(64);
   let publish!: () => void, changeAgain!: () => void;
-  const watchTargetWorktreeSourcePreference = vi.fn(async function* () {
+  const watchTargetWorktreePreferences = vi.fn(async function* () {
     if (!live) return;
     await new Promise<void>(resolve => { publish = resolve; });
-    yield { revision: "b".repeat(64), projectBinding, sequence: 2n, sourceRef: main };
+    yield { sourcePreference: { revision: "b".repeat(64), projectBinding, sequence: 2n, sourceRef: main } };
     await new Promise<void>(resolve => { changeAgain = resolve; });
-    yield { revision: "c".repeat(64), projectBinding, sequence: 3n, sourceRef: preferred };
+    yield { sourcePreference: { revision: "c".repeat(64), projectBinding, sequence: 3n, sourceRef: preferred },
+      checkoutDefault: { mode: "main" as const, sequence: 2n, revision: "d".repeat(64), projectBinding, atRepositoryRoot: true } };
   });
   const setTargetWorktreeSourcePreference = vi.fn(async () => ({ revision: "b".repeat(64), projectBinding, sequence: 2n, sourceRef: main }));
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
@@ -237,11 +238,11 @@ it.each([
       navigationRevision: 1,
       connectionState: "connected",
       route: { kind: "newSession" },
-      preferences: { locale: "en", newSessionWorktreeEnabled: !onDemand,
+      preferences: { locale: "en",
         ...(onDemand && { worktreeModeByProject: { [worktreePreferenceKey(extensionSettingsProfileKey(activeProfile), "D:/project")]: "on-demand" } }) }
     },
     setProjectWorktreeEnabled: vi.fn(),
-    watchTargetWorktreeSourcePreference, setTargetWorktreeSourcePreference,
+    watchTargetWorktreePreferences, setTargetWorktreeSourcePreference,
     readNewSessionDraft: vi.fn(async () => undefined),
     saveNewSessionDraft: vi.fn(async (draft: NewSessionLocalDraft) => { saved = draft; }),
     prepareTargetWorkspace: vi.fn(async () => undefined),
@@ -249,6 +250,7 @@ it.each([
       targetId: "project",
       eligibility: "eligible" as const,
       canRefreshRemote: false,
+      checkoutDefault: { mode: "immediate" as const, sequence: 1n, revision, projectBinding, atRepositoryRoot: true },
       ...(onDemand && { onDemandAvailable: true as const }),
       ...(preference && { sourcePreference: { revision, projectBinding, sequence: 1n, sourceRef: preferred } }),
       repositoryRoot: "D:/project",
@@ -287,7 +289,7 @@ it.each([
     await vi.waitFor(() => expect(saved?.worktree?.sourceRef).toBe(preferred));
     expect(setTargetWorktreeSourcePreference).not.toHaveBeenCalled();
     if (live) {
-      expect(watchTargetWorktreeSourcePreference).toHaveBeenCalledOnce();
+      expect(watchTargetWorktreePreferences).toHaveBeenCalledOnce();
       await act(async () => publish());
       await vi.waitFor(() => expect(saved?.worktree?.sourceRef).toBe(main));
     }

@@ -98,7 +98,7 @@ import {
   mobileLoadingIllustration,
 } from "./connection-artwork";
 import { MOBILE_FILE_SHARE_MAXIMUM_BYTES, mobileNetwork } from "./network";
-import { draftLabels, followPairedDraft, prepareNewComposerClear, type DraftNotice } from "@joko/connection-transport";
+import { draftLabels, inheritedCheckoutMode, followPairedDraft, prepareNewComposerClear, type DraftNotice } from "@joko/connection-transport";
 import { sha256 as pairedSha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex as pairedHex } from "@noble/hashes/utils.js";
 import { decodeMobileDraft, encodeMobileDraft, finishMobileDraftInstall, waitForMobileDraftInstall } from "./paired-composer-draft";
@@ -3415,7 +3415,7 @@ export function NewTaskScreen({ colors, state, locale, onBack, onCreated, onImpo
   }, [closeImageEditor, draft.targetId, profileId, state.status]);
   const ownerReady = identity !== undefined && loadedProfileId === profileId && draftReady;
   // Only an explicit switch to a fresh project (or the next blank queued
-  // draft) can take its local mode. Hydrated drafts own their selection.
+  // draft) takes the local override or computer default. Hydrated drafts keep their selection.
   useEffect(() => {
     if (!restoringMode || !ownerReady || modeRequest.failed || !projectMode) return;
     const controller = new AbortController();
@@ -3424,11 +3424,13 @@ export function NewTaskScreen({ colors, state, locale, onBack, onCreated, onImpo
     const current = () => !signal.aborted && mountedRef.current && profileIdRef.current === original
       && draftRef.current.targetId === targetId && !draftRef.current.worktree
       && !mobileNewTaskDrafts.readSync({ profileId: original })?.submission;
-    void projectMode.read(signal).then(async mode => {
+    void projectMode.read(signal).then(async local => {
       if (!current()) return;
+      const proof = local !== "main" && worktreeOwnerKey ? await client.loadNewTaskWorktree(targetId, signal) : undefined;
+      if (!current()) return;
+      const mode = local ?? (proof?.checkoutDefault
+        ? inheritedCheckoutMode(proof.checkoutDefault, !!proof.onDemandAvailable && !draftRef.current.taskModelGroup) : undefined);
       if (mode === "immediate" || mode === "on-demand") {
-        const proof = worktreeOwnerKey ? await client.loadNewTaskWorktree(targetId, signal) : undefined;
-        if (!current()) return;
         const sparseProfile = resolveSparseProfile(proof?.sparseProfiles, undefined);
         const sourceRef = proof?.sourcePreference?.sourceRef;
         patchDraft({ worktree: { refreshRemote: false, ...(mode === "on-demand" && { onDemand: true }),

@@ -311,7 +311,7 @@ async function mount(options: { unavailable?: boolean; pending?: boolean; sendFa
   const nonce = "11111111-1111-4111-8111-111111111111";
   const state = { activeProfile: { id: "profile", serverId: "server", deviceId: "device", name: "Node", origin: "http://node" }, snapshot,
     connectionState: "connected", route: { kind: "newSession", ...(options.pending ? { recommendationNonce: nonce } : {}) }, effectiveLocale: "en",
-    preferences: { locale: "en", composerSendShortcut: "enter", newSessionWorktreeEnabled: false } } as unknown as ControllerState;
+    preferences: { locale: "en", composerSendShortcut: "enter" } } as unknown as ControllerState;
   const getExtension = vi.fn<AppController["getExtension"]>(async (_id, sessionId) => ({ revision: 7n,
     extensions: [options.drift ? { ...extension, revision: 8n } : sessionId === "created-runtime" && !options.missingNewCommand
       ? { ...extension, useSupported: true, commands: [{ name: "sort-docs", description: "Sort docs", sessionId }] } : extension], recoveredFromCorruption: false }));
@@ -336,7 +336,7 @@ async function mount(options: { unavailable?: boolean; pending?: boolean; sendFa
     readPendingExtensionSuggestion: vi.fn(async () => stored), compareAndSetPendingExtensionSuggestion, consumePendingExtensionSuggestion,
     prepareTargetWorkspace: vi.fn(async () => undefined), navigate,
     probeTargetWorktree: vi.fn(async (targetId: string) => ({ targetId, eligibility: "unavailable", canRefreshRemote: false })),
-    listTargetWorktreeSources: vi.fn(async () => []), setNewSessionWorktreeEnabled: vi.fn(async () => undefined)
+    listTargetWorktreeSources: vi.fn(async () => []), setProjectWorktreeEnabled: vi.fn(async () => undefined)
   } as unknown as AppController;
   if (options.pending) stored = { nonce, phase: "ready", extensionId: extension.id, extensionRevision: "7", owner: serializeExtensionSuggestionOwner(extension.owner),
     recommendation: extension.recommendations![0]!, selectedLabel: "Sort my documents", selectedPrompt: "Sort the project documents.",

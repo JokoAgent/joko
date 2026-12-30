@@ -6,7 +6,7 @@ import { promisify } from "node:util";
 import { create, type MessageInitShape } from "@bufbuild/protobuf";
 import { Code, ConnectError } from "@connectrpc/connect";
 import {
-  DeviceKind, EntityKind, EXTENSION_LIVE_SCREEN_PERMISSION, OperationMutationSchema, OperationState, PermissionMode, RunState,
+  DeviceKind, EntityKind, EXTENSION_LIVE_SCREEN_PERMISSION, NewTaskCheckoutMode, OperationMutationSchema, OperationState, PermissionMode, RunState,
   TaskModelGroupSchema, TaskModelGroupStrategy, verifyMobileDiagnosticJournal
 } from "@joko/contracts";
 
@@ -456,9 +456,16 @@ export async function provisionMobileComputer(platform: "android" | "ios") {
             throw new Error("The paired checkout was not released by the original phone task.");
           }
           const initial = await probe();
-          if (!initial.onDemandAvailable || !initial.sourcePreference?.projectBinding
+          if (initial.checkoutDefault?.mode !== NewTaskCheckoutMode.ON_DEMAND || !initial.checkoutDefault.atRepositoryRoot
+            || initial.checkoutDefault.sequence !== 0n || !initial.onDemandAvailable || !initial.sourcePreference?.projectBinding
             || initial.sourcePreference.sourceRef !== undefined || initial.sourcePreference.sequence !== 0n) {
             throw new Error("The paired project does not have a clean, trusted Worktree source.");
+          }
+          const selected = await owner.clients.worktree.setNewTaskCheckoutDefault({
+            targetId, expectedRevision: initial.checkoutDefault.revision, mode: NewTaskCheckoutMode.MAIN
+          });
+          if (selected.checkoutDefault?.mode !== NewTaskCheckoutMode.MAIN || selected.checkoutDefault.sequence <= 0n) {
+            throw new Error("Missing the reviewed main-directory default for the phone checkout test.");
           }
           branchCheck = { connectionId, scope: groupScope(), main, topic: tip, step: 0,
             binding: initial.sourcePreference.projectBinding, sequence: 0n };
@@ -472,6 +479,7 @@ export async function provisionMobileComputer(platform: "android" | "ios") {
         const expectedSource = phase === "source" ? "refs/heads/" + topic : undefined;
         const result = await probe(), preference = result.sourcePreference;
         if (result.currentBranch !== expected || result.headCommit !== head || !result.onDemandAvailable
+          || result.checkoutDefault?.mode !== NewTaskCheckoutMode.MAIN
           || !preference || preference.projectBinding !== check.binding || preference.sourceRef !== expectedSource
           || (phase === "source" || phase === "reset" ? preference.sequence <= check.sequence : preference.sequence !== check.sequence)
           || await projectGit("branch", "--show-current") !== expected || await projectGit("rev-parse", "HEAD") !== head

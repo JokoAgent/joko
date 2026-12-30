@@ -1,7 +1,7 @@
 import { createRouterTransport } from "@connectrpc/connect";
-import { WorktreeService } from "@joko/contracts";
+import { NewTaskCheckoutMode, WorktreeService } from "@joko/contracts";
 import { expect, it, vi } from "vitest";
-import { watchWorktreeSourcePreference, writeWorktreeSourcePreference } from "./worktree-source-preference.js";
+import { watchWorktreePreferences, inheritedCheckoutMode, writeCheckoutDefault, writeWorktreeSourcePreference } from "./worktree-source-preference.js";
 
 const targetId = "project", sourceRef = "refs/remotes/origin/notes", expectedRevision = "a".repeat(64), revision = "b".repeat(64);
 const projectBinding = "d".repeat(64), sequence = 2n;
@@ -28,19 +28,45 @@ it.each([{ targetId: "other" }, { revision: "" }, { sourceRef: "refs/heads/notes
     expect(set).toHaveBeenCalledOnce();
   });
 
+const initialDefault = { mode: "on-demand" as const, revision: expectedRevision, sequence: 0n, atRepositoryRoot: true, projectBinding };
+const computer = { ...initialDefault, targetId, mode: NewTaskCheckoutMode.ON_DEMAND };
+it("distinguishes fresh and saved computer modes, the registered subdirectory and unsupported checkout", () => {
+  expect(inheritedCheckoutMode(initialDefault, true)).toBe("on-demand");
+  expect(inheritedCheckoutMode(initialDefault, false)).toBe("immediate");
+  expect(inheritedCheckoutMode({ ...initialDefault, sequence }, false)).toBe("on-demand");
+  expect(inheritedCheckoutMode({ ...initialDefault, atRepositoryRoot: false }, true)).toBe("main");
+});
+
+it.each(["saved", "foreign", "scope", "stale", "mismatch", "reused", "unspecified"])(
+  "verifies the exact computer checkout default once (%s)", async scenario => {
+    const set = vi.fn(async () => ({ checkoutDefault: { ...computer, revision, sequence, mode: NewTaskCheckoutMode.MAIN,
+      ...(scenario === "foreign" && { targetId: "other" }), ...(scenario === "scope" && { projectBinding: "a".repeat(64) }),
+      ...(scenario === "stale" && { sequence: 0n }), ...(scenario === "mismatch" && { mode: NewTaskCheckoutMode.IMMEDIATE }),
+      ...(scenario === "reused" && { revision: expectedRevision }), ...(scenario === "unspecified" && { mode: NewTaskCheckoutMode.UNSPECIFIED })
+    } }));
+    const transport = createRouterTransport(router => router.service(WorktreeService, { setNewTaskCheckoutDefault: set }));
+    const result = writeCheckoutDefault(transport, targetId, initialDefault, "main", signal);
+    if (scenario === "saved") await expect(result).resolves.toEqual({ ...initialDefault, mode: "main", revision, sequence });
+    else await expect(result).rejects.toThrow();
+    expect(set).toHaveBeenCalledOnce();
+    expect(set.mock.calls[0]?.at(0)).toMatchObject({ targetId, expectedRevision, mode: NewTaskCheckoutMode.MAIN });
+  });
+
 it("coalesces older source updates, rejects a switched project, and holds the original target on the wire", async () => {
   const initial = { projectBinding, sequence, revision, sourceRef };
   const newer = { projectBinding, sequence: 4n, revision: "c".repeat(64) };
   const transport = createRouterTransport(router => router.service(WorktreeService, {
-    watchTargetWorktreeSourcePreference: async function* (request) {
+    watchTargetWorktreePreferences: async function* (request) {
       expect(request).toMatchObject({ targetId, projectBinding });
-      yield { preference: { ...initial, targetId } };
-      yield { preference: { ...newer, targetId } };
-      yield { preference: { ...initial, targetId } };
-      yield { preference: { ...newer, targetId, sequence: 5n, projectBinding: "e".repeat(64) } };
+      yield { checkoutDefault: computer, sourcePreference: { ...initial, targetId } };
+      yield { checkoutDefault: { ...computer, mode: NewTaskCheckoutMode.MAIN, revision, sequence }, sourcePreference: { ...initial, targetId } };
+      yield { checkoutDefault: computer, sourcePreference: { ...newer, targetId } };
+      yield { checkoutDefault: computer, sourcePreference: { ...initial, targetId } };
+      yield { checkoutDefault: computer, sourcePreference: { ...newer, targetId, sequence: 5n, projectBinding: "e".repeat(64) } };
     }
   }));
-  const stream = watchWorktreeSourcePreference(transport, targetId, initial, signal)[Symbol.asyncIterator]();
-  expect(await stream.next()).toEqual({ done: false, value: newer });
+  const stream = watchWorktreePreferences(transport, targetId, initial, signal, initialDefault)[Symbol.asyncIterator]();
+  expect(await stream.next()).toEqual({ done: false, value: { checkoutDefault: { ...initialDefault, mode: "main", revision, sequence } } });
+  expect(await stream.next()).toEqual({ done: false, value: { sourcePreference: newer } });
   await expect(stream.next()).rejects.toThrow("original connection");
 });

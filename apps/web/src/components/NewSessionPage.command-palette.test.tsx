@@ -592,7 +592,7 @@ async function renderPage(
       activeProfile: { id: "profile-one", serverId: "server-one", deviceId: "device-one", name: "Local", origin: "https://localhost", managedLocal: options.personalDevelopment === true },
       route: { kind: "newSession" as const },
       snapshot: snapshotValue,
-      preferences: { locale: "en", composerSendShortcut: "enter", newSessionWorktreeEnabled: false }
+      preferences: { locale: "en", composerSendShortcut: "enter" }
     },
     readNewSessionDraft: vi.fn(async () => draft(options.attachmentActions === true)),
     saveNewSessionDraft: vi.fn(async () => undefined),
@@ -602,7 +602,7 @@ async function renderPage(
     prepareTargetWorkspace: vi.fn(async () => undefined),
     probeTargetWorktree: vi.fn(async (targetId: string) => ({ targetId, eligibility: "unavailable", canRefreshRemote: false })),
     listTargetWorktreeSources: vi.fn(async () => []),
-    setNewSessionWorktreeEnabled: vi.fn(async () => undefined),
+    setProjectWorktreeEnabled: vi.fn(async () => undefined),
     getPersonalDevelopment: vi.fn(async () => ({ available: true, unavailableReason: "", state: create(PersonalDevelopmentStateSchema, { generation: 1n, environment: { status: "ready" }, source: { status: "ready" }, versions: { selected: "original" } }) })),
     watchPersonalDevelopment: vi.fn(async () => undefined),
     runPersonalDevelopmentAction: vi.fn(async () => create(PersonalDevelopmentStateSchema, {

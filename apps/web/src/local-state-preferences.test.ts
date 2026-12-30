@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { globalWorktreePreference, projectWorktreeOverride, withWorktreePreference, normalizeUiPreferences } from "./local-state.js";
+import { projectWorktreeOverride, withWorktreePreference, normalizeUiPreferences } from "./local-state.js";
 import { sameConversationPreferences, withConversationPreferences } from "./conversation-preference-sync.js";
 import { DEFAULT_UI_PREFERENCES, LocalState, worktreePreferenceKey, withProjectWorktreeProfile, type UiPreferences } from "./local-state.js";
 import { DEFAULT_SIDEBAR_OWNER_LAYOUT, withSidebarOwnerLayout } from "./sidebar-layout.js";
@@ -27,22 +27,19 @@ describe("cross-window durable UI preference mutations", () => {
     expect(() => withProjectWorktreeProfile({}, second, { ...profile, revision: "" })).toThrow();
   });
 
-  it("keeps global and project on-demand defaults through reopen, sync, eviction and returning to follow", async () => {
+  it("keeps only paired project checkout modes through reopen, sync, eviction and returning to follow", async () => {
     const database = memoryPreferenceDatabase(), local = memoryLocalState(database.database);
     const key = (path: string) => worktreePreferenceKey("owner", path);
-    const old = normalizeUiPreferences({ newSessionWorktreeEnabled: true,
-      worktreeModeByProject: { [key("/fixed")]: "main", [key("/old")]: "immediate" } });
-    expect(globalWorktreePreference(old)).toBe("immediate");
-    const global = withWorktreePreference(old, undefined, "on-demand");
-    expect(sameConversationPreferences(old, global)).toBe(false);
-    expect(globalWorktreePreference(global)).toBe("on-demand");
-    expect(projectWorktreeOverride(global, key("/old"))).toBe("immediate");
-    expect(projectWorktreeOverride(global, key("/fixed"))).toBe("main");
-    const pinned = withWorktreePreference(global, key("C:\\work\\project\\"), "on-demand");
+    const old = normalizeUiPreferences({ worktreeModeByProject: { [key("/fixed")]: "main", [key("/old")]: "immediate" } });
+    const other = withWorktreePreference(old, key("/test"), "on-demand");
+    expect(sameConversationPreferences(old, other)).toBe(false);
+    expect(projectWorktreeOverride(other, key("/old"))).toBe("immediate");
+    expect(projectWorktreeOverride(other, key("/fixed"))).toBe("main");
+    const pinned = withWorktreePreference(old, key("C:\\work\\project\\"), "on-demand");
     const sync = withConversationPreferences(old, pinned);
     expect(projectWorktreeOverride(sync, key("c:/work/project"))).toBe("on-demand");
-    const changed = withWorktreePreference(sync, undefined, "main");
-    expect(globalWorktreePreference(changed)).toBe("main");
+    const changed = withWorktreePreference(sync, key("/fixed"), "main");
+    expect(projectWorktreeOverride(changed, key("/fixed"))).toBe("main");
     expect(projectWorktreeOverride(changed, key("C:/work/project"))).toBe("on-demand");
     await local.savePreferences(changed);
     const restore = await memoryLocalState(database.database).readPreferences();
@@ -57,7 +54,7 @@ describe("cross-window durable UI preference mutations", () => {
     expect(new Set(Object.values(next.worktreeModeByProject))).toEqual(new Set(["immediate"]));
     expect(() => withWorktreePreference(pinned, "/unscoped", "main")).toThrow();
     expect(() => withWorktreePreference(pinned, "__proto__", "follow")).toThrow();
-    expect(() => withWorktreePreference(pinned, undefined, "follow")).toThrow();
+    expect(() => withWorktreePreference(pinned, "", "follow")).toThrow();
   });
 
   it("rechecks approved application shortcuts against late edits and replays the original per-action receipt", async () => {
@@ -595,7 +592,7 @@ it("publishes one content-free conversation hint only after changed durable fiel
       { composerSendShortcut: "modifier-enter" as const }, { messageNavRailEnabled: false }, { streamFadeEnabled: false },
       { webLinkOpenPreference: "sidebar" as const }, { localLinkOpenPreference: "external" as const },
       { personalizationPrompts: { "owner-a": "Use concise answers.", "owner-b": "Explain tradeoffs." } },
-      { newSessionWorktreeEnabled: true }
+      { worktreeModeByProject: { [worktreePreferenceKey("owner", "/workspace")]: "on-demand" as const } }
     ];
     for (const [index, patch] of patches.entries()) {
       await state.mutatePreferences((current) => ({ ...current, ...patch }));
@@ -620,7 +617,7 @@ it("publishes one content-free conversation hint only after changed durable fiel
     expect(Object.keys((published[patches.length]?.durable as UiPreferences).personalizationPrompts)).toEqual(["owner-b", "owner-a"]);
     await state.mutatePreferences((current) => ({
       ...current, composerSendShortcut: "enter", messageNavRailEnabled: true, streamFadeEnabled: true,
-      webLinkOpenPreference: "external", localLinkOpenPreference: "sidebar", personalizationPrompts: {}, newSessionWorktreeEnabled: false
+      webLinkOpenPreference: "external", localLinkOpenPreference: "sidebar", personalizationPrompts: {}, worktreeModeByProject: {}
     }));
     await Promise.resolve();
     expect(changed).toHaveBeenCalledTimes(patches.length + 2);

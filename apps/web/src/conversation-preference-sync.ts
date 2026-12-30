@@ -48,8 +48,6 @@ export function sameConversationPreferences(left: UiPreferences, right: UiPrefer
     && left.streamFadeEnabled === right.streamFadeEnabled
     && left.webLinkOpenPreference === right.webLinkOpenPreference
     && left.localLinkOpenPreference === right.localLinkOpenPreference
-    && left.newSessionWorktreeEnabled === right.newSessionWorktreeEnabled
-    && left.newSessionWorktreeOnDemand === right.newSessionWorktreeOnDemand
     && sameOrderedPreferenceEntries(left.worktreeModeByProject, right.worktreeModeByProject)
     && sameOrderedPreferenceEntries(left.personalizationPrompts, right.personalizationPrompts);
 }
@@ -67,8 +65,6 @@ export function withConversationPreferences(current: UiPreferences, source: UiPr
     streamFadeEnabled: source.streamFadeEnabled,
     webLinkOpenPreference: source.webLinkOpenPreference,
     localLinkOpenPreference: source.localLinkOpenPreference,
-    newSessionWorktreeEnabled: source.newSessionWorktreeEnabled,
-    newSessionWorktreeOnDemand: source.newSessionWorktreeOnDemand,
     worktreeModeByProject: source.worktreeModeByProject,
     personalizationPrompts: source.personalizationPrompts
   };

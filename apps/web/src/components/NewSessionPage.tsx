@@ -1,7 +1,7 @@
 import type { JSONContent } from "@tiptap/core";
 import { useSubscriptionQuotas } from "./use-subscription-quotas.js";
 import { automaticTaskProviderGroupPrefix, checkPairedDraftRoundTrip, selectableTaskModelGroupConfig, type ListTaskModelGroupsResponse, type PreviewTaskModelGroupResponse } from "@joko/contracts";
-import { draftLabels, followPairedDraft, prepareNewComposerClear, type DraftNotice } from "@joko/connection-transport";
+import { draftLabels, inheritedCheckoutMode, followPairedDraft, prepareNewComposerClear, type DraftNotice } from "@joko/connection-transport";
 import { decodeWebDraft, encodeNewComposerDraft } from "../paired-composer-draft.js";
 import type { PairedNewDraftOrigin } from "../paired-draft-outbox.js";
 import { extensionSettingsProfileKey } from "../extension-settings-operation.js";
@@ -21,7 +21,6 @@ import {
 import {
   isWorktreeClutterSnoozed,
   worktreePreferenceKey,
-  globalWorktreePreference,
   projectWorktreeOverride,
   type WorktreePreference
 } from "../local-state.js";
@@ -320,6 +319,7 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
   const [contactsTrust, setContactsTrust] = useState<{ readonly connectionGeneration: number; readonly backendId: string }>();
   const [planMode, setPlanMode] = useState(false);
   const [pendingIsolation, setPendingIsolation] = useState<{ readonly owner: string; readonly enabled: boolean }>();
+  const [heldCheckout, setHeldCheckout] = useState<{ readonly owner: string; readonly mode: WorktreePreference }>();
   const [worktreeAuthority, setWorktreeAuthority] = useState<string>();
   const [worktreeChoice, setWorktreeChoice] = useState<{
     readonly owner: string; readonly project: string; readonly sourceRef: string | undefined; readonly refreshRemote: boolean;
@@ -442,6 +442,7 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
   const worktreeProbeSequenceRef = useRef(0);
   const worktreePreferenceSavingRef = useRef(false);
   const sourceWrite = useRef<AbortController | undefined>(undefined);
+  const defaultWrite = useRef<AbortController | undefined>(undefined);
   controllerRef.current = controller;
   translatorRef.current = t;
   editorDocumentRef.current = editorDocument;
@@ -1039,8 +1040,10 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
   const worktreeOwnerKeyFor = (target: typeof selected) => JSON.stringify([worktreeConnection, worktreeProjectFor(target)]);
   const worktreeOwnerKey = worktreeOwnerKeyFor(selected);
   useEffect(() => () => {
-    if (!sourceWrite.current) return;
-    sourceWrite.current.abort();
+    if (!sourceWrite.current && !defaultWrite.current) return;
+    defaultWrite.current?.abort();
+    defaultWrite.current = undefined;
+    sourceWrite.current?.abort();
     sourceWrite.current = undefined;
     worktreePreferenceSavingRef.current = false;
     setWorktreePreferenceSaving(false);
@@ -1081,11 +1084,16 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
   }, [linkedCheckoutToRestore, currentWorktreeSummary, t]);
   // A registered subdirectory owns its task mode. The enclosing Git root
   // owns the sparse profile catalog, which can span several projects.
-  const projectWorktreeKey = worktreeApplicable ? worktreePreferenceKey(pairedPin, usableWorkspace.serverPath) : "";
-  const globalWorktreeMode = globalWorktreePreference(controller.state.preferences);
+  const projectWorktreeKey = worktreeCandidate && workspace?.targetId === selected.id
+    ? worktreePreferenceKey(pairedPin, workspace.serverPath) : "";
+  const computerDefault = currentWorktreeProbe?.checkoutDefault;
   const projectWorktreeMode = projectWorktreeOverride(controller.state.preferences, projectWorktreeKey);
+  const inheritedMode = computerDefault && inheritedCheckoutMode(computerDefault,
+    currentWorktreeProbe.onDemandAvailable === true && !selectedGroupId && !extraDirectoryIds.length && !mentions.length);
+  const heldMode = heldCheckout?.owner === worktreeOwnerKey ? heldCheckout.mode : undefined;
+  const checkoutMode = projectWorktreeMode ?? heldMode ?? inheritedMode ?? "main";
   const worktreeEnabled = pendingIsolation?.owner === worktreeOwnerKey
-    ? pendingIsolation.enabled : (projectWorktreeMode ?? globalWorktreeMode) !== "main";
+    ? pendingIsolation.enabled : checkoutMode !== "main";
   const worktreeEligible = currentWorktreeProbe?.eligibility === "eligible";
   const worktreeCatalogReady = worktreeEligible && !worktreeLoading && worktreeError === undefined;
   const worktreeSourceMissing = worktreeCatalogReady && worktreeSourceRef !== undefined
@@ -1107,7 +1115,7 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
   const worktreeRequested = worktreeApplicable && worktreeIsolationRequested;
   const effectiveWorktreeEnabled = worktreeRequested && worktreeEligible;
   const onDemand = worktreeRequested && !worktreeConfirmedIneligible && worktreeMode === "new"
-    && (projectWorktreeMode ?? globalWorktreeMode) === "on-demand";
+    && checkoutMode === "on-demand";
   const canDeferCheckout = currentWorktreeProbe?.onDemandAvailable === true && !selectedGroupId && !wtExistingWorktree
     && !wtOneOff && !wtUseMainOnce && !linkedCheckoutToRestore;
   const onDemandUnavailable = onDemand && (worktreeCatalogReady && !canDeferCheckout
@@ -1476,6 +1484,9 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
       const draftTarget = sameConnection && draft?.nativeStart.kind === "fresh" && draft.selection.kind === "target"
         && restoredSelection?.kind === "target" && draft.selection.targetId === restoredSelection.targetId
         ? snapshot.targets.find(target => target.id === restoredSelection.targetId) : undefined;
+      setHeldCheckout(draftTarget && draft?.worktree && controllerRef.current.state.connectionState === "offline"
+        ? { owner: worktreeOwnerKeyFor(draftTarget), mode: !draft.worktree.enabled ? "main" : draft.worktree.onDemand ? "on-demand" : "immediate" }
+        : undefined);
       setWorktreeChoice(draftTarget && draft?.worktree ? {
         owner: worktreeOwnerKeyFor(draftTarget), project: worktreeProjectFor(draftTarget),
         sourceRef: draft.worktree.sourceRef, refreshRemote: draft.worktree.refreshRemote,
@@ -1883,13 +1894,28 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
   followProjectSource.current = !hasInput && !preparation && !submitting && !worktreePreferenceSaving
     && !wtExistingWorktree && !linkedCheckoutToRestore;
   const sourcePreference = currentWorktreeProbe?.sourcePreference;
+  const displayedCheckout = useRef({ mode: checkoutMode, sequence: computerDefault?.sequence });
+  displayedCheckout.current = { mode: checkoutMode, sequence: computerDefault?.sequence };
   useEffect(() => {
     if (!selected || !sourcePreference || !worktreeCatalogReady) return;
     const controller = new AbortController();
     const targetId = selected.id;
     void (async () => {
-      for await (const saved of controllerRef.current.watchTargetWorktreeSourcePreference(targetId, sourcePreference, controller.signal)) {
+      for await (const update of controllerRef.current.watchTargetWorktreePreferences(targetId, sourcePreference, computerDefault, controller.signal)) {
         if (controller.signal.aborted) return;
+        const next = update.checkoutDefault;
+        if (next) {
+          // A notification can follow the response to our own choice. Only
+          // an actual change from another window can pin an edited form.
+          const displayed = displayedCheckout.current;
+          if (!defaultWrite.current && !followProjectSource.current && displayed.sequence !== undefined && next.sequence > displayed.sequence) {
+            setHeldCheckout({ owner: worktreeOwnerKey, mode: displayed.mode });
+          }
+          setWorktreeProbe(current => current?.targetId === targetId && current.checkoutDefault?.projectBinding === next.projectBinding
+            && current.checkoutDefault.sequence < next.sequence ? { ...current, checkoutDefault: next } : current);
+        }
+        const saved = update.sourcePreference;
+        if (!saved) continue;
         setWorktreeProbe(current => current?.targetId === targetId && current.sourcePreference?.projectBinding === saved.projectBinding
           && current.sourcePreference.sequence < saved.sequence ? { ...current, sourcePreference: saved } : current);
         if (!sourceWrite.current && followProjectSource.current) {
@@ -1912,7 +1938,7 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
     && !composerBuiltInCommand(text, { learnSupported: true, goalSupported: true, personalDevelopmentSupported: true });
   const modelRouteReady = groupPreview?.selected !== undefined || modelSourceAccess(backend, modelSelection, selectedModel, snapshot.providers).available;
   const worktreeDecisionReady = !linkedCheckoutToRestore && !onDemandUnavailable && !worktreeProfileMissing && (!worktreePreferenceRelevant || (
-    ownsWorktreeState && !worktreePreferenceSaving
+    ownsWorktreeState && !worktreePreferenceSaving && (!worktreeLoading || projectWorktreeMode !== undefined)
     && (!worktreeIsolationRequested || (worktreeCatalogReady && !worktreeSourceMissing))
     && (worktreeMode !== "existing" || (!worktreeLoading && worktreeError === undefined))
   ));
@@ -2705,21 +2731,38 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
 
   const changeCheckoutPreference = (scope: "global" | "project", mode: WorktreePreference | "follow"): void => {
     if (worktreePreferenceSavingRef.current || submittingRef.current || !ownsWorktreeState || !projectWorktreeKey) return;
-    const project = scope === "project" ? projectWorktreeKey : undefined;
+    if (scope === "global" && (!selected || !computerDefault || mode === "follow")) return;
+    const pending = new AbortController();
+    defaultWrite.current = pending;
     worktreePreferenceSavingRef.current = true;
     setWorktreePreferenceSaving(true);
     setDraftError(undefined);
-    void controllerRef.current.setWorktreePreference(project, mode).catch((error: unknown) => {
-      if (mountedRef.current) setDraftError(messageOf(error));
+    const save = async () => {
+      if (scope === "global" && selected && computerDefault && mode !== "follow") {
+        const saved = await controllerRef.current.setNewTaskCheckoutDefault(selected.id, computerDefault, mode, pending.signal);
+        if (pending.signal.aborted) return;
+        setWorktreeProbe(current => current?.checkoutDefault?.projectBinding === saved.projectBinding
+          && current.checkoutDefault.sequence < saved.sequence ? { ...current, checkoutDefault: saved } : current);
+      } else {
+        await controllerRef.current.setWorktreePreference(projectWorktreeKey, mode);
+      }
+      if (!pending.signal.aborted) setHeldCheckout(undefined);
+    };
+    void save().catch((error: unknown) => {
+      if (pending.signal.aborted) return;
+      setDraftError(messageOf(error));
+      if (scope === "global") setWorktreeProbeRevision(value => value + 1);
     }).finally(() => {
+      if (defaultWrite.current !== pending) return;
+      defaultWrite.current = undefined;
       worktreePreferenceSavingRef.current = false;
       if (mountedRef.current) setWorktreePreferenceSaving(false);
     });
   };
-  const checkoutControls = !wtOneOff && !wtUseMainOnce && !wtExistingWorktree && typeof controller.setWorktreePreference === "function"
-    && !!projectWorktreeKey && (currentWorktreeProbe?.onDemandAvailable || onDemandUnavailable)
+  const checkoutControls = !wtOneOff && !wtUseMainOnce && !wtExistingWorktree && computerDefault && projectWorktreeKey
     ? <WorktreeDefaults t={t} enabled={worktreeEnabled} disabled={submitting || worktreePreferenceSaving || !worktreeCatalogReady}
-        global={globalWorktreeMode} project={projectWorktreeMode} canDefer={canDeferCheckout} change={changeCheckoutPreference} />
+        global={computerDefault.mode} atRepositoryRoot={computerDefault.atRepositoryRoot} current={checkoutMode}
+        customized={projectWorktreeMode !== undefined || heldMode !== undefined} canDefer={canDeferCheckout} change={changeCheckoutPreference} />
     : undefined;
 
   const updateWorktreeEnabled = (enabled: boolean): void => {
@@ -2728,9 +2771,7 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
     setWorktreePreferenceSaving(true);
     setDraftError(undefined);
     setPendingIsolation({ owner: worktreeOwnerKey, enabled });
-    const persistPromise = typeof controllerRef.current.setProjectWorktreeEnabled === "function" && projectWorktreeKey !== ""
-      ? controllerRef.current.setProjectWorktreeEnabled(projectWorktreeKey, enabled)
-      : controllerRef.current.setNewSessionWorktreeEnabled(enabled);
+    const persistPromise = controllerRef.current.setProjectWorktreeEnabled(projectWorktreeKey, enabled);
     void persistPromise.catch((error: unknown) => {
       if (mountedRef.current) setDraftError(messageOf(error));
     }).finally(() => {

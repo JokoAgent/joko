@@ -1350,15 +1350,57 @@ describe("new-task worktree authority", () => {
     expect(restored.isolated()).toBe(true);
   });
 
+  const computerMode = { mode: "immediate" as const, sequence: 3n, revision: "a".repeat(64),
+    projectBinding: "d".repeat(64), atRepositoryRoot: true };
+
+  it.each([false, true])("follows a computer checkout default only on a blank form (has input %s)", async dirty => {
+    const changed = deferred<void>();
+    const draft = freshWorktreeDraft(false);
+    const api = controller({ discover: async () => [], listSources: listBranches,
+      draft: dirty ? draft : { ...draft, text: "", editorDocument: emptyComposerDocument() },
+      probe: async id => ({ ...await profileProbe(id), onDemandAvailable: true as const,
+        sourcePreference: { revision: "c".repeat(64), sequence: 1n, projectBinding: computerMode.projectBinding },
+        checkoutDefault: { ...computerMode, sequence: 0n, mode: "on-demand" as const } }) });
+    const watch = vi.fn(async function* () {
+      await changed.promise;
+      yield { checkoutDefault: { ...computerMode, mode: "main" as const, revision: "b".repeat(64) } };
+    });
+    Object.assign(api, { watchTargetWorktreePreferences: watch });
+    const submit = vi.fn().mockResolvedValue(undefined);
+    const { container } = await renderPage(api, submit);
+    await flush();
+    expect(worktreeCheckbox(container).checked).toBe(true);
+    expect(watch).toHaveBeenCalledOnce();
+    await act(async () => changed.resolve());
+    expect(worktreeCheckbox(container).checked).toBe(dirty);
+    expect(api.setNewTaskCheckoutDefault).not.toHaveBeenCalled();
+    expect(api.setProjectWorktreeEnabled).not.toHaveBeenCalled();
+    if (dirty) {
+      await act(async () => sendButton(container).click());
+      expect(submit.mock.calls[0]?.[0].worktree).toMatchObject({ onDemand: true, sourceRef: "refs/heads/main" });
+    }
+  });
+
   it("keeps an on-demand project choice independent from the global default and sends the selected scope", async () => {
     const save = vi.fn(async (_draft: NewSessionLocalDraft) => undefined);
     const api = controller({ discover: async () => [], profile: connectionProfile("paired", "node"),
-      draft: freshWorktreeDraft(true), worktreeEnabled: true, probe: async id => ({ ...await profileProbe(id), onDemandAvailable: true as const }),
+      draft: freshWorktreeDraft(true), probe: async id => ({ ...await profileProbe(id), checkoutDefault: computerMode,
+        sourcePreference: { revision: "e".repeat(64), projectBinding: computerMode.projectBinding, sequence: 0n },
+        onDemandAvailable: true as const }),
       listSources: listBranches, saveDraft: save });
     const set = vi.fn<AppController["setWorktreePreference"]>(async (key, mode) => {
       Object.assign(api.state.preferences, withWorktreePreference(api.state.preferences, key, mode));
     });
+    const setDefault = vi.fn<AppController["setNewTaskCheckoutDefault"]>(async (_id, previous, mode) => ({
+      ...previous, mode, sequence: previous.sequence + 1n, revision: mode === "main" ? "b".repeat(64) : "c".repeat(64)
+    }));
+    const echo = deferred<void>();
     Object.assign(api, {
+      watchTargetWorktreePreferences: async function* () {
+        await echo.promise;
+        yield { checkoutDefault: { ...computerMode, mode: "on-demand", revision: "c".repeat(64), sequence: 5n } };
+      },
+      setNewTaskCheckoutDefault: setDefault,
       setWorktreePreference: set,
       setProjectWorktreeEnabled: (key: string, enabled: boolean) => set(key, enabled ? "immediate" : "main"),
       getTargetWorktreeWorkspaceSummary: async (targetId: string) => ({
@@ -1376,12 +1418,15 @@ describe("new-task worktree authority", () => {
     expect(set).toHaveBeenLastCalledWith(key, "on-demand");
     expect(option("timing", "onDemand").getAttribute("aria-checked")).toBe("true");
     await act(async () => option("global", "main").click());
-    expect(set).toHaveBeenLastCalledWith(undefined, "main");
+    expect(setDefault).toHaveBeenCalledExactlyOnceWith("target-1", computerMode, "main", expect.any(AbortSignal));
+    expect(set).toHaveBeenCalledOnce();
     expect(option("timing", "onDemand").getAttribute("aria-checked")).toBe("true");
     await act(async () => buttonWithText(container, "worktreeBar.follow").click());
     expect(set).toHaveBeenLastCalledWith(key, "follow");
     expect(container.querySelector('[aria-label="worktreeBar.timing"]')).toBeNull();
     await act(async () => option("global", "onDemand").click());
+    await act(async () => echo.resolve());
+    expect(container.textContent).toContain("worktreeBar.following");
     expect(option("timing", "onDemand").getAttribute("aria-checked")).toBe("true");
     await vi.waitFor(() => expect(save.mock.lastCall?.[0].worktree).toMatchObject({ onDemand: true, sparseProfile: code }));
     await act(async () => sendButton(container).click());
@@ -1391,7 +1436,8 @@ describe("new-task worktree authority", () => {
   it("requires an explicit immediate choice when a saved on-demand mode is unavailable", async () => {
     const api = controller({ discover: async () => [], profile: connectionProfile("paired", "node"),
       draft: freshWorktreeDraft(true), worktreeEnabled: true, probe: profileProbe, listSources: listBranches });
-    Object.assign(api.state.preferences, { newSessionWorktreeOnDemand: true });
+    Object.assign(api.state.preferences, withWorktreePreference(api.state.preferences,
+      worktreePreferenceKey(extensionSettingsProfileKey(api.state.activeProfile!), "/workspace"), "on-demand"));
     Object.assign(api, {
       setProjectWorktreeEnabled: vi.fn(async (key: string, enabled: boolean) => {
         Object.assign(api.state.preferences, withWorktreePreference(api.state.preferences, key, enabled ? "immediate" : "main"));
@@ -1473,7 +1519,7 @@ describe("new-task worktree authority", () => {
     const api = controller({ discover: async () => [], profile, worktreeEnabled: true, listSources: listBranches,
       draft: { ...draft, worktree: { ...draft.worktree!, sparseProfile: docs } },
       probe: async id => {
-        const probe = await profileProbe(id);
+        const probe = { ...await profileProbe(id), checkoutDefault: computerMode };
         return changed ? { ...probe, sparseProfiles: { ...probe.sparseProfiles!, profiles: probe.sparseProfiles!.profiles.slice(0, 1) } } : probe;
       } });
     const { container, rerender } = await renderPage(api, vi.fn().mockResolvedValue(undefined));
@@ -1556,8 +1602,8 @@ describe("new-task worktree authority", () => {
     await flush();
 
     expect(container.querySelector(".new-task-worktree")).toBeNull();
-    expect(api.state.preferences.newSessionWorktreeEnabled).toBe(true);
-    expect(api.setNewSessionWorktreeEnabled).not.toHaveBeenCalled();
+    expect(api.state.preferences.worktreeModeByProject[worktreePreferenceKey(extensionSettingsProfileKey(api.state.activeProfile!), "/workspace")]).toBe("immediate");
+    expect(api.setNewTaskCheckoutDefault).not.toHaveBeenCalled();
     expect(sendButton(container).disabled).toBe(false);
     await act(async () => sendButton(container).click());
 
@@ -1590,7 +1636,7 @@ describe("new-task worktree authority", () => {
 
     expect(probe).not.toHaveBeenCalled();
     expect(container.querySelector(".new-task-worktree")).toBeNull();
-    expect(api.state.preferences.newSessionWorktreeEnabled).toBe(true);
+    expect(api.state.preferences.worktreeModeByProject[worktreePreferenceKey(extensionSettingsProfileKey(api.state.activeProfile!), "/workspace")]).toBe("immediate");
     expect(sendButton(container).disabled).toBe(false);
     await act(async () => sendButton(container).click());
     expect(onSubmit.mock.calls[0]?.[0]).not.toHaveProperty("worktree");
@@ -1671,7 +1717,8 @@ describe("new-task worktree authority", () => {
     let api!: AppController;
     const setPreference = vi.fn(async (enabled: boolean) => {
       await saving.promise;
-      (api.state.preferences as { newSessionWorktreeEnabled: boolean }).newSessionWorktreeEnabled = enabled;
+      Object.assign(api.state.preferences, withWorktreePreference(api.state.preferences,
+        worktreePreferenceKey(extensionSettingsProfileKey(api.state.activeProfile!), "/workspace"), enabled ? "immediate" : "main"));
     });
     api = controller({
       discover: async () => [],
@@ -1726,7 +1773,8 @@ describe("new-task worktree authority", () => {
     let api!: AppController;
     const setPreference = vi.fn(async (enabled: boolean) => {
       await saving.promise;
-      (api.state.preferences as { newSessionWorktreeEnabled: boolean }).newSessionWorktreeEnabled = enabled;
+      Object.assign(api.state.preferences, withWorktreePreference(api.state.preferences,
+        worktreePreferenceKey(extensionSettingsProfileKey(api.state.activeProfile!), "/workspace"), enabled ? "immediate" : "main"));
     });
     api = controller({
       discover: async () => [],
@@ -1793,7 +1841,7 @@ describe("new-task worktree authority", () => {
     expect(toggle.getAttribute("aria-checked")).toBe("false");
     await act(async () => saving.resolve());
     expect(sendButton(container).disabled).toBe(false);
-    expect(api.setNewSessionWorktreeEnabled).not.toHaveBeenCalled();
+    expect(api.setNewTaskCheckoutDefault).not.toHaveBeenCalled();
     expect(trigger.disabled).toBe(true);
     expect(toggle.disabled).toBe(true);
     expect(dialog.querySelector<HTMLButtonElement>(".new-task-branch-popover__manage-btn")!.disabled).toBe(true);
@@ -1907,7 +1955,8 @@ describe("new-task worktree authority", () => {
     "does not reuse a restored source after a change of %s even if the same branch exists", async change => {
       const profile = connectionProfile("profile", "server");
       const api = controller({ discover: async () => [], profile, draft: freshWorktreeDraft(true, "refs/heads/release", true),
-        worktreeEnabled: true, probe: async targetId => ({ targetId, eligibility: "eligible", currentBranch: "main", canRefreshRemote: true }),
+        worktreeEnabled: true, probe: async targetId => ({ targetId, eligibility: "eligible", currentBranch: "main", canRefreshRemote: true,
+          checkoutDefault: computerMode }),
         listSources: async () => releaseSources });
       const onSubmit = vi.fn(async () => undefined);
       const { container, rerender } = await renderPage(api, onSubmit);
@@ -1953,7 +2002,8 @@ describe("new-task worktree authority", () => {
     let api!: AppController;
     const setPreference = vi.fn(async (enabled: boolean) => {
       await saving.promise;
-      (api.state.preferences as { newSessionWorktreeEnabled: boolean }).newSessionWorktreeEnabled = enabled;
+      Object.assign(api.state.preferences, withWorktreePreference(api.state.preferences,
+        worktreePreferenceKey(extensionSettingsProfileKey(api.state.activeProfile!), "/workspace"), enabled ? "immediate" : "main"));
     });
     api = controller({
       discover: async () => [],
@@ -2066,6 +2116,12 @@ function controller(options: {
   readonly setWorktreeEnabled?: (enabled: boolean) => Promise<void>;
   readonly profile?: ConnectionProfile;
 }): AppController {
+  const activeProfile = options.profile ?? (options.probe || options.worktreeEnabled !== undefined
+    ? connectionProfile("project-profile", "project-computer") : undefined);
+  const modes = activeProfile && options.worktreeEnabled !== undefined ? Object.fromEntries(
+    (options.snapshotValue ?? snapshot()).workspaces.map(row => [
+      worktreePreferenceKey(extensionSettingsProfileKey(activeProfile), row.serverPath), options.worktreeEnabled ? "immediate" : "main"
+    ])) : {};
   return {
     state: {
       connectionState: "connected",
@@ -2073,11 +2129,11 @@ function controller(options: {
       effectiveLocale: "en",
       navigationRevision: 1,
       snapshot: options.snapshotValue ?? snapshot(),
-      ...(options.profile === undefined ? {} : { activeProfile: options.profile }),
+      ...(activeProfile && { activeProfile }),
       preferences: {
         locale: "en",
         composerSendShortcut: "enter",
-        newSessionWorktreeEnabled: options.worktreeEnabled ?? false
+        worktreeModeByProject: modes
       }
     },
     readNewSessionDraft: vi.fn(async () => options.draft ?? restoredDraft()),
@@ -2091,7 +2147,8 @@ function controller(options: {
     }))),
     listTargetWorktreeSources: vi.fn(options.listSources ?? (async () => [])),
     listWorkspaceFiles: vi.fn(options.listWorkspaceFiles ?? (async () => ({ paths: [], truncated: false, revision: "index-empty" }))),
-    setNewSessionWorktreeEnabled: vi.fn(options.setWorktreeEnabled ?? (async () => undefined))
+    setNewTaskCheckoutDefault: vi.fn(),
+    setProjectWorktreeEnabled: vi.fn((_key: string, enabled: boolean) => options.setWorktreeEnabled?.(enabled) ?? Promise.resolve())
   } as unknown as AppController;
 }
 

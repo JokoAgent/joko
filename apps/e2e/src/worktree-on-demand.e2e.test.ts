@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import { ContactKind, ContactSource, ContactStatus, OperationState, PermissionMode, RunState } from "@joko/contracts";
+import { ContactKind, ContactSource, ContactStatus, NewTaskCheckoutMode, OperationState, PermissionMode, RunState } from "@joko/contracts";
 import { expect, it } from "vitest";
 import { waitFor } from "./fixture.js";
 import { createSessionMutation, queueRunIdFrom, resolvePermissionMutation, sendInputMutation, sessionIdFrom, submit } from "./operations.js";
@@ -155,6 +155,11 @@ it("creates a pinned on-demand task from the paired phone and delivers one origi
     await phone.pair(fixture.baseUrl, fixture.pairingCode(challenge), name);
     const proof = await phone.loadNewTaskWorktree(targetId);
     expect(proof.onDemandAvailable).toBe(true);
+    expect(proof.checkoutDefault).toMatchObject({ mode: "on-demand", atRepositoryRoot: true, sequence: 0n });
+    const settings = (await fixture.pair()).clients.worktree;
+    const savedMode = await settings.setNewTaskCheckoutDefault({ targetId,
+      expectedRevision: proof.checkoutDefault!.revision, mode: NewTaskCheckoutMode.IMMEDIATE });
+    expect(savedMode.checkoutDefault?.mode).toBe(NewTaskCheckoutMode.IMMEDIATE);
     const sourceRef = "refs/heads/main";
     expect(proof.sources.find(item => item.ref === sourceRef)?.commit).toBe(pin);
     const signal = AbortSignal.timeout(30_000);
@@ -166,6 +171,12 @@ it("creates a pinned on-demand task from the paired phone and delivers one origi
       await second.pair(fixture.baseUrl, fixture.pairingCode(challenge2), "Other source reader");
       const received = await second.loadNewTaskWorktree(targetId);
       expect(received.sourcePreference).toEqual(saved);
+      expect(received.checkoutDefault).toMatchObject({ mode: "immediate", revision: savedMode.checkoutDefault!.revision });
+      const restored = await settings.setNewTaskCheckoutDefault({ targetId,
+        expectedRevision: received.checkoutDefault!.revision, mode: NewTaskCheckoutMode.ON_DEMAND });
+      expect((await phone.loadNewTaskWorktree(targetId)).checkoutDefault).toMatchObject({
+        mode: "on-demand", revision: restored.checkoutDefault!.revision
+      });
       expect(saved.sourceRef).toBe(sourceRef);
       const watch = new AbortController();
       const notices = phone.watchTargetWorktreeSourcePreference(targetId, saved,
