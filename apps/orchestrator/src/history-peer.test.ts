@@ -512,6 +512,38 @@ describe("cross-device history discovery, search, and read", () => {
     expect(store.getSession(id).descriptor).toMatchObject({ archived: false, worktree: { leaseId: "lease", state: "active" } });
   });
 
+  it("ages persisted errors at four hours by the original subject without acknowledging or hiding new failures", async () => {
+    const { localProvider, remoteStore: store } = setupTwoNodes();
+    const cutoff = NOW - 4 * 60 * 60 * 1000;
+    const notice = (sessionId: string, kind: "error" | "done", at: number) => {
+      const event = store.appendEvent({ id: sessionId + "-" + at, sessionId, generation: 7, traceId: "notice",
+        backendId: "pi", targetId: "remote-target", emittedAt: at, payload: { type: "session_changed" } });
+      return store.recordSessionAttention({ sessionId, kind, sourceCursor: event.globalCursor, traceId: "notice", at });
+    };
+    const stale = notice("remote-s1", "error", cutoff);
+    const advanced = notice("remote-s1", "done", NOW - 10);
+    expect(advanced).toMatchObject({ kind: "error", subjectCursor: stale.subjectCursor, updatedAt: NOW - 10 });
+    notice("remote-s2", "error", cutoff + 1);
+    const list = (phase?: string) => callNested(localProvider, "list_tasks", { device: "dev-mac", phase });
+    expect(await list("errored")).toMatchObject({ data: { groups: [{ counts: { needsAttention: 1 }, totalMatching: 1,
+      tasks: [{ id: "dev-mac::remote-s2", errored: true }] }] } });
+    expect(await list("idle")).toMatchObject({ data: { groups: [{
+      tasks: [{ id: "dev-mac::remote-s1", attention: false, phase: "idle" }]
+    }] } });
+    const voice = createRealtimeTaskControls({ store, sessionId: "remote-s2", generation: 7, callId: "call",
+      assertCurrent: () => {}, submit: async () => false, openTask: async () => true, isCanonical: () => false });
+    const clock = vi.spyOn(Date, "now").mockReturnValue(NOW);
+    try {
+      const request = { name: "list_tasks", view: "needs_attention", query: "Remote", limit: 3 } as const;
+      expect(await voice(request, "before")).toMatchObject({ state: { tasks: [{ task_id: "remote-s2", awaiting: true }] } });
+      clock.mockReturnValue(NOW + 1);
+      expect(await voice(request, "after")).toMatchObject({ state: { tasks: [] } });
+    } finally { clock.mockRestore(); }
+    expect(store.getSessionAttention("remote-s1")).toEqual(advanced);
+    notice("remote-s1", "error", NOW);
+    expect(await list("errored")).toMatchObject({ data: { groups: [{ counts: { needsAttention: 2 }, totalMatching: 2 }] } });
+  });
+
   it("distinguishes unresolved schedule failures from successful notices, stopped runs and private routines", async () => {
     const { localProvider, localStore: store } = setupTwoNodes();
     const ids = ["failure", "interrupt", "success", "stopped", "cancel", "routine", "quiet", "recovered", "dismissed"];

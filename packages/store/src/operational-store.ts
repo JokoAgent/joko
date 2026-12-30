@@ -10188,6 +10188,16 @@ export class OperationalStore {
     return row === undefined ? undefined : sessionAttentionFromRow(row);
   }
 
+  /** The acknowledgement cursor can advance while the same error still owns
+   * the reminder. Read its original time without loading the event payload. */
+  sessionAttentionSubjectTime(sessionId: string, subjectCursor: bigint, subjectGeneration: number): number | undefined {
+    this.assertOpen();
+    const row = this.database.prepare(`
+      SELECT emitted_at FROM events WHERE global_cursor = ? AND session_id = ? AND generation = ?
+    `).get(asSqlInteger(subjectCursor), sessionId, subjectGeneration);
+    return row === undefined ? undefined : numberValue(row["emitted_at"]);
+  }
+
   /** A mark has its own durable subject. Reusing the last completion would let
    * an in-flight acknowledgement consume the owner's new reading reminder. */
   markSessionUnread(input: {
