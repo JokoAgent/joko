@@ -1,11 +1,12 @@
 import { execFile, spawn } from "node:child_process";
 import { once } from "node:events";
+import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join, relative } from "node:path";
 import { COMPUTER_TOOL_PROVIDER_ID, type AdapterContext, type PromptInput } from "@joko/core";
 import { PermissionDecisionKind, ToolFileAction, readDocumentOutput } from "@joko/contracts";
 import {
@@ -198,9 +199,30 @@ interface WindowProbe {
   readonly windowId: number;
   readonly retiredWindowId: number;
   verify(file: string): Promise<void>;
+  verifyZoom(file: string, width: number, height: number): Promise<void>;
+  verifyClick(x: number, y: number): Promise<void>;
 }
 
 const executablePath = process.env.JOKO_CI_WINDOW_DRIVER;
+const packagedComputer = process.env.JOKO_CI_PACKAGED_COMPUTER === "1";
+if (packagedComputer && !executablePath) throw new Error("Missing the released Windows Computer driver.");
+
+async function computerRuntime() {
+  if (!packagedComputer) return { ComputerToolBridgeProvider, ComputerToolProvider };
+  // Use native Node resolution from the actual packaged service, outside Vitest's workspace resolver.
+  const root = await realpath(fileURLToPath(new URL("../../desktop/release/win-unpacked/resources/orchestrator-runtime/", import.meta.url)));
+  const load = createRequire(join(root, "dist/computer-tool-bridge.js"));
+  for (const id of ["./computer-tool-bridge.js", "@joko/tool-computer", "sharp"]) {
+    const path = relative(root, await realpath(load.resolve(id)));
+    if (isAbsolute(path) || path.startsWith("..")) throw new Error(`Packaged ${id} resolved outside the Desktop runtime.`);
+    console.info("Packaged Computer dependency", path);
+  }
+  return {
+    ComputerToolBridgeProvider: load("./computer-tool-bridge.js").ComputerToolBridgeProvider as typeof ComputerToolBridgeProvider,
+    ComputerToolProvider: load("@joko/tool-computer").ComputerToolProvider as typeof ComputerToolProvider
+  };
+}
+
 if (executablePath) it.each(["plain", "password", "mask", "virtual", "virtual-password", "virtual-readonly"] as const)("checks the focused Windows editor (%s) before input", async mode => {
   expect([process.platform, process.env.GITHUB_ACTIONS, process.env.JOKO_CI_RUNNER_ENVIRONMENT]).toEqual(["win32", "true", "github-hosted"]);
   const script = fileURLToPath(new URL("./computer-path-window.ps1", import.meta.url));
@@ -314,11 +336,26 @@ if (executablePath) it("captures the original Windows fixture through the releas
     const [windowId = 0, retiredWindowId = 0] = String(handle).trim().split(/\s+/u).map(Number);
     expect(Number.isSafeInteger(windowId) && windowId > 0).toBe(true);
     expect(Number.isSafeInteger(retiredWindowId) && retiredWindowId > 0 && retiredWindowId !== windowId).toBe(true);
-    await verifyExternalPaths({ executablePath, pid: target.pid!, windowId, retiredWindowId, async verify(file) {
+    let delivery = "";
+    target.stdout.on("data", bytes => { delivery += bytes.toString(); });
+    const inspect = async (file: string, ...options: string[]) => {
       expect(target.exitCode).toBeNull();
-      const { stdout } = await promisify(execFile)("powershell.exe", [...args, "-VerifyImage", file], { windowsHide: true, timeout: 15_000 });
-      expect(stdout.trim()).toBe("verified");
-    } });
+      const { stdout } = await promisify(execFile)("powershell.exe", [...args, "-VerifyImage", file, ...options],
+        { windowsHide: true, timeout: 15_000 });
+      return stdout.trim();
+    };
+    await verifyExternalPaths({ executablePath, pid: target.pid!, windowId, retiredWindowId,
+      async verify(file) { expect(await inspect(file)).toBe("verified"); },
+      async verifyZoom(file, width, height) { expect(await inspect(file, "-Zoom")).toBe(`${width} ${height}`); },
+      async verifyClick(x, y) {
+        await waitFor(async () => delivery, text => text.includes("\n"), "original window click", 5_000);
+        const click = /^Left (\d+) (\d+)$/u.exec(delivery.trim());
+        expect(click, delivery).not.toBeNull();
+        // DWM may omit the invisible resize margins from the captured frame.
+        expect(Math.abs(Number(click![1]) - x), delivery).toBeLessThanOrEqual(10);
+        expect(Math.abs(Number(click![2]) - y), delivery).toBeLessThanOrEqual(10);
+      }
+    });
   } finally {
     if (target.exitCode === null && target.pid) {
       const exited = once(target, "exit");
@@ -385,9 +422,10 @@ async function verifyExternalPaths(probe?: WindowProbe): Promise<void> {
           closeProductSession: async () => undefined,
           closeAll: async () => undefined
         };
-        const provider = probe ? new ComputerToolProvider({ executablePath: probe.executablePath, allowedPids: [probe.pid], decorateCursor: false })
+        const runtime = await computerRuntime();
+        const provider = probe ? new runtime.ComputerToolProvider({ executablePath: probe.executablePath, allowedPids: [probe.pid], decorateCursor: false })
           : simulatedDriver as unknown as Provider;
-        const computer = new ComputerToolBridgeProvider({ provider, store, artifacts,
+        const computer = new runtime.ComputerToolBridgeProvider({ provider, store, artifacts,
           enabledForNewSessions: () => true });
         await computer.prepare();
         mcpRouter.registerBridgeToolProvider(computer);
@@ -542,6 +580,36 @@ async function verifyExternalPaths(probe?: WindowProbe): Promise<void> {
       const owned = join(directory, "owned-window-image.png");
       await writeFile(owned, pixels);
       await probe.verify(owned);
+      const target = { pid: probe.pid, window_id: probe.windowId };
+      const width = pixels.readUInt32BE(16), height = pixels.readUInt32BE(20);
+      const x = Math.floor(width * 0.75), y = Math.floor(height * 0.6);
+      const zoom = await computerCall("zoom", { ...target, x1: x - 40, x2: x + 40, y1: y - 30, y2: y + 30 });
+      expect(zoom.isError, zoom.isError ? JSON.stringify(zoom.content) : undefined).toBe(false);
+      const [crop, zoomState] = zoom.content;
+      if (!crop || typeof crop !== "object" || !("data" in crop) || typeof crop.data !== "string"
+        || !zoomState || typeof zoomState !== "object" || !("text" in zoomState) || typeof zoomState.text !== "string") {
+        throw new Error("Missing the original window zoom or its receipt.");
+      }
+      const jpeg = Buffer.from(crop.data, "base64");
+      expect(crop).toMatchObject({ type: "image", mimeType: "image/jpeg" });
+      const zoomReceipt = JSON.parse(zoomState.text);
+      expect(zoomReceipt).toMatchObject({ ok: true, data: { screenshot: {
+        artifact_id: expect.any(String), mime_type: "image/jpeg", width: expect.any(Number), height: expect.any(Number)
+      } } });
+      const region = zoomReceipt.data.screenshot;
+      expect(region.artifact_id).not.toBe(receipt.data.screenshot.artifact_id);
+      expect(region.width).toBeLessThan(width);
+      expect(region.height).toBeLessThan(height);
+      expect(zoom.details?.["jokoMcpBridge"]).toMatchObject({ artifactOutputs: [{ blob: {
+        id: region.artifact_id, sha256: createHash("sha256").update(jpeg).digest("hex"), byteLength: jpeg.byteLength
+      } }] });
+      const cropped = join(directory, "owned-window-zoom.jpg");
+      await writeFile(cropped, jpeg);
+      await probe.verifyZoom(cropped, region.width, region.height);
+      const clicked = await computerCall("click", { ...target, delivery_mode: "background", from_zoom: true,
+        x: Math.floor(region.width / 2), y: Math.floor(region.height / 2) });
+      expect(clicked, JSON.stringify(clicked.content)).toMatchObject({ isError: false });
+      await probe.verifyClick(x, y);
       expect(open()).toHaveLength(0);
     }
     {

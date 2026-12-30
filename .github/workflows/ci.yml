@@ -2458,12 +2458,11 @@ jobs:
         shell: bash
         run: pnpm --filter @joko/orchestrator exec vitest run src/remote-pi-broker-source.test.ts -t "keeps the exact child and replay alive across manager crash, then rotates relay authority" 2>&1 | tee "$RUNNER_TEMP/joko-ci-logs/remote-pi-broker-regression.log"
 
-      - name: Verify the original window and trajectory path grants with the Windows driver
-        if: ${{ matrix.workload == 'product' && !cancelled() && steps.source_check.outcome == 'success' && inputs.scope == 'windows-native' }}
-        timeout-minutes: 7
+      - name: Verify the released Windows Computer driver
+        id: window_driver
+        if: ${{ matrix.workload == 'product' && !cancelled() && runner.os == 'Windows' && steps.source_check.outcome == 'success' && (inputs.scope == 'windows-native' || inputs.scope == 'desktop-product') }}
+        timeout-minutes: 3
         shell: pwsh
-        env:
-          JOKO_CI_RUNNER_ENVIRONMENT: ${{ runner.environment }}
         run: |
           $ErrorActionPreference = 'Stop'
           $root = Join-Path $env:RUNNER_TEMP 'joko-window-driver-0.23.2'
@@ -2475,7 +2474,17 @@ jobs:
           Expand-Archive -LiteralPath $zip -DestinationPath $root
           $driver = @(Get-ChildItem -LiteralPath $root -File -Recurse -Filter 'cua-driver.exe')
           if ($driver.Count -ne 1) { throw 'Expected a single Computer driver' }
-          $env:JOKO_CI_WINDOW_DRIVER = $driver[0].FullName
+          "path=$($driver[0].FullName)" >> $env:GITHUB_OUTPUT
+
+      - name: Verify the original window and trajectory path grants with the Windows driver
+        if: ${{ !cancelled() && steps.window_driver.outcome == 'success' && inputs.scope == 'windows-native' }}
+        timeout-minutes: 7
+        shell: pwsh
+        env:
+          JOKO_CI_RUNNER_ENVIRONMENT: ${{ runner.environment }}
+          JOKO_CI_WINDOW_DRIVER: ${{ steps.window_driver.outputs.path }}
+        run: |
+          if (!$env:JOKO_CI_WINDOW_DRIVER) { throw 'Expected the verified Windows driver' }
           pnpm --filter @joko/e2e exec vitest run --config vitest.config.ts --reporter=verbose src/document-tools.e2e.test.ts -t 'captures the original Windows fixture|checks the focused Windows editor'
           exit $LASTEXITCODE
 
@@ -2739,6 +2748,18 @@ jobs:
           pnpm --filter @joko/desktop "$package_script" 2>&1 | tee "$RUNNER_TEMP/joko-ci-logs/desktop-package.log"
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: "false"
+
+      - name: Verify window zoom, click delivery and path approvals with the packaged Windows Computer runtime
+        if: ${{ !cancelled() && steps.window_driver.outcome == 'success' && steps.desktop_package.outcome == 'success' && inputs.scope == 'desktop-product' }}
+        timeout-minutes: 5
+        shell: pwsh
+        env:
+          JOKO_CI_RUNNER_ENVIRONMENT: ${{ runner.environment }}
+          JOKO_CI_WINDOW_DRIVER: ${{ steps.window_driver.outputs.path }}
+          JOKO_CI_PACKAGED_COMPUTER: "1"
+        run: |
+          pnpm --filter @joko/e2e exec vitest run --config vitest.config.ts --reporter=verbose src/document-tools.e2e.test.ts -t 'captures the original Windows fixture'
+          exit $LASTEXITCODE
 
       - name: Verify the pinned Windows NSIS compiler and uninstall lifecycle
         if: ${{ matrix.workload == 'product' && !cancelled() && runner.os == 'Windows' && inputs.scope == 'desktop-product' && steps.desktop_package.outcome == 'success' }}

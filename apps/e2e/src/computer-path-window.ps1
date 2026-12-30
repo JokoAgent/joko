@@ -1,4 +1,4 @@
-param([string]$VerifyImage, [ValidateSet('none','plain','password','mask','virtual','virtual-password','virtual-readonly')][string]$Editor = 'none')
+param([string]$VerifyImage, [switch]$Zoom, [ValidateSet('none','plain','password','mask','virtual','virtual-password','virtual-readonly')][string]$Editor = 'none')
 $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -ne 'true' -or $env:JOKO_CI_RUNNER_ENVIRONMENT -ne 'github-hosted' -or !$env:JOKO_CI_WINDOW_DRIVER) {
     throw 'This window is available only in the hosted Windows Computer test.'
@@ -9,6 +9,15 @@ $right = [System.Drawing.Color]::FromArgb(168, 82, 212)
 if ($VerifyImage) {
     $image = [System.Drawing.Bitmap]::new($VerifyImage)
     try {
+        if ($Zoom) {
+            $pixel = $image.GetPixel([int]($image.Width / 2), [int]($image.Height / 2))
+            if ($image.RawFormat.Guid -ne [System.Drawing.Imaging.ImageFormat]::Jpeg.Guid -or
+                [Math]::Abs($pixel.R - $right.R) -gt 8 -or [Math]::Abs($pixel.G - $right.G) -gt 8 -or [Math]::Abs($pixel.B - $right.B) -gt 8) {
+                throw 'Expected a JPEG from the right half of the original window.'
+            }
+            [Console]::WriteLine(('{0} {1}' -f $image.Width, $image.Height))
+            exit 0
+        }
         if ($image.RawFormat.Guid -ne [System.Drawing.Imaging.ImageFormat]::Png.Guid -or $image.Width -lt 320 -or $image.Height -lt 180) {
             throw 'The target window PNG has no valid dimensions.'
         }
@@ -86,6 +95,17 @@ $panel.BackColor = $right
 $panel.Dock = 'Right'
 $panel.Width = 240
 $form.Controls.Add($panel)
+if ($Editor -eq 'none') {
+    # Measure delivery in the original window, independently of the driver's receipt.
+    $reportClick = {
+        param($sender, $eventArgs)
+        $screen = $sender.PointToScreen($eventArgs.Location)
+        [Console]::WriteLine(('{0} {1} {2}' -f $eventArgs.Button, ($screen.X - $form.Left), ($screen.Y - $form.Top)))
+        [Console]::Out.Flush()
+    }
+    $form.Add_MouseDown($reportClick)
+    $panel.Add_MouseDown($reportClick)
+}
 if ($Editor -ne 'none') {
     $field = [System.Windows.Forms.TextBox]::new()
     $field.Location = [System.Drawing.Point]::new(12, 12)
