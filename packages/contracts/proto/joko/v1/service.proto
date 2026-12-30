@@ -3595,6 +3595,13 @@ message SendExtensionLiveScreenInputRequest {
   uint32 geometry_revision = 4;
 }
 message SendExtensionLiveScreenInputResponse { uint64 sequence = 1; }
+// FailedPrecondition detail for a batch rejected before dispatch. The sequence
+// remains available for new input on the next displayed geometry.
+message ExtensionLiveScreenGeometryChanged {
+  string lease_id = 1;
+  uint64 sequence = 2;
+  uint32 geometry_revision = 3;
+}
 message CloseExtensionLiveScreenRequest { string lease_id = 1; }
 message CloseExtensionLiveScreenResponse { bool closed = 1; }
 message WatchExtensionTaskViewsRequest {

@@ -3,7 +3,7 @@ import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { create, type MessageInitShape } from "@bufbuild/protobuf";
 import { Code, ConnectError } from "@connectrpc/connect";
-import { ExtensionLiveScreenLeaseSchema, ExtensionLiveScreenSchema, WatchExtensionLiveScreenResponseSchema,
+import { ExtensionLiveScreenGeometryChangedSchema, ExtensionLiveScreenLeaseSchema, ExtensionLiveScreenSchema, WatchExtensionLiveScreenResponseSchema,
   type OpenExtensionLiveScreenRequestSchema, type SendExtensionLiveScreenInputRequestSchema } from "@joko/contracts";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { MobileExtensionLiveScreen } from "./MobileExtensionLiveScreen";
@@ -154,12 +154,19 @@ async function fixture(legacy = false, remembered = false, orientation = false) 
   });
   const close = vi.fn(async ({ leaseId }: { leaseId: string }) => { order.push("close " + leaseId); return { closed: true }; });
   const send = vi.fn(async (value: MessageInitShape<typeof SendExtensionLiveScreenInputRequestSchema>) => ({ sequence: value.sequence }));
+  const rotation = Promise.withResolvers<void>();
   async function* watch(_request: unknown, { signal }: { signal: AbortSignal }) {
     yield create(WatchExtensionLiveScreenResponseSchema, { frame: Uint8Array.of(1, 2, 3), mediaType: "image/png",
       width: 100, height: 150, geometryRevision: legacy ? 0 : 1 });
     yield create(WatchExtensionLiveScreenResponseSchema, { frame: Uint8Array.of(3, 2, 1), mediaType: "image/jpeg",
       width: 150, height: 100, geometryRevision: legacy ? 0 : 2 });
-    if (!signal.aborted) await new Promise<void>(resolve => signal.addEventListener("abort", () => resolve(), { once: true }));
+    const closed = new Promise<void>(resolve => signal.aborted ? resolve() : signal.addEventListener("abort", () => resolve(), { once: true }));
+    await Promise.race([closed, rotation.promise]);
+    if (!signal.aborted) {
+      yield create(WatchExtensionLiveScreenResponseSchema, { frame: Uint8Array.of(4, 5), mediaType: "image/png",
+        width: 100, height: 150, geometryRevision: 3 });
+      await closed;
+    }
   }
   const canContinuePresentation = vi.fn(() => true);
   const source: MobileTaskLiveScreenSource = {
@@ -184,8 +191,46 @@ async function fixture(legacy = false, remembered = false, orientation = false) 
     state.app = value;
     for (const listener of state.listeners) listener(value);
   });
-  return { order, open, close, send, click, mount, application, canContinuePresentation, onPresentationChange, onClose, preferences };
+  return { order, open, close, send, rotation, click, mount, application, canContinuePresentation, onPresentationChange, onClose, preferences };
 }
+
+it.each(["before", "after", "wrong lease", "unknown"] as const)(
+  "keeps the original viewer only for an unattempted touch on the retired geometry (%s)", async mode => {
+    const { click, open, send, rotation, close } = await fixture();
+    await click("Control screen");
+    const view = (name: string) => state.views.get("extension.screen" + name)!;
+    await act(async () => view("Viewport").onLayout!({ nativeEvent: { layout: { width: 300, height: 400 } } }));
+    const point = { nativeEvent: { changedTouches: [{ locationX: 120, locationY: 100, identifier: 1 }] } };
+    await act(async () => view("Frame").onTouchStart!(point));
+    const input = Promise.withResolvers<never>();
+    send.mockImplementationOnce(() => input.promise);
+    await act(async () => view("Frame").onTouchEnd!(point));
+    expect(send.mock.calls[1]![0]).toMatchObject({ sequence: 2n, geometryRevision: 2,
+      events: [{ event: { case: "touch", value: { touches: [{ phase: "up" }] } } }] });
+    if (mode === "after") await act(async () => rotation.resolve());
+    await act(async () => input.reject(new ConnectError("Rejected", Code.FailedPrecondition, undefined, mode === "unknown" ? [] : [{
+      desc: ExtensionLiveScreenGeometryChangedSchema,
+      value: { leaseId: mode === "wrong lease" ? "other" : "lease-2", sequence: 2n, geometryRevision: 3 }
+    }])));
+    if (mode === "wrong lease" || mode === "unknown") {
+      expect(host.textContent).toContain("disconnected");
+      expect(close).toHaveBeenCalledTimes(2);
+      return;
+    }
+    expect(host.textContent).not.toContain("disconnected");
+    if (mode === "before") {
+      await click("Enter");
+      expect(send).toHaveBeenCalledTimes(2);
+      await act(async () => rotation.resolve());
+    }
+    expect(host.querySelector("img")?.src).toBe("data:image/png;base64,BAU=");
+    await click("Enter");
+    expect(send).toHaveBeenCalledTimes(3);
+    expect(send.mock.calls[2]![0]).toMatchObject({ leaseId: "lease-2", sequence: 2n, geometryRevision: 3,
+      events: [{ event: { case: "key", value: { code: "Enter" } } }] });
+    expect(open).toHaveBeenCalledTimes(2);
+    expect(close).toHaveBeenCalledTimes(1);
+  });
 
 it("reopens the original plugin screen with video preferences and sends only the displayed geometry", async () => {
   const { open, order, close, send, click, mount } = await fixture();

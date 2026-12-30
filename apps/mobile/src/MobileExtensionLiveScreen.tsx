@@ -5,6 +5,7 @@ import {
 } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import type { MessageInitShape } from "@bufbuild/protobuf";
+import { rejectedScreenInputGeometry } from "@joko/connection-transport";
 import type { ExtensionLiveScreen, ExtensionLiveScreenInputSchema, ExtensionLiveScreenLease } from "@joko/contracts";
 import type { MobileInteractionSheetColors } from "./MobileInteractionSheet";
 import { encodeMobileBase64 } from "./mobile-image-annotation";
@@ -29,7 +30,7 @@ interface ScreenStream {
   writing: boolean;
   sequence: bigint;
   geometryRevision: number;
-  releasePending: boolean;
+  minimumGeometry: number;
   presentation: "off" | "ready" | "active";
   transition?: ReturnType<typeof setTimeout> | undefined;
 }
@@ -78,7 +79,7 @@ export function MobileExtensionLiveScreen({ source, screen, locale, colors, pref
     const owner = identity.current.source, selection = identity.current.screen;
     const active: ScreenStream = {
       controller: new AbortController(), source: owner, pending: [], frameReady: false, writing: false, sequence: 0n,
-      geometryRevision: 0, releasePending: false, presentation: "off"
+      geometryRevision: 0, minimumGeometry: 0, presentation: "off"
     };
     const { signal } = active.controller;
     const previous = closing.current;
@@ -116,10 +117,10 @@ export function MobileExtensionLiveScreen({ source, screen, locale, colors, pref
               || frame.width * frame.height > 16_777_216 || (frame.mediaType !== "image/jpeg" && frame.mediaType !== "image/png")) continue;
             const geometryRevision = lease.video ? frame.geometryRevision : 0;
             if (lease.video && (!geometryRevision || geometryRevision < active.geometryRevision)) throw new Error("Invalid screen geometry.");
+            if (geometryRevision < active.minimumGeometry) continue;
             if (geometryRevision !== active.geometryRevision) {
               active.geometryRevision = geometryRevision;
               active.pending.length = 0;
-              if (touches.current.size) active.releasePending = true;
               touches.current.clear();
             }
             clearTimeout(firstFrame);
@@ -204,9 +205,23 @@ export function MobileExtensionLiveScreen({ source, screen, locale, colors, pref
           active.source.assertCurrent();
           const events = active.pending.splice(0, 16);
           const sequence = active.sequence + 1n;
-          const receipt = await active.source.api.sendExtensionLiveScreenInput({ leaseId, sequence, events,
-            geometryRevision: active.geometryRevision }, { signal, timeoutMs: 6_000 });
-          if (receipt.sequence !== sequence) throw new Error("The live-screen input receipt changed.");
+          const geometryRevision = active.geometryRevision;
+          try {
+            const receipt = await active.source.api.sendExtensionLiveScreenInput({ leaseId, sequence, events,
+              geometryRevision }, { signal, timeoutMs: 6_000 });
+            if (receipt.sequence !== sequence) throw new Error("The live-screen input receipt changed.");
+          } catch (error) {
+            const minimum = rejectedScreenInputGeometry(error, leaseId, sequence, geometryRevision);
+            if (!minimum) throw error;
+            // Keep new input if the rotated frame arrived before the refusal.
+            active.minimumGeometry = minimum;
+            if (active.geometryRevision < minimum) {
+              active.frameReady = false;
+              active.pending.length = 0;
+              touches.current.clear();
+            }
+            continue;
+          }
           active.sequence = sequence;
         }
       } catch {
@@ -254,14 +269,12 @@ export function MobileExtensionLiveScreen({ source, screen, locale, colors, pref
     lease.buttons.some(button => button.buttonId === id));
   const releaseContacts = () => {
     const active = stream.current;
-    if (!active || !(active.releasePending || touches.current.size)) return;
-    active.releasePending = false;
+    if (!active || !touches.current.size) return;
     touches.current.clear();
     send({ event: { case: "release", value: true } });
   };
   useEffect(() => {
     if (!lease?.control) return;
-    if (stream.current?.releasePending) releaseContacts();
     if (!following || !canFollow || picture.editing) return;
     const direction = landscape ? "orientation-landscape" : "orientation-portrait";
     const pose = lease.leaseId + "/" + direction;
@@ -279,7 +292,8 @@ export function MobileExtensionLiveScreen({ source, screen, locale, colors, pref
     send({ event: { case: "buttonId", value: buttonId } });
   };
   const touch = (phase: TouchPhase, event: GestureResponderEvent) => {
-    if (picture.editing || showSettings || !lease?.control || !lease.maxTouches || !width || !height) return;
+    if (picture.editing || showSettings || !lease?.control || !lease.maxTouches || !width || !height
+      || !stream.current?.frameReady || stream.current.geometryRevision !== display?.geometryRevision) return;
     const tracked = touches.current;
     const points = event.nativeEvent.changedTouches.flatMap(point => {
       const pointerId = Number(point.identifier);

@@ -173,6 +173,7 @@ function ScreenViewer({ source, screen, t }: {
     const surface = canvas.current!, context = surface.getContext("2d")!;
     const owner = new AbortController(), { signal } = owner;
     let lease: TaskScreenLease | undefined, geometry: number | undefined, timer: number | undefined;
+    let minimumGeometry = 0;
     const pending: ScreenInput[] = [];
     let busy = false;
     setText("");
@@ -196,7 +197,14 @@ function ScreenViewer({ source, screen, t }: {
       busy = true;
       try {
         while (pending.length && !signal.aborted && geometry !== undefined) {
-          await lease.input(pending.splice(0, 16), geometry);
+          const minimum = await lease.input(pending.splice(0, 16), geometry);
+          if (minimum !== undefined) minimumGeometry = minimum;
+          if (geometry !== undefined && geometry < minimumGeometry) {
+            write.current = undefined;
+            geometry = undefined;
+            pending.length = 0;
+            contacts.current.clear();
+          }
         }
       } catch { fail(); } finally { busy = false; }
     };
@@ -232,6 +240,7 @@ function ScreenViewer({ source, screen, t }: {
           try {
             signal.throwIfAborted();
             source.owner.throwIfAborted();
+            if (frame.geometryRevision < minimumGeometry) return;
             if (image.width !== frame.width || image.height !== frame.height) throw new Error("Invalid screen dimensions.");
             if (resized) {
               surface.width = image.width;
@@ -243,7 +252,8 @@ function ScreenViewer({ source, screen, t }: {
               geometry = frame.geometryRevision;
               write.current = send;
               setDisplay({ lease: receipt, ratio: image.width / image.height });
-              if (contacts.current.size) window.setTimeout(release, 0);
+              if (receipt.video) contacts.current.clear();
+              else if (contacts.current.size) window.setTimeout(release, 0);
             }
           } finally { image.close(); }
         });

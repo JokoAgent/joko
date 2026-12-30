@@ -1,4 +1,5 @@
 import type { MessageInitShape } from "@bufbuild/protobuf";
+import { rejectedScreenInputGeometry } from "@joko/connection-transport";
 import type { Client } from "@connectrpc/connect";
 import { EXTENSION_LIVE_SCREEN_PERMISSION } from "@joko/contracts";
 import type {
@@ -17,7 +18,8 @@ export interface ScreenSettings {
 export interface TaskScreenLease {
   readonly receipt: ExtensionLiveScreenLease;
   watch(draw: (frame: WatchExtensionLiveScreenResponse) => Promise<void>): Promise<void>;
-  input(events: ScreenInput[], geometryRevision: number): Promise<void>;
+  /** A rejected batch returns the earliest geometry that may receive new input. */
+  input(events: ScreenInput[], geometryRevision: number): Promise<void | number>;
   close(): Promise<void>;
 }
 export interface TaskScreenAccess {
@@ -101,7 +103,7 @@ export function createTaskScreenAccess(client: ScreenClient, sessionId: string, 
         if (lease.control !== control || lease.width < 16 || lease.height < 16
           || lease.video && (lease.video.fps !== fps || lease.video.quality !== quality)) throw new Error("Screen settings changed.");
       } catch (error) { await close(); throw error; }
-      let geometry: number | undefined, sequence = 0n, writing = false;
+      let geometry: number | undefined, minimumGeometry = 0, sequence = 0n, writing = false;
       return {
         receipt: lease, close,
         async watch(draw) {
@@ -113,6 +115,7 @@ export function createTaskScreenAccess(client: ScreenClient, sessionId: string, 
               || (lease.video ? !frame.geometryRevision || frame.geometryRevision < (geometry ?? 0) : frame.geometryRevision !== 0)) {
               throw new Error("Invalid live-screen frame.");
             }
+            if (frame.geometryRevision < minimumGeometry) continue;
             if (geometry !== frame.geometryRevision) geometry = undefined;
             await draw(frame);
             check(active);
@@ -123,13 +126,22 @@ export function createTaskScreenAccess(client: ScreenClient, sessionId: string, 
         },
         async input(events, geometryRevision) {
           check(active);
-          if (!lease.control || geometryRevision !== geometry || writing) throw new Error("Screen input is unavailable.");
+          if (!lease.control || geometryRevision !== geometry || geometryRevision < minimumGeometry || writing) throw new Error("Screen input is unavailable.");
           const next = sequence + 1n;
           writing = true;
-          const result = await client.sendExtensionLiveScreenInput({ leaseId, sequence: next, events, geometryRevision },
-            { signal: active, timeoutMs: 6_000 });
-          check(active);
-          if (result.sequence !== next) throw new Error("The input receipt changed.");
+          try {
+            const result = await client.sendExtensionLiveScreenInput({ leaseId, sequence: next, events, geometryRevision },
+              { signal: active, timeoutMs: 6_000 });
+            check(active);
+            if (result.sequence !== next) throw new Error("The input receipt changed.");
+          } catch (error) {
+            check(active);
+            const minimum = rejectedScreenInputGeometry(error, leaseId, next, geometryRevision);
+            if (!minimum) throw error;
+            minimumGeometry = minimum;
+            writing = false;
+            return minimum;
+          }
           sequence = next;
           writing = false;
         }

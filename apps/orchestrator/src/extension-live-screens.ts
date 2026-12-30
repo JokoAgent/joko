@@ -4,7 +4,7 @@ import { create } from "@bufbuild/protobuf";
 import { Code, ConnectError } from "@connectrpc/connect";
 import sharp from "sharp";
 import {
-  EXTENSION_LIVE_SCREEN_ICONS, EXTENSION_LIVE_SCREEN_PLATFORMS, ExtensionLiveScreenLeaseSchema,
+  EXTENSION_LIVE_SCREEN_ICONS, EXTENSION_LIVE_SCREEN_PLATFORMS, ExtensionLiveScreenGeometryChangedSchema, ExtensionLiveScreenLeaseSchema,
   ExtensionLiveScreenSchema, type ExtensionLiveScreen, type ExtensionLiveScreenButton,
   type ExtensionLiveScreenInput, type ExtensionLiveScreenLease
 } from "@joko/contracts";
@@ -286,6 +286,13 @@ export class ExtensionLiveScreens {
           if (video && geometry !== lease.geometry) {
             lease.geometry = geometry;
             lease.geometryRevision++;
+            // An up event for the previous orientation may already be in flight.
+            // Release the provider's contacts before exposing new coordinates.
+            if (lease.contacts.size) {
+              await this.#releaseRotatedContacts(lease, scope);
+              scope.throwIfAborted();
+              lease.assertCurrent();
+            }
           }
           yield { ...output, geometryRevision: lease.geometryRevision };
         }
@@ -303,13 +310,13 @@ export class ExtensionLiveScreens {
     geometryRevision = 0): Promise<bigint> {
     const lease = this.#owned(leaseId, caller);
     if (!lease.receipt.control || !lease.watch) throw new ConnectError("This plugin screen is view-only.", Code.PermissionDenied);
-    const checkGeometry = () => {
-      if (geometryRevision !== lease.geometryRevision || lease.receipt.video && !geometryRevision) {
-        throw new ConnectError("The plugin screen geometry has changed.", Code.FailedPrecondition);
-      }
-    };
-    checkGeometry();
-    if (sequence !== lease.sequence + 1n || lease.input) throw new ConnectError("The live-screen input sequence changed.", Code.FailedPrecondition);
+    if (sequence !== lease.sequence + 1n) throw new ConnectError("The live-screen input sequence changed.", Code.FailedPrecondition);
+    const changed = () => new ConnectError("The plugin screen geometry has changed.", Code.FailedPrecondition, undefined,
+      lease.receipt.video && geometryRevision > 0 && geometryRevision < lease.geometryRevision
+        ? [{ desc: ExtensionLiveScreenGeometryChangedSchema, value: { leaseId, sequence, geometryRevision: lease.geometryRevision } }]
+        : undefined);
+    if (geometryRevision !== lease.geometryRevision || lease.receipt.video && !geometryRevision) throw changed();
+    if (lease.input) throw new ConnectError("The live-screen input sequence changed.", Code.FailedPrecondition);
     const input = parseInput(events, lease.receipt);
     const contacts = new Set(lease.contacts), attempted = new Set<number>();
     for (const { event } of events) {
@@ -322,12 +329,15 @@ export class ExtensionLiveScreens {
       if (contacts.size > lease.receipt.maxTouches) throw new ConnectError("Too many held screen contacts.", Code.InvalidArgument);
     }
     signal.throwIfAborted();
-    lease.sequence = sequence;
+    let dispatched = false;
     const scope = AbortSignal.any([signal, lease.signal.signal, lease.provider.signal, AbortSignal.timeout(5_000)]);
     const delivery = (async () => {
       await this.#checkScreenScope(lease, true);
       scope.throwIfAborted();
-      checkGeometry();
+      lease.assertCurrent();
+      if (geometryRevision !== lease.geometryRevision) return;
+      lease.sequence = sequence;
+      dispatched = true;
       // Keep potentially held contacts until the plugin has acknowledged the batch.
       for (const pointer of attempted) lease.contacts.add(pointer);
       await lease.provider.invoke("input", { ...this.#selector(lease), events: input }, scope);
@@ -338,14 +348,32 @@ export class ExtensionLiveScreens {
     lease.input = delivery;
     try {
       await delivery;
-      if (input.some(event => event.kind !== "release")) this.#interacted(lease.provider);
-      lease.expiresAt = Date.now() + LEASE_IDLE_MS;
-      return sequence;
     } catch {
       // Close after uncertain delivery. Reconnecting never replays input.
       void this.#retire(leaseId);
       throw unavailable();
-    } finally { lease.input = undefined; }
+    } finally { if (lease.input === delivery) lease.input = undefined; }
+    if (!dispatched) throw changed();
+    if (input.some(event => event.kind !== "release")) this.#interacted(lease.provider);
+    lease.expiresAt = Date.now() + LEASE_IDLE_MS;
+    return sequence;
+  }
+
+  async #releaseRotatedContacts(lease: Lease, signal: AbortSignal): Promise<void> {
+    const previous = lease.input;
+    const release = (async () => {
+      await previous;
+      if (!lease.contacts.size) return;
+      signal.throwIfAborted();
+      await this.#checkScreenScope(lease, true);
+      signal.throwIfAborted();
+      lease.assertCurrent();
+      await lease.provider.invoke("input", { ...this.#selector(lease), events: [{ kind: "release" }] },
+        AbortSignal.any([signal, AbortSignal.timeout(5_000)]));
+      lease.contacts.clear();
+    })();
+    lease.input = release;
+    try { await release; } finally { if (lease.input === release) lease.input = undefined; }
   }
 
   async close(leaseId: string, caller: LiveScreenCaller): Promise<boolean> {

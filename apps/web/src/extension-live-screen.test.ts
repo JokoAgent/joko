@@ -1,6 +1,7 @@
 import { create } from "@bufbuild/protobuf";
+import { Code, ConnectError } from "@connectrpc/connect";
 import {
-  CloseExtensionLiveScreenResponseSchema, ExtensionLiveScreenSchema, ListExtensionLiveScreensResponseSchema,
+  CloseExtensionLiveScreenResponseSchema, ExtensionLiveScreenGeometryChangedSchema, ExtensionLiveScreenSchema, ListExtensionLiveScreensResponseSchema,
   OpenExtensionLiveScreenResponseSchema, SendExtensionLiveScreenInputResponseSchema, WatchExtensionLiveScreenResponseSchema
 } from "@joko/contracts";
 import { describe, expect, it, vi } from "vitest";
@@ -80,6 +81,47 @@ describe("plugin screens on the active task", () => {
     expect(client.sendExtensionLiveScreenInput).not.toHaveBeenCalled();
     expect(client.closeExtensionLiveScreen).not.toHaveBeenCalled();
   });
+
+  it.each(["current", "wrong sequence", "different lease", "older frame", "unknown", "timeout"] as const)(
+    "reuses a sequence only after a pre-dispatch geometry refusal for this exact input (%s)", async mode => {
+      const { client, open } = fixture();
+      const lease = await open();
+      const first = Promise.withResolvers<void>(), rotate = Promise.withResolvers<void>();
+      const second = Promise.withResolvers<void>(), finish = Promise.withResolvers<void>();
+      client.watchExtensionLiveScreen.mockImplementationOnce(async function* () {
+        yield frame(1); first.resolve(); await rotate.promise; yield frame(2); second.resolve(); await finish.promise;
+      });
+      const watching = lease.watch(async () => {});
+      try {
+        await first.promise;
+        const reason = new ConnectError("Refused", mode === "timeout" ? Code.DeadlineExceeded : Code.FailedPrecondition,
+          undefined, mode === "unknown" ? [] : [{ desc: ExtensionLiveScreenGeometryChangedSchema, value: {
+            sequence: mode === "wrong sequence" ? 9n : 1n, leaseId: mode === "different lease" ? "another" : "original",
+            geometryRevision: mode === "older frame" ? 1 : 2
+          } }]);
+        client.sendExtensionLiveScreenInput.mockRejectedValueOnce(reason);
+        if (mode === "current") {
+          await expect(lease.input([press], 1)).resolves.toBe(2);
+          await expect(lease.input([press], 1)).rejects.toThrow();
+        } else await expect(lease.input([press], 1)).rejects.toBe(reason);
+        expect(client.sendExtensionLiveScreenInput).toHaveBeenCalledOnce();
+        rotate.resolve();
+        await second.promise;
+        if (mode === "current") {
+          await lease.input([press], 2);
+          expect(client.sendExtensionLiveScreenInput).toHaveBeenLastCalledWith({
+            leaseId: "original", sequence: 1n, geometryRevision: 2, events: [press]
+          }, expect.anything());
+        } else {
+          await expect(lease.input([press], 2)).rejects.toThrow();
+          expect(client.sendExtensionLiveScreenInput).toHaveBeenCalledOnce();
+        }
+      } finally {
+        rotate.resolve(); finish.resolve();
+        await expect(watching).rejects.toThrow();
+        await lease.close();
+      }
+    });
 
   it.each([false, true])("keeps the first frame and input sequence bound to control=%s on a legacy provider", async control => {
     const { client, open } = fixture(control, true);

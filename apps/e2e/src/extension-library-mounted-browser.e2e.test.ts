@@ -3,7 +3,7 @@ import { mkdir, readFile, readdir, realpath, rm } from "node:fs/promises";
 import { homedir } from "node:os";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { Code } from "@connectrpc/connect";
-import { followTaskActivity, type TaskActivityPort } from "@joko/connection-transport";
+import { followTaskActivity, rejectedScreenInputGeometry, type TaskActivityPort } from "@joko/connection-transport";
 import { DESKTOP_HOST_AUTHORIZATION_HEADER } from "@joko/contracts/desktop-bootstrap";
 import {
   decodeExtensionFormValues, encodeExtensionFormValues, EXTENSION_CARD_IMAGE_PLACEHOLDER, EXTENSION_COMPOSER_PET_PERMISSION,
@@ -829,7 +829,10 @@ describe("mounted Extension Library main-view bridge", () => {
       await press(2n, delta.geometryRevision);
       const rotated = await next();
       expect(rotated).toMatchObject({ mediaType: "image/jpeg", width: 24, height: 32, geometryRevision: 2 });
-      await expect(press(3n, delta.geometryRevision)).rejects.toMatchObject({ code: Code.FailedPrecondition });
+      const stale = press(3n, delta.geometryRevision);
+      await expect(stale).rejects.toMatchObject({ code: Code.FailedPrecondition });
+      expect(await stale.catch(error => rejectedScreenInputGeometry(error, avc.leaseId, 3n, delta.geometryRevision)))
+        .toBe(rotated.geometryRevision);
       await expect(press(3n, rotated.geometryRevision)).resolves.toMatchObject({ sequence: 3n });
       expect((await api.closeExtensionLiveScreen({ leaseId: avc.leaseId })).closed).toBe(true);
     } finally { videoStop.abort(); }

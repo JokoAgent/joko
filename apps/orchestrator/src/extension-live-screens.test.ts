@@ -1,5 +1,6 @@
 import { create } from "@bufbuild/protobuf";
-import { ExtensionLiveScreenInputSchema } from "@joko/contracts";
+import { Code, ConnectError } from "@connectrpc/connect";
+import { ExtensionLiveScreenGeometryChangedSchema, ExtensionLiveScreenInputSchema } from "@joko/contracts";
 import type { OperationalStore } from "@joko/store";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ExtensionLiveScreens, type ExtensionLiveScreenProvider, type LiveScreenCaller } from "./extension-live-screens.js";
@@ -54,6 +55,49 @@ function fixture() {
 describe("plugin screen input teardown", () => {
   const touch = (pointerId: number, phase: string) => create(ExtensionLiveScreenInputSchema, {
     event: { case: "touch", value: { touches: [{ pointerId, phase, x: 0.5, y: 0.5 }] } }
+  });
+
+  it.each(["held", "authorizing"])("rejects old coordinates across rotation without retiring the original lease (%s)", async phase => {
+    const { service, original, caller, idle } = fixture();
+    const { leaseId } = await service.open({ sessionId: "task", expectedSessionGeneration: 1n, extensionId: original.extensionId,
+      revision: 1n, screenId: "phone", control: true, video: { fps: 60, quality: "hd" } }, caller, idle);
+    const watcher = service.watch(leaseId, caller, idle);
+    const grant = pendingRead(), frameStarted = pendingRead(), frameReady = pendingRead();
+    try {
+      expect((await watcher.next()).value).toMatchObject({ geometryRevision: 1 });
+      const held = phase === "held";
+      if (held) await service.input(leaseId, 1n, [touch(1, "down")], caller, idle, 1);
+      const sequence = held ? 2n : 1n;
+      const attempt = () => service.input(leaseId, sequence, [touch(1, held ? "up" : "down")], caller, idle, 1)
+        .catch(error => ConnectError.from(error));
+      original.invoke.mockImplementationOnce(async method => {
+        expect(method).toBe("frame");
+        frameStarted.resolve(undefined);
+        await frameReady.promise;
+        return { mediaType: "image/png", rotation: 1, upright: true,
+          base64: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=" };
+      });
+      const rotating = watcher.next();
+      await frameStarted.promise;
+      if (!held) original.invoke.mockImplementationOnce(async method => {
+        expect(method).toBe("list");
+        return grant.promise;
+      });
+      const pending = held ? undefined : attempt();
+      frameReady.resolve(undefined);
+      expect((await rotating).value).toMatchObject({ geometryRevision: 2 });
+      grant.resolve(screens("task"));
+      const refused = await (pending ?? attempt());
+      expect(refused).toMatchObject({ code: Code.FailedPrecondition });
+      expect((refused as ConnectError).findDetails(ExtensionLiveScreenGeometryChangedSchema)).toMatchObject([
+        { leaseId, sequence, geometryRevision: 2 }
+      ]);
+      const inputs = () => original.invoke.mock.calls.filter(([method]) => method === "input");
+      expect(inputs()).toHaveLength(held ? 2 : 0);
+      if (held) expect(inputs()[1]![1]).toMatchObject({ leaseId, events: [{ kind: "release" }] });
+      await expect(service.input(leaseId, sequence, [touch(2, "down"), touch(2, "up")], caller, idle, 2)).resolves.toBe(sequence);
+      expect(inputs()).toHaveLength(held ? 3 : 1);
+    } finally { grant.resolve(screens("task")); frameReady.resolve(undefined); await watcher.return(undefined); }
   });
 
   it("releases remaining fingers once on the same lease before close and refuses excess held contacts", async () => {
