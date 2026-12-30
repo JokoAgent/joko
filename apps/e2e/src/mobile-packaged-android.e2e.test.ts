@@ -65,7 +65,8 @@ const evidenceSteps = {
   "open-imported-history": { action: "external-import", assertions: ["two-ready-tasks", "original-projects-and-source-bytes", "exact-codex-task-opened", "no-extra-runs"] },
   "restore-accepted-input": { action: "lifecycle", assertions: ["original-queue-and-operation", "persisted-input-after-earlier-answer-before-and-after-reopen", "no-dispatch-while-paused"] },
   "settle-restored-input": { action: "lifecycle", assertions: ["original-run-completed", "single-canonical-input-before-reply", "no-duplicate-send-after-reopen"] },
-  "read-over-imported-wallpaper": { action: "appearance", assertions: ["system-photo-picker", "light-and-dark-visibility-0-12-90", "original-image-restored-after-zero", "four-rendered-markdown-text-contrasts"] },
+  "read-over-imported-wallpaper": { action: "appearance", assertions: ["system-photo-picker", "five-built-in-scenes", "ember-static-animated-static-off",
+    "return-to-original-import-without-reselecting", "light-and-dark-visibility-0-12-90", "original-image-restored-after-zero", "four-rendered-markdown-text-contrasts"] },
   "open-original-runtime-handoff": { action: "handoff", assertions: ["one-dispatch-with-original-context", "original-timeline-metrics", "exact-consumed-preview", "collapse-original-preview"] },
   "restore-offline-task-creation": { action: "lifecycle", assertions: ["original-project-and-input", "no-task-created-during-disconnect", "queued-entry-after-process-restart", "one-create-and-first-input-on-original-pairing"] },
   "unlock-protected-workspace-pdf": { action: "resource-navigation", assertions: ["original-task-file", "secure-password-field", "wrong-password-rejected", "exact-original-page-text"] },
@@ -112,7 +113,7 @@ type EvidenceScreenshot = "header" | "device-terminal" | "actions" | "timeline" 
   | "cross-project-import-progress" | "cross-project-import-result" | "cross-project-import-error" | "recovery-anchor-error" | "persisted-accepted-input" | "recovered-accepted-input" | "recovered-canonical-input"
   | "persisted-accepted-input-error" | "recovered-accepted-input-error" | "original-runtime-handoff"
   | "settled-input-error" | "group-settings-error" | "pdf-task-list-error" | "device-terminal-error" | "saved-node-error"
-  | "handoff-surface-error" | "handoff-expanded-error" | "wallpaper-surface-error" | "offline-creation-error"
+  | "handoff-surface-error" | "handoff-expanded-error" | "wallpaper-surface-error" | "wallpaper-ember" | "wallpaper-animated" | "offline-creation-error"
   | "offline-creation-queued" | "offline-creation-reopened" | "offline-creation-original-input"
   | "protected-pdf-entry-error" | "protected-pdf-rejected-password" | "protected-pdf-open" | "protected-pdf-system-share" | "reopened-workspace-pdf"
   | "local-group-photo" | "network-group-photo" | "usage-all" | "usage-source" | "usage-automatic" | "usage-widget-sources" | "extensions-all" | "extension-source"
@@ -2305,6 +2306,43 @@ async function verifyAndroidGroupHtml(current: OrchestratorE2eFixture, manager: 
   await completeStep();
 }
 
+async function verifyAndroidWallpaperGallery(settings: AndroidScreen): Promise<void> {
+  const control = (key: string) => (node: AndroidUiNode) => node.resourceId?.endsWith("settings.wallpaper." + key) === true;
+  const find = (key: string, direction: "earlier" | "later") =>
+    settings.scroll(control(key), "wallpaper " + key, direction, undefined, true, true);
+  for (const name of ["Ember", "Aurora", "Tide", "Eclipse", "Prism"]) {
+    const tile = await find(name.toLowerCase(), "later");
+    expect(tile.contentDescription).toBe(name);
+    expect(tile.enabled && tile.clickable).toBe(true);
+    expect(tile.checked).not.toBe(true);
+  }
+  const ember = await find("ember", "earlier");
+  await interaction("tap", () => tapNode(ember));
+  // The preset adds both Animated and the return-to-photo action above the tiles.
+  await find("ember", "later");
+  await settings.wait(node => control("ember")(node) && node.checked === true && node.enabled, "selected Ember gallery tile");
+  await screenshot("wallpaper-ember");
+
+  const mode = async (active: "static" | "dynamic" | "off", next: "mode.dynamic" | "mode.static" | "mode.off" | "custom") => {
+    await find("mode." + active, "earlier");
+    await settings.wait(node => control("mode." + active)(node) && !node.enabled, "active wallpaper mode " + active);
+    await find(next, "earlier");
+    const button = await settings.wait(node => control(next)(node) && node.enabled && node.clickable, "available wallpaper action " + next);
+    // Saving disables all modes. Inspect the active control again after another action is enabled.
+    expect(settings.current()?.find(control("mode." + active))?.enabled).toBe(false);
+    if (active === "dynamic") await screenshot("wallpaper-animated");
+    await interaction("tap", () => tapNode(button));
+  };
+  await mode("static", "mode.dynamic");
+  await mode("dynamic", "mode.static");
+  await mode("static", "mode.off");
+  await mode("off", "custom");
+  await find("mode.static", "earlier");
+  await settings.wait(node => control("mode.static")(node) && !node.enabled, "original static photo after leaving the gallery");
+  await find("ember", "later");
+  await settings.wait(node => control("ember")(node) && node.enabled && !node.checked, "Ember deselected after returning to the photo");
+}
+
 async function verifyAndroidWallpaper(title: string): Promise<void> {
   await seedAndroidFixturePhoto();
   const density = Number((await adb("shell", "wm", "density")).trim().split(/\r?\n/u).at(-1)?.match(/density: (\d+)/iu)?.[1]) / 160;
@@ -2329,6 +2367,10 @@ async function verifyAndroidWallpaper(title: string): Promise<void> {
   // The gallery below it can push the entire slider outside the accessibility viewport.
   const imported = new AndroidScreen();
   await imported.wait(retained, "the copied system photo in wallpaper settings").catch(captureFailure);
+  await verifyAndroidWallpaperGallery(imported).catch(captureFailure);
+  await imported.scroll(retained, "the copied photo after switching back from the gallery", "earlier", undefined, true, true).catch(captureFailure);
+  await imported.scroll(node => node.enabled && node.clickable && shows(node, "Light appearance"),
+    "appearance settings above the gallery", "earlier", undefined, false, true).catch(captureFailure);
 
   for (const [theme, level, image] of [
     ["light", 12, 12], ["light", 90, 90], ["light", 0, 0], ["light", 90, "restored"],
