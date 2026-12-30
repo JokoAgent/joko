@@ -1,3 +1,5 @@
+import { randomUUID } from "node:crypto";
+
 interface TimelineFixture {
   readonly codeText: string;
   readonly tableText: string;
@@ -17,13 +19,14 @@ export async function verifyPackagedSmokeTimeline(
   poll: () => Promise<void>,
   action?: TimelineCopyAction
 ): Promise<void> {
-  const script = timelineScript(fixture, action);
+  const attempt = randomUUID();
+  let observation = 0;
   const deadline = Date.now() + 20_000;
   let lastObservation = "unavailable";
   while (Date.now() < deadline) {
     assertDocumentOwner();
     action?.assertClipboardOwner();
-    const result = await evaluate(script);
+    const result = await evaluate(timelineScript(fixture, attempt, ++observation, action));
     assertDocumentOwner();
     lastObservation = JSON.stringify(result);
     if (typeof result === "object" && result !== null && "clicked" in result) {
@@ -45,8 +48,8 @@ export async function verifyPackagedSmokeTimeline(
 
 // Evaluate the entire original turn and dispatch in one renderer task. Between
 // two executeJavaScript calls the virtualized timeline can unmount all blocks.
-function timelineScript(fixture: TimelineFixture, action?: TimelineCopyAction): string {
-  const target = action ? { block: action.blockSelector, button: action.buttonSelector } : null;
+function timelineScript(fixture: TimelineFixture, attempt: string, observation: number, action?: TimelineCopyAction): string {
+  const target = action ? { block: action.blockSelector, button: action.buttonSelector, attempt, observation } : null;
   return String.raw`(() => {
     const expected = ${JSON.stringify(fixture)};
     const target = ${JSON.stringify(target)};
@@ -85,6 +88,17 @@ function timelineScript(fixture: TimelineFixture, action?: TimelineCopyAction): 
     const label = button.getAttribute('aria-label');
     const control = { disabled: button.disabled, busy: button.getAttribute('aria-busy'), ariaDisabled: button.getAttribute('aria-disabled') };
     if (!label || button.disabled || control.busy === 'true' || control.ariaDisabled === 'true') return { ...state, ready, ...control };
+    // The first complete frame after foregrounding can still be replaced by
+    // virtualization. Require the same control and block on consecutive
+    // owner-checked polls. This marker is private to the smoke renderer.
+    const marker = Symbol.for('joko.packagedSmoke.timelineCopy');
+    const prior = button[marker];
+    if (prior?.attempt !== target.attempt || prior.observation !== target.observation - 1 ||
+        prior.block !== block || prior.label !== label) {
+      button[marker] = { attempt: target.attempt, observation: target.observation, block, label };
+      return { ...state, ...control, ready: false };
+    }
+    delete button[marker];
     // Let the renderer finish its write before opening the Windows clipboard.
     return new Promise(resolve => {
       const finish = outcome => {

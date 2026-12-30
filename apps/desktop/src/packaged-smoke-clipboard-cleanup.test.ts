@@ -25,19 +25,31 @@ describe("packaged smoke Timeline copy", () => {
     let phase = 0;
     const copy = action();
     const click = vi.fn();
-    const poll = vi.fn(async () => { if (++phase > 2) throw new Error("Unexpected poll"); });
-    const evaluate = vi.fn(async (script: string) => {
-      let notify: () => void;
-      class Button {
-        isConnected = true;
-        getAttribute(name: string) {
-          if (name === "aria-label") return click.mock.calls.length ? "Copied" : "Copy";
-          return "false";
-        }
-        click() { click(phase); notify(); }
+    const poll = vi.fn(async () => { if (++phase > 4) throw new Error("Unexpected poll"); });
+    let notify: () => void;
+    class Button {
+      isConnected = true;
+      getAttribute(name: string) {
+        if (name === "aria-label") return click.mock.calls.length ? "Copied" : "Copy";
+        return "false";
       }
+      click() {
+        click(phase);
+        if (phase === 2) this.isConnected = false;
+        notify();
+      }
+    }
+    const stableButton = new Button();
+    const stableBlock = {
+      querySelector: (selector: string) => selector === ".timeline-mermaid__diagram svg" ? {} : null,
+      querySelectorAll: (selector: string) => selector === copy.buttonSelector ? [stableButton] : [],
+      contains: (node: unknown) => node === stableButton
+    };
+    const evaluate = vi.fn(async (script: string) => {
+      // The first complete turn is still transient. It is replaced before
+      // the next observation, even though its content is byte-identical.
       const button = new Button();
-      const mermaid = {
+      const mermaid = phase >= 3 ? stableBlock : {
         querySelector: (selector: string) => selector === ".timeline-mermaid__diagram svg" ? {} : null,
         querySelectorAll: (selector: string) => selector === copy.buttonSelector ? [button] : [],
         contains: (node: unknown) => node === button
@@ -62,9 +74,9 @@ describe("packaged smoke Timeline copy", () => {
       });
     });
     await verifyPackagedSmokeTimeline(fixture, vi.fn(), evaluate, poll, copy);
-    expect(click).toHaveBeenCalledExactlyOnceWith(2);
-    expect(evaluate).toHaveBeenCalledTimes(3);
-    expect(copy.assertClipboardOwner).toHaveBeenCalledTimes(3);
+    expect(click).toHaveBeenCalledExactlyOnceWith(4);
+    expect(evaluate).toHaveBeenCalledTimes(5);
+    expect(copy.assertClipboardOwner).toHaveBeenCalledTimes(5);
     await verifyPackagedSmokeTimeline(fixture, vi.fn(), evaluate, poll);
     expect(click).toHaveBeenCalledOnce();
   });
