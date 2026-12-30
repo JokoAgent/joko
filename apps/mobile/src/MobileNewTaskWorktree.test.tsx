@@ -187,7 +187,7 @@ function checkoutHarness(blocked = "", dirty = true) {
     .mockResolvedValueOnce({ state: "complete", operationId: "undo-first-1", ok: true, review: before, previousBranch: "",
       stashCommit: "", undoApplied: true, conflictCode: "" });
   const resume = vi.fn<ProjectCheckout["resume"]>().mockResolvedValue(undefined);
-  const api: ProjectCheckout = { ownerKey: "node", review: async ref => ref ? choice : before, apply, resume };
+  const api: ProjectCheckout = { ownerKey: "node", acknowledgeUnknown: vi.fn(async () => {}), review: async ref => ref ? choice : before, apply, resume };
   const props = { ownerKey: api.ownerKey, load: vi.fn(async () => proof("review")), checkout: api, onCheckoutBusy: vi.fn() };
   return { props, apply, resume, before, choice, after };
 }
@@ -241,4 +241,18 @@ it("switches a clean project branch checkout only after review, then retires the
   await act(async () => resolve(choice));
   expect(apply).toHaveBeenCalledTimes(2);
   expect(host.textContent).not.toContain("Switch project branch");
+});
+
+it("checks an unknown project branch checkout before explicitly releasing it without a second switch", async () => {
+  const { props, resume, apply, before } = checkoutHarness();
+  resume.mockResolvedValue({ state: "unknown", operationId: "lost-op-1" });
+  await render(props);
+  expect(host.textContent).toContain("Branch change unconfirmed");
+  expect(host.textContent).toContain("main · aaaaaaaaaa");
+  expect(props.checkout.acknowledgeUnknown).not.toHaveBeenCalled();
+  await press("I have checked the project");
+  expect(props.checkout.acknowledgeUnknown).toHaveBeenCalledExactlyOnceWith("lost-op-1", before, expect.any(AbortSignal));
+  await press("Switch project branch · main");
+  expect(host.textContent).not.toContain("Branch change unconfirmed");
+  expect(apply).not.toHaveBeenCalled();
 });

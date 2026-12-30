@@ -114,6 +114,7 @@ function makeController(): AppController {
     },
     projectCheckout: vi.fn(() => ({
       resume: vi.fn(async () => undefined),
+      acknowledgeUnknown: vi.fn(async () => {}),
       review: vi.fn(async (sourceRef: string) => ({ sourceRef, revision: "a".repeat(64), status: summary.mainCheckout,
         files: [], stashes: [], destination: sourceRef.slice(11), carryAllowed: true, blocked: "" })),
       apply: vi.fn()
@@ -191,6 +192,7 @@ describe("NewTaskWorktreeBar & NewTaskBranchPopover", () => {
     const api = controller.projectCheckout("target-1");
     vi.mocked(controller.projectCheckout).mockReturnValue(api);
     const fresh = await api.review("", new AbortController().signal);
+    vi.mocked(api.resume).mockResolvedValueOnce({ state: "unknown", operationId: "original-lost" });
     const dirty = { ...fresh, sourceRef: "refs/heads/feature/free", destination: "feature/free", revision: "e".repeat(64),
       status: { ...fresh.status, dirtyFiles: 1 }, files: [{ path: "my draft.txt", status: " M" }], carryAllowed: false } as typeof fresh;
     const after = { ...fresh, revision: "c".repeat(64), status: { ...fresh.status, branch: "feature/free" } };
@@ -208,6 +210,11 @@ describe("NewTaskWorktreeBar & NewTaskBranchPopover", () => {
       onSetRefreshRemote={vi.fn()} onRefreshWorkspaceSummary={vi.fn()} onBranchUpdated={vi.fn()} onSnoozeClutter={vi.fn()} />));
     await act(async () => host.querySelector<HTMLButtonElement>(".new-task-worktree-capsule__trigger")!.click());
     const button = (text: string) => [...host.querySelectorAll("button")].find(node => node.textContent?.includes(text))!;
+    expect(button("feature/free").disabled).toBe(true);
+    expect(api.acknowledgeUnknown).not.toHaveBeenCalled();
+    await act(async () => button("worktreeBar.confirmCurrent").click());
+    expect(api.acknowledgeUnknown).toHaveBeenCalledWith("original-lost", fresh, expect.any(AbortSignal));
+    expect(api.apply).not.toHaveBeenCalled();
     await act(async () => button("feature/free").click());
     expect(api.apply).not.toHaveBeenCalled();
     expect(host.textContent).toContain("my draft.txt");

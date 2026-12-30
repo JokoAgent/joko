@@ -13,6 +13,7 @@ export interface ProjectCheckout {
   readonly ownerKey: string;
   review(sourceRef: string, signal: AbortSignal): Promise<CheckoutReview>;
   resume(signal: AbortSignal): Promise<CheckoutReceipt | undefined>;
+  acknowledgeUnknown(operationId: string, current: CheckoutReview, signal: AbortSignal): Promise<void>;
   apply(review: CheckoutReview, choice: CheckoutChoice, signal: AbortSignal): Promise<CheckoutReceipt>;
 }
 
@@ -79,6 +80,30 @@ export function projectCheckout(input: {
       const id = await storage.getItem(key);
       check(signal);
       return id === null ? undefined : observe(id, signal);
+    },
+    async acknowledgeUnknown(operationId, current, caller) {
+      const signal = AbortSignal.any([input.lifetime, caller]);
+      check(signal);
+      if (writing.has(key) || !validId.test(operationId) || reviewed(current, "").blocked) throw invalid();
+      writing.add(key);
+      try {
+        if (await storage.getItem(key) !== operationId) throw invalid();
+        check(signal);
+        // Only a definitive missing/unknown receipt may be acknowledged.
+        // Another disconnect, a wrong reply or a running operation cannot clear it.
+        try {
+          const result = await rpc.getTargetBranchCheckoutOperation({ targetId, operationId }, { signal });
+          if (receipt(operationId, result.operation).state !== "unknown") throw invalid();
+        } catch (error) {
+          if (!(error instanceof ConnectError) || error.code !== Code.NotFound) throw error;
+        }
+        check(signal);
+        const live = await rpc.reviewTargetBranchCheckout({ targetId, sourceRef: "" }, { signal });
+        check(signal);
+        if (reviewed(live.review, "").revision !== current.revision || await storage.getItem(key) !== operationId) throw invalid();
+        check(signal);
+        await storage.removeItem(key);
+      } finally { writing.delete(key); }
     },
     async apply(review, choice, caller) {
       const signal = AbortSignal.any([input.lifetime, caller]);

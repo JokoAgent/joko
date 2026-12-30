@@ -241,7 +241,7 @@ export function NewTaskBranchPopover({
 
   const checkoutFlight = useRef(false);
   const checkoutLife = useRef<AbortController | undefined>(undefined);
-  const [unconfirmed, setUnconfirmed] = useState(false);
+  const [unconfirmed, setUnconfirmed] = useState<CheckoutReceipt>();
   const [currentReview, setCurrentReview] = useState<CheckoutReview>();
   const perform = async (action: (api: ProjectCheckout, signal: AbortSignal) => Promise<void>) => {
     const signal = checkoutLife.current?.signal;
@@ -262,7 +262,8 @@ export function NewTaskBranchPopover({
   const recover = () => perform(async (api, signal) => {
     const result = await api.resume(signal);
     if (signal.aborted) return;
-    setUnconfirmed(!!result && result.state !== "complete");
+    setCurrentReview(undefined);
+    setUnconfirmed(result && result.state !== "complete" ? result : undefined);
     const fresh = await api.review("", signal);
     if (signal.aborted) return;
     setCurrentReview(fresh);
@@ -278,7 +279,7 @@ export function NewTaskBranchPopover({
     setCheckoutBusy(false);
     setCurrentReview(undefined);
     setUndoReceipt(undefined);
-    setUnconfirmed(false);
+    setUnconfirmed(undefined);
     if (mode === "main") void recover();
     return () => abort.abort();
   }, [ownerKey, targetId, mode]);
@@ -288,7 +289,8 @@ export function NewTaskBranchPopover({
     if (signal.aborted) return;
     setCheckoutPrompt(undefined);
     setUndoReceipt(undefined);
-    setUnconfirmed(result.state !== "complete");
+    setCurrentReview(undefined);
+    setUnconfirmed(result.state !== "complete" ? result : undefined);
     if (result.state !== "complete") return;
     setCurrentReview(result.review);
     const branch = result.review.status.branch;
@@ -535,6 +537,19 @@ export function NewTaskBranchPopover({
 
       {unconfirmed && <div role="alert" className="new-task-branch-popover__prompt">
         {t("worktree.branch.unknown")}
+        {unconfirmed.state === "unknown" && currentReview && <>
+          <p>{currentReview.status.branch || "HEAD"} · {currentReview.status.headCommit.slice(0, 10)}</p>
+          <ul>{currentReview.files.map(file => <li key={file.path}><code>{file.status} {file.path}</code></li>)}</ul>
+          <Button tone="secondary" disabled={disabled || checkoutBusy || !!currentReview.blocked}
+            onClick={() => void perform(async (api, signal) => {
+              await api.acknowledgeUnknown(unconfirmed.operationId, currentReview, signal);
+              if (!signal.aborted) {
+                setUnconfirmed(undefined);
+                onRefreshWorkspaceSummary();
+                await onBranchUpdated(signal);
+              }
+            })}>{t("worktreeBar.confirmCurrent")}</Button>
+        </>}
         <Button tone="secondary" disabled={checkoutBusy} onClick={() => void recover()}>{t("common.refresh")}</Button>
       </div>}
       {currentReview && !unconfirmed && currentReview.stashes.filter(row =>
@@ -730,7 +745,7 @@ export function NewTaskBranchPopover({
                     <button
                       type="button"
                       className={cx("new-task-branch-popover__item", selected && "is-selected")}
-                      disabled={disabled || checkoutBusy || unconfirmed}
+                      disabled={disabled || checkoutBusy || !!unconfirmed}
                       onClick={() => handleSelectLinkedWorktree(wt)}
                     >
                       <GitBranch aria-hidden="true" />
@@ -781,7 +796,7 @@ export function NewTaskBranchPopover({
                     <button
                       type="button"
                       className={cx("new-task-branch-popover__item", isSelected && "is-selected")}
-                      disabled={disabled || checkoutBusy || unconfirmed}
+                      disabled={disabled || checkoutBusy || !!unconfirmed}
                       onClick={() => handleSelectSource(source)}
                     >
                       <GitBranch aria-hidden="true" />

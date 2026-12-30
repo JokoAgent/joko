@@ -64,7 +64,7 @@ export function MobileProjectCheckout({ api, sources, colors, locale, disabled, 
     setPrompt(undefined);
     const saved = await api.resume(signal);
     if (signal.aborted) return;
-    setReceipt(saved);
+    setReceipt(saved); setCurrent(undefined);
     const latest = await api.review("", signal);
     if (signal.aborted) return;
     setCurrent(latest);
@@ -89,7 +89,7 @@ export function MobileProjectCheckout({ api, sources, colors, locale, disabled, 
     const result = await api.apply(review, choice, signal);
     if (signal.aborted) return;
     setReceipt(result); setPrompt(undefined);
-    if (result.state !== "complete") return;
+    if (result.state !== "complete") { setCurrent(undefined); return; }
     setCurrent(result.review);
     if (!result.ok) setError(explanation(result.conflictCode));
     if (result.ok || result.undoApplied) {
@@ -123,6 +123,18 @@ export function MobileProjectCheckout({ api, sources, colors, locale, disabled, 
       {zh ? "切换结果尚未确认，请查询原操作。" : "Branch change unconfirmed. Check the original operation."}</Text>}
     {!!error && <Text accessibilityRole="alert" style={{ color: colors.negative }}>{error}</Text>}
     {(open || waiting || !!error) && action(zh ? "刷新项目分支" : "Refresh project branch", () => void refresh())}
+    {receipt?.state === "unknown" && current && <View style={styles.section}>
+      <Text style={{ color: colors.ink }}>{current.status.branch || "HEAD"} · {current.status.headCommit.slice(0, 10)}</Text>
+      {current.files.map(file => <Text style={{ color: colors.ink }} key={file.path}>{file.status} {file.path}</Text>)}
+      {!!current.blocked && <Text style={{ color: colors.negative }}>{explanation(current.blocked)}</Text>}
+      {action(zh ? "我已核对项目现状" : "I have checked the project", () => void run(async signal => {
+        await api.acknowledgeUnknown(receipt.operationId, current, signal);
+        if (!signal.aborted) {
+          setReceipt(undefined); setOpen(false);
+          await callbacks.current.onUpdated(signal);
+        }
+      }), !!current.blocked)}
+    </View>}
     {active && <Text accessibilityLiveRegion="polite" style={{ color: colors.ink }}>
       {active.undoApplied ? (zh ? "已撤销切换" : "Switch undone") : active.previousBranch
         ? (zh ? "已切换到 " : "Switched to ") + name : (zh ? "已恢复暂存的更改" : "Stashed changes restored")}

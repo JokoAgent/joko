@@ -74,3 +74,27 @@ it("keeps the previous receipt when an undo is refused and never supplies a gues
     expectedRevision: switched.revision, action: { case: "undoOperationId", value: "change-1" } }), expect.anything());
   expect(f.values.get("paired-project")).toBe("change-1");
 });
+
+it("releases an unknown receipt only after an explicit current review, without dispatch or silent loss of another operation", async () => {
+  const f = fixture(), api = f.open();
+  f.values.set("paired-project", "change-1");
+  f.get.mockResolvedValue({ review: switched });
+  const current = await api.review("", signal);
+  const acknowledge = () => api.acknowledgeUnknown("change-1", current, signal);
+  f.read.mockRejectedValueOnce(new ConnectError("Offline", Code.Unavailable))
+    .mockResolvedValueOnce({ operation: { operationId: "change-1", targetId, pending: true } });
+  await expect(acknowledge()).rejects.toThrow();
+  await expect(acknowledge()).rejects.toThrow();
+  await expect(acknowledge()).rejects.toThrow();
+  f.read.mockRejectedValue(new ConnectError("No matching receipt", Code.NotFound));
+  f.get.mockResolvedValueOnce({ review: { ...switched, revision: "d".repeat(64) } });
+  await expect(acknowledge()).rejects.toThrow();
+  expect(f.values.get("paired-project")).toBe("change-1");
+  f.values.set("paired-project", "change-2");
+  await expect(acknowledge()).rejects.toThrow();
+  expect(f.values.get("paired-project")).toBe("change-2");
+  f.values.set("paired-project", "change-1");
+  await acknowledge();
+  expect(f.values.size).toBe(0);
+  expect(f.apply).not.toHaveBeenCalled();
+});
