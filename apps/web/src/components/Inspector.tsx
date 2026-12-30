@@ -233,7 +233,8 @@ function InspectorImplementation({ controller, snapshot, session, workspace, tim
   const [gamepadBrowserFocusRequest, setGamepadBrowserFocusRequest] = useState<BrowserInspectorFocusRequest>();
   const lastGamepadRequestRef = useRef(0);
   const [terminalCatalogPending, setTerminalCatalogPending] = useState(false);
-  const terminalOwner = `${controller.state.activeProfile?.serverId ?? ""}\u0000${controller.state.activeProfile?.id ?? ""}\u0000${session.id}`;
+  const terminalOwner = JSON.stringify([controller.state.activeProfile?.serverId, controller.state.activeProfile?.id,
+    session.id, session.targetId, session.archived, session.worktree?.leaseId, session.worktree?.checkoutPending]);
   const terminalOwnerRef = useRef<string | undefined>(terminalOwner);
   terminalOwnerRef.current = terminalOwner;
   const inspectorOwner = `${terminalOwner}\u0000${session.backendId}\u0000${session.targetId}\u0000${session.generation.toString()}`;
@@ -339,37 +340,37 @@ function InspectorImplementation({ controller, snapshot, session, workspace, tim
     };
     const source = inspectorControllerRef.current;
     setTerminalCatalogPending(true);
-    void Promise.allSettled([
-      Promise.resolve().then(() => source.getTerminalCapabilities(session.id, request.signal)).then((capability) => {
-        if (!request.signal.aborted) setTerminalCatalog({ owner: terminalOwner, value: capability });
-      }),
-      Promise.resolve().then(() => source.listTerminals(session.id, request.signal)).then((records) => {
-        if (request.signal.aborted) return;
-        const merged = new Map(records.map((record) => [record.id, record]));
-        for (const [id, record] of listChanges.records) {
-          if (record === null) merged.delete(id);
-          else if (!merged.has(id)) merged.set(id, record);
-        }
-        clearListChanges();
-        const active = [...merged.values()].filter((record) => record.status !== "closed");
-        setTerminalRecords((current) => Object.fromEntries([...merged].map(([id, record]) =>
-          [id, terminalRecordUpdate(current[id], record)])));
-        setTabBuckets((current) => {
-          let next = current[session.id] ?? createInitialInspectorTabBucket();
-          const ids = new Set(active.map((record) => record.id));
-          for (const tab of next.tabs) if (tab.kind === "terminal" && !ids.has(tab.id)) next = closeInspectorTab(next, tab.id);
-          for (const record of active) if (!next.tabs.some((tab) => tab.id === record.id)) {
-            const activeTabId = next.activeTabId;
-            next = addInspectorTerminalTab(next, record.id);
-            if (activeTabId !== undefined) next = activateInspectorTab(next, activeTabId);
-          }
-          return { ...current, [session.id]: next };
-        });
-      })
-    ]).then((results) => {
+    void Promise.resolve().then(async () => {
+      const capability = await source.getTerminalCapabilities(session.id, request.signal);
       if (request.signal.aborted) return;
-      const failure = results.find((result) => result.status === "rejected");
-      setTerminalError(failure?.status === "rejected" ? messageOf(failure.reason) : undefined);
+      setTerminalCatalog({ owner: terminalOwner, value: capability });
+      // A disconnected host may still own observable sessions. An unclaimed
+      // checkout or a host without a terminal provider has no list to query.
+      const records = capability.canList ? await source.listTerminals(session.id, request.signal) : [];
+      if (request.signal.aborted) return;
+      const merged = new Map(records.map((record) => [record.id, record]));
+      for (const [id, record] of listChanges.records) {
+        if (record === null) merged.delete(id);
+        else if (!merged.has(id)) merged.set(id, record);
+      }
+      clearListChanges();
+      const active = [...merged.values()].filter((record) => record.status !== "closed");
+      setTerminalRecords((current) => Object.fromEntries([...merged].map(([id, record]) =>
+        [id, terminalRecordUpdate(current[id], record)])));
+      setTabBuckets((current) => {
+        let next = current[session.id] ?? createInitialInspectorTabBucket();
+        const ids = new Set(active.map((record) => record.id));
+        for (const tab of next.tabs) if (tab.kind === "terminal" && !ids.has(tab.id)) next = closeInspectorTab(next, tab.id);
+        for (const record of active) if (!next.tabs.some((tab) => tab.id === record.id)) {
+          const activeTabId = next.activeTabId;
+          next = addInspectorTerminalTab(next, record.id);
+          if (activeTabId !== undefined) next = activateInspectorTab(next, activeTabId);
+        }
+        return { ...current, [session.id]: next };
+      });
+      setTerminalError(undefined);
+    }).catch((failure: unknown) => {
+      if (!request.signal.aborted) setTerminalError(messageOf(failure));
     }).finally(() => {
       clearListChanges();
       if (!request.signal.aborted) { setTerminalCatalogPending(false); setTerminalCatalogResolvedOwner(terminalOwner); }
@@ -1249,7 +1250,7 @@ function InspectorImplementation({ controller, snapshot, session, workspace, tim
       <div className="inspector__body" ref={inspectorBodyRef}>
         {terminalPending && <p role="status" className="muted">{t("common.working")}</p>}
         {terminalError !== undefined && <div role="alert" className="inline-error"><p>{terminalError}</p><Button disabled={terminalPending || terminalCatalogPending || controller.state.connectionState !== "connected"} onClick={() => { if (canTerminal && terminalCreationRef.current?.owner === terminalOwner) openTerminal(false); else setTerminalRefresh((value) => value + 1); }}>{t("common.retry")}</Button></div>}
-        {terminalCapabilities !== undefined && !canTerminal && <div className="inline-error" role="status"><p>{terminalCapabilities.reason ?? t("terminal.unavailable")}</p><Button disabled={terminalCatalogPending || controller.state.connectionState !== "connected"} onClick={() => setTerminalRefresh((value) => value + 1)}>{t("common.retry")}</Button></div>}
+        {terminalCapabilities !== undefined && !canTerminal && (menu === "add" || bucket.tabs.some(tab => tab.kind === "terminal")) && <div className="inline-error" role="status"><p>{terminalCapabilities.reason ?? t("terminal.unavailable")}</p><Button disabled={terminalCatalogPending || controller.state.connectionState !== "connected"} onClick={() => setTerminalRefresh((value) => value + 1)}>{t("common.retry")}</Button></div>}
         {bucket.tabs.length === 0 && <div className="inspector-empty"><Gauge aria-hidden="true" /><h2>{t("inspector.emptyTitle")}</h2><p>{t("inspector.emptyBody")}</p>{addableKinds.length > 0 && <Button onClick={() => setMenu("add")}><Plus aria-hidden="true" />{t("inspector.addTab")}</Button>}</div>}
 {bucket.tabs.map(tab => renderInspectorPanel(tab, tab.id === bucket.activeTabId, activeDetachedHost?.window.document ?? document))}
       </div>

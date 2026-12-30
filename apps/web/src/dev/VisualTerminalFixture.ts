@@ -16,7 +16,7 @@ export class VisualTerminalFixture {
   readonly #terminals = new Map<string, VisualTerminal>();
   readonly #requests = new Map<string, string>();
   readonly #disconnectedSessions = new Set<string>();
-  readonly capabilities: TerminalCapabilitiesView = { support: "supported", shells: [{ id: "shell-one", label: "PowerShell" }, { id: "shell-two", label: "Command Prompt" }], defaultShellId: "shell-one", maximumTerminals: 16, maximumInputBytes: 65_536, maximumColumns: 500, maximumRows: 200 };
+  readonly capabilities: TerminalCapabilitiesView = { support: "supported", shells: [{ id: "shell-one", label: "PowerShell" }, { id: "shell-two", label: "Command Prompt" }], defaultShellId: "shell-one", canList: true, maximumTerminals: 16, maximumInputBytes: 65_536, maximumColumns: 500, maximumRows: 200 };
 
   readonly getTerminalCapabilities: OperationApi["getTerminalCapabilities"] = async (sessionId) => sessionId !== undefined && this.#disconnectedSessions.has(sessionId)
     ? { ...this.capabilities, support: "platformLimited", reason: "The preview remote host is disconnected. Existing terminal state remains available.", shells: [], defaultShellId: "" }

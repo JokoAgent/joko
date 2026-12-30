@@ -21,9 +21,24 @@ describe("TerminalService authority and volatile transport", () => {
         leaseId: "reserved", workspaceId: "worktree-pinned", checkoutPending: true, sourceCommit: "a".repeat(40),
         path: join(f.root, "reserved"), repositoryRoot: f.root, branch: "joko/pinned", sourceStrategy: "explicit",
         sourceRef: "refs/heads/main", sourceRefreshed: false, state: "active", acquiredAt: 1, updatedAt: 1 } });
+    const shells = vi.spyOn(f.provider, "discoverShells");
+    await expect(f.service.getTerminalCapabilities(create(contract.GetTerminalCapabilitiesRequestSchema, { sessionId: "pinned" }), f.context))
+      .resolves.toMatchObject({ support: contract.CapabilitySupport.DISABLED_BY_POLICY, canList: false });
+    expect(shells).not.toHaveBeenCalled();
+    await expect(f.service.listTerminals(create(contract.ListTerminalsRequestSchema, { sessionId: "pinned" }), f.context))
+      .rejects.toMatchObject({ code: Code.FailedPrecondition });
     await expect(f.service.createTerminal(create(contract.CreateTerminalRequestSchema,
       { sessionId: "pinned", requestId: "first", initialPalette: palette }), f.context)).rejects.toMatchObject({ code: Code.FailedPrecondition });
     expect(f.spawn).not.toHaveBeenCalled();
+  });
+
+  it("does not advertise a terminal list when the host has no terminal provider", async () => {
+    const f = await fixture();
+    const authorizeSession = vi.fn();
+    const service = createTerminalConnectService({ store: f.store, authorizeSession, authenticate: () => ({ id: "connection" }), onRevoked: () => () => {} });
+    const caps = await service.getTerminalCapabilities(create(contract.GetTerminalCapabilitiesRequestSchema, { sessionId: "task" }), f.context);
+    expect(authorizeSession).toHaveBeenCalledWith(f.context, "task", false);
+    expect(caps).toMatchObject({ canList: false, support: contract.CapabilitySupport.PLATFORM_LIMITED });
   });
 
   it("reports and enforces ten simultaneous terminals per task across creation, retries and restart", async () => {
@@ -150,6 +165,7 @@ describe("TerminalService authority and volatile transport", () => {
       support: contract.CapabilitySupport.PLATFORM_LIMITED, maximumInputBytes: 65536, maximumColumns: 500 });
     expect(await f.service.getTerminal(create(contract.GetTerminalRequestSchema, reference), f.context)).toMatchObject({
       serialized: expect.stringContaining("Remote process screen"), terminal: { status: contract.TerminalStatus.FAILED, exitConfirmed: false, failureCode: "TERMINAL_UNKNOWN" } });
+    expect((await f.service.getTerminalCapabilities(create(contract.GetTerminalCapabilitiesRequestSchema, { sessionId: "remote-task" }), f.context)).canList).toBe(true);
     expect((await f.service.listTerminals(create(contract.ListTerminalsRequestSchema, { sessionId: "remote-task" }), f.context)).terminals).toHaveLength(1);
     const restart = create(contract.RestartTerminalRequestSchema, { ...reference, requestId: "remote-restart" });
     await expect(f.service.restartTerminal(restart, f.context)).rejects.toMatchObject({ code: Code.FailedPrecondition });

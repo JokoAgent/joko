@@ -120,6 +120,7 @@ mountedIt("retains a sparse profile in the production editor and sends the first
     expect(await active.getByRole("checkbox").count()).toBe(0);
     expect(await active.getByRole("button", { name: "Archive task" }).count()).toBe(1);
     expect(await dialog.evaluate(element => element.scrollWidth <= element.clientWidth && document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    expect(await page.getByText(/Interactive terminals are unavailable/u).count()).toBe(0);
     if (evidence) await page.screenshot({ path: join(evidence, `storage-${width}-${theme}.png`) });
     await page.keyboard.press("Escape");
     await dialog.waitFor({ state: "hidden" });

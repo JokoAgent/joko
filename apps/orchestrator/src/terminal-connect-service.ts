@@ -100,7 +100,7 @@ export function createTerminalConnectService(dependencies: TerminalServiceDepend
       || dependencies.store.findPendingScheduleDeletionCleanupForSession(sessionId) !== undefined) {
       throw new ConnectError("This task is closing or no longer active.", Code.FailedPrecondition);
     }
-    if (mutate && session.descriptor.worktree?.checkoutPending) {
+    if (session.descriptor.worktree?.checkoutPending) {
       throw new ConnectError("Check out the project before opening a terminal.", Code.FailedPrecondition);
     }
     if (mutate && dependencies.isSessionMutationBlocked?.(sessionId) === true) {
@@ -225,7 +225,8 @@ export function createTerminalConnectService(dependencies: TerminalServiceDepend
   return {
     getTerminalCapabilities: async (request, context) => rpc(async () => {
       dependencies.authenticate(context);
-      const limits = { maximumTerminals: dependencies.terminals?.maximumTerminalsPerSession ?? TERMINAL_LIMITS.maximumTerminalsPerSession,
+      const limits = { canList: !!request.sessionId && !!dependencies.terminals,
+        maximumTerminals: dependencies.terminals?.maximumTerminalsPerSession ?? TERMINAL_LIMITS.maximumTerminalsPerSession,
         maximumInputBytes: TERMINAL_LIMITS.maximumInputBytes,
         maximumColumns: TERMINAL_LIMITS.maximumColumns, maximumRows: TERMINAL_LIMITS.maximumRows };
       let initial: TerminalScope | undefined;
@@ -234,13 +235,17 @@ export function createTerminalConnectService(dependencies: TerminalServiceDepend
         const sessionId = identity(request.sessionId, "session_id");
         dependencies.authorizeSession?.(context, sessionId, false);
         const session = dependencies.store.getSession(sessionId);
+        const closing = session.descriptor.archived || session.descriptor.deletedAt !== undefined
+          || dependencies.store.findPendingSessionLifecycleCleanup(request.sessionId) !== undefined
+          || dependencies.store.findPendingScheduleDeletionCleanupForSession(request.sessionId) !== undefined;
+        if (closing || session.descriptor.worktree?.checkoutPending) {
+          return create(contract.GetTerminalCapabilitiesResponseSchema, { ...limits, canList: false,
+            support: contract.CapabilitySupport.DISABLED_BY_POLICY,
+            reason: closing ? "This task is closing or no longer active." : "Check out the project before opening a terminal." });
+        }
         const reason = dependencies.store.findSessionRuntimePolicy(request.sessionId)?.policy === "review_read_only" ? "This task only permits review reads."
-          : dependencies.isSessionMutationBlocked?.(request.sessionId) === true ? "This task is being replaced and cannot accept terminal changes."
-          : session.descriptor.archived || session.descriptor.deletedAt !== undefined
-            || dependencies.store.findPendingSessionLifecycleCleanup(request.sessionId) !== undefined
-            || dependencies.store.findPendingScheduleDeletionCleanupForSession(request.sessionId) !== undefined
-            ? "This task is closing or no longer active." : "";
-        if (reason !== "") return create(contract.GetTerminalCapabilitiesResponseSchema, { ...limits, support: contract.CapabilitySupport.DISABLED_BY_POLICY, reason });
+          : dependencies.isSessionMutationBlocked?.(request.sessionId) === true ? "This task is being replaced and cannot accept terminal changes." : "";
+        if (reason) return create(contract.GetTerminalCapabilitiesResponseSchema, { ...limits, support: contract.CapabilitySupport.DISABLED_BY_POLICY, reason });
         initial = scope(context, request.sessionId);
       }
       if (dependencies.terminals === undefined) return create(contract.GetTerminalCapabilitiesResponseSchema, { ...limits, support: contract.CapabilitySupport.PLATFORM_LIMITED, reason: "Interactive terminals are unavailable." });

@@ -72,6 +72,9 @@ message GetTerminalCapabilitiesResponse {
   uint32 maximum_input_bytes = 6;
   uint32 maximum_columns = 7;
   uint32 maximum_rows = 8;
+  // This task can still have observable terminals even if creating one is
+  // currently unavailable. A shell catalog request has no task to list.
+  bool can_list = 9;
 }
 
 message ListTerminalsRequest {

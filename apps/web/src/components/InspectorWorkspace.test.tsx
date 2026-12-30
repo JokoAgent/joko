@@ -462,7 +462,7 @@ async function fixture(children: readonly ReturnType<typeof child>[] = [], capab
       taskViewWatchers.push({ focusedSessionId, signal, onOpen });
       return new Promise<void>(resolve => signal.addEventListener("abort", () => resolve(), { once: true }));
     },
-    getTerminalCapabilities: vi.fn(async () => ({ support: "supported", shells: [{ id: "auto", label: "Auto" }], defaultShellId: "auto", maximumTerminals, maximumInputBytes: 32_768, maximumColumns: 500, maximumRows: 300 })),
+    getTerminalCapabilities: vi.fn(async () => ({ support: "supported", shells: [{ id: "auto", label: "Auto" }], defaultShellId: "auto", canList: true, maximumTerminals, maximumInputBytes: 32_768, maximumColumns: 500, maximumRows: 300 })),
     listTerminals: vi.fn(async (sessionId: string) => [terminal(sessionId)]), getTerminal: vi.fn(async (sessionId: string) => terminal(sessionId)) } as unknown as AppController;
   const listeners = new Set<(event: { occurrence: string; reason: "user" | "child-failure" }) => void>();
   const onClosed = vi.fn((listener: (event: { occurrence: string; reason: "user" | "child-failure" }) => void) => { listeners.add(listener); return () => { listeners.delete(listener); }; });

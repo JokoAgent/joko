@@ -42,7 +42,7 @@ afterEach(async () => {
   mocks.terminals.splice(0); mocks.links.splice(0); mocks.fit.mockClear();
 });
 
-const capabilities: TerminalCapabilitiesView = { support: "supported", shells: [{ id: "shell", label: "Shell" }], defaultShellId: "shell", maximumTerminals: 16, maximumInputBytes: 5, maximumColumns: 500, maximumRows: 200 };
+const capabilities: TerminalCapabilitiesView = { support: "supported", shells: [{ id: "shell", label: "Shell" }], defaultShellId: "shell", canList: true, maximumTerminals: 16, maximumInputBytes: 5, maximumColumns: 500, maximumRows: 200 };
 const initial: TerminalView = { id: "terminal-one", sessionId: "session-one", targetId: "target-one", generation: 1n, status: "running", exitConfirmed: false, shellId: "shell", shellLabel: "Shell", cwd: "/workspace", columns: 80, rows: 24, createdAt: 1, updatedAt: 1 };
 const t = (key: Parameters<typeof translate>[1], values?: Parameters<typeof translate>[2]) => translate("en", key, values);
 

@@ -91,11 +91,46 @@ describe("Inspector menus", () => {
     ]);
   });
 
+  it("keeps unavailable terminal controls out of unrelated panels and reads again after checkout", async () => {
+    const tree = { leaseId: "lease", workspaceId: "isolated", workingPath: "/checkout", repositoryRoot: "/project",
+      branch: "task", sourceRef: "refs/heads/main", sourceCommit: "a".repeat(40), sourceStrategy: "explicit" as const,
+      state: "active" as const, sourceRefreshed: false, acquiredAt: 1, updatedAt: 1 };
+    const host = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(host); roots.push(root);
+    let checkedOut = false;
+    const getTerminalCapabilities = vi.fn(async () => ({ canList: checkedOut,
+      support: checkedOut ? "supported" : "disabledByPolicy", shells: [], defaultShellId: "",
+      reason: checkedOut ? undefined : "Wait for the task checkout.", maximumTerminals: 10,
+      maximumInputBytes: 65_536, maximumColumns: 500, maximumRows: 200 }));
+    const listTerminals = vi.fn(async () => {
+      if (!checkedOut) throw new Error("Cannot list terminals yet");
+      return [];
+    });
+    const api = { state: { connectionState: "connected", preferences: DEFAULT_UI_PREFERENCES }, getTerminalCapabilities,
+      listTerminals, setInspectorOpen: vi.fn(async () => undefined), releaseArtifactUrl: vi.fn() } as unknown as AppController;
+    const render = async () => act(async () => root.render(<Inspector controller={api} snapshot={emptySnapshot()}
+      session={{ ...session(), worktree: checkedOut ? tree : { ...tree, checkoutPending: true } }}
+      timeline={[]} open t={t} runAction={() => undefined} onClose={vi.fn()} onSelectionQuote={vi.fn()} />));
+    await render();
+    expect(listTerminals).not.toHaveBeenCalled();
+    expect(host.textContent).not.toContain("Wait for the task checkout.");
+    const menu = () => act(async () => host.querySelector<HTMLButtonElement>(`button[aria-label="${t("inspector.addTab")}"]`)!.click());
+    await menu();
+    const button = () => [...host.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find(item => item.textContent === t("terminal.new"))!;
+    expect(button().disabled).toBe(true);
+    expect(button().title).toBe("Wait for the task checkout.");
+    checkedOut = true;
+    await render();
+    expect(getTerminalCapabilities).toHaveBeenCalledTimes(2);
+    expect(listTerminals).toHaveBeenCalledExactlyOnceWith("session-one", expect.any(AbortSignal));
+    expect(button().disabled).toBe(false);
+  });
+
   it("observes existing terminals while creation is unavailable and selects the session's automatic shell without changing the saved preference", async () => {
     const colors = vi.spyOn(window, "getComputedStyle").mockReturnValue({ getPropertyValue: () => "#123456" } as unknown as CSSStyleDeclaration);
     writeTerminalShellPreference("powershell-local");
     let capability: TerminalCapabilitiesView = { support: "platformLimited", reason: "Remote host is disconnected.", shells: [], defaultShellId: "",
-      maximumTerminals: 16, maximumInputBytes: 65_536, maximumColumns: 500, maximumRows: 200 };
+      canList: true, maximumTerminals: 16, maximumInputBytes: 65_536, maximumColumns: 500, maximumRows: 200 };
     const record = (id: string) => ({ id, sessionId: "session-one", targetId: "target-one", generation: 1n, status: "running", exitConfirmed: false,
       shellId: "/bin/bash", shellLabel: "Bash", cwd: "/workspace", columns: 80, rows: 24, createdAt: 1, updatedAt: 1 });
     const records = [record("existing-terminal")];
@@ -153,7 +188,7 @@ describe("Inspector menus", () => {
     const api = {
       state: { connectionState: "connected", preferences: DEFAULT_UI_PREFERENCES },
       getTerminalCapabilities: vi.fn(async () => ({ support: "supported", shells: [{ id: "shell", label: "Shell" }], defaultShellId: "shell",
-        maximumTerminals: 16, maximumInputBytes: 65_536, maximumColumns: 500, maximumRows: 200 })),
+        canList: true, maximumTerminals: 16, maximumInputBytes: 65_536, maximumColumns: 500, maximumRows: 200 })),
       listTerminals, createTerminal, closeTerminal, setInspectorOpen: vi.fn(async () => undefined), releaseArtifactUrl: vi.fn()
     } as unknown as AppController;
     const host = document.body.appendChild(document.createElement("div"));
@@ -201,7 +236,7 @@ describe("Inspector menus", () => {
     const closeTerminal = vi.fn().mockRejectedValueOnce(new Error("close unavailable")).mockResolvedValue(undefined);
     const controller = {
       state: { connectionState: "connected", preferences: DEFAULT_UI_PREFERENCES },
-      getTerminalCapabilities: vi.fn(async () => ({ support: "supported", shells: [{ id: "shell", label: "Shell" }], defaultShellId: "shell", maximumTerminals: 16, maximumInputBytes: 65536, maximumColumns: 500, maximumRows: 200 })),
+      getTerminalCapabilities: vi.fn(async () => ({ support: "supported", shells: [{ id: "shell", label: "Shell" }], defaultShellId: "shell", canList: true, maximumTerminals: 16, maximumInputBytes: 65536, maximumColumns: 500, maximumRows: 200 })),
       listTerminals: vi.fn(async () => []), createTerminal, closeTerminal, setInspectorOpen: vi.fn(async () => undefined), releaseArtifactUrl: vi.fn()
     } as unknown as AppController;
     const render = async (open: boolean) => act(async () => root.render(<Inspector controller={{ ...controller }} snapshot={{ ...emptySnapshot(), backends: [backend(false)] }} session={session()} timeline={[]} open={open} t={t} runAction={(_key, action) => { void action(); }} onClose={vi.fn()} onSelectionQuote={vi.fn()} />));
@@ -348,7 +383,7 @@ describe("Inspector menus", () => {
     const errors: unknown[] = [];
     const state = { connectionState: "connected", activeProfile: { id: "profile", serverId: "server" }, snapshot, preferences: DEFAULT_UI_PREFERENCES, navigationRevision: 0 };
     const controller = { state,
-      getTerminalCapabilities: vi.fn(async () => ({ support: "supported", shells: [{ id: "auto", label: "Shell" }], defaultShellId: "auto", maximumTerminals: 16,
+      getTerminalCapabilities: vi.fn(async () => ({ support: "supported", shells: [{ id: "auto", label: "Shell" }], defaultShellId: "auto", canList: true, maximumTerminals: 16,
         maximumInputBytes: 65536, maximumColumns: 500, maximumRows: 200 })),
       listTerminals: vi.fn(async () => []), createTerminal, openBrowserPage, setInspectorOpen, releaseArtifactUrl: vi.fn()
     } as unknown as AppController;

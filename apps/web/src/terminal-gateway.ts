@@ -10,7 +10,7 @@ export function createTerminalGateway(transport: Transport, ownerSignal?: AbortS
   return {
     async getTerminalCapabilities(sessionId, signal) {
       const value = await client.getTerminalCapabilities({ sessionId: sessionId ?? "" }, options(signal));
-      return { support: terminalSupport(value.support), ...(value.reason === "" ? {} : { reason: value.reason }), shells: value.shells.map((shell) => ({ id: shell.id, label: shell.label })), defaultShellId: value.defaultShellId, maximumTerminals: value.maximumTerminals, maximumInputBytes: value.maximumInputBytes, maximumColumns: value.maximumColumns, maximumRows: value.maximumRows };
+      return { canList: value.canList, support: terminalSupport(value.support), ...(value.reason === "" ? {} : { reason: value.reason }), shells: value.shells.map((shell) => ({ id: shell.id, label: shell.label })), defaultShellId: value.defaultShellId, maximumTerminals: value.maximumTerminals, maximumInputBytes: value.maximumInputBytes, maximumColumns: value.maximumColumns, maximumRows: value.maximumRows };
     },
     async listTerminals(sessionId, signal) {
       const result = await client.listTerminals({ sessionId }, options(signal));

@@ -7031,6 +7031,7 @@ export interface TerminalShellView {
 }
 
 export interface TerminalCapabilitiesView {
+  readonly canList: boolean;
   readonly support: VoiceInputCapabilitySupportView;
   readonly reason?: string;
   readonly shells: readonly TerminalShellView[];

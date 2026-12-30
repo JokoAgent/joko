@@ -21,7 +21,7 @@ it("maps terminal ownership and optional checkpoints, rejects broken streams and
   const transport = {
     unary: vi.fn(async (method: any, signal: AbortSignal, _timeout: unknown, _headers: unknown, input: any) => {
       requests.push({ name: method.localName, input, signal });
-      if (method.localName === "getTerminalCapabilities") return response(method, { support: CapabilitySupport.SUPPORTED, reason: "", shells: [{ id: "shell", label: "Shell" }], defaultShellId: "shell", maximumTerminals: 16, maximumInputBytes: 65536, maximumColumns: 500, maximumRows: 200 });
+      if (method.localName === "getTerminalCapabilities") return response(method, { canList: !!input.sessionId, support: CapabilitySupport.SUPPORTED, reason: "", shells: [{ id: "shell", label: "Shell" }], defaultShellId: "shell", maximumTerminals: 16, maximumInputBytes: 65536, maximumColumns: 500, maximumRows: 200 });
       if (method.localName === "writeTerminal") { if (failWrite) throw new Error("acknowledgement lost"); return response(method, { nextInputSequence: input.inputSequence + 1n }); }
       if (method.localName === "closeTerminal") return response(method, {});
       return response(method, { terminal: wrongOwner ? { ...terminal, sessionId: "other-task" } : terminal });
@@ -34,8 +34,10 @@ it("maps terminal ownership and optional checkpoints, rejects broken streams and
   const owner = new AbortController();
   const local = new AbortController();
   const gateway = createTerminalGateway(transport, owner.signal);
-  expect(await gateway.getTerminalCapabilities()).toMatchObject({ support: "supported", defaultShellId: "shell" });
+  expect(await gateway.getTerminalCapabilities()).toMatchObject({ canList: false, support: "supported", defaultShellId: "shell" });
   expect(requests.at(-1)?.input.sessionId).toBe("");
+  expect(await gateway.getTerminalCapabilities("task")).toMatchObject({ canList: true, support: "supported", defaultShellId: "shell" });
+  expect(requests.at(-1)?.input.sessionId).toBe("task");
   await gateway.createTerminal("task", "create-request", "auto", 80, 24, palette, local.signal);
   expect(requests.at(-1)?.input).toMatchObject({ requestId: "create-request", shellId: "" });
   let finishCheckpoint!: () => void;
