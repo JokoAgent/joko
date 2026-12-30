@@ -1207,7 +1207,7 @@ export class MobileClient {
   #historyOwner?: symbol;
   readonly #taskReadingPositions = new Map<string, MobileTaskReadingPosition>();
   #timelineRetirement = 0;
-  #projectionReading = false;
+  #projectionReading?: Promise<void>;
   #projectionMisses = 0;
   #streamCursor?: EventCursor;
   #ownerStreamConfirmed = false;
@@ -5738,7 +5738,7 @@ export class MobileClient {
     this.#proofTimer = undefined;
     this.#projectionTimer = undefined;
     this.#historyOwner = undefined;
-    this.#projectionReading = false;
+    this.#projectionReading = undefined;
     this.#projectionMisses = 0;
     this.#streamCursor = undefined;
     this.#ownerStreamConfirmed = false;
@@ -8060,7 +8060,17 @@ export class MobileClient {
   }
 
   async #syncProjection(epoch: number, credential: PairedCredential, snapshotPoll = false): Promise<void> {
-    this.#projectionReading = true;
+    // A read started before a write cannot confirm that write. Let it finish
+    // first so it cannot overwrite the projection read after the receipt.
+    while (this.#current(epoch) && this.#projectionReading) await this.#projectionReading;
+    if (!this.#current(epoch) || credential !== this.#credential) return;
+    const reading = this.#readProjection(epoch, credential, snapshotPoll);
+    this.#projectionReading = reading;
+    try { await reading; }
+    finally { if (this.#projectionReading === reading) this.#projectionReading = undefined; }
+  }
+
+  async #readProjection(epoch: number, credential: PairedCredential, snapshotPoll: boolean): Promise<void> {
     const selectedId = this.#state.selectedId;
     const timelineRetirement = this.#timelineRetirement;
     const generation = snapshotPoll ? this.#taskGeneration() : this.#streamCursor?.generation;
@@ -8120,14 +8130,11 @@ export class MobileClient {
       else if (error instanceof CredentialIdentityError || isEndpointTrustError(error)) await this.#identityConflict(epoch, credential.profileId, message(error));
       else void this.refresh();
     } finally {
-      if (this.#current(epoch)) {
-        this.#projectionReading = false;
-        if (snapshotPoll) {
-          if (!this.#streamAbort && this.#state.status === "connected" && this.#state.owner) {
-            this.#beginStream(epoch, credential, this.#state.owner);
-          }
-          this.#schedule();
+      if (this.#current(epoch) && snapshotPoll) {
+        if (!this.#streamAbort && this.#state.status === "connected" && this.#state.owner) {
+          this.#beginStream(epoch, credential, this.#state.owner);
         }
+        this.#schedule();
       }
     }
   }
@@ -21793,7 +21800,10 @@ export class MobileClient {
       if (markBusy) this.#set({ busy: false });
       if (refreshAfter) {
         authority?.beforeRefresh?.(operation);
-        await this.refresh();
+        // A favorite updates settings in place. Reconnecting would retire the
+        // original model chooser just as its saved selection becomes visible.
+        if (pending.kind === "model-favorite" && !this.#joinedTask) await this.#syncProjection(epoch, credential, true);
+        else await this.refresh();
       }
       if (rejectionMessage && this.#credential?.connectionId === pending.connectionId && this.#state.status === "connected") {
         this.#set({ error: rejectionMessage });

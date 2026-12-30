@@ -53,6 +53,7 @@ interface DispatchPhone {
   taskWorkspacePathPasteControls(): { workspaceId: string; serverPathDisplay: string } | undefined;
   send(input: unknown, options: { operationId: string }): Promise<boolean>;
   taskModelGroupTransport(targetId: string, withFavorites: true): {
+    readonly ownerKey: string;
     list(signal: AbortSignal): Promise<{ revision: string; groups: readonly { id: string; name: string }[] } | undefined>;
     favorites?: { ids: readonly string[]; revision: bigint; save(choice: { groupId: string; revision: string }, saved: boolean): Promise<boolean> };
   } | undefined;

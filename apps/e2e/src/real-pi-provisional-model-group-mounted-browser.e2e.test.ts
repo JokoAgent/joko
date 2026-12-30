@@ -149,8 +149,10 @@ mountedIt("shares group favorites between the production picker and a paired pho
     await row.focus();
     await page.keyboard.press("Tab");
     expect(await focus(remove)).toBe(true);
+    const phoneChooser = transport()!.ownerKey;
     expect(await starred.save(choice, false)).toBe(true);
     const cleared = await favorites(false);
+    expect(transport()!.ownerKey).toBe(phoneChooser);
     expect(cleared.revision).toBeGreaterThan(starred.revision);
     await remove.waitFor({ state: "detached" });
     const search = page.getByPlaceholder("Search models and Providers");
@@ -161,6 +163,7 @@ mountedIt("shares group favorites between the production picker and a paired pho
     await expect(starred.save(choice, false)).rejects.toThrow(/changed/u);
     expect(await cleared.save(choice, true)).toBe(true);
     const restored = await favorites(true);
+    expect(transport()!.ownerKey).toBe(phoneChooser);
     expect(restored.revision).toBeGreaterThan(cleared.revision);
     await remove.click();
     await add.waitFor();

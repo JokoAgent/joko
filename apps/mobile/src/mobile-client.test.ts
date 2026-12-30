@@ -16326,8 +16326,10 @@ describe("native current-task runtime controls", () => {
     app.dispose();
   });
 
-  it("submits a group favorite only on the original computer with both revisions without switching models", async () => {
+  it.each([false, true])("submits a group favorite only on the original computer with both revisions without switching models (pending poll %s)", async polling => {
+    vi.useFakeTimers();
     const network = fakeNetwork(), saved = memoryStorage(credential), base = runtimeControlProjection();
+    if (polling) network.streamOwner = vi.fn(async function* () { throw new Error("stream transport unavailable"); });
     const owner = create(SnapshotSchema, { ...base, targets: automationAuthoringOwnerSnapshot.targets,
       workspaces: automationAuthoringOwnerSnapshot.workspaces, settings: { ...base.settings!, taskModelGroupsAvailable: true,
         modelFavorites: { ...base.settings!.modelFavorites!, modelGroups: create(ModelGroupFavoritesSchema, { ids: ["work"] }) } } });
@@ -16348,7 +16350,34 @@ describe("native current-task runtime controls", () => {
     await expect(favorite.save(group, true)).rejects.toThrow("changed");
     await expect(favorite.save({ ...group, revision: "-1" }, false)).rejects.toThrow();
     expect(network.submit).not.toHaveBeenCalled();
-    await expect(favorite.save(group, false)).resolves.toBe(true);
+    const updated = create(SnapshotSchema, { ...owner, settings: { ...owner.settings!,
+      modelFavorites: { ...owner.settings!.modelFavorites!, revision: create(RevisionSchema, { value: 8n }),
+        modelGroups: create(ModelGroupFavoritesSchema, { ids: [] }) } } });
+    network.readOwner = vi.fn(async () => ({ connection, device, snapshot: updated }));
+    let release!: () => void;
+    if (polling) {
+      vi.mocked(network.readOwner).mockImplementationOnce(async () => {
+        await new Promise<void>(resolve => { release = resolve; });
+        return { connection, device, snapshot: owner };
+      });
+      await vi.advanceTimersByTimeAsync(4_000);
+      expect(network.readOwner).toHaveBeenCalledOnce();
+    }
+    const owners = new Set<string | undefined>();
+    const stop = app.subscribe(() => owners.add(app.taskModelGroupTransport("target", true)?.ownerKey));
+    const saving = favorite.save(group, false);
+    if (polling) {
+      await vi.advanceTimersByTimeAsync(0);
+      expect(network.submit).toHaveBeenCalledOnce();
+      expect(saved.pending()).toEqual([]);
+      expect(network.readOwner).toHaveBeenCalledOnce();
+      release();
+    }
+    await expect(saving).resolves.toBe(true);
+    stop();
+    expect(owners).toEqual(new Set([picker.ownerKey]));
+    expect(app.taskModelGroupTransport("target", true)?.favorites).toMatchObject({ ids: [], revision: 8n });
+    await expect(favorite.save(group, false)).rejects.toThrow("changed");
     expect(saved.storage.savePending).toHaveBeenCalledBefore(network.submit as ReturnType<typeof vi.fn>);
     expect(vi.mocked(network.submit).mock.calls[0]?.[2].payload).toMatchObject({ case: "updateModelFavorites", value: {
       expectedRevision: { value: 7n }, change: { case: "modelGroup", value: {
@@ -16805,7 +16834,11 @@ describe("native current-task runtime controls", () => {
     await expect(remove(key, 7n, { ...item, fastMode: true })).rejects.toThrow();
     await expect(remove(key, 7n, item, "wrong-id")).rejects.toThrow();
     expect(network.submit).not.toHaveBeenCalled();
+    const owners = new Set<string | undefined>();
+    const stop = app.subscribe(() => owners.add(app.newTaskModelFavoriteOwner("target")));
     await remove(key, 7n);
+    stop();
+    expect(owners).toEqual(new Set([key]));
     expect(network.submit).toHaveBeenCalledOnce();
     expect(vi.mocked(network.submit).mock.calls[0]?.[2].payload).toMatchObject({
       case: "updateModelFavorites", value: { expectedRevision: { value: 7n }, change: { case: "removeFavoriteId", value: "favorite-alpha" } }
