@@ -66,7 +66,52 @@ test("Runtime command input modes preserve explicit text and selected Resource s
     const command = create(contract.RuntimeCommandSchema, { name: "report", resourceId: "opaque-resource", loaded: true, inputMode });
     assert.deepEqual(fromBinary(contract.RuntimeCommandSchema, toBinary(contract.RuntimeCommandSchema, command)), command);
   }
-  assert.deepEqual([...fieldNames(contract.RuntimeCommandSchema)], ["command_id", "name", "description", "source", "resource_id", "loaded", "session_id", "input_mode", "builtin_skill", "skill_creator_revision"]);
+  assert.deepEqual([...fieldNames(contract.RuntimeCommandSchema)], ["command_id", "name", "description", "source", "resource_id", "loaded", "session_id", "input_mode", "builtin_skill", "skill_creator_revision", "extension_resource"]);
+  const owner = field(contract.RuntimeCommandSchema, "extension_resource");
+  assert.equal(owner.number, 11);
+  assert.equal(owner.message, contract.RuntimeCommandExtensionResourceSchema);
+  assert.deepEqual(fields(owner.message).map(({ name, number, scalar }) => [name, number, scalar]), [
+    ["discovered_revision", 1, ScalarType.STRING],
+    ["resource_version", 2, ScalarType.UINT64],
+    ["session_generation", 3, ScalarType.UINT64],
+  ]);
+  assert.equal(roundTrip(contract.RuntimeCommandSchema, {}).extensionResource, undefined);
+  const command = create(contract.RuntimeCommandSchema, {
+    name: "report", source: contract.RuntimeCommandSource.EXTENSION, loaded: true,
+    resourceId: "opaque-resource", inputMode: contract.RuntimeCommandInputMode.TEXT,
+    extensionResource: { discoveredRevision: "sha256:" + "a".repeat(64), resourceVersion: 9007199254740993n, sessionGeneration: 7n },
+  });
+  assert.deepEqual(roundTrip(contract.RuntimeCommandSchema, command), command);
+});
+
+test("extension catalogs preserve the requested session generation, display dates and first recent position", () => {
+  const generation = field(contract.ListExtensionsRequestSchema, "expected_session_generation");
+  assert.equal(generation.number, 8);
+  assert.equal(generation.scalar, ScalarType.UINT64);
+  assert.equal(roundTrip(contract.ListExtensionsRequestSchema, {}).expectedSessionGeneration, undefined);
+  const request = { sessionId: "task", expectedSessionGeneration: 9007199254740993n };
+  assert.deepEqual(roundTrip(contract.ListExtensionsRequestSchema, request), create(contract.ListExtensionsRequestSchema, request));
+  const catalog = contract.ExtensionCatalogEntrySchema;
+  for (const [name, number] of [["added_at", 30], ["package_updated_at", 32]]) {
+    assert.equal(field(catalog, name).number, number);
+    assert.equal(field(catalog, name).message.typeName, "google.protobuf.Timestamp");
+  }
+  assert.equal(field(catalog, "recent_index").number, 31);
+  assert.equal(field(catalog, "recent_index").scalar, ScalarType.UINT32);
+  assert.equal(roundTrip(catalog, {}).recentIndex, undefined);
+  const entry = create(catalog, { recentIndex: 0, addedAt: { seconds: 100n }, packageUpdatedAt: { seconds: 200n } });
+  assert.deepEqual(roundTrip(catalog, entry), entry);
+
+  const use = field(contract.OperationMutationSchema, "record_extension_suggestion_use");
+  assert.equal(use.number, 252);
+  assert.equal(use.message, contract.RecordExtensionSuggestionUseMutationSchema);
+  assert.deepEqual(fields(use.message).map(({ name, number }) => [name, number]), [["extension_id", 1], ["expected_revision", 2]]);
+  assert.equal(field(use.message, "extension_id").scalar, ScalarType.STRING);
+  assert.equal(field(use.message, "expected_revision").message, contract.RevisionSchema);
+  const mutation = create(contract.OperationMutationSchema, {
+    payload: { case: "recordExtensionSuggestionUse", value: { extensionId: "report", expectedRevision: { value: 17n } } },
+  });
+  assert.deepEqual(roundTrip(contract.OperationMutationSchema, mutation), mutation);
 });
 
 test("Model working context and declared metadata preserve strict optional presence and exact route CAS", () => {
