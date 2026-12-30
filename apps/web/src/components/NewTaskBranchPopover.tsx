@@ -67,10 +67,11 @@ export function planBranchSelection(input: {
     if (input.mainCheckout?.branch === input.source.name) {
       return { kind: "stay-on-main", branch: input.source.name, sourceRef: input.source.ref };
     }
-  } else {
+  } else if (!input.source.ref.startsWith("refs/remotes/origin/")) {
     return { kind: "oneoff-remote", sourceRef: input.source.ref };
   }
 
+  const branch = input.source.remote ? input.source.ref.slice("refs/remotes/origin/".length) : input.source.name;
   const main = input.mainCheckout;
   if (
     main === undefined
@@ -79,17 +80,17 @@ export function planBranchSelection(input: {
     || main.gitOperation !== ""
     || main.sessions.some((session) => session.running)
   ) {
-    return { kind: "prompt-busy-main-checkout", branch: input.source.name, sourceRef: input.source.ref };
+    return { kind: "prompt-busy-main-checkout", branch, sourceRef: input.source.ref };
   }
   if (main.dirtyFiles > 0) {
     return {
       kind: "prompt-dirty-main-checkout",
-      branch: input.source.name,
+      branch,
       sourceRef: input.source.ref,
       dirtyFiles: main.dirtyFiles
     };
   }
-  return { kind: "checkout-main-clean", branch: input.source.name, sourceRef: input.source.ref };
+  return { kind: "checkout-main-clean", branch, sourceRef: input.source.ref };
 }
 
 const cleanupScopes = ["merged", "worktrees", "unpushed"] as const;
@@ -186,7 +187,7 @@ export function NewTaskBranchPopover({
   >();
   const [checkoutBusy, setCheckoutBusy] = useState(false);
   const [checkoutError, setCheckoutError] = useState<string>();
-  const [undoReceipt, setUndoReceipt] = useState<Extract<CheckoutReceipt, { state: "complete" }>>();
+  const [checkoutReceipt, setCheckoutReceipt] = useState<Extract<CheckoutReceipt, { state: "complete" }>>();
 
   const [cleanupMode, setCleanupMode] = useState<"direct" | "review">("review");
   const [scopes, setScopes] = useState<Record<CleanupScope, boolean>>({ merged: true, worktrees: true, unpushed: false });
@@ -259,6 +260,11 @@ export function NewTaskBranchPopover({
       if (!signal.aborted) { checkoutFlight.current = false; setCheckoutBusy(false); }
     }
   };
+  const failureMessage = (code: string) => {
+    if (code === "DIVERGED") return t("worktree.branch.diverged");
+    if (code === "FETCH_FAILED") return t("worktreeBar.fetchFailed");
+    return t("worktreeBar.checkoutFailed");
+  };
   const recover = () => perform(async (api, signal) => {
     const result = await api.resume(signal);
     if (signal.aborted) return;
@@ -267,9 +273,9 @@ export function NewTaskBranchPopover({
     const fresh = await api.review("", signal);
     if (signal.aborted) return;
     setCurrentReview(fresh);
-    setUndoReceipt(result?.state === "complete" && result.ok && result.previousBranch && fresh.revision === result.review.revision
+    setCheckoutReceipt(result?.state === "complete" && result.ok && result.previousBranch && fresh.revision === result.review.revision
       ? result : undefined);
-    if (result?.state === "complete" && !result.ok) setCheckoutError(t("worktreeBar.checkoutFailed"));
+    if (result?.state === "complete" && !result.ok) setCheckoutError(failureMessage(result.conflictCode));
   });
   useEffect(() => {
     const abort = new AbortController();
@@ -278,7 +284,7 @@ export function NewTaskBranchPopover({
     setCheckoutPrompt(undefined);
     setCheckoutBusy(false);
     setCurrentReview(undefined);
-    setUndoReceipt(undefined);
+    setCheckoutReceipt(undefined);
     setUnconfirmed(undefined);
     if (mode === "main") void recover();
     return () => abort.abort();
@@ -288,18 +294,18 @@ export function NewTaskBranchPopover({
     const result = await api.apply(review, choice, signal);
     if (signal.aborted) return;
     setCheckoutPrompt(undefined);
-    setUndoReceipt(undefined);
+    setCheckoutReceipt(undefined);
     setCurrentReview(undefined);
     setUnconfirmed(result.state !== "complete" ? result : undefined);
     if (result.state !== "complete") return;
     setCurrentReview(result.review);
     const branch = result.review.status.branch;
-    if (!result.ok) setCheckoutError(t(choice.kind === "undo" ? "worktreeBar.undoCheckoutFailed" : "worktreeBar.checkoutFailed"));
+    if (!result.ok) setCheckoutError(choice.kind === "undo" ? t("worktreeBar.undoCheckoutFailed") : failureMessage(result.conflictCode));
     if (result.ok || result.undoApplied) {
       onSelectExistingWorktree(undefined);
       onSetOneOff(false);
       onSelectSourceRef(branch ? "refs/heads/" + branch : undefined);
-      if (result.previousBranch && result.previousBranch !== branch) setUndoReceipt(result);
+      if (result.previousBranch) setCheckoutReceipt(result);
     }
     onRefreshWorkspaceSummary();
     await onBranchUpdated(signal);
@@ -309,6 +315,8 @@ export function NewTaskBranchPopover({
     if (signal.aborted) return;
     if (review.blocked === "BUSY" || review.blocked === "GIT_OPERATION") {
       setCheckoutPrompt({ kind: "busy", branch, sourceRef });
+    } else if (review.blocked === "DIVERGED") {
+      setCheckoutError(failureMessage(review.blocked));
     } else if (review.blocked || review.destination !== branch) {
       setCheckoutError(review.ignoredCollisions.length
         ? t("worktree.branch.resolveFiles", { files: review.ignoredCollisions.join(", ") }) : t("worktree.branch.changed"));
@@ -561,18 +569,20 @@ export function NewTaskBranchPopover({
             {t("worktreeBar.restoreStash")}
           </button>
         </div>)}
-      {undoReceipt !== undefined && (
+      {checkoutReceipt !== undefined && (
         <div className="new-task-branch-popover__undo" role="status">
           <span>
-            {t("worktreeBar.switchedFromBranch", { branch: undoReceipt.previousBranch })}
+            {checkoutReceipt.previousBranch === checkoutReceipt.review.status.branch
+              ? checkoutReceipt.previousBranch : t("worktreeBar.switchedFromBranch", { branch: checkoutReceipt.previousBranch })}
+            {checkoutReceipt.fetchedCommits > 0 && " · " + t("worktreeBar.fetchedCommits", { count: checkoutReceipt.fetchedCommits })}
           </span>
-          <button
+          {checkoutReceipt.previousBranch !== checkoutReceipt.review.status.branch && <button
             type="button"
             disabled={disabled || checkoutBusy}
-            onClick={() => { void perform((api, signal) => apply(api, signal, undoReceipt.review, { kind: "undo", operationId: undoReceipt.operationId })); }}
+            onClick={() => { void perform((api, signal) => apply(api, signal, checkoutReceipt.review, { kind: "undo", operationId: checkoutReceipt.operationId })); }}
           >
             {t("worktreeBar.undoSwitch")}
-          </button>
+          </button>}
         </div>
       )}
 

@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { lstat, readFile, readlink, realpath } from "node:fs/promises";
 import { dirname, join, relative, sep } from "node:path";
-import { withLocalBranchMutation } from "./branch-sync.js";
+import { fetchTrackingBranch, withLocalBranchMutation } from "./branch-sync.js";
 import { WorktreeServiceError } from "./errors.js";
 import { defaultExecGit, hasTrackedPathsMaskedByIndex, normalizeComparablePath, type GitExecFn } from "./idle-cleanup.js";
 import {
@@ -41,6 +41,7 @@ export interface BranchCheckoutResult {
   readonly previousHead?: string;
   readonly stashCommit?: string;
   readonly undoApplied?: boolean;
+  readonly fetchedCommits?: number;
 }
 interface Options {
   readonly isBusy?: () => Promise<boolean> | boolean;
@@ -119,6 +120,10 @@ async function repository(root: string, signal?: AbortSignal) {
 }
 
 export async function reviewMainBranchCheckout(root: string, sourceRef: string, options: Options = {}): Promise<BranchCheckoutReview> {
+  return (await inspectCheckout(root, sourceRef, options)).review;
+}
+
+async function inspectCheckout(root: string, sourceRef: string, options: Options) {
   const { dir, identity, git } = await repository(root, options.signal);
   const { signal } = options;
   const read = async (...args: string[]) => (await git(dir, args, { signal, readOnly: true })).stdout;
@@ -142,17 +147,33 @@ export async function reviewMainBranchCheckout(root: string, sourceRef: string, 
   const destination = target?.localBranch ?? "";
   let carryAllowed = true;
   let commit = "";
-  let remoteCommit = "";
+  let remoteCommit = "", originUrls = "", fastForward = "", diverged = false;
+  const origin = !!target && sourceRef === "refs/remotes/origin/" + destination;
   const ignoredCollisions: string[] = [];
   if (target && !blocked) {
     const ref = target.localExists ? "refs/heads/" + destination : target.trackingRemoteRef!;
     commit = (await read("rev-parse", "--verify", ref + "^{commit}")).trim();
     if (sourceRef.startsWith("refs/remotes/")) {
       remoteCommit = (await read("rev-parse", "--verify", sourceRef + "^{commit}")).trim();
-      if (remoteCommit !== commit) blocked = "DIVERGED";
+      if (origin) {
+        const remote = await read("for-each-ref", "--format=%(symref)", sourceRef);
+        originUrls = (await read("remote", "get-url", "--all", "--", "origin")).trim();
+        if (remote.trim() || !originUrls || !sha.test(remoteCommit)) throw invalid();
+      }
+      if (remoteCommit !== commit) {
+        const [ahead, behind] = (await read("rev-list", "--left-right", "--count", commit + "..." + remoteCommit))
+          .trim().split(/\s+/u).map(Number);
+        if (!Number.isSafeInteger(ahead) || !Number.isSafeInteger(behind)) throw invalid();
+        // The tracking ref may still show an old divergence after an upstream
+        // resolution. Decide only against the result of the explicit fetch.
+        if (!origin) blocked = "DIVERGED";
+        else if (ahead && behind) diverged = true;
+        else if (behind) fastForward = remoteCommit;
+      }
     }
     if (await isBranchOccupiedByLinkedWorktree(dir, destination, git, signal)) blocked = "OCCUPIED";
     const incoming = lines(await read("diff", "--name-only", "--no-renames", "-z", status.headCommit, commit, "--"));
+    if (fastForward) incoming.push(...lines(await read("diff", "--name-only", "--no-renames", "-z", commit, fastForward, "--")));
     if (incoming.length) {
       carryAllowed = !files.some(file => incoming.some(path => overlaps(file.path, path)));
       const ignored = lines(await read("ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory"));
@@ -165,10 +186,13 @@ export async function reviewMainBranchCheckout(root: string, sourceRef: string, 
       if (ignoredCollisions.length) blocked = "IGNORED_COLLISION";
     }
   }
-  const revision = createHash("sha256").update(JSON.stringify([identity, status, sourceRef, destination, commit,
-    remoteCommit, fingerprint, stashes, blocked, ignoredCollisions, carryAllowed])).digest("hex");
-  return { revision, sourceRef, destination, status, files, ignoredCollisions, carryAllowed: carryAllowed && !blocked,
-    ...(blocked && { blocked }), stashes };
+  const localRevision = createHash("sha256").update(JSON.stringify([identity, status, sourceRef, destination,
+    target?.localExists ? commit : null, originUrls, fingerprint, stashes])).digest("hex");
+  const revision = createHash("sha256").update(JSON.stringify([localRevision, remoteCommit, blocked,
+    ignoredCollisions, carryAllowed])).digest("hex");
+  const review: BranchCheckoutReview = { revision, sourceRef, destination, status, files, ignoredCollisions,
+    carryAllowed: carryAllowed && !blocked, ...(blocked && { blocked }), stashes };
+  return { review, localRevision, origin, commit, remoteCommit, fastForward, diverged };
 }
 
 export async function applyMainBranchCheckout(root: string, input: Options & {
@@ -181,7 +205,8 @@ export async function applyMainBranchCheckout(root: string, input: Options & {
   if (action.kind === "restore" && !sha.test(action.stashCommit)) throw invalid();
   return withLocalBranchMutation(common, () => withWorktreeSourceLock(dir, async () => {
     const source = action.kind === "switch" ? action.sourceRef : "";
-    const before = await reviewMainBranchCheckout(dir, source, input);
+    let selected = await inspectCheckout(dir, source, input);
+    let before = selected.review;
     input.assertCurrent();
     const reject = (conflictCode: string) => ({ ok: false, conflictCode, review: before });
     if (before.blocked) return reject(before.blocked);
@@ -207,12 +232,48 @@ export async function applyMainBranchCheckout(root: string, input: Options & {
     if (action.kind === "switch") {
       if (!source || !before.destination) return reject("MISSING");
       if (action.strategy === "carry" && !before.carryAllowed) return reject("CHECKOUT_CONFLICT");
+      if (action.strategy === "clean" && before.status.dirtyFiles) return reject("DIRTY_TREE");
+      let fetchedCommits = 0;
+      if (selected.origin) {
+        const control = new WorktreeOperationControl({ signal, assertCurrent: input.assertCurrent }, 6 * 60_000);
+        try {
+          input.assertCurrent();
+          await fetchTrackingBranch(dir, "origin", before.destination, source, control);
+        } catch {
+          input.assertCurrent();
+          return reject("FETCH_FAILED");
+        }
+        const fetched = await inspectCheckout(dir, source, input);
+        input.assertCurrent();
+        before = fetched.review;
+        if (before.blocked) return reject(before.blocked);
+        if (!fetched.origin || fetched.localRevision !== selected.localRevision) return reject("CHANGED");
+        if (fetched.diverged) return reject("DIVERGED");
+        if (action.strategy === "carry" && !before.carryAllowed) return reject("CHECKOUT_CONFLICT");
+        fetchedCommits = Number((await git(dir, ["rev-list", "--count", selected.remoteCommit + ".." + fetched.remoteCommit],
+          { signal })).stdout.trim());
+        if (!Number.isSafeInteger(fetchedCommits) || fetchedCommits < 0 || fetchedCommits > 0xffff_ffff) throw invalid();
+        selected = fetched;
+      }
       const result = await checkoutMainBranch(dir, { ...options, branch: source, strategy: action.strategy });
+      if (result.ok && selected.fastForward) {
+        const live = await inspectCheckout(dir, source, input);
+        if (live.review.blocked || live.review.status.branch !== before.destination || live.review.status.headCommit !== selected.commit
+          || live.fastForward !== selected.fastForward || live.remoteCommit !== selected.remoteCommit || !live.review.carryAllowed) {
+          return { ok: false, conflictCode: live.review.blocked ?? "CHANGED", review: await refresh() };
+        }
+        try {
+          await guarded(dir, ["merge", "--ff-only", "--no-autostash", "--no-overwrite-ignore", selected.fastForward],
+            { readOnly: false, signal });
+        } catch {
+          return { ok: false, conflictCode: "CHECKOUT_CONFLICT", review: await refresh() };
+        }
+      }
       const review = await refresh();
-      if (!result.ok || review.status.branch !== before.destination) {
+      if (!result.ok || review.status.branch !== before.destination || review.status.headCommit !== (selected.fastForward || selected.commit)) {
         return { ok: false, conflictCode: result.conflictCode ?? "CHANGED", review };
       }
-      return { ok: true, review, previousBranch: result.previousBranch, previousHead: before.status.headCommit,
+      return { ok: true, review, fetchedCommits, previousBranch: result.previousBranch, previousHead: before.status.headCommit,
         ...(result.stashCommit && { stashCommit: result.stashCommit }) };
     }
     const original = action.kind === "undo" ? action.previousBranch : before.status.branch || before.status.headCommit;

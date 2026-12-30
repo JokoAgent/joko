@@ -169,7 +169,9 @@ it("cancels an old owner's lookup and never adopts its branches into the next pr
   expect(host.querySelector('[aria-label="stale"]')).toBeNull();
 });
 
-function checkoutHarness(blocked = "", dirty = true) {
+function checkoutHarness(blocked = "", dirty = true, remote = false) {
+  const data = proof("review");
+  const source = remote ? { ...data.sources[0]!, ref: "refs/remotes/origin/review", remote, displayName: "origin/review" } : data.sources[0]!;
   const review = (sourceRef: string, branch: string): CheckoutReview => {
     const value = create(TargetBranchCheckoutReviewSchema, {
       targetId: "project", sourceRef, destination: sourceRef ? "review" : "", revision: (sourceRef ? "b" : "c").repeat(64),
@@ -181,22 +183,23 @@ function checkoutHarness(blocked = "", dirty = true) {
     });
     return { ...value, status: value.status! };
   };
-  const before = review("", "main"), choice = review("refs/heads/review", "main"), after = review("", "review");
+  const before = review("", "main"), choice = review(source.ref, "main"), after = review("", "review");
   const apply = vi.fn<ProjectCheckout["apply"]>().mockResolvedValueOnce({ state: "complete", operationId: "original-1",
-    ok: true, review: after, previousBranch: "main", stashCommit: dirty ? "d".repeat(40) : "", undoApplied: false, conflictCode: "" })
+    ok: true, review: after, previousBranch: "main", stashCommit: dirty ? "d".repeat(40) : "", fetchedCommits: remote ? 1 : 0, undoApplied: false, conflictCode: "" })
     .mockResolvedValueOnce({ state: "complete", operationId: "undo-first-1", ok: true, review: before, previousBranch: "",
-      stashCommit: "", undoApplied: true, conflictCode: "" });
+      stashCommit: "", fetchedCommits: 0, undoApplied: true, conflictCode: "" });
   const resume = vi.fn<ProjectCheckout["resume"]>().mockResolvedValue(undefined);
-  const api: ProjectCheckout = { ownerKey: "node", acknowledgeUnknown: vi.fn(async () => {}), review: async ref => ref ? choice : before, apply, resume };
-  const props = { ownerKey: api.ownerKey, load: vi.fn(async () => proof("review")), checkout: api, onCheckoutBusy: vi.fn() };
+  const api: ProjectCheckout = { ownerKey: "node", acknowledgeUnknown: vi.fn(async () => {}), review: vi.fn(async (ref: string) => ref ? choice : before), apply, resume };
+  const props = { ownerKey: api.ownerKey, load: vi.fn(async () => ({ ...data, sources: [source] })), checkout: api, onCheckoutBusy: vi.fn() };
   return { props, apply, resume, before, choice, after };
 }
 
-it("reviews a project branch checkout, disables unsafe carry, stashes once and undoes by receipt", async () => {
-  const { props, apply, choice, after } = checkoutHarness();
+it.each([false, true])("reviews a project branch checkout, disables unsafe carry, stashes once and undoes by receipt (origin %s)", async remote => {
+  const { props, apply, choice, after } = checkoutHarness("", true, remote);
   await render(props);
   await press("Switch project branch · main");
-  await press("review");
+  await press(remote ? "origin/review" : "review");
+  expect(props.checkout.review).toHaveBeenLastCalledWith(choice.sourceRef, expect.any(AbortSignal));
   expect(host.textContent).toContain("Draft file.ts +2 −1");
   expect(host.textContent).toContain("Keep original");
   expect(host.querySelector<HTMLButtonElement>('[aria-label="Carry changes and switch"]')!.disabled).toBe(true);
@@ -205,6 +208,8 @@ it("reviews a project branch checkout, disables unsafe carry, stashes once and u
   await act(async () => { stash.click(); stash.click(); });
   expect(apply).toHaveBeenCalledExactlyOnceWith(choice, { kind: "stash" }, expect.any(AbortSignal));
   expect(host.textContent).toContain("Changes stashed");
+  if (remote) expect(host.textContent).toContain("Commits fetched 1");
+  else expect(host.textContent).not.toContain("Commits fetched");
   await press("Undo switch");
   expect(apply).toHaveBeenLastCalledWith(after, { kind: "undo", operationId: "original-1" }, expect.any(AbortSignal));
   expect(host.textContent).toContain("Switch undone");

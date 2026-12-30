@@ -65,7 +65,7 @@ export function createWorktreeCheckoutService(store: OperationalStore, authorize
       const pending = !result && active.has(key(operationId));
       return create(contract.TargetBranchCheckoutOperationSchema, { targetId, operationId, pending, unknown: !result && !pending,
         ...(result && { ok: result.ok, review: review(result.review), conflictCode: result.conflictCode,
-          previousBranch: result.previousBranch, stashCommit: result.stashCommit, undoApplied: result.undoApplied }) });
+          previousBranch: result.previousBranch, stashCommit: result.stashCommit, undoApplied: result.undoApplied, fetchedCommits: result.fetchedCommits }) });
     };
     return { ...current, targetRevision, review, revision, read, operation };
   };

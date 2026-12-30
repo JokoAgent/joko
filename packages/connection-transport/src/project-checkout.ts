@@ -6,7 +6,7 @@ export type CheckoutReview = TargetBranchCheckoutReview & { status: NonNullable<
 export type CheckoutReceipt =
   | { readonly operationId: string; readonly state: "pending" | "unknown" }
   | { readonly operationId: string; readonly state: "complete"; readonly review: CheckoutReview; readonly ok: boolean;
-      readonly conflictCode: string; readonly previousBranch: string; readonly stashCommit: string; readonly undoApplied: boolean };
+      readonly conflictCode: string; readonly previousBranch: string; readonly stashCommit: string; readonly fetchedCommits: number; readonly undoApplied: boolean };
 export type CheckoutChoice = { readonly kind: "clean" | "carry" | "stash" }
   | { readonly kind: "undo"; readonly operationId: string } | { readonly kind: "restore"; readonly stash: string };
 export interface ProjectCheckout {
@@ -50,7 +50,7 @@ export function projectCheckout(input: {
     if (!value || id !== value.operationId || value.targetId !== targetId || value.pending && value.unknown) throw invalid();
     if (value.pending || value.unknown) return { operationId: id, state: value.pending ? "pending" : "unknown" };
     return { operationId: id, state: "complete", review: reviewed(value.review, value.ok ? "" : undefined), ok: value.ok,
-      conflictCode: value.conflictCode, previousBranch: value.previousBranch, stashCommit: value.stashCommit, undoApplied: value.undoApplied };
+      conflictCode: value.conflictCode, previousBranch: value.previousBranch, stashCommit: value.stashCommit, fetchedCommits: value.fetchedCommits, undoApplied: value.undoApplied };
   };
   const observe = async (id: string, signal: AbortSignal): Promise<CheckoutReceipt> => {
     check(signal);

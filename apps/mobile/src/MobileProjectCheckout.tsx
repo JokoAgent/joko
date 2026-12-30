@@ -35,6 +35,7 @@ export function MobileProjectCheckout({ api, sources, colors, locale, disabled, 
       case "MISSING": return zh ? "找不到所选分支或当前提交。" : "The branch or current commit is unavailable.";
       case "MASKED": return zh ? "请先检查 Git 索引中隐藏的修改。" : "Check the changes hidden by Git index flags first.";
       case "DIRTY_TREE": return zh ? "请先处理当前分支上的本地更改。" : "Resolve the current local changes first.";
+      case "FETCH_FAILED": return zh ? "无法刷新所选远端分支，请检查远端是否可用。" : "Could not fetch the selected branch. Check the remote.";
       case "DIVERGED": return zh ? "同名本地分支与远端不一致，请先检查同步状态。" : "The local and remote refs differ. Check the branch sync status first.";
       case "CHECKOUT_CONFLICT": return zh ? "无法安全地携带更改，请检查冲突或暂存。" : "The changes overlap. Check conflicts or stash the edits.";
       default: return zh ? "项目或分支已变化，请刷新后再试。" : "Check the project and refresh the branch before trying again.";
@@ -138,9 +139,10 @@ export function MobileProjectCheckout({ api, sources, colors, locale, disabled, 
     {active && <Text accessibilityLiveRegion="polite" style={{ color: colors.ink }}>
       {active.undoApplied ? (zh ? "已撤销切换" : "Switch undone") : active.previousBranch
         ? (zh ? "已切换到 " : "Switched to ") + name : (zh ? "已恢复暂存的更改" : "Stashed changes restored")}
+      {active.fetchedCommits > 0 ? (zh ? " · 已获取提交 " : " · Commits fetched ") + active.fetchedCommits : ""}
       {active.stashCommit ? (zh ? " · 更改已暂存" : " · Changes stashed") : ""}
     </Text>}
-    {!!active?.previousBranch && action(zh ? "撤销切换" : "Undo switch",
+    {!!active?.previousBranch && active.previousBranch !== branch && action(zh ? "撤销切换" : "Undo switch",
       () => void run(signal => perform(active.review, { kind: "undo", operationId: active.operationId }, signal), true))}
     {current?.stashes.filter(item => item.branch === branch).map(item =>
       <View key={item.commit}>{action((zh ? "恢复暂存的更改" : "Restore stashed changes") + " · " + item.commit.slice(0, 10),

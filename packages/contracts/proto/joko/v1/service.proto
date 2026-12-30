@@ -2403,6 +2403,7 @@ message TargetBranchCheckoutOperation {
   string previous_branch = 8;
   string stash_commit = 9;
   bool undo_applied = 10;
+  uint32 fetched_commits = 11;
 }
 
 message ApplyTargetBranchCheckoutResponse {

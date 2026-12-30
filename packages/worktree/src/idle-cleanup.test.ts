@@ -1111,6 +1111,111 @@ describe("workspace-clutter", () => {
 });
 
 describe("main-checkout inspection, linked worktrees probe, and branch switch / undo", () => {
+  it("refreshes only the explicitly selected origin checkout, fast-forwards and keeps incoming commits across undo", { timeout: 60_000 }, async () => {
+    const { repo, root } = await createTempWorkspace();
+    const git = (...args: string[]) => runGitCmd(repo, args);
+    const remote = join(root, "origin.git"), publisher = join(root, "publisher");
+    await git("init", "--bare", remote);
+    await git("remote", "add", "origin", remote);
+    await git("branch", "topic");
+    await git("push", "origin", "topic");
+    await git("clone", "--branch", "topic", remote, publisher);
+    await writeFile(join(publisher, "new.md"), "upstream\n");
+    await git("-C", publisher, "add", "new.md");
+    await git("-C", publisher, "-c", "user.name=Publisher", "-c", "user.email=publisher@example.test", "commit", "-m", "remote");
+    await git("-C", publisher, "push", "origin", "topic");
+    const start = await git("rev-parse", "HEAD");
+    const updated = await git("-C", publisher, "rev-parse", "HEAD");
+    const sourceRef = "refs/remotes/origin/topic";
+    await git("update-ref", "refs/remotes/origin/other", start);
+    await git("config", "fetch.prune", "true");
+    await git("config", "--add", "remote.origin.fetch", "+refs/heads/topic:refs/remotes/local-mirror/topic");
+    await git("update-ref", "refs/remotes/local-mirror/topic", start);
+    const before = await reviewMainBranchCheckout(repo, sourceRef);
+    expect(await git("rev-parse", sourceRef)).toBe(start);
+    expect(await git("rev-parse", "topic")).toBe(start);
+    const result = await applyMainBranchCheckout(repo, { action: { kind: "switch", sourceRef, strategy: "clean" },
+      expectedRevision: before.revision, assertCurrent() {} });
+    expect(result).toMatchObject({ ok: true, fetchedCommits: 1, review: { status: { branch: "topic", headCommit: updated } } });
+    expect(await readFile(join(repo, "new.md"), "utf8")).toContain("upstream");
+    expect(await applyMainBranchCheckout(repo, {
+      action: { kind: "undo", previousBranch: "main", previousHead: start }, expectedRevision: result.review.revision, assertCurrent() {}
+    })).toMatchObject({ ok: true, undoApplied: true });
+    expect(await git("rev-parse", "topic")).toBe(updated);
+    expect(await git("rev-parse", "refs/remotes/origin/other")).toBe(start);
+    expect(await git("rev-parse", "refs/remotes/local-mirror/topic")).toBe(start);
+    expect(await git("rev-parse", "HEAD")).toBe(start);
+    expect(existsSync(join(repo, "new.md"))).toBe(false);
+  });
+
+  it("stashes overlapping drafts on the current origin checkout before advancing, keeping the exact recovery commit", { timeout: 60_000 }, async () => {
+    const { repo, root } = await createTempWorkspace();
+    const git = (...args: string[]) => runGitCmd(repo, args);
+    const remote = join(root, "origin.git");
+    await git("init", "--bare", remote);
+    await git("remote", "add", "origin", remote);
+    await git("push", "origin", "main");
+    const start = await git("rev-parse", "HEAD");
+    await git("switch", "-c", "upstream");
+    await writeFile(join(repo, "remote.md"), "incoming\n");
+    await git("add", "remote.md");
+    await git("commit", "-m", "remote");
+    await git("push", remote, "HEAD:refs/heads/main");
+    const updated = await git("rev-parse", "HEAD");
+    await git("switch", "main");
+    await writeFile(join(repo, "remote.md"), "private draft\n");
+    const sourceRef = "refs/remotes/origin/main";
+    const apply = async (strategy: "carry" | "stash") => {
+      const review = await reviewMainBranchCheckout(repo, sourceRef);
+      return applyMainBranchCheckout(repo, { action: { kind: "switch", sourceRef, strategy },
+        expectedRevision: review.revision, assertCurrent() {} });
+    };
+    expect(await apply("carry")).toMatchObject({ ok: false, conflictCode: "CHECKOUT_CONFLICT" });
+    expect(await git("rev-parse", "HEAD")).toBe(start);
+    expect(await readFile(join(repo, "remote.md"), "utf8")).toContain("private draft");
+    const result = await apply("stash");
+    expect(result).toMatchObject({ ok: true, stashCommit: expect.any(String), review: { status: { branch: "main", headCommit: updated } } });
+    expect(await readFile(join(repo, "remote.md"), "utf8")).toContain("incoming");
+    expect(await git("show", result.stashCommit + "^3:remote.md")).toBe("private draft");
+    expect(result.review.stashes).toContainEqual(expect.objectContaining({ commit: result.stashCommit, branch: "main" }));
+  });
+
+  it("distinguishes an ahead origin checkout from divergence and rejects a different fetch address", { timeout: 60_000 }, async () => {
+    const { repo, root } = await createTempWorkspace();
+    const git = (...args: string[]) => runGitCmd(repo, args);
+    const remote = join(root, "origin.git");
+    await git("init", "--bare", remote);
+    await git("remote", "add", "origin", remote);
+    await git("branch", "topic");
+    await git("push", "origin", "topic");
+    const sourceRef = "refs/remotes/origin/topic";
+    const local = await git("commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "local");
+    await git("update-ref", "refs/heads/topic", local);
+    const first = await reviewMainBranchCheckout(repo, sourceRef);
+    expect(first.blocked).toBeUndefined();
+    await git("remote", "set-url", "origin", join(root, "other.git"));
+    const apply = (revision: string) => applyMainBranchCheckout(repo, {
+      action: { kind: "switch", sourceRef, strategy: "clean" }, expectedRevision: revision, assertCurrent() {}
+    });
+    expect(await apply(first.revision)).toMatchObject({ ok: false, conflictCode: "CHANGED" });
+    await git("remote", "set-url", "origin", remote);
+    const fresh = await reviewMainBranchCheckout(repo, sourceRef);
+    const incoming = await git("commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "incoming");
+    await git("push", remote, incoming + ":refs/heads/topic");
+    expect(await apply(fresh.revision)).toMatchObject({ ok: false, conflictCode: "DIVERGED" });
+    expect(await git("branch", "--show-current")).toBe("main");
+    expect(await git("rev-parse", "topic")).toBe(local);
+    expect(await git("rev-parse", sourceRef)).toBe(incoming);
+    // A cached divergence must not make a resolved upstream unreachable.
+    const resolved = await git("commit-tree", "HEAD^{tree}", "-p", incoming, "-p", local, "-m", "resolved");
+    await git("push", remote, resolved + ":refs/heads/topic");
+    const retry = await reviewMainBranchCheckout(repo, sourceRef);
+    expect(retry.blocked).toBeUndefined();
+    expect(await git("rev-parse", sourceRef)).toBe(incoming);
+    expect(await apply(retry.revision)).toMatchObject({ ok: true, review: { status: { branch: "topic", headCommit: resolved } } });
+    expect(await git("rev-parse", "topic")).toBe(resolved);
+  });
+
   it("keeps a reviewed checkout read-only with filters and refuses undo after an external branch change", { timeout: 60_000 }, async () => {
     const { repo, root } = await createTempWorkspace();
     const git = (...args: string[]) => runGitCmd(repo, args);

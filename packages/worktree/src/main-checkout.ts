@@ -591,7 +591,11 @@ export async function checkoutMainBranch(
 
       const previousBranch = before.branch || before.headCommit;
 
-      if (resolvedTarget.localExists && before.branch === resolvedTarget.localBranch) {
+      // An explicit origin refresh may still fast-forward the current branch.
+      // Honor the reviewed stash choice before that merge touches the worktree.
+      const saveCurrent = request.branch.startsWith("refs/remotes/origin/")
+        && request.strategy === "stash" && before.dirtyFiles > 0;
+      if (resolvedTarget.localExists && before.branch === resolvedTarget.localBranch && !saveCurrent) {
         return Object.freeze({
           ok: true,
           status: before,

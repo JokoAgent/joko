@@ -46,13 +46,23 @@ async function createPinnedTask(fixture: RealPiSystemFixture) {
   return { owner, root, git, pin, sessionId, store, before, isolated };
 }
 
-it("switches the original project branch from a paired phone, recovers the receipt and restores the staged draft", { timeout: 90_000 }, async () => {
+it.each([false, true])("switches the original project branch from a paired phone, recovers the receipt and restores the staged draft (origin %s)", { timeout: 90_000 }, async remoteSource => {
   const fixture = await RealPiSystemFixture.start({ workspaceTrusted: true });
   let phone: Awaited<ReturnType<typeof createDispatchPhone>>["phone"] | undefined;
   try {
-    const { git, root } = await initializeProject(fixture);
+    const { git, root, pin } = await initializeProject(fixture);
     await git("config", "core.autocrlf", "false");
     await git("branch", "topic");
+    const source = remoteSource ? "refs/remotes/origin/topic" : "refs/heads/topic";
+    let tip = pin;
+    if (remoteSource) {
+      const remote = join(fixture.rootDirectory, "upstream.git");
+      await git("init", "--bare", remote);
+      await git("remote", "add", "origin", remote);
+      await git("push", "origin", "topic");
+      tip = await git("commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "remote update");
+      await git("push", remote, tip + ":refs/heads/topic");
+    }
     await writeFile(join(root, "README.md"), "phone-index\n");
     await git("add", "README.md");
     await writeFile(join(root, "README.md"), "phone-working\n");
@@ -64,12 +74,14 @@ it("switches the original project branch from a paired phone, recovers the recei
     await phone.pair(fixture.baseUrl, fixture.pairingCode(challenge), name);
     const api = phone.newTaskProjectCheckout(targetId)!;
     const signal = AbortSignal.timeout(70_000);
-    const before = await api.review("refs/heads/topic", signal);
+    const before = await api.review(source, signal);
+    expect(await git("rev-parse", source)).toBe(pin);
     expect(before.status).toMatchObject({ branch: "main", dirtyFiles: 2 });
     expect(before.files.map(row => row.path).sort()).toEqual(["README.md", "phone.txt"]);
     expect(await git("branch", "--show-current")).toBe("main");
     const result = await api.apply(before, { kind: "stash" }, signal);
-    expect(result).toMatchObject({ state: "complete", ok: true, previousBranch: "main", review: { status: { branch: "topic" } } });
+    expect(result).toMatchObject({ state: "complete", ok: true, previousBranch: "main", fetchedCommits: remoteSource ? 1 : 0,
+      review: { status: { branch: "topic", headCommit: tip } } });
     expect(await git("status", "--porcelain")).toBe("");
     expect(await git("branch", "--show-current")).toBe("topic");
     const current = phone.newTaskProjectCheckout(targetId)!;
@@ -79,6 +91,8 @@ it("switches the original project branch from a paired phone, recovers the recei
     const undone = await current.apply(receipt.review, { kind: "undo", operationId: receipt.operationId }, signal);
     expect(undone).toMatchObject({ state: "complete", ok: true, undoApplied: true });
     expect(await git("branch", "--show-current")).toBe("main");
+    expect(await git("rev-parse", "HEAD")).toBe(pin);
+    expect(await git("rev-parse", "topic")).toBe(tip);
     expect(await git("show", ":README.md")).toBe("phone-index");
     expect(await readFile(join(root, "README.md"), "utf8")).toBe("phone-working\n");
     expect(await readFile(join(root, "phone.txt"), "utf8")).toBe("not tracked\n");

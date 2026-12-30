@@ -72,6 +72,15 @@ export async function readWorktreeBranchStatus(cwd: string, sourceRef: string, o
   return (await inspect(cwd, sourceRef, new WorktreeOperationControl(options, 30_000))).status;
 }
 
+/** Fetch only the selected remote-tracking ref. The caller owns the
+ * repository mutation lock and checks its observed branch before and after. */
+export async function fetchTrackingBranch(root: string, remote: string, branch: string, trackingRef: string,
+  control: WorktreeOperationControl): Promise<void> {
+  await runGit(["-c", "fetch.unpackLimit=1", "fetch", "--progress", "--no-tags", "--no-prune", "--refmap=", "--recurse-submodules=no", "--",
+    remote, `+refs/heads/${branch}:${trackingRef}`], root, control,
+    { environment, timeoutCapMs: 6 * 60_000, idleTimeoutMs: 60_000 });
+}
+
 /** An explicit, source-bound update. Fast forward unless the user confirmed an
  * eligible diverged checkout at this exact revision. Unknown native outcomes belong to the
  * caller's durable effect receipt and must not be automatically retried. */
@@ -98,9 +107,7 @@ export async function syncWorktreeBranch(input: {
     if (locked.status.revision !== before.status.revision) return changed(locked);
     const remote = locked.status.remote!, remoteBranch = locked.status.remoteBranch!, remoteRef = locked.remoteRef!;
     try {
-      await runGit(["-c", "fetch.unpackLimit=1", "fetch", "--progress", "--no-tags", "--recurse-submodules=no", "--",
-        remote, `+refs/heads/${remoteBranch}:${remoteRef}`], locked.detection.repositoryRoot, control,
-      { environment, timeoutCapMs: 6 * 60_000, idleTimeoutMs: 60_000 });
+      await fetchTrackingBranch(locked.detection.repositoryRoot, remote, remoteBranch, remoteRef, control);
     } catch (error) {
       input.assertCurrent();
       if (error instanceof GitCommandError && /could(?:n.t| not) find remote ref/iu.test(error.stderr)) {
