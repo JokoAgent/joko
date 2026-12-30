@@ -587,10 +587,10 @@ function startWorkspacePdfFixture() {
           visits: message.visits, privateHeaders: message.privateHeaders, port: message.port } : {}),
         ...(needsDigest && distinct ? { digest: message.digest } : {}) });
     } else if (message.kind === "computer-receipt" && computerRequests.has(message.phase)) {
-      const { phase, verified, origin, publicKey, serverId, original, ledger, title, extension, code, digest } = message;
+      const { phase, verified, origin, publicKey, serverId, original, ledger, title, extension, availablePackage, code, digest } = message;
       if (phase === "pair" && typeof code === "string") pdfPairingFormActive = true;
       if (phase === "view" && verified === "true") pdfPairingFormActive = false;
-      computerReceipts.set(phase, { verified, ...(phase === "prepare" ? { origin, publicKey, serverId, original, ledger, title, extension }
+      computerReceipts.set(phase, { verified, ...(phase === "prepare" ? { origin, publicKey, serverId, original, ledger, title, extension, availablePackage }
         : phase === "pair" ? { code } : phase === "share" ? { digest }
         : phase === "automation-prepare" ? { original: message.original, paired: message.paired }
         : phase === "invitations" ? { selected: message.selected, retained: message.retained }

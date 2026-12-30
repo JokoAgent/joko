@@ -90,7 +90,8 @@ const evidenceSteps = {
   "pair-another-computer": { action: "pairing", assertions: ["distinct-node-key", "second-computer-task"] },
   "read-computer-usage": { action: "usage", assertions: ["both-original-origins", "all-computers", "exact-single-computer-ledger", "automatic-weekly-source", "two-computer-widget-consent"] },
   "browse-computer-extensions": { action: "extensions", assertions: ["both-computers", "original-source", "installed-package-details",
-    "interrupted-first-catalog", "other-package-available", "saved-nodes-return", "fresh-original-catalog"] },
+    "interrupted-first-catalog", "other-package-available", "saved-nodes-return", "fresh-original-catalog",
+    "filter-available-by-computer", "unchanged-uninstalled-source", "return-to-original-installation"] },
   "consent-to-task-diagnostics": { action: "diagnostics", assertions: ["original-phone-viewing-task", "one-text-only-prompt",
     "original-pi-turn-completed", "original-tool-purpose", "automatic-stop-selected",
     "recording-does-not-send", "current-recording-range", "journal-size-estimate", "one-verified-original-phone-journal"] },
@@ -138,7 +139,7 @@ type EvidenceScreenshot = "header" | "device-terminal" | "actions" | "timeline" 
   | "offline-creation-queued" | "offline-creation-reopened" | "offline-creation-original-input"
   | "protected-pdf-entry-error" | "protected-pdf-rejected-password" | "protected-pdf-open" | "protected-pdf-system-share" | "reopened-workspace-pdf"
   | "local-group-photo" | "network-group-photo" | "usage-all" | "usage-source" | "usage-automatic" | "usage-widget-sources" | "extensions-all" | "extension-source"
-  | "extensions-unavailable" | "extensions-restored"
+  | "extensions-unavailable" | "extensions-restored" | "extensions-market"
   | "group-html-inline" | "group-html-pasted" | "group-html-paged" | "group-html-source" | "group-html-rendered" | "group-html-reopened" | "read-group-html-error"
   | "diagnostics-recording" | "diagnostics-shared" | "account-invitations" | "account-withdrawn" | "account-member-note" | "read-account-member-note-error"
   | "plugin-screen-preview" | "plugin-screen-key" | "plugin-screen-delta" | "plugin-screen-rotated" | "view-plugin-screen-error"
@@ -1340,6 +1341,45 @@ async function verifyAndroidComputers(first: OrchestratorE2eFixture, manager: Pa
       await outage.verify();
       await screenshot("extensions-restored");
     } finally { outage.close(); }
+    const all = await waitNode(item => item.clickable && shows(item, "All computers"), "the computer filter row");
+    const y = Math.round((all.bounds.y1 + all.bounds.y2) / 2);
+    const width = Math.max(...ready.map(item => item.bounds.x2));
+    const filter = async (address?: string) => {
+      const match = (item: AndroidUiNode) => item.clickable && item.enabled && item.bounds.y1 <= y && item.bounds.y2 >= y
+        && (address ? computer(address)(item) : shows(item, "All computers"));
+      // The order of saved profiles is local to the phone. Start each search at All.
+      for (let move = 0; move <= 4; move++) {
+        const button = (await nodes()).find(item => match(item) && item.bounds.x2 - item.bounds.x1 >= 48);
+        if (button) {
+          await interaction("tap", () => tapNode(button));
+          await waitNode(item => match(item) && item.selected === true, "selected Extension computer");
+          return;
+        }
+        if (move === 4) break;
+        const left = String(Math.round(width * 0.15)), right = String(Math.round(width * 0.85));
+        await interaction("swipe", () => adb("shell", "input", "swipe", address ? right : left, String(y),
+          address ? left : right, String(y), "450"));
+      }
+      throw new Error("Missing the requested computer in the horizontal Extension filter.");
+    };
+    const unavailableMarket = (item: AndroidUiNode) => item.text?.startsWith("Unavailable: ") === true;
+    const offered = (item: AndroidUiNode) => item.clickable && item.enabled
+      && item.contentDescription === "View " + second.inputs.availablePackage + " on "
+        + original.contentDescription!.slice(("View " + extension + " on ").length);
+    await filter(first.baseUrl);
+    await tap("Browse available Extensions");
+    await waitFor(nodes, items => items.some(item => item.enabled && shows(item, "Refresh Extensions"))
+      && items.some(item => shows(item, "Show installed Extensions")) && !items.some(unavailableMarket)
+      && !items.some(installed) && !items.some(offered), "only the first computer's available packages", 30_000);
+    await filter();
+    await filter(origin);
+    await waitFor(nodes, items => items.some(item => item.enabled && shows(item, "Refresh Extensions"))
+      && items.some(offered) && !items.some(installed) && !items.some(unavailableMarket),
+      "the second computer's uninstalled market package", 30_000);
+    await screenshot("extensions-market");
+    await tap("Show installed Extensions");
+    await waitFor(nodes, items => items.some(installed) && !items.some(offered), "the original installed package without market offers");
+    await second.verifyMarket();
     const row = await waitNode(item => installed(item) && item.contentDescription === original.contentDescription
       && item.resourceId === original.resourceId, "the second computer's original package action");
     await interaction("tap", () => tapNode(row));

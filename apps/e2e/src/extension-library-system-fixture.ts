@@ -298,7 +298,7 @@ export function requireInstalledLibraryExtension(catalog: {
 }
 
 export async function writeLibraryPackageCatalog(catalogDirectory: string, options: Pick<ExtensionLibrarySystemFixtureOptions,
-  "desktopForms" | "hostUi" | "hostAppearance" | "liveScreens"> & { readonly cardFixtureUri?: string; readonly phoneShortcut?: boolean; readonly liveStatus?: boolean;
+  "desktopForms" | "hostUi" | "hostAppearance" | "liveScreens"> & { readonly cardFixtureUri?: string; readonly phoneShortcut?: boolean; readonly liveStatus?: boolean; readonly availablePackage?: string;
     readonly localApp?: boolean; readonly remoteStatus?: boolean; readonly taskSdk?: { providerId: string; modelId: string; reviewedDeviceId?: string } } = {}): Promise<void> {
   const { desktopForms, hostUi, liveScreens, cardFixtureUri, taskSdk, phoneShortcut } = options;
   const packageDirectory = join(catalogDirectory, "packages", "library-surface");
@@ -308,6 +308,15 @@ export async function writeLibraryPackageCatalog(catalogDirectory: string, optio
     mkdir(join(packageDirectory, "extensions"), { recursive: true }),
     mkdir(viewDirectory, { recursive: true })
   ]);
+  if (options.availablePackage) {
+    const directory = join(catalogDirectory, "packages", "catalog-only");
+    await mkdir(directory, { recursive: true });
+    await writeFile(join(directory, "package.json"), JSON.stringify({
+      name: "@joko-e2e/catalog-only", version: "1.0.0", description: "Available only on this computer",
+      pi: { extensions: ["entry.js"] }
+    }), "utf8");
+    await writeFile(join(directory, "entry.js"), "export default function catalogOnly() {}\n", "utf8");
+  }
   if (options.hostAppearance === "wallpaper") {
     await writeFile(join(packageDirectory, "poster.png"),
       Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=", "base64"));
@@ -321,7 +330,8 @@ export async function writeLibraryPackageCatalog(catalogDirectory: string, optio
     writeFile(join(catalogDirectory, ".agents", "plugins", "marketplace.json"), JSON.stringify({
       name: "joko-e2e-library",
       displayName: "Joko E2E Library catalog",
-      plugins: [{ name: LIBRARY_EXTENSION_LABEL, source: "packages/library-surface" }]
+      plugins: [{ name: LIBRARY_EXTENSION_LABEL, source: "packages/library-surface" },
+        ...(options.availablePackage ? [{ name: options.availablePackage, source: "packages/catalog-only" }] : [])]
     }), "utf8"),
     writeFile(join(packageDirectory, "package.json"), JSON.stringify({
       name: LIBRARY_PACKAGE_NAME,

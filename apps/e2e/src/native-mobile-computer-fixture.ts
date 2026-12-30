@@ -153,8 +153,19 @@ export async function provisionMobileComputer(platform: "android" | "ios") {
     if (!linkspanIdentity) throw new Error("Missing the second computer's public identity.");
     const owner = await fixture.pair("Mobile computer observer", DeviceKind.WEB);
     const catalogDirectory = join(fixture.rootDirectory, "catalog");
-    await writeLibraryPackageCatalog(catalogDirectory, { liveScreens: true, phoneShortcut: true });
+    const availablePackage = "Pocket labels";
+    await writeLibraryPackageCatalog(catalogDirectory, { liveScreens: true, phoneShortcut: true, availablePackage });
     const installed = await installLibraryExtension({ catalogDirectory }, owner);
+    const readAvailable = async () => {
+      const catalog = await owner.clients.extension.listExtensions({ query: availablePackage, page: { pageSize: 10 } });
+      const entries = catalog.extensions.filter(entry => entry.name === availablePackage);
+      const entry = entries[0];
+      if (!entry || entries.length !== 1 || entry.installed || entry.owner?.kind.case !== "source" || !entry.revision) {
+        throw new Error("Missing the additional computer's uninstalled market package.");
+      }
+      return { id: entry.extensionId, revision: entry.revision.value };
+    };
+    const offered = await readAvailable();
     const task = sessionIdFrom(await submit(owner.clients.operation, owner.connectionId, createSessionMutation({
       backendId: "pi", targetId: "workspace-real-pi", displayName: diagnosticsTask,
       providerId: REAL_PI_PROVIDER_ID, modelId: REAL_PI_MODEL_ID, permissionMode: PermissionMode.BYPASS_PERMISSIONS
@@ -188,7 +199,7 @@ export async function provisionMobileComputer(platform: "android" | "ios") {
       throw new Error("The second computer must have exactly the original weekly sample.");
     }
     const inputs = { origin: fixture.baseUrl, publicKey: linkspanIdentity.publicKey, serverId: fixture.application.serverId,
-      ledger: "37 · " + day.day + " UTC", extension: installed.name, title: diagnosticsTask };
+      ledger: "37 · " + day.day + " UTC", extension: installed.name, availablePackage, title: diagnosticsTask };
     const codes: string[] = [];
     const stop = connections.onPairingIssued(({ code }) => { codes.push(code); });
     connections.openPairingWindow();
@@ -221,6 +232,11 @@ export async function provisionMobileComputer(platform: "android" | "ios") {
       async pairingCode() {
         await waitFor(async () => codes.length, count => count === 1, "one pairing request on the second computer", 25_000);
         return codes[0]!;
+      },
+      async verifyMarket() {
+        const current = await readAvailable();
+        if (current.id !== offered.id || current.revision !== offered.revision) throw new Error("Browsing changed the market package.");
+        if (store.listRuns({ sessionId: task }).length !== 1 || rows().length !== 1) throw new Error("Browsing changed the original task.");
       },
       async arm() {
         const original = phone();

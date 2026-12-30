@@ -1049,6 +1049,7 @@ final class JokoConnectionUITests: XCTestCase {
         let title = try XCTUnwrap(inputs["title"])
         let ledger = try XCTUnwrap(inputs["ledger"])
         let packageName = try XCTUnwrap(inputs["extension"])
+        let availablePackage = try XCTUnwrap(inputs["availablePackage"])
         XCTAssertNotEqual(origin, original)
         press("Open menu")
         press("Switch or add Joko node")
@@ -1158,6 +1159,44 @@ final class JokoConnectionUITests: XCTestCase {
         _ = try observe("catalog-recovered")
         screenshot("extensions-restored")
         XCTAssertEqual(installed.identifier, packageRow)
+        let allComputers = app.buttons["All computers"].firstMatch
+        wait(allComputers, "exists == true AND hittable == true")
+        let stripY = (allComputers.frame.midY - app.frame.minY) / app.frame.height
+        func filterComputer(_ address: String?) {
+            let item = address.map { value in
+                app.buttons.matching(NSPredicate(format: "label ENDSWITH %@ AND NOT (label BEGINSWITH %@)",
+                    " · " + value, "View ")).firstMatch
+            } ?? allComputers
+            let left = app.coordinate(withNormalizedOffset: CGVector(dx: 0.15, dy: stripY))
+            let right = app.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: stripY))
+            for _ in 0..<4 where !item.exists || !item.isHittable {
+                let start = address == nil ? left : right
+                start.press(forDuration: 0.1, thenDragTo: address == nil ? right : left, withVelocity: .slow, thenHoldForDuration: 0.2)
+            }
+            wait(item, "exists == true AND enabled == true AND hittable == true")
+            item.tap()
+            wait(item, "selected == true")
+        }
+        let offered = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@ AND label ENDSWITH %@",
+            "View " + availablePackage + " on ", origin)).firstMatch
+        filterComputer(original)
+        press("Browse available Extensions")
+        wait(app.buttons["Show installed Extensions"].firstMatch, "exists == true AND enabled == true")
+        wait(app.buttons["Refresh Extensions"].firstMatch, "enabled == true", timeout: 30)
+        XCTAssertFalse(installed.exists)
+        XCTAssertFalse(offered.exists)
+        XCTAssertFalse(unavailable.exists)
+        filterComputer(nil)
+        filterComputer(origin)
+        wait(offered, "exists == true AND enabled == true AND hittable == true", timeout: 30)
+        XCTAssertFalse(installed.exists)
+        XCTAssertFalse(unavailable.exists)
+        screenshot("extensions-market")
+        press("Show installed Extensions")
+        wait(installed, "exists == true AND enabled == true AND hittable == true", timeout: 30)
+        XCTAssertEqual(installed.identifier, packageRow)
+        XCTAssertFalse(offered.exists)
+        _ = try observe("catalog-browsed")
         tapModelControl(installed, "the additional computer's package")
         XCTAssertTrue(app.staticTexts[packageName].firstMatch.waitForExistence(timeout: 15))
         let source = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", " · " + origin + " · ")).firstMatch

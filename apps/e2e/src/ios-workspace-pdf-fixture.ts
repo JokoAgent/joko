@@ -99,7 +99,8 @@ async function observePdfTask(): Promise<void> {
           catalogOutage.close();
           catalogOutage = undefined;
         }
-      } else if (phase === "view") await current.arm();
+      } else if (phase === "catalog-browsed") await current.verifyMarket();
+      else if (phase === "view") await current.arm();
       else if (phase === "prompt") await current.verifyPrompt();
       else if (phase === "request") await current.verifyRequest();
       else if (phase === "record") await current.verifyRecording();
