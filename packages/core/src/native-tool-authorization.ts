@@ -166,7 +166,7 @@ export function requiresNativeRootCall(tool: {
   // both tasks run on this computer. A plain local message reads no files.
   if (action.trim() === "send_to_session" && (args as Record<string, unknown>)["file_paths"] !== undefined) return true;
   if (action.trim() === "send_to_session" || action.trim() === "list_available_models" || action.trim() === "list_projects") {
-    for (const key of ["device", "execution_device_id", "provider_device_id", "agent_device_id"]) {
+    for (const key of ["device", "provider_device_id"]) {
       const location = (args as Record<string, unknown>)[key];
       if (typeof location === "string" && location.trim() && location.trim() !== "local") return true;
     }

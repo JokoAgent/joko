@@ -165,10 +165,10 @@ export function remoteModelDirectory(device: string, input: TaskControlPeerModel
         members: compact ? routes.map(item => ({ member: member(item.route!, item.engine, item.source) })) : [] }) };
   });
   const next = input.offset + choices.length;
-  const result = { device, provider_device_id: "local", agent_device_id: "local", choices, total: page.total,
+  const result = { device, provider_device_id: "local", choices, total: page.total,
     ...(next < page.total && { next_offset: next }) };
   if (!compact) return { ...result, ...index.result(),
-    locations: [{ provider_device_id: "local", agent_device_id: "local", name: "Local" }] };
+    locations: [{ provider_device_id: "local", name: "Local" }] };
   return { ...result, query: input.query, locations: ["local"],
     members: Object.fromEntries(members), sources: Object.fromEntries(sources), pools: {},
     defaults: { app: page.appDefault ? select(page.appDefault)

@@ -782,9 +782,7 @@ export const SESSION_HELPER_NESTED_TOOLS: readonly NestedToolDescriptor[] = Obje
       offset: { type: "integer", minimum: 0 },
       agent: { type: "string", enum: ["codex", "claude-code", "pi", "acp"] },
       device: { type: "string", minLength: 1, maxLength: 128 },
-      provider_device_id: { type: "string", minLength: 1, maxLength: 128 },
-      execution_device_id: { type: "string", minLength: 1, maxLength: 128 },
-      agent_device_id: { type: "string", minLength: 1, maxLength: 128 }
+      provider_device_id: { type: "string", minLength: 1, maxLength: 128 }
     }),
     true
   ),
@@ -2537,16 +2535,8 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
 
   #listAvailableModels(input: Readonly<Record<string, unknown>>, caller: SessionDescriptor, context: BridgeToolCallContext,
     signal?: AbortSignal) {
-    assertKeys(input, ["query", "overview", "days", "scenario", "agent", "offset", "device", "provider_device_id",
-      "execution_device_id", "agent_device_id"]);
-    const alias = (key: string, legacy: string) => {
-      const current = optionalText(input[key], key, 128)?.trim();
-      const old = optionalText(input[legacy], legacy, 128)?.trim();
-      if (current && old && current !== old) throw new SessionHelperError("INVALID_ARGS", `${key} and ${legacy} must agree.`);
-      return current ?? old;
-    };
-    const location = modelLocation({ device: alias("device", "execution_device_id"),
-      provider_device_id: alias("provider_device_id", "agent_device_id") });
+    assertKeys(input, ["query", "overview", "days", "scenario", "agent", "offset", "device", "provider_device_id"]);
+    const location = modelLocation(input);
     const query = optionalText(input["query"], "query", 128)?.trim();
     const overview = optionalBoolean(input["overview"], "overview");
     const days = optionalInteger(input["days"], "days", 7, 30) ?? 7;

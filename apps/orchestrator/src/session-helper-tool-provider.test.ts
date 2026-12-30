@@ -3063,6 +3063,8 @@ describe("SessionHelperToolBridgeProvider", () => {
     expect(compact.members[first]).toMatchObject({ agent: "pi", model: "model-0", pools: [], quota_unknown: "no_current_snapshot" });
     expect(Object.values(compact.sources)).toMatchObject([{ device: "other", provider_id: "provider-a", name: "Provider A" }]);
     const full = remoteModelDirectory("other", request, page, false);
+    expect(full).toMatchObject({ device: "other", provider_device_id: "local", locations: [{ provider_device_id: "local" }] });
+    for (const result of [full, compact]) expect(JSON.stringify(result)).not.toMatch(/execution_device_id|agent_device_id/u);
     expect(full).toMatchObject({ custom_routes: [{ id: "reviews", incomplete: true }],
       pi: expect.arrayContaining([expect.objectContaining({ id: "model-0", providers: [{ id: "provider-a", name: "Provider A" }] })]) });
     const search = create(TaskControlPeerModelQuerySchema, { includeDirectory: true, query: "model-59" });
@@ -3070,12 +3072,12 @@ describe("SessionHelperToolBridgeProvider", () => {
     expect(validModelPage(search, hit)).toBe(true);
     expect(hit.members[0]?.route).toMatchObject(routes[59]!);
     expect(hit.choices[1]?.appDefault).toBe(true);
-    const legacy = create(TaskControlPeerModelQuerySchema);
-    const old = peerModelPage(store, catalog, facts, legacy);
-    expect(validModelPage(legacy, old)).toBe(true);
-    expect(old.members).toEqual([]);
-    expect(old.appDefault).toBeUndefined();
-    expect(validModelPage(legacy, page)).toBe(false);
+    const choicesOnly = create(TaskControlPeerModelQuerySchema);
+    const options = peerModelPage(store, catalog, facts, choicesOnly);
+    expect(validModelPage(choicesOnly, options)).toBe(true);
+    expect(options.members).toEqual([]);
+    expect(options.appDefault).toBeUndefined();
+    expect(validModelPage(choicesOnly, page)).toBe(false);
     expect(facts.peekUsage).not.toHaveBeenCalled();
     page.choices[0]!.memberIndices.push(48);
     expect(validModelPage(request, page)).toBe(false);
@@ -3106,15 +3108,23 @@ describe("SessionHelperToolBridgeProvider", () => {
     const list = (args: Record<string, unknown>, caller: BridgeToolCallContext = owner) =>
       callNested(provider, "list_available_models", args, caller);
     for (const args of [{ query: " " }, { overview: "yes" }, { days: 13 }, { agent: "bad" }, { offset: 1.5 },
+      { execution_device_id: "local" }, { agent_device_id: "local" },
       { device: "local", execution_device_id: "elsewhere" }, { provider_device_id: "local", agent_device_id: "elsewhere" }]) {
       expect(errorData(await list(args))).toMatchObject({ errorCode: "INVALID_ARGS" });
     }
-    expect(errorData(await list({ agent_device_id: "elsewhere" }))).toMatchObject({ errorCode: "CAPABILITY_NOT_AVAILABLE" });
+    expect(errorData(await list({ provider_device_id: "elsewhere" }))).toMatchObject({ errorCode: "CAPABILITY_NOT_AVAILABLE" });
     expect(errorData(await list({}, context()))).toMatchObject({ errorCode: "PERMISSION_DENIED" });
     expect(localModels).not.toHaveBeenCalled();
     const detail = resultData(await provider.callTool("list_tools", { key: "models.available" }, undefined, owner));
     expect(detail).toMatchObject({ control: { operations: [{ name: "list_available_models" }] } });
-    const full = resultData(await list({ agent: "pi", execution_device_id: "local" }));
+    const operation = resultData(await callNested(provider, "get_capabilities",
+      { scope: "control", key: "models.available", operation: "list_available_models" }, owner));
+    expect(operation).toMatchObject({ control: { operations: [{ inputSchema: { properties: {
+      device: { type: "string" }, provider_device_id: { type: "string" }
+    } } }] } });
+    expect(JSON.stringify(operation)).not.toMatch(/execution_device_id|agent_device_id/u);
+    const full = resultData(await list({ agent: "pi", device: "local" }));
+    expect(JSON.stringify(full)).not.toMatch(/execution_device_id|agent_device_id/u);
     expect(full).toMatchObject({ total: 21, custom_routes: [{ id: "reviews", models: ["model-a"], incomplete: true }],
       pi: expect.arrayContaining([expect.objectContaining({ id: "model-a" })]) });
     expect(full).not.toHaveProperty("activity");
@@ -3123,7 +3133,7 @@ describe("SessionHelperToolBridgeProvider", () => {
       { sessionId: "session-b", at: NOW - 20, automated: true, routes: [route], incomplete: false },
       { sessionId: "session-a", at: NOW - 80, automated: false, routes: [{ ...route, modelGroupId: "reviews" }], incomplete: false }
     ]);
-    const query = resultData(await list({ agent: "pi", agent_device_id: "local", query: "MODEL-A", scenario: "project", days: 30 }));
+    const query = resultData(await list({ agent: "pi", provider_device_id: "local", query: "MODEL-A", scenario: "project", days: 30 }));
     expect(query).toMatchObject({ choices: [{ kind: "custom", select: { model_group: "reviews" }, members: [{ member: expect.any(String) }] },
       { kind: "direct", select: choice("model-a").select }], defaults: { app: choice("model-a").select, task: choice("model-a").select },
       activity: { samples: 1, frequent: [{ count: 1, model_group: "reviews", last_at: NOW - 80, origin: "unknown" }] } });
@@ -3183,7 +3193,8 @@ describe("SessionHelperToolBridgeProvider", () => {
       modelFacts: { peekUsage, defaultModel: () => undefined } });
     const list = (args: Record<string, unknown>) => callNested(provider, "list_available_models", args, owner);
     const select = { provider_id: "provider", agent_kind: backend.id, model: "selected", provider_device_id: "office" };
-    const directory = resultData(await list({ agent_device_id: "office" }));
+    const directory = resultData(await list({ provider_device_id: "office" }));
+    expect(JSON.stringify(directory)).not.toMatch(/execution_device_id|agent_device_id/u);
     expect(directory).toMatchObject({ device: "local", provider_device_id: "office", locations: [
       { provider_device_id: "local" }, { provider_device_id: "office" }], choices: [{ select }], pi: [{ id: "selected" }] });
     expect(JSON.stringify(directory)).not.toMatch(/private@|hidden|office-node|authKeyDigest|relationRevision/);

@@ -194,8 +194,8 @@ export function helperModelDirectory(catalog: HelperModelCatalog, request: Model
   const next = request.offset + choices.length;
   const page = { device: "local", provider_device_id: providerDevice, choices, total: entries.length,
     ...(next < entries.length ? { next_offset: next } : {}) };
-  if (!request.compact) return { ...page, agent_device_id: providerDevice,
-    locations: [...locations].map(([id, name]) => ({ provider_device_id: id, agent_device_id: id, name })),
+  if (!request.compact) return { ...page,
+    locations: [...locations].map(([id, name]) => ({ provider_device_id: id, name })),
     ...index.result() };
   return { ...page, query: request.query, locations: [...locations.keys()], members: Object.fromEntries(members),
     sources: Object.fromEntries(sources), pools: Object.fromEntries(pools), defaults: defaults(context, catalog),
