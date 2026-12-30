@@ -150,6 +150,7 @@ export function readSelectionInStream(
 export function SelectionQuoteButton({
   sessionId,
   containerRef,
+  dismissOnCopy = false,
   sourcePath,
   getQuoteText,
   getQuoteMetadata,
@@ -162,6 +163,7 @@ export function SelectionQuoteButton({
 }: {
   readonly sessionId: string;
   readonly containerRef: RefObject<HTMLElement | null>;
+  readonly dismissOnCopy?: boolean;
   readonly sourcePath?: string;
   readonly getQuoteText?: () => string | null;
   readonly getQuoteMetadata?: () => SelectionQuoteFileMetadata | null;
@@ -223,18 +225,27 @@ export function SelectionQuoteButton({
       cancelPointerSample();
       pointerSample = ownerWindow.requestAnimationFrame(() => { pointerSample = undefined; setAnchor(read()); });
     };
+    const dismiss = (): void => {
+      cancelPointerSample();
+      setAnchor(undefined);
+    };
     const onSelectionChange = (): void => {
-      if (anchorRef.current !== undefined) setAnchor(read());
+      if (ownerWindow.getSelection()?.isCollapsed !== false) dismiss();
+      else if (anchorRef.current !== undefined) setAnchor(read());
     };
     const hide = (event: Event): void => {
       if (event.target === toolbar.current) return;
-      cancelPointerSample();
+      // A sibling pane can finish restoring its scroll between mouseup and
+      // the first measurement. It cannot move the selection in this pane.
+      if (event.type === "resize" || !(event.target instanceof ownerWindow.Node)
+        || container.contains(event.target) || event.target.contains(container)) cancelPointerSample();
       if (anchorRef.current !== undefined) setAnchor(undefined);
     };
     const suppliedContextAttribute = container.hasAttribute("data-selection-quote-context");
     const suppliedJokoContextAttribute = container.hasAttribute("data-joko-selection-quote-context");
     if (!suppliedContextAttribute) container.setAttribute("data-selection-quote-context", "");
     if (!suppliedJokoContextAttribute) container.setAttribute("data-joko-selection-quote-context", "");
+    if (dismissOnCopy) container.addEventListener("copy", dismiss);
     ownerDocument.addEventListener("mouseup", onMouseUp);
     ownerDocument.addEventListener("selectionchange", onSelectionChange);
     ownerDocument.addEventListener("scroll", hide, true);
@@ -244,6 +255,7 @@ export function SelectionQuoteButton({
     const unsubscribeContextMenu = nativeSelectionContextMenu?.onAddToChat(() => addFromMenu(container, ownerWindow));
     return () => {
       cancelPointerSample();
+      if (dismissOnCopy) container.removeEventListener("copy", dismiss);
       ownerDocument.removeEventListener("mouseup", onMouseUp);
       ownerDocument.removeEventListener("selectionchange", onSelectionChange);
       ownerDocument.removeEventListener("scroll", hide, true);
@@ -252,7 +264,7 @@ export function SelectionQuoteButton({
       if (!suppliedContextAttribute) container.removeAttribute("data-selection-quote-context");
       if (!suppliedJokoContextAttribute) container.removeAttribute("data-joko-selection-quote-context");
     };
-  }, [containerRef, getQuoteMetadata, getQuoteText, sessionId, sourcePath]);
+  }, [containerRef, dismissOnCopy, getQuoteMetadata, getQuoteText, sessionId, sourcePath]);
 
   const toolbar = useRef<HTMLDivElement>(null);
   const [toolbarWidth, setToolbarWidth] = useState(0);

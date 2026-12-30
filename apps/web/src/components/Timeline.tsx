@@ -1673,7 +1673,7 @@ export function Timeline({ workerDispatch, onOpenDispatchedWorker, memoryApi, re
       </div>
       {messageNavRailEnabled && <MessageNavRail entries={messageNavEntries} scrollRef={scrollRef} contentRef={contentRef} bottomOffset={bottomInset} resetKey={JSON.stringify([ownerKey, viewportOwnerKey])} estimateEntryTop={estimateMessageNavEntryTop} onWheelIntent={handleTimelineWheelIntent} onCoverageChange={setMessageNavRailCoversNavigation} onJump={jumpToMessageNavEntry} t={t} />}
       {previousMessageEntry !== undefined && !messageNavRailCoversNavigation && <PrevMessageJumpChip preview={previousMessageEntry.preview} label={t("timeline.jumpPreviousQuestion", { preview: previousMessageEntry.preview })} onClick={jumpToPreviousMessage} />}
-      {onAddSelectionToComposer !== undefined && shareSelection === undefined && <SelectionQuoteButton key={JSON.stringify([ownerKey, sessionId])} sessionId={sessionId} containerRef={scrollRef} label={t("timeline.addToChat")}
+      {onAddSelectionToComposer !== undefined && shareSelection === undefined && <SelectionQuoteButton dismissOnCopy key={JSON.stringify([ownerKey, sessionId])} sessionId={sessionId} containerRef={scrollRef} label={t("timeline.addToChat")}
         onCommit={(quote) => onAddSelectionToComposer([quote])}
         renderSelectionActions={acquire => <ExtensionSelectionActions sessionId={sessionId} acquire={acquire} />}
         onCommitMessageRange={partnerConversation === undefined || partnerConversation.kind === "task" ? onAddSelectionToComposer : undefined}

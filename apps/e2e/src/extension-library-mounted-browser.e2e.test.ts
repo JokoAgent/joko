@@ -1277,7 +1277,7 @@ describe("mounted Extension Library main-view bridge", () => {
         const reply = timeline.locator(".timeline[data-joko-selection-quote-context] .message-assistant__body");
         await reply.evaluate(body => body.ownerDocument.fonts.ready.then(() => undefined));
         await reply.click({ trial: true });
-        await reply.evaluate((body, text) => {
+        expect(await reply.evaluate((body, text) => {
           const node = document.createTreeWalker(body, NodeFilter.SHOW_TEXT).nextNode()!;
           const left = node.textContent!.indexOf(text);
           const range = document.createRange();
@@ -1287,10 +1287,20 @@ describe("mounted Extension Library main-view bridge", () => {
           selection.removeAllRanges();
           selection.addRange(range);
           body.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
-        }, " Pi plugin ");
+          return selection.toString();
+        }, " Pi plugin ")).toBe(" Pi plugin ");
       };
       await selectSnippet();
       const inspect = page.getByRole("button", { name: "Inspect selected reply" });
+      await inspect.waitFor();
+      // Exercise the timeline's copy listener without writing to the host clipboard.
+      expect(await timeline.locator(".message-assistant__body").evaluate(body => ({
+        allowed: body.dispatchEvent(new ClipboardEvent("copy", { bubbles: true, cancelable: true })),
+        selected: window.getSelection()?.toString()
+      }))).toEqual({ allowed: true, selected: " Pi plugin " });
+      await page.locator(".selection-quote-actions").waitFor({ state: "detached" });
+      expect(await pending(source)).toBeUndefined();
+      await selectSnippet();
       await inspect.waitFor();
       expect(await page.getByRole("button", { name: "User selection only" }).count()).toBe(0);
       expect(await pending(source)).toBeUndefined();

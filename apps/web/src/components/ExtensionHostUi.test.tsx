@@ -282,6 +282,57 @@ it("keeps a mouse selection across a timeline refresh before the next frame and 
   expect(button()).toBeNull();
 });
 
+it.each(["copy", "collapse", "other scroll"])("checks the original mouse selection before painting after %s", async change => {
+  const root = createRoot(document.body.appendChild(document.createElement("div")));
+  roots.push(root);
+  const containerRef = { current: document.body.appendChild(document.createElement("section")) };
+  const sibling = document.body.appendChild(document.createElement("aside"));
+  const reply = containerRef.current.appendChild(document.createElement("article"));
+  reply.dataset.selectionQuoteMessageId = "answer";
+  reply.dataset.selectionQuoteRole = "assistant";
+  const text = reply.appendChild(document.createTextNode(" Original answer "));
+  const selected = window.getSelection()!;
+  const onCommit = vi.fn();
+  const select = () => {
+    selected.setBaseAndExtent(text, 0, text, text.length);
+    Object.defineProperty(selected.getRangeAt(0), "getClientRects", { value: () => [new DOMRect(160, 120, 70, 16)] });
+  };
+  const frame = () => act(async () => { await new Promise<void>(resolve => requestAnimationFrame(() => resolve())); });
+  const button = () => document.querySelector(".selection-quote-button");
+  const copy = (origin: HTMLElement) => act(() => {
+    expect(origin.dispatchEvent(new Event("copy", { bubbles: true, cancelable: true }))).toBe(true);
+  });
+  const render = (dismissOnCopy: boolean) => act(() => root.render(
+    <SelectionQuoteButton sessionId="task" label="Add" onCommit={onCommit} containerRef={containerRef} dismissOnCopy={dismissOnCopy} />
+  ));
+  render(true);
+  select();
+  reply.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+  if (change === "copy") copy(reply);
+  if (change === "collapse") {
+    selected.removeAllRanges();
+    document.dispatchEvent(new Event("selectionchange"));
+    select(); // No further pointer release for this selection.
+  }
+  if (change === "other scroll") sibling.dispatchEvent(new Event("scroll"));
+  await frame();
+  expect(!!button()).toBe(change === "other scroll");
+  reply.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+  await frame();
+  copy(sibling);
+  expect(button()).not.toBeNull();
+  copy(reply);
+  expect(button()).toBeNull();
+  expect(selected.toString()).toBe(" Original answer ");
+  expect(onCommit).not.toHaveBeenCalled();
+  render(false);
+  reply.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+  await frame();
+  copy(reply);
+  expect(button()).not.toBeNull();
+  selected.removeAllRanges();
+});
+
 it("invokes only the latest assistant body selection and keeps task approval independent of the floating toolbar", async () => {
   const snippet = { ...control, position: "message.selection", contributionId: "quote", title: "Use text" };
   const plugin = { ...entry, hostUi: { contributions: [snippet,
@@ -319,7 +370,7 @@ it("invokes only the latest assistant body selection and keeps task approval ind
     listExtensions: vi.fn(async () => ({ extensions: [plugin] })), runExtensionHostUi: run } as unknown as AppController;
   const render = async (generation: bigint) => act(async () => root.render(<ExtensionHostUiScope controller={controller} t={t}
     session={{ id: "task", generation } as SessionView}>
-    <SelectionQuoteButton sessionId="task" label="Add" onCommit={vi.fn()} containerRef={{ current: container }}
+    <SelectionQuoteButton dismissOnCopy sessionId="task" label="Add" onCommit={vi.fn()} containerRef={{ current: container }}
       renderSelectionActions={acquire => <ExtensionSelectionActions sessionId="task" acquire={acquire} />} />
   </ExtensionHostUiScope>));
   const open = async () => act(async () => {
@@ -348,6 +399,10 @@ it("invokes only the latest assistant body selection and keeps task approval ind
   expect(document.body.textContent).not.toContain("private plugin detail");
   await open();
   await act(async () => button().click());
+  await act(async () => { body.dispatchEvent(new Event("copy", { bubbles: true })); });
+  expect(button()).toBeNull();
+  expect(selection.toString()).toBe(" Original answer ");
+  expect(run.mock.calls[2]![1].aborted).toBe(false);
   await render(8n);
   expect(run.mock.calls[2]![1].aborted).toBe(true);
   await act(async () => finish());
