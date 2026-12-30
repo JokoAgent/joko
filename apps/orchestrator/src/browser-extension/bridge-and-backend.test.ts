@@ -419,6 +419,42 @@ describe("BrowserExtensionBridge and UserBrowserBackend", () => {
     expect(await polled.json()).toMatchObject({ job: null });
   });
 
+  it("uses the chosen extension among two bound profiles for a batch and its final snapshot", async () => {
+    const { getPageControl, bridge, extensionId, nativeToken } = testControl();
+    await connectExtension(bridge, { extensionId, nativeToken });
+    const chosen = await connectExtension(bridge, { extensionId, nativeToken, installedVersion: "0.4.65" });
+    const backend = new UserBrowserBackend({ getPageControl });
+    const tools = new BrowserToolBridgeProvider({
+      browser: { id: "browser", generation: 1, targetMode: "external" } as never,
+      transfers: {} as never, artifacts: {} as never,
+      activeMode: () => "user-browser", userBrowser: backend
+    });
+    const url = "https://example.test/receipt";
+    const jobs = vi.spyOn(bridge, "act").mockImplementation(async action => {
+      if (action === "open") return { ok: true, url, tabId: 7 };
+      if (action === "tabs") return { ok: true, tabs: [{ id: 7, url }] };
+      if (action === "click") return { ok: true, url };
+      if (action === "snapshot") return { ok: true, url, text: "Submitted once" };
+      if (action === "evaluate") return { ok: true, url, result: { password: false, code: false } };
+      throw new Error("Unexpected extension action " + action);
+    });
+    const result = await tools.callTool("browser", {
+      action: "batch", profile: chosen.clientId, afterSnapshot: { selector: "#receipt", maxChars: 500 },
+      steps: [{ action: "open", url }, { action: "act", request: { kind: "click", selector: "#submit" } }]
+    });
+    expect(result.structuredContent).toMatchObject({ ok: true, data: { completed: 2, steps: [
+      { ok: true, action: "open" },
+      { ok: true, action: "act", data: { afterSnapshot: { ok: true, snapshot: "Submitted once", url } } }
+    ] } });
+    const writesAndReads = jobs.mock.calls.filter(([action]) => action !== "tabs");
+    expect(writesAndReads.map(([action, req]) => [action, req])).toMatchObject([
+      ["open", { browser: chosen.clientId }],
+      ["click", { browser: chosen.clientId, tabId: 7 }],
+      ["snapshot", { browser: chosen.clientId, tabId: 7, selector: "#receipt", maxChars: 500 }],
+      ["evaluate", { browser: chosen.clientId, tabId: 7 }]
+    ]);
+  });
+
   it.each(["active", "guard", "extract", "expect", "rebind", "changed", "private", "older"] as const)(
     "pins recipe trials and their save receipts to the verified extension tab (%s)", async mode => {
       const { getPageControl, bridge, extensionId, nativeToken } = testControl();

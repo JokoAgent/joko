@@ -2094,6 +2094,70 @@ describe("BrowserToolBridgeProvider batch, cdp, read, and afterSnapshot", () => 
     expect(browser.snapshot).not.toHaveBeenCalled();
   });
 
+  it("keeps batch actions and afterSnapshot on the selected extension profile and resulting tab", async () => {
+    const call = vi.fn(async (req: Record<string, unknown>) => {
+      const action = String(req["action"]);
+      if (req["profile"] !== "work") return { ok: false, action, message: "Choose a profile." };
+      if (action === "open") return { ok: true, action, data: { targetId: "ext-a" } };
+      if (action === "snapshot") return { ok: true, action, data: {
+        targetId: "ext-b", backend: "user-browser", snapshot: "signed out\n" + "page text ".repeat(90),
+        url: "https://example.test/", untrusted_content: true
+      } };
+      if (req["loginProbe"]) return { ok: true, action, data: { result: { code: true } } };
+      return { ok: true, action, data: { targetId: "ext-b" } };
+    });
+    const { bridge, browser, acquireAgentLease } = fixture(undefined, undefined, {
+      activeMode: () => "user-browser", userBrowser: { call }
+    });
+    const result = await bridge.callTool("browser", {
+      action: "batch", profile: "work", afterSnapshot: { selector: "form", maxChars: 500 },
+      steps: [{ action: "open", url: "https://example.test/" }, { action: "act", request: { kind: "click", selector: "#next" } }]
+    });
+    expect(result.structuredContent).toMatchObject({ ok: true, data: { completed: 2, steps: [
+      { ok: true, action: "open" },
+      { ok: true, action: "act", data: { targetId: "ext-b", afterSnapshot: {
+        ok: true, targetId: "ext-b", backend: "user-browser", snapshot: "signed out", truncated: true,
+        untrusted_content: true, loginWall: { fields: ["one-time-code"] }
+      } } }
+    ] } });
+    expect(call.mock.calls.map(([req]) => req)).toMatchObject([
+      { action: "open", profile: "work" },
+      { action: "act", profile: "work", targetId: "ext-a" },
+      { action: "snapshot", profile: "work", targetId: "ext-b", selector: "form", maxChars: 500 },
+      { loginProbe: true, profile: "work", targetId: "ext-b" }
+    ]);
+    expect(browser.snapshot).not.toHaveBeenCalled();
+    expect(acquireAgentLease).not.toHaveBeenCalled();
+  });
+
+  it.each(["failed", "switched"])("preserves the successful extension action when afterSnapshot is %s", async reason => {
+    let mode: "external" | "user-browser" = "user-browser";
+    const call = vi.fn(async (req: Record<string, unknown>) => {
+      const action = String(req["action"]);
+      if (action === "snapshot") {
+        if (reason === "switched") {
+          mode = "external";
+          return { ok: true, action, data: { targetId: "ext-a", snapshot: "retired content" } };
+        }
+        return { ok: false, action, errorCode: "TAB_CLOSED", message: "The tab closed." };
+      }
+      return { ok: true, action, data: { targetId: "ext-a", clicked: true } };
+    });
+    const { bridge, browser, acquireAgentLease } = fixture(undefined, undefined, { activeMode: () => mode, userBrowser: { call } });
+    const result = await bridge.callTool("browser", {
+      action: "act", profile: "work", targetId: "ext-a", request: { kind: "click", selector: "#send" }, afterSnapshot: {}
+    });
+    expect(result.structuredContent).toMatchObject({ ok: true, data: { clicked: true, afterSnapshot: {
+      ok: false, errorCode: reason === "failed" ? "TAB_CLOSED" : "BROWSER_RUNTIME_ACTION_FAILED"
+    } } });
+    expect(JSON.stringify(result)).not.toContain("retired content");
+    expect(call.mock.calls.map(([req]) => req)).toMatchObject([
+      { action: "act", profile: "work" }, { action: "snapshot", profile: "work", targetId: "ext-a", maxChars: 4000 }
+    ]);
+    expect(browser.snapshot).not.toHaveBeenCalled();
+    expect(acquireAgentLease).not.toHaveBeenCalled();
+  });
+
   it("executes batch steps with targetId propagation, fail-fast stopping, and rejects invalid batch shapes", async () => {
     const { bridge, browser } = fixture();
     await expect(bridge.callTool("browser", {

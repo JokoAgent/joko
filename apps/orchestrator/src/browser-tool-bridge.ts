@@ -1032,11 +1032,13 @@ export class BrowserToolBridgeProvider implements BridgeToolProvider {
     }
     rejectRenderFields(input);
     let primary: BridgeToolCallResult;
+    let extensionGuard: (() => void) | undefined;
     try {
       if (input["target"] === "node") return await this.#executeRemote(action, input, signal);
       const activeMode = this.#currentMode();
       assertUnifiedRoute(input, activeMode);
       if (action === "read" && activeMode === "user-browser") return this.#executeRead(input, signal);
+      if (afterSnapshot && activeMode === "user-browser") extensionGuard = this.#extensionGuard(signal);
       primary = activeMode === "user-browser" && !USER_BROWSER_BRIDGE_BYPASS_ACTIONS.has(action)
         ? await this.#executeUserBrowser(action, input, imageCount, signal)
         : await this.#executeUnifiedPrimary(action, input, hasProxy, assertCurrent, signal, directoryPages, captureActionDownloads, imageCount);
@@ -1049,7 +1051,7 @@ export class BrowserToolBridgeProvider implements BridgeToolProvider {
     if (afterSnapshot === undefined || primary.isError || primary.structuredContent?.["ok"] !== true) {
       return primary;
     }
-    return this.#attachAfterSnapshot(action, input, primary, afterSnapshot, signal);
+    return this.#attachAfterSnapshot(action, input, primary, afterSnapshot, signal, extensionGuard);
   }
 
   async #executeUnifiedPrimary(
@@ -1354,7 +1356,8 @@ export class BrowserToolBridgeProvider implements BridgeToolProvider {
     input: Readonly<Record<string, unknown>>,
     primary: BridgeToolCallResult,
     options: Readonly<Record<string, unknown>>,
-    signal: AbortSignal | undefined
+    signal: AbortSignal | undefined,
+    extensionGuard?: () => void
   ): Promise<BridgeToolCallResult> {
     const payload = primary.structuredContent;
     const data = isRecord(payload?.["data"]) ? payload["data"] : undefined;
@@ -1369,35 +1372,35 @@ export class BrowserToolBridgeProvider implements BridgeToolProvider {
     let afterSnapshot: Record<string, unknown>;
     try {
       signal?.throwIfAborted();
-      this.#assertPageContext(pageId);
-      const { snapshot, loginWall } = await this.#withLease(async lease => {
-        const snapshot = await this.#browser.snapshot(pageId, lease, {
-          compact: options["compact"] === undefined ? true : requiredBoolean(options, "compact"),
-          maxChars,
-          ...(options["fullPage"] === undefined ? {} : { fullPage: requiredBoolean(options, "fullPage") }),
-          ...(options["selector"] === undefined ? {} : { selector: requiredString(options, "selector", 4_096) }),
-          ...(options["interactive"] === undefined ? {} : { interactive: requiredBoolean(options, "interactive") }),
-          ...(options["depth"] === undefined ? {} : { depth: requiredInteger(options, "depth", 0, 64) }),
-          ...(options["labels"] === undefined ? {} : { labels: requiredBoolean(options, "labels") }),
-          ...(options["urls"] === undefined ? {} : { urls: requiredBoolean(options, "urls") }),
-          ...(options["timeoutMs"] === undefined ? {} : { timeoutMs: requiredInteger(options, "timeoutMs", 1, MAXIMUM_WAIT_MILLISECONDS) }),
-          ...(options["frame"] === undefined ? {} : { frame: requiredString(options, "frame", 4_096) })
-        });
-        const loginWall = await this.#detectLoginWallWithLease(pageId, snapshot.page.url, lease);
-        return { snapshot, loginWall };
-      });
-      const trimmed = trimSnapshotText(snapshot.aria, maxChars);
-      afterSnapshot = {
-        ok: true,
-        ...(loginWall === null ? {} : { loginWall }),
-        page: publicPage(snapshot.page),
-        snapshot: trimmed.text,
-        ...(trimmed.truncated ? {
-          truncated: true,
-          originalChars: trimmed.originalChars,
-          hint: "Snapshot truncated; narrow selector or call snapshot directly without repeating the completed action."
-        } : {})
-      };
+      if (extensionGuard) {
+        extensionGuard();
+        const result = await this.#executeUserBrowser("snapshot", {
+          ...options, profile: input["profile"], targetId: pageId, maxChars
+        }, 1, signal);
+        extensionGuard();
+        const payload = result.structuredContent;
+        if (result.isError || payload?.["ok"] !== true) {
+          afterSnapshot = { ok: false, errorCode: payload?.["errorCode"], message: payload?.["message"] };
+        } else {
+          const content = payload["data"];
+          if (!isRecord(content) || typeof content["snapshot"] !== "string") {
+            throw new Error("The browser extension returned an invalid snapshot.");
+          }
+          afterSnapshot = { ...content, ok: true };
+          delete afterSnapshot["stats"];
+        }
+      } else {
+        afterSnapshot = await this.#managedAfterSnapshot(pageId, options, maxChars);
+      }
+      if (typeof afterSnapshot["snapshot"] === "string") {
+        const trimmed = trimSnapshotText(afterSnapshot["snapshot"], maxChars);
+        if (trimmed.truncated) {
+          afterSnapshot = {
+            ...afterSnapshot, snapshot: trimmed.text, truncated: true, originalChars: trimmed.originalChars,
+            hint: "Snapshot truncated; narrow selector or call snapshot directly without repeating the completed action."
+          };
+        }
+      }
     } catch (error) {
       afterSnapshot = {
         ok: false,
@@ -1411,6 +1414,31 @@ export class BrowserToolBridgeProvider implements BridgeToolProvider {
       ? this.#mixedResult(action, mergedData, extraContent)
       : this.#result(action, mergedData);
     return primary.hostArtifacts === undefined ? merged : { ...merged, hostArtifacts: primary.hostArtifacts };
+  }
+
+  async #managedAfterSnapshot(
+    pageId: string,
+    options: Readonly<Record<string, unknown>>,
+    maxChars: number
+  ): Promise<Record<string, unknown>> {
+    this.#assertPageContext(pageId);
+    const { snapshot, loginWall } = await this.#withLease(async lease => {
+      const snapshot = await this.#browser.snapshot(pageId, lease, {
+        compact: options["compact"] === undefined ? true : requiredBoolean(options, "compact"),
+        maxChars,
+        ...(options["fullPage"] === undefined ? {} : { fullPage: requiredBoolean(options, "fullPage") }),
+        ...(options["selector"] === undefined ? {} : { selector: requiredString(options, "selector", 4_096) }),
+        ...(options["interactive"] === undefined ? {} : { interactive: requiredBoolean(options, "interactive") }),
+        ...(options["depth"] === undefined ? {} : { depth: requiredInteger(options, "depth", 0, 64) }),
+        ...(options["labels"] === undefined ? {} : { labels: requiredBoolean(options, "labels") }),
+        ...(options["urls"] === undefined ? {} : { urls: requiredBoolean(options, "urls") }),
+        ...(options["timeoutMs"] === undefined ? {} : { timeoutMs: requiredInteger(options, "timeoutMs", 1, MAXIMUM_WAIT_MILLISECONDS) }),
+        ...(options["frame"] === undefined ? {} : { frame: requiredString(options, "frame", 4_096) })
+      });
+      const loginWall = await this.#detectLoginWallWithLease(pageId, snapshot.page.url, lease);
+      return { snapshot, loginWall };
+    });
+    return { ok: true, ...(loginWall === null ? {} : { loginWall }), page: publicPage(snapshot.page), snapshot: snapshot.aria };
   }
 
   async #executeCdp(
@@ -1501,7 +1529,7 @@ export class BrowserToolBridgeProvider implements BridgeToolProvider {
       },
       ...(!opened || keep ? { login: async (url: string) => {
         assertCurrent();
-        return backend ? this.#detectUserBrowserLoginWall(pageId, url)
+        return backend ? this.#detectUserBrowserLoginWall(pageId, url, profile, assertCurrent)
           : this.#withLease(lease => this.#detectLoginWallWithLease(pageId, url, lease));
       } } : {})
     });
@@ -1634,7 +1662,7 @@ export class BrowserToolBridgeProvider implements BridgeToolProvider {
         }
         assertObjectArguments(stepAfterSnapshot, afterSnapshotSchema, `Browser batch step ${index} afterSnapshot`);
       }
-      steps.push(rawStep);
+      steps.push(input["profile"] === undefined ? rawStep : { ...rawStep, profile: input["profile"] });
     }
     if (imageSteps > BATCH_MAX_IMAGES) {
       throw new Error(`batch allows at most ${BATCH_MAX_IMAGES} screenshot/snapshot steps.`);
@@ -3118,7 +3146,8 @@ export class BrowserToolBridgeProvider implements BridgeToolProvider {
       const pageUrl = typeof data["url"] === "string"
         ? data["url"]
         : isRecord(data["page"]) && typeof data["page"]["url"] === "string" ? data["page"]["url"] : undefined;
-      const loginWall = await this.#detectUserBrowserLoginWall(targetId, pageUrl);
+      const loginWall = await this.#detectUserBrowserLoginWall(targetId, pageUrl, callRequest.profile, assertCurrent);
+      assertCurrent();
       delete data["loginWall"];
       if (loginWall !== null) data = { loginWall, ...data };
     }
@@ -3184,18 +3213,23 @@ export class BrowserToolBridgeProvider implements BridgeToolProvider {
 
   async #detectUserBrowserLoginWall(
     targetId: string | undefined,
-    pageUrl: string | undefined
+    pageUrl: string | undefined,
+    profile: string | undefined,
+    assertCurrent: () => void
   ): Promise<BrowserLoginWallInfo | null> {
     if (this.#userBrowser === undefined || targetId === undefined) return null;
     if (pageUrl !== undefined && isSecretPage(pageUrl)) return null;
     try {
+      assertCurrent();
       const checked = await this.#userBrowser.call({
         action: "act",
         targetId,
+        ...(profile ? { profile } : {}),
         ...(this.#activeContext ? { taskId: this.#activeContext.sessionId } : {}),
         loginProbe: true, timeoutMs: 2_000,
         request: { kind: "evaluate", fn: LOGIN_WALL_FN, timeoutMs: 2_000 }
-      });
+      }, assertCurrent);
+      assertCurrent();
       if (!checked.ok) return null;
       return this.#loginWall(checked.data?.["result"]);
     } catch {
