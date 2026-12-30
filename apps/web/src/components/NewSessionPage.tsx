@@ -1789,7 +1789,7 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
         const previous = current?.owner === worktreeOwnerKey ? current : undefined;
         const scope = current?.project === worktreeProject ? current.sparseProfile : undefined;
         return { owner: worktreeOwnerKey, project: worktreeProject,
-          sourceRef: previous ? previous.sourceRef : probe.sourcePreference?.sourceRef
+          sourceRef: previous?.sourceRef ?? probe.sourcePreference?.sourceRef
             ?? sources.find(source => source.current)?.ref ?? sources[0]?.ref,
           sparseProfile: resolveSparseProfile(probe.sparseProfiles, scope === undefined ? preferred : scope),
           refreshRemote: probe.canRefreshRemote && previous?.refreshRemote === true };
