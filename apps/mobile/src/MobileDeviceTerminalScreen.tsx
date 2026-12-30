@@ -429,7 +429,7 @@ export function MobileDeviceTerminalScreen({ client, state, targetDeviceId, titl
       <View style={styles.titleArea}><Text accessibilityRole="header" style={[styles.title, { color: colors.ink }]}>{title}</Text>
         {terminal && <Text style={{ color: colors.muted }}>{terminal.shellLabel}</Text>}</View>
       {terminal && button(text("Close terminal", "关闭终端"), () => void close(), { disabled: busy || phase !== "ready" && phase !== "exited" })}</View>
-    <WebView key={nonce} ref={view} source={source} originWhitelist={["*"]} onShouldStartLoadWithRequest={request => request.url === "about:blank"}
+    <WebView testID="deviceTerminal.output" key={nonce} ref={view} source={source} originWhitelist={["*"]} onShouldStartLoadWithRequest={request => request.url === "about:blank"}
       javaScriptEnabled javaScriptCanOpenWindowsAutomatically={false} domStorageEnabled={false} allowFileAccess={false}
       allowFileAccessFromFileURLs={false} allowUniversalAccessFromFileURLs={false} mediaCapturePermissionGrantType="deny"
       mixedContentMode="never" setSupportMultipleWindows={false} dataDetectorTypes={["none"]} textInteractionEnabled onMessage={onMessage}

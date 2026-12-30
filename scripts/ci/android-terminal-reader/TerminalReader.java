@@ -10,7 +10,6 @@ import android.os.SystemClock;
 import android.view.accessibility.AccessibilityNodeInfo;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
-import java.util.HashSet;
 import java.util.regex.Pattern;
 
 /** Keep a single accessibility client connected while the WebView publishes
@@ -45,6 +44,21 @@ public final class TerminalReader extends Instrumentation {
     private static boolean ownsId(AccessibilityNodeInfo node, String id) {
         String actual = node.getViewIdResourceName();
         return id.equals(actual) || ("app.joko.mobile:id/" + id).equals(actual);
+    }
+
+    private static final class Document {
+        final AccessibilityNodeInfo web;
+        final ArrayList<AccessibilityNodeInfo> rows = new ArrayList<>();
+        Document(AccessibilityNodeInfo web) { this.web = web; }
+    }
+
+    private static final class Visit {
+        final AccessibilityNodeInfo node;
+        final Document document;
+        Visit(AccessibilityNodeInfo node, Document document) {
+            this.node = node;
+            this.document = document;
+        }
     }
 
     private void announce(String control, Rect bounds) {
@@ -93,21 +107,15 @@ public final class TerminalReader extends Instrumentation {
             automation.clearCache();
             AccessibilityNodeInfo root = automation.getRootInActiveWindow();
             if (root != null && "app.joko.mobile".equals(String.valueOf(root.getPackageName()))) {
-                ArrayDeque<AccessibilityNodeInfo> pending = new ArrayDeque<>();
-                pending.add(root);
+                ArrayDeque<Visit> pending = new ArrayDeque<>();
+                pending.add(new Visit(root, null));
                 boolean webView = false;
-                // Native WebViews and their virtual document roots can both
-                // report the WebView class. Keep their ancestry, not the
-                // child count of whichever node happened to be visited last.
-                // The mounted shell can retain a composer WebView behind the terminal.
-                // Count documents only below the terminal screen that owns the input.
-                HashSet<AccessibilityNodeInfo> inTerminal = new HashSet<>();
-                int terminalScreens = 0;
-                HashSet<AccessibilityNodeInfo> inDocument = new HashSet<>();
-                ArrayList<AccessibilityNodeInfo> visibleRows = new ArrayList<>();
-                AccessibilityNodeInfo terminalSurface = null;
-                int surfaces = 0, webChildren = 0;
-                boolean fixtureTitle = false, closeTerminal = false;
+                // The native controls and WebView can be siblings of the screen
+                // in the accessibility tree. Match each test ID in the active
+                // window and join the native document to its exact output frame.
+                int terminalScreens = 0, outputs = 0;
+                Rect screen = new Rect(), output = new Rect(), header = new Rect(), close = new Rect();
+                ArrayList<Document> documents = new ArrayList<>();
                 boolean originalTask = false;
                 boolean originalDevice = false;
                 int matches = 0;
@@ -115,27 +123,32 @@ public final class TerminalReader extends Instrumentation {
                 Rect field = new Rect(), button = new Rect();
                 int visited = 0;
                 while (!pending.isEmpty() && ++visited <= 4096) {
-                    AccessibilityNodeInfo node = pending.remove();
-                    boolean screen = opened && node.isVisibleToUser()
-                            && "app.joko.mobile".equals(String.valueOf(node.getPackageName()))
-                            && ownsId(node, "deviceTerminal.screen");
-                    if (screen) terminalScreens++;
-                    boolean terminal = screen || inTerminal.contains(node);
-                    boolean descendant = inDocument.contains(node);
-                    boolean surface = false;
-                    if ("app.joko.mobile".equals(String.valueOf(node.getPackageName())) && node.isVisibleToUser()) {
-                        if (terminal) {
-                            fixtureTitle |= labelled(node, "Terminal fixture computer");
-                            closeTerminal |= labelled(node, "Close terminal");
-                            surface = "android.webkit.WebView".equals(String.valueOf(node.getClassName()));
-                            if (surface && !descendant) {
-                                surfaces++;
-                                terminalSurface = node;
-                                webChildren += node.getChildCount();
+                    Visit visit = pending.remove();
+                    AccessibilityNodeInfo node = visit.node;
+                    Document document = visit.document;
+                    if (node.getWindowId() == root.getWindowId()
+                            && "app.joko.mobile".equals(String.valueOf(node.getPackageName())) && node.isVisibleToUser()) {
+                        boolean web = "android.webkit.WebView".equals(String.valueOf(node.getClassName()));
+                        webView |= web;
+                        if (opened) {
+                            if (ownsId(node, "deviceTerminal.screen")) {
+                                terminalScreens++;
+                                node.getBoundsInScreen(screen);
                             }
-                            if (descendant && sending && !node.isPassword()) visibleRows.add(node);
+                            if (ownsId(node, "deviceTerminal.output")) {
+                                outputs++;
+                                node.getBoundsInScreen(output);
+                            }
+                            if (document != null) {
+                                if (sending && !node.isPassword()) document.rows.add(node);
+                            } else if (web) {
+                                document = new Document(node);
+                                documents.add(document);
+                            } else {
+                                if (labelled(node, "Terminal fixture computer")) node.getBoundsInScreen(header);
+                                if (labelled(node, "Close terminal")) node.getBoundsInScreen(close);
+                            }
                         }
-                        webView |= "android.webkit.WebView".equals(String.valueOf(node.getClassName()));
                         if (draft) {
                             // Never treat the labelled WebView container as an empty editor.
                             // Only compare its live editable descendant, without moving focus.
@@ -172,36 +185,51 @@ public final class TerminalReader extends Instrumentation {
                                 buttons++;
                                 node.getBoundsInScreen(button);
                             }
-                        } else if (terminal && ownsId(node, "deviceTerminal.input") && !node.isPassword() && node.isEnabled()
+                        } else if (document == null && ownsId(node, "deviceTerminal.input") && !node.isPassword() && node.isEnabled()
                                 && "android.widget.EditText".equals(String.valueOf(node.getClassName()))
                                 && "Terminal input".equals(String.valueOf(node.getContentDescription()))) {
                             fields++;
                             node.getBoundsInScreen(field);
                             if (command.equals(String.valueOf(node.getText()))) matches++;
-                        } else if (terminal && ownsId(node, "deviceTerminal.send") && node.isEnabled() && node.isClickable() && labelled(node, "Send")) {
+                        } else if (document == null && ownsId(node, "deviceTerminal.send") && node.isEnabled() && node.isClickable() && labelled(node, "Send")) {
                             buttons++;
                             node.getBoundsInScreen(button);
                         }
                     }
                     for (int i = 0; i < node.getChildCount() && pending.size() < 4096; ++i) {
                         AccessibilityNodeInfo child = node.getChild(i);
-                        if (child != null) {
-                            if (terminal) inTerminal.add(child);
-                            if (surface || descendant) inDocument.add(child);
-                            pending.add(child);
-                        }
+                        if (child != null) pending.add(new Visit(child, document));
                     }
                 }
                 result.putBoolean("webView", webView);
                 result.putInt("nodeCount", visited);
-                boolean originalTerminal = opened && terminalScreens == 1 && pending.isEmpty() && fixtureTitle && closeTerminal
-                        && fields == 1 && surfaces == 1 && terminalSurface != null
+                Document selected = null;
+                int surfaces = 0;
+                for (Document candidate : documents) {
+                    Rect bounds = new Rect();
+                    candidate.web.getBoundsInScreen(bounds);
+                    if (!bounds.isEmpty() && output.equals(bounds)) {
+                        surfaces++;
+                        selected = candidate;
+                    }
+                }
+                boolean controls = !header.isEmpty() && !close.isEmpty() && !field.isEmpty() && !button.isEmpty()
+                        && screen.contains(header) && screen.contains(close) && screen.contains(output)
+                        && screen.contains(field) && screen.contains(button)
+                        && Math.max(header.bottom, close.bottom) <= output.top
+                        && output.bottom <= Math.min(field.top, button.top);
+                int webChildren = selected == null ? 0 : selected.web.getChildCount();
+                boolean originalTerminal = opened && pending.isEmpty() && controls && terminalScreens == 1
+                        && fields == 1 && buttons == 1 && outputs == 1 && surfaces == 1
                         && (terminalWindow == -1 || terminalWindow == root.getWindowId());
                 if (!pdf && !draft) {
+                    result.putBoolean("controls", controls);
+                    result.putInt("documents", documents.size());
+                    result.putInt("outputs", outputs);
                     result.putBoolean("originalTerminal", originalTerminal);
                     result.putInt("terminalScreens", terminalScreens);
                     result.putInt("surfaces", surfaces);
-                    result.putInt("visibleRows", visibleRows.size());
+                    result.putInt("visibleRows", selected == null ? 0 : selected.rows.size());
                     result.putInt("webChildren", webChildren);
                     result.putBoolean("focused", focused);
                     if (!opened) result.putBoolean("originalDevice", originalDevice);
@@ -210,6 +238,7 @@ public final class TerminalReader extends Instrumentation {
                     result.putBoolean("completeTree", pending.isEmpty());
                 }
                 if (originalTerminal) {
+                    AccessibilityNodeInfo terminalSurface = selected.web;
                     // Typing and dismissing the keyboard can take accessibility
                     // focus away from the original document. Request it again
                     // after the exact command has left the editor, without
@@ -225,7 +254,7 @@ public final class TerminalReader extends Instrumentation {
                         }
                         result.putBoolean("outputFocused", outputFocused);
                         result.putBoolean("afterSend", true);
-                        for (AccessibilityNodeInfo candidate : visibleRows) {
+                        for (AccessibilityNodeInfo candidate : selected.rows) {
                             if (readReply(candidate, result)) return;
                         }
                         for (AccessibilityNodeInfo candidate : terminalSurface.findAccessibilityNodeInfosByText("Original PTY reply")) {

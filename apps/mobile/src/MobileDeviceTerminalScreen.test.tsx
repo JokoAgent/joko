@@ -18,7 +18,7 @@ import type { MobileSettingsColors } from "./MobileSettingsScreen";
 const native = vi.hoisted(() => ({
   commands: vi.fn(), clipboard: vi.fn(async () => "pasted"), clear: vi.fn(),
   lifecycle: new Set<(value: string) => void>(),
-  web: undefined as { source: { html: string }; dataDetectorTypes?: unknown; onMessage: (event: { nativeEvent: { data: string } }) => void } | undefined,
+  web: undefined as { testID?: string; source: { html: string }; dataDetectorTypes?: unknown; onMessage: (event: { nativeEvent: { data: string } }) => void } | undefined,
   input: undefined as { onChangeText: (value: string) => void; secureTextEntry: boolean; value?: string;
     onSubmitEditing: (event: { nativeEvent: { text: string } }) => void } | undefined
 }));
@@ -241,6 +241,7 @@ describe("mobile device terminal", () => {
     first.frame(11n, terminal, "view settled", 4n);
     await render(f);
     expect(native.web!.source.html).toContain("connect-src 'none'");
+    expect(native.web!.testID).toBe("deviceTerminal.output");
     expect(native.web!.dataDetectorTypes).toEqual(["none"]);
     expect(native.web!.source.html).toContain("jokoDeviceTerminalRuntime");
     expect(native.web!.source.html).toContain(".xterm");
