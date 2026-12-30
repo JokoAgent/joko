@@ -46,7 +46,7 @@ import { CollaborationExecutionTargets, pairedWorkerPermission, PairedWorkerRow,
 import { usePartnerPermissionConfirmation } from "./use-partner-permission-confirmation.js";
 import type { Translator } from "./types.js";
 import { ModelSpeedControl } from "./ModelSpeedControl.js";
-import { SavedModelGroupSelect } from "./SavedModelGroupSelect.js";
+import { SavedModelGroupField, SavedModelGroupSelect, useSavedModelGroups } from "./SavedModelGroupSelect.js";
 import { TaskTeamRecovery } from "./TaskTeamRecovery.js";
 import { PartnerAvatarProvider } from "./PartnerAvatar.js";
 import { WorkerIdentityPicker } from "./WorkerIdentityPicker.js";
@@ -146,8 +146,7 @@ export function CollaborationGoalPanel({
     controller.state.snapshot.backends,
     workerModels,
     visibleModel,
-    ownerKey,
-    controller.state.snapshot.settings.workerModelGroupsAvailable === true
+    ownerKey
   ));
   const [destination, setDestination] = useState<{ scope: string; selected: WorkerDestination | null }>();
   const pairedOperations = useRef(new Map<string, { id: string; goal: CollaborationGoalView; original: PairedWorkerActionView }>());
@@ -256,8 +255,7 @@ export function CollaborationGoalPanel({
       controller.state.snapshot.backends,
       workerModels,
       visibleModel,
-      ownerKey,
-      controller.state.snapshot.settings.workerModelGroupsAvailable === true
+      ownerKey
     ));
     if (!open) return;
     const abort = new AbortController();
@@ -331,8 +329,17 @@ export function CollaborationGoalPanel({
   };
 
   const preferred = controller.state.snapshot.settings.collaboration.defaultWorkerPermissionMode;
+  const goalActive = tree?.goal.status === "active";
+  const executionScope = JSON.stringify([ownerKey, tree?.goal.id, tree?.goal.sessionGeneration.toString()]);
+  const remote = destination?.scope === executionScope ? destination.selected : undefined;
+  const draftTarget = targets.find((candidate) => candidate.id === workerDraft.targetId);
+  const localProject = !sshLead && draftTarget !== undefined && draftTarget.remoteWorkspace === undefined && session.remoteWorkspace === undefined;
+  const canSelectGroup = localProject && draftTarget.trusted && controller.state.snapshot.settings?.workerModelGroupsAvailable === true
+    && !!controller.providerGroups?.taskModels;
+  const groups = useSavedModelGroups(controller, open && goalActive && !collaborationReadOnly && remote === undefined && canSelectGroup);
+  const missingGroup = !!workerDraft.taskModelGroupId && !groups?.groups.some(group => group.groupId === workerDraft.taskModelGroupId);
   const approval = usePartnerPermissionConfirmation(JSON.stringify([ownerKey, session.id, session.generation, tree?.goal.id,
-    tree?.goal.revision, workerDraft, destination, preferred], (_key, value) => typeof value === "bigint" ? String(value) : value),
+    tree?.goal.revision, workerDraft, destination, preferred, groups?.revision], (_key, value) => typeof value === "bigint" ? String(value) : value),
     open && tree?.goal.status === "active" && !collaborationReadOnly && pendingAction === undefined, t);
   if (!open) return null;
   const selectedWorker = tree?.workers.find((worker) => worker.id === selectedWorkerId);
@@ -351,15 +358,12 @@ export function CollaborationGoalPanel({
   const goalCanComplete = tree !== undefined && tree.workers.every(workerTerminal)
     && activePaired === 0
     && !tree.queue.some(pendingQueueEntry);
-  const goalActive = tree?.goal.status === "active";
-  const executionScope = JSON.stringify([ownerKey, tree?.goal.id, tree?.goal.sessionGeneration.toString()]);
   const runtimeScope = goalActive && !collaborationReadOnly && tree.goal.sessionGeneration === session.generation
     && tree.goal.revision && selectedWorker?.sessionId && selectedWorker.goalId === tree.goal.id
     && selectedWorker.revision && selectedWorker.sessionGeneration && !selectedWorker.runtimeReleased
     && !["archived", "stopping", "stopped", "provisioning", "dispatch_unknown"].includes(selectedWorker.status)
     ? JSON.stringify([executionScope, tree.goal.revision.toString(), selectedWorker.id, selectedWorker.revision.toString(),
       selectedWorker.sessionId, selectedWorker.sessionGeneration.toString(), selectedWorker.route]) : undefined;
-  const remote = destination?.scope === executionScope ? destination.selected : undefined;
   const runPaired = (action: PairedWorkerActionView) => {
     const manage = latestControllerRef.current.managePairedWorker;
     if (!tree || !manage) return Promise.resolve(false);
@@ -396,7 +400,6 @@ export function CollaborationGoalPanel({
     });
   };
   const hasActiveGoal = goals.some((goal) => goal.status === "active");
-  const draftTarget = targets.find((candidate) => candidate.id === workerDraft.targetId);
   const permissions = workerPermissions(controller.state.snapshot.backends.find(candidate => candidate.id === draftTarget?.backendId));
   const defaultPermission = preferred && permissions.includes(preferred) ? preferred : "ask";
   const localPermission = workerDraft.permissionMode ?? defaultPermission;
@@ -404,8 +407,6 @@ export function CollaborationGoalPanel({
   const remotePermission = remote && (remote.permissionMode ?? pairedWorkerPermission(remote.project, preferred));
   const draftModels = workerModels.filter((candidate) => candidate.backendId === draftTarget?.backendId);
   const draftModel = modelForKey(draftModels, workerDraft.modelKey);
-  const localProject = !sshLead && draftTarget !== undefined && draftTarget.remoteWorkspace === undefined && session.remoteWorkspace === undefined;
-  const canSelectGroup = localProject && draftTarget.trusted && controller.state.snapshot.settings?.workerModelGroupsAvailable === true;
   const partners = roster?.owner === ownerKey && !collaborationReadOnly ? roster.partners : [];
   const partnerPicker = (label: string, value: CollaborationPartnerView | undefined, change: (partner?: CollaborationPartnerView) => void) =>
     (partners.length > 0 || value) && <label>{label}<select disabled={pendingAction !== undefined} value={value?.id ?? ""}
@@ -428,7 +429,7 @@ export function CollaborationGoalPanel({
       || models.some(candidate => candidate.backendId === draftTarget?.backendId) && !draftModels.some(visibleModel));
   const missingEffort = workerDraft.effort !== "" && !draftModel?.efforts.includes(workerDraft.effort);
   const validWorkerDraft = draftTarget !== undefined && validPermission && speedSupported
-    && !missingModel && !needsSource && !missingEffort && (!workerDraft.taskModelGroupId || canSelectGroup)
+    && !missingModel && !needsSource && !missingEffort && !missingGroup
     && (!workerDraft.partner || localProject);
 
   const createGoal = (event: FormEvent): void => {
@@ -618,6 +619,7 @@ export function CollaborationGoalPanel({
               choose={selected => setDestination(selected === undefined ? undefined : { scope: executionScope, selected })} />}
             <form onSubmit={event => {
               event.preventDefault();
+              if (remote === undefined && !validWorkerDraft) return;
               if ((remote === undefined ? localPermission : remotePermission) === "bypassPermissions") approval.request(createWorker);
               else createWorker();
             }}>
@@ -647,14 +649,14 @@ export function CollaborationGoalPanel({
                 <WorkerIdentityPicker partners={partners} selected={workerDraft.partner} disabled={pendingAction !== undefined} t={t}
                   onChange={partner => setWorkerDraft(current => ({ ...current, partner, modelKey: "", taskModelGroupId: undefined, effort: "", fastMode: false }))} />
               </PartnerAvatarProvider>}
-              {canSelectGroup && <SavedModelGroupSelect controller={controller} t={t} value={workerDraft.taskModelGroupId} disabled={pendingAction !== undefined}
+              {canSelectGroup && <SavedModelGroupField config={groups} t={t} value={workerDraft.taskModelGroupId} disabled={pendingAction !== undefined}
                 onChange={taskModelGroupId => setWorkerDraft(current => ({ ...current, taskModelGroupId, modelKey: "", effort: "", fastMode: false }))} />}
               {!canSelectGroup && workerDraft.taskModelGroupId && <Button disabled={pendingAction !== undefined}
                 onClick={() => setWorkerDraft(current => ({ ...current, taskModelGroupId: undefined }))}>{t("modelGroups.exact")}</Button>}
               <label>{t("controls.model")}<select disabled={!!workerDraft.taskModelGroupId} value={workerDraft.modelKey} onChange={(event) => { const value = event.currentTarget.value; setWorkerDraft((current) => ({ ...current, modelKey: value, effort: "", fastMode: false })); }}><option value="">{t("common.none")}</option>
                 {missingModel && <option value={workerDraft.modelKey} disabled>{t("modelPicker.modelMissing")}</option>}
                 {draftModels.map((candidate) => <option key={modelKey(candidate)} value={modelKey(candidate)}>{candidate.providerName} · {candidate.name}</option>)}</select></label>
-              {(missingModel || needsSource) && <p className="is-wide" role="status">{t(missingModel ? "modelPicker.sourceRecoveryDraft"
+              {(missingModel || missingGroup || needsSource) && <p className="is-wide" role="status">{t(missingModel || missingGroup ? "modelPicker.sourceRecoveryDraft"
                 : draftModels.length ? "collaboration.chooseWorkerModel" : "modelPicker.noSourcesBody")}</p>}
               <label>{t("controls.effort")}<select value={workerDraft.effort} onChange={(event) => { const value = event.currentTarget.value; setWorkerDraft((current) => ({ ...current, effort: value })); }}><option value="">{t("common.none")}</option>{missingEffort && <option value={workerDraft.effort} disabled>{workerDraft.effort} · {t("newTask.unavailable")}</option>}{draftModel?.efforts.map((effort) => <option key={effort} value={effort}>{effort}</option>)}</select></label>
               <label>{t("controls.permission")}<select value={workerDraft.permissionMode ?? "default"} onChange={(event) => {
@@ -909,8 +911,7 @@ function initialWorkerDraft(
   backends: readonly BackendView[],
   models: readonly ModelView[],
   visibleModel: (model: ModelView) => boolean,
-  ownerKey: string,
-  workerModelGroupsAvailable: boolean
+  ownerKey: string
 ): WorkerDraft {
   const saved = readWorkerCreationPrefs(ownerKey);
   const targetId = session.targetId;
@@ -918,7 +919,7 @@ function initialWorkerDraft(
   const backendId = target?.backendId ?? session.backendId;
   const backend = backends.find((candidate) => candidate.id === backendId);
   const availableModels = models.filter(candidate => candidate.backendId === backendId);
-  const canUseGroup = Boolean(saved?.taskModelGroupId && workerModelGroupsAvailable && target?.trusted && target.remoteWorkspace === undefined && session.remoteWorkspace === undefined);
+  const canUseGroup = Boolean(saved?.taskModelGroupId && target?.trusted && target.remoteWorkspace === undefined && session.remoteWorkspace === undefined);
   const savedKey = !canUseGroup && (!saved?.modelBackendId || saved.modelBackendId === backendId) ? saved?.modelKey : undefined;
   const leadKey = session.model && session.backendId === backendId ? modelKey(session.model) : undefined;
   const leadModel = leadKey ? modelForKey(availableModels, leadKey) : undefined;

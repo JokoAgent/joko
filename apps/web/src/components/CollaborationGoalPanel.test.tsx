@@ -770,6 +770,50 @@ describe("CollaborationGoalPanel", () => {
     expect(view.setRuntimeModel).not.toHaveBeenCalled();
   });
 
+  it.each(["ready", "withdrawn", "disabled"] as const)("checks the saved Worker group on its current service before creating a Worker (%s)", async state => {
+    const owner = "group-owner-" + state;
+    saveWorkerCreationPrefs(owner, { taskModelGroupId: "review", role: "Builder" });
+    const catalog = Promise.withResolvers<{ config: { revision: bigint; groups: { groupId: string; name: string }[] } }>();
+    const list = vi.fn(() => catalog.promise);
+    const snapshot = { ...emptySnapshot(), targets: [target()],
+      settings: { ...emptySnapshot().settings, workerModelGroupsAvailable: state !== "disabled" } };
+    const view = controller({ state: { snapshot, activeProfile: { id: owner, serverId: "node" }, connectionGeneration: 1 } as unknown as AppController["state"],
+      providerGroups: { taskModels: { list } } as unknown as AppController["providerGroups"] });
+    await render(panel(view, owner, undefined, session(), true, [workerModel()]));
+    const { form, field, model } = await fillWorkerDraft();
+    const submit = button("collaboration.addWorker", form);
+    expect(submit.disabled).toBe(true);
+    await act(async () => { form.requestSubmit(); await settle(); });
+    expect(view.createCollaborationWorker).not.toHaveBeenCalled();
+    if (state === "disabled") {
+      expect(list).not.toHaveBeenCalled();
+      await act(async () => button("modelGroups.exact", form).click());
+    } else {
+      expect(list).toHaveBeenCalledOnce();
+      await act(async () => { catalog.resolve({ config: { revision: 3n,
+        groups: [{ groupId: state === "ready" ? "review" : "another", name: "Review" }] } }); await settle(); });
+      expect(field("modelGroups.title").value).toBe("review");
+      if (state === "withdrawn") {
+        expect(submit.disabled).toBe(true);
+        await act(async () => { form.requestSubmit(); await settle(); });
+        expect(view.createCollaborationWorker).not.toHaveBeenCalled();
+        await act(async () => changeSelect(field("modelGroups.title"), ""));
+      }
+    }
+    if (state !== "ready") await act(async () => changeSelect(model, "visible\u0000same"));
+    expect(submit.disabled).toBe(false);
+    await act(async () => { submit.click(); await settle(); });
+    expect(view.createCollaborationWorker).toHaveBeenCalledOnce();
+    const draft = vi.mocked(view.createCollaborationWorker).mock.calls[0]![1];
+    if (state === "ready") {
+      expect(draft.taskModelGroupId).toBe("review");
+      expect(draft).not.toHaveProperty("modelId");
+    } else {
+      expect(draft).toMatchObject({ providerId: "visible", modelId: "same" });
+      expect(draft).not.toHaveProperty("taskModelGroupId");
+    }
+  });
+
   it("does not import an identically named saved model from another Backend", async () => {
     saveWorkerCreationPrefs("owner-backend", { modelKey: "plugin\u0000same", modelBackendId: "other", effort: "high" });
     await render(panel(controller(), "owner-backend", undefined, session(), true, [
