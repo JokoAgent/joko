@@ -161,7 +161,7 @@ it("admits only an authored Partner starter for the original task's first input"
   const operations = createClient(contract.OperationService, transport), sessions = createClient(contract.SessionService, transport);
   const auth = { headers: { authorization: `Bearer ${token}` } };
   const opening = { greeting: "Where should we start?", starterOptions: ["Review code", "Plan delivery"] };
-  const fallback = `${opening.greeting}\n\n• Review code\n\n• Plan delivery`;
+  const fallback = `${opening.greeting}\n\n- Review code\n- Plan delivery`;
   const eventId = `import-message-${createHash("sha256").update(JSON.stringify(["partner-task", "package-welcome-test"])).digest("hex")}`;
   const readOpening = async () => (await sessions.listSessionTimeline({ sessionId: "partner-task", aroundEventId: eventId, limit: 5 }, auth))
     .events.find(event => event.eventId === eventId)?.payload?.kind;
@@ -174,7 +174,7 @@ it("admits only an authored Partner starter for the original task's first input"
         })
       }) } }) });
   try {
-    host.appendImportMessage("partner-task", "package-welcome-test", fallback, () => undefined, opening);
+    host.appendImportMessage("partner-task", "package-welcome-test", opening, () => undefined);
     expect(drain).not.toHaveBeenCalled();
     expect(await readOpening()).toMatchObject({ case: "messageCompleted", value: { partnerPackageOpening: { ...opening, starterAvailable: true },
       blocks: [{ content: { case: "text", value: fallback } }] } });

@@ -348,7 +348,7 @@ import { PartnerMessagingRuntime, PartnerMessagingTools } from './partner-messag
 import { PartnerRoutineTools } from "./partner-routine-tools.js";
 import { PartnerImportManager } from "./partner-import-manager.js";
 import { PartnerImportCommandTools } from "./partner-import-command-tools.js";
-import { partnerPackageOpening, partnerPackageOpeningText, partnerPackageStarterAvailable } from "./partner-package-opening.js";
+import { partnerPackageOpening, partnerPackageStarterAvailable } from "./partner-package-opening.js";
 import { PartnerImportStorage } from "./partner-import-storage.js";
 import { PartnerImportRuntime } from "./partner-import-runtime.js";
 import { adoptPartnerImportSettings, createPartnerImportEffects, suggestImportPortrait, preparePartnerImportCreation } from "./partner-import-effects.js";
@@ -4025,12 +4025,8 @@ export async function createOrchestratorApplication(
           } catch { return false; }
         };
         if (!current()) return;
-        const opening = await partnerPackageOpening(nativePackage, auxiliaryText, current);
-        if (!current()) return;
-        const fallback = partnerPackageOpeningText(opening);
         sessionHost.appendImportMessage(result.canonicalSessionId, `package-welcome-${result.requestId}`,
-          fallback, () => { if (!current()) throw new Error("Partner opening owner changed."); },
-          opening);
+          partnerPackageOpening(nativePackage), () => { if (!current()) throw new Error("Partner opening owner changed."); });
         return;
       }
       sessionHost.appendImportMessage(result.canonicalSessionId, `import-saved-${result.requestId}`,

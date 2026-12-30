@@ -676,7 +676,7 @@ it("keeps private learning receipts and owner-only starter actions out of guest 
   const routing = { backendId: "backend", targetId: "target", sessionId: "session", generation: 1 };
   const digest = "a".repeat(64), opening = { greeting: "Welcome", starterOptions: ["Review code"] };
   const welcome = f.store.appendEvent({ ...routing, id: `import-message-${digest}`, traceId: `import-message:${digest}`,
-    payload: { type: "message_complete", role: "assistant", blocks: [{ kind: "text", text: opening.greeting }], partnerPackageOpening: opening } });
+    payload: { type: "message_complete", role: "assistant", blocks: [{ kind: "text", text: "Welcome\n\n- Review code" }], partnerPackageOpening: opening } });
   const answer = f.store.appendEvent({ ...routing, id: "public-answer", traceId: "answer",
     payload: { type: "message_complete", role: "assistant", blocks: [{ kind: "text", text: "Public reply" }] } });
   expect(eventWithServiceCursor(answer, deps, 3n).payload?.kind).toMatchObject({ case: "messageCompleted",

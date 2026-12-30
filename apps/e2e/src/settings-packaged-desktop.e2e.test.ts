@@ -105,7 +105,15 @@ packagedIt("suggests a distinct initial portrait and reopens the configured bund
     const manager = await host.pair("Desktop partner owner");
     const { application } = await launchSettingsDesktop();
     const page = await application.firstWindow();
+    const store = host.application.store;
+    const previousDevices = new Set(store.listDevices().map(device => device.id));
     await pairSettingsDesktop(page, host);
+    const devices = store.listDevices().filter(device => !previousDevices.has(device.id));
+    expect(devices).toHaveLength(1);
+    const profiles = store.listConnections().filter(connection =>
+      connection.deviceId === devices[0]!.id && connection.state === "active");
+    expect(profiles).toHaveLength(1);
+    await selectEnglish(page);
     const directory = async () => {
       await page.evaluate(() => { location.hash = "/partners"; });
       await page.locator(".partners-page .route-header").waitFor();
@@ -147,10 +155,11 @@ packagedIt("suggests a distinct initial portrait and reopens the configured bund
     const firstName = await names.first().innerText();
     await names.first().click();
     const { row } = await verifyBundledPartner(page, host, manager, firstName, async () => {
-      await page.reload({ waitUntil: "domcontentloaded" });
+      await reloadPairedDesktop(page);
       await directory();
     });
-    expect(new URL(page.url()).hash).toBe(`#/tasks/${encodeURIComponent(row.canonicalSessionId!)}`);
+    const task = encodeURIComponent(row.canonicalSessionId!);
+    expect(new URL(page.url()).hash).toBe(`#/tasks/${task}?profile=${encodeURIComponent(profiles[0]!.id)}`);
     expect(host.providerRequests).toHaveLength(0);
     await directory();
     const next = await suggestion();
@@ -161,6 +170,7 @@ packagedIt("suggests a distinct initial portrait and reopens the configured bund
       expect(next[index]).not.toBe(partnerPortraitSvg(avatar.value, closeUp));
     }
     expect((await manager.clients.partner.listPartners({})).partners).toHaveLength(1);
+    expect(host.providerRequests).toHaveLength(0);
   } finally { await host.close(); }
 });
 
@@ -1877,12 +1887,7 @@ windowsPackagedIt("converges conversation settings across real application windo
   console.info("Packaged settings: isolated profile confirmed.");
   await pairSettingsDesktop(main, activeFixture);
   console.info("Packaged settings: authenticated application visible.");
-  await main.evaluate(() => { location.hash = "/settings/general"; });
-  await main.locator(".settings-page").waitFor({ state: "visible", timeout: 30_000 });
-  console.info("Packaged settings: general settings visible.");
-  await main.getByRole("combobox", { name: /^(?:Language|语言)$/u }).click();
-  await main.getByRole("option", { name: "English", exact: true }).click();
-  await selected(main.getByRole("combobox", { name: "Language", exact: true }), "English");
+  await selectEnglish(main);
   console.info("Packaged settings: formal connection ready.");
 
   const [firstTask, secondTask] = sessionIds as [string, string];
@@ -2035,15 +2040,7 @@ windowsPackagedIt("converges conversation settings across real application windo
   console.info("Packaged settings: fresh task consumed the instruction and real worktree.");
 
   await settings(main, "personalization");
-  await main.reload({ waitUntil: "domcontentloaded" });
-  await Promise.race([
-    main.locator(".app").waitFor({ state: "visible", timeout: 30_000 }),
-    main.locator(".connection-screen").waitFor({ state: "visible", timeout: 30_000 })
-  ]);
-  if (await main.locator(".connection-screen").isVisible()) {
-    await main.getByRole("button", { name: "Connect", exact: true }).click();
-  }
-  await main.locator(".app").waitFor({ state: "visible", timeout: 30_000 });
+  await reloadPairedDesktop(main);
   await settings(main, "personalization");
   await personalized(main, revisedInstructions, false, false, "Sidebar Browser", "External Browser");
   expect(activeFixture.adapter().sendCalls).toHaveLength(1);
@@ -2341,6 +2338,24 @@ async function pairSettingsDesktop(main: Page, activeFixture: Pick<OrchestratorE
   await main.locator('form.pair-form input[autocomplete="off"]').fill("Settings Desktop");
   await main.locator("form.pair-form button[type=submit]").click();
   await main.locator(".app").waitFor({ state: "visible", timeout: 30_000 });
+}
+
+async function selectEnglish(page: Page): Promise<void> {
+  await page.evaluate(() => { location.hash = "/settings/general"; });
+  await page.locator(".settings-page").waitFor({ state: "visible", timeout: 30_000 });
+  console.info("Packaged settings: general settings visible.");
+  await page.getByRole("combobox", { name: /^(?:Language|语言)$/u }).click();
+  await page.getByRole("option", { name: "English", exact: true }).click();
+  await selected(page.getByRole("combobox", { name: "Language", exact: true }), "English");
+}
+
+async function reloadPairedDesktop(page: Page): Promise<void> {
+  await page.reload({ waitUntil: "domcontentloaded" });
+  const shell = page.locator(".app");
+  const connect = page.locator(".connection-screen").getByRole("button", { name: "Connect", exact: true });
+  await shell.or(connect).first().waitFor({ state: "visible", timeout: 30_000 });
+  if (await connect.isVisible()) await connect.click();
+  await shell.waitFor({ state: "visible", timeout: 30_000 });
 }
 
 async function settings(page: Page, section: "general" | "personalization"): Promise<void> {

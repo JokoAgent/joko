@@ -127,6 +127,7 @@ export async function verifyBundledPartner(
   expect(fixture.application.store.listSessions({ targetId: installedProfile.homeTargetId })).toHaveLength(0);
   const installedRoutines = fixture.application.partnerRoutines!.engine.list(installedProfile.partnerId).filter(routine => !routine.builtin);
   expect(installedRoutines).toHaveLength(1); expect(installedRoutines[0]!.enabled).toBe(false);
+  expect(fixture.providerRequests).toHaveLength(0);
   if (evidence) await page.screenshot({ path: join(evidence, "discovery-installed-model-pending-800.png"), fullPage: true, animations: "disabled" });
   const modelSaved = page.waitForResponse(response => response.url().endsWith("/joko.v1.PartnerService/UpdatePartner") && response.status() === 200);
   await primary.click(); await page.getByRole("option", { name: /Joko real Pi E2E model/u }).click(); await modelSaved;
@@ -151,7 +152,15 @@ export async function verifyBundledPartner(
       checks: receipt.checks.map(({ entryId, status, message }) => ({ entryId, status, message })) };
   }, observation => observation.eventId === welcomeId, "the once-only package opening", 15_000);
   await fixture.application.partnerImports!.recover(); await fixture.application.partnerImports!.recover();
-  expect(fixture.application.store.listEvents({ sessionId: row.canonicalSessionId!, limit: 100 }).filter(event => event.id === welcomeId)).toHaveLength(1);
+  const openings = fixture.application.store.listEvents({ sessionId: row.canonicalSessionId, limit: 100 }).filter(event => event.id === welcomeId);
+  expect(openings).toHaveLength(1);
+  const payload = openings[0]!.payload;
+  if (payload.type !== "message_complete" || !payload.partnerPackageOpening) throw new Error("Missing authored package opening.");
+  const { greeting, starterOptions } = payload.partnerPackageOpening;
+  expect(greeting.trim()).not.toBe("");
+  expect(starterOptions.length).toBeGreaterThanOrEqual(3);
+  expect(payload.blocks).toEqual([{ kind: "text", text: greeting + "\n\n" + starterOptions.map(option => "- " + option).join("\n") }]);
+  expect(fixture.providerRequests).toHaveLength(0);
   const configuredWorkspace = page.getByRole("dialog");
   // The service receipt can precede the browser's autosave completion. Wait
   // for that exact saved model before exercising the modal's leave guard.
@@ -168,6 +177,9 @@ export async function verifyBundledPartner(
   const installed = dialog.locator(".partner-discovery__list > article").filter({ hasText: firstName });
   await installed.getByRole("button", { name: "Open partner", exact: true }).click();
   await waitFor(async () => page.url(), url => url.includes("#/tasks/"), "the original Partner task");
+  await page.locator(`.timeline[data-timeline-session-id="${row.canonicalSessionId}"]`).waitFor();
+  expect(fixture.application.store.listRuns({ sessionId: row.canonicalSessionId })).toHaveLength(0);
+  expect(fixture.providerRequests).toHaveLength(0);
   expect((await manager.clients.partner.listPartners({})).partners).toHaveLength(1);
   return {
     row, packageCount: packages.length, requestId: saved.requestId,

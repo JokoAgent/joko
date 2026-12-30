@@ -5,7 +5,7 @@ import { observeTaskTurn, observeToolQuestion, retireTaskStops } from "./task-tu
 import { imageAnnotationNote } from "./image-annotation-note.js";
 import { consumePeerMessage } from "./session-helper-peer-message.js";
 import { taskReplyAddress } from "./task-reply.js";
-import { partnerPackageOpeningFromEvent } from "./partner-package-opening.js";
+import { partnerPackageOpeningFromEvent, partnerPackageOpeningText } from "./partner-package-opening.js";
 import { assertPairedReportBinding, pairedReportStillAuthorized } from "./paired-worker-controller.js";
 import { ProjectCheckoutTurn, supportsProjectCheckout, type ProjectReadTools } from "./session-project-checkout.js";
 import type { ProjectReadAdmission } from "./project-business.js";
@@ -23546,15 +23546,16 @@ export class SessionHost {
   }
 
   /** A safe service result is committed once and published by the Store's existing event stream. */
-  appendImportMessage(sessionId: string, requestId: string, content: string, assertCurrent: () => void,
-    partnerPackageOpening?: import("@joko/core").PartnerPackageOpeningMessage): void {
+  appendImportMessage(sessionId: string, requestId: string, content: string | import("@joko/core").PartnerPackageOpeningMessage,
+    assertCurrent: () => void): void {
     assertCurrent(); const session = this.#store.getSession(sessionId).descriptor;
     if (session.archived || session.deletedAt !== undefined) throw new StoreError("Import task is unavailable.");
     const digest = createHash("sha256").update(JSON.stringify([sessionId, requestId])).digest("hex");
     this.#store.appendEventIfAbsent({ id: `import-message-${digest}`, sessionId, backendId: session.backendId, targetId: session.targetId,
       generation: session.binding.generation, traceId: `import-message:${digest}`,
-      payload: { type: "message_complete", role: "assistant", blocks: [{ kind: "text", text: content }],
-        ...(partnerPackageOpening === undefined ? {} : { partnerPackageOpening }) } }); assertCurrent();
+      payload: { type: "message_complete", role: "assistant",
+        blocks: [{ kind: "text", text: typeof content === "string" ? content : partnerPackageOpeningText(content) }],
+        ...(typeof content === "string" ? {} : { partnerPackageOpening: content }) } }); assertCurrent();
   }
 
   private requestInteraction(
