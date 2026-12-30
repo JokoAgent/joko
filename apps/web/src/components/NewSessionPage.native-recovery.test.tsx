@@ -513,6 +513,10 @@ describe("new-task native draft recovery", () => {
     const suggestion = required(container.querySelector<HTMLButtonElement>("[data-home-suggestion-id]"));
     const suggestionId = required(suggestion.dataset.homeSuggestionId);
     await act(async () => suggestion.click());
+    expect(onSubmit).not.toHaveBeenCalled();
+    expect(composerDocumentPlainText(latestEditorProps?.document)).toBe(`newTask.homeSuggestions.${suggestionId}.prompt`);
+    expect(container.querySelectorAll(".browser-comment-chip article")).toHaveLength(1);
+    await act(async () => sendButton(container).click());
     expect(onSubmit).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
       selection: { kind: "target", targetId: "target-1" },
       providerId: model.providerId,
@@ -670,13 +674,15 @@ describe("new-task native draft recovery", () => {
     const suggestion = required(container.querySelector<HTMLButtonElement>("[data-home-suggestion-id]"));
     const suggestionId = required(suggestion.dataset.homeSuggestionId);
     await act(async () => suggestion.click());
-    expect(onSubmit).toHaveBeenCalledExactlyOnceWith(expect.anything(), expect.objectContaining({
-      text: `newTask.homeSuggestions.${suggestionId}.prompt`, mentions: [], inlineMentionRanges: []
-    }), expect.anything());
     await act(async () => { await vi.advanceTimersByTimeAsync(500); });
+    expect(onSubmit).not.toHaveBeenCalled();
     expect(api.saveNewSessionDraft).toHaveBeenLastCalledWith(expect.objectContaining({
       text: `newTask.homeSuggestions.${suggestionId}.prompt`, mentions: [], inlineMentionRanges: []
     }));
+    await act(async () => sendButton(container).click());
+    expect(onSubmit).toHaveBeenCalledExactlyOnceWith(expect.anything(), expect.objectContaining({
+      text: `newTask.homeSuggestions.${suggestionId}.prompt`, mentions: [], inlineMentionRanges: []
+    }), expect.anything());
     onSubmit.mockClear();
     await act(async () => required(latestEditorProps?.onDocumentChange)(plainTextToComposerDocument("@same"), false));
     await act(async () => sendButton(container).click());
