@@ -159,12 +159,17 @@ export class ComputerProcessSnapshotReader {
               "-NoLogo",
               "-NoProfile",
               "-NonInteractive",
+              "-Mta",
               "-Command",
               // Node decodes the captured byte stream as UTF-8. Never let the
               // host console code page change a workspace path or command.
               // Select only the required fields in WMI. This also keeps the
               // initial query independent of loading the CIM cmdlet module.
               "$ErrorActionPreference='Stop'; [Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); "
+                // Select-Object and ConvertTo-Json belong to the system Utility
+                // module. Resolve it directly without scanning installed modules.
+                + "$PSModuleAutoLoadingPreference='None'; "
+                + "Import-Module ([IO.Path]::Combine($PSHOME,'Modules','Microsoft.PowerShell.Utility','Microsoft.PowerShell.Utility.psd1')); "
                 + "$query=[System.Management.ManagementObjectSearcher]::new('"
                 + "SELECT ProcessId,ParentProcessId,Name,ExecutablePath,CommandLine FROM Win32_Process"
                 + (pid === undefined ? "" : ` WHERE ProcessId=${pid}`)

@@ -125,6 +125,20 @@ describe("ComputerProcessSnapshotReader", () => {
     } finally { target.kill(); }
   });
 
+  it.runIf(process.platform === "win32")("can identify the original Windows PID with PowerShell module discovery disabled", async () => {
+    const runner = new BoundedCommandRunner();
+    const reader = new ComputerProcessSnapshotReader({ platform: "win32", runner: {
+      run(request) {
+        const args = [...request.arguments ?? []];
+        const script = args.pop();
+        return runner.run({ ...request, arguments: [...args, "$PSModuleAutoLoadingPreference='None'; " + script] });
+      }
+    } });
+    const pid = process.pid;
+    expect(await reader.enrichAndFilter({ windows: [{ pid }] }, { pid, process_name: "node" }))
+      .toMatchObject({ windows: [{ pid, process: { pid, parent_pid: process.ppid, name: "node.exe" } }] });
+  });
+
   it("reads only the requested Windows PID and never reuses it as a complete process table", async () => {
     const target = { ProcessId: 7, Name: "chrome.exe", CommandLine: 'chrome.exe "--disk-cache-dir=C:\\My Project\\cache"' };
     const other = { ...target, ProcessId: 8 };
