@@ -1853,16 +1853,27 @@ final class JokoConnectionUITests: XCTestCase {
             app.descendants(matching: .any).matching(identifier: "settings.wallpaper.\(key)").firstMatch
         }
         let ember = scene("ember")
-        for _ in 0..<4 where !ember.isHittable { app.swipeUp() }
+        for _ in 0..<4 {
+            if ember.exists && !ember.frame.isEmpty && app.frame.contains(ember.frame) && ember.isHittable { break }
+            app.swipeUp()
+        }
         for key in ["ember", "aurora", "tide", "eclipse", "prism"] {
             wait(scene(key), "exists == true")
         }
         tapModelControl(ember, "the offline Ember scene")
         wait(scene("mode.static"), "exists == true AND enabled == false")
+        wait(scene("mode.dynamic"), "exists == true AND enabled == true")
+        screenshot("ios-builtin-still")
         tapModelControl(scene("mode.dynamic"), "animating Ember")
         wait(scene("mode.dynamic"), "exists == true AND enabled == false")
+        wait(scene("mode.static"), "exists == true AND enabled == true")
+        Thread.sleep(forTimeInterval: 1)
+        screenshot("ios-builtin-motion-start")
+        Thread.sleep(forTimeInterval: 5)
+        screenshot("ios-builtin-motion-later")
         tapModelControl(scene("mode.static"), "a still version of Ember")
         wait(scene("mode.static"), "exists == true AND enabled == false")
+        wait(scene("mode.dynamic"), "exists == true AND enabled == true")
         screenshot("ios-builtin-scenes")
         tapModelControl(scene("mode.off"), "turning off a built-in scene")
         wait(scene("mode.off"), "exists == true AND enabled == false")

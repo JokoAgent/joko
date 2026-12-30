@@ -66,6 +66,54 @@ export async function observeHtmlTitle(path, title, words) {
   return { passed: textContrast.every(ratio => ratio >= 4.5), textContrast };
 }
 
+// The Ember foreground has a downward step in warm color on a diagonal.
+// Follow the same edge in both exposed margins, away from clocks, controls
+// and scrolling text. A single scale jump when enabling motion is not a loop.
+async function emberHorizon(path) {
+  const sharp = require("sharp");
+  const { data, info: { width, height } } = await sharp(path, { limitInputPixels: 16_000_000 })
+    .toColourspace("srgb").removeAlpha().raw().toBuffer({ resolveWithObject: true });
+  const slope = 484 / 980;
+  const scale = Math.max(width / 640, height / 1040);
+  const base = height / 2 + (1072 - slope * 560 - 520) * scale;
+  const warm = (x, y) => {
+    const index = (y * width + x) * 3;
+    return data[index] - data[index + 2];
+  };
+  function margin(right) {
+    const offsets = [];
+    for (let column = 0; column < 11; column++) {
+      const inset = Math.round(width * (0.014 + 0.0016 * column));
+      const x = right ? width - 1 - inset : inset;
+      const expected = base + (width / 2 - x) * slope;
+      for (let y = Math.min(Math.floor(height * 0.965), Math.round(expected + height * 0.08));
+        y > expected - height * 0.016; y--) {
+        const above = warm(x, y - 2), below = warm(x, y + 2);
+        if (above >= 10 && below >= 0 && above - below >= 5) {
+          offsets.push(y - expected);
+          break;
+        }
+      }
+    }
+    if (offsets.length < 8) return null;
+    offsets.sort((a, b) => a - b);
+    const median = offsets[Math.floor(offsets.length / 2)];
+    return offsets.filter(value => Math.abs(value - median) <= 2).length >= 8 ? Math.round(median) : null;
+  }
+  return { width, height, left: margin(false), right: margin(true) };
+}
+
+export async function observeWallpaperMotion(still, early, later, restored) {
+  const frames = await Promise.all([still, early, later, restored].map(emberHorizon));
+  const [base, start, end, reset] = frames;
+  const passed = frames.every(frame => frame.width === base.width && frame.height === base.height
+    && frame.left !== null && frame.right !== null && Math.abs(frame.left - frame.right) <= 3)
+    && ["left", "right"].every(side => Math.abs(base[side]) <= 3 && Math.abs(reset[side] - base[side]) <= 2
+      && Math.min(start[side], end[side]) - base[side] > base.height * 0.012
+      && Math.abs(end[side] - start[side]) > base.height * 0.003);
+  return { passed, frames };
+}
+
 export async function observeWallpaperFrame(path, visibility, dark, words, detail) {
   const sharp = require("sharp");
   const { data, info: { width, height } } = await sharp(path, { limitInputPixels: 16_000_000 })
@@ -121,6 +169,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
   const [, , mode, path, ...options] = process.argv;
   const [visibility, theme, words, detail] = options;
   if (mode === "fixture" && path) await writeWallpaperTestImage(path, options[0] === "bands");
+  else if (mode === "motion" && path && options.length === 3) {
+    process.stdout.write(JSON.stringify(await observeWallpaperMotion(path, ...options)));
+  }
   else if (mode === "html-title" && path) {
     const [title, transcript] = options;
     process.stdout.write(JSON.stringify(await observeHtmlTitle(path, title, JSON.parse(transcript))));

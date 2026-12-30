@@ -74,6 +74,7 @@ const evidenceSteps = {
   "leave-automation-draft": { action: "automation", assertions: ["clean-back-without-alert", "dirty-system-back-alert", "keep-original-template",
     "swipe-header-discard", "new-editor-clean", "unchanged-schedule-catalog"] },
   "read-over-imported-wallpaper": { action: "appearance", assertions: ["system-photo-picker", "five-built-in-scenes", "ember-static-animated-static-off",
+    "ember-moves-on-both-margins", "motion-preference-restored",
     "return-to-original-import-without-reselecting", "light-and-dark-visibility-0-12-90", "blur-removes-photo-detail-and-restores-it",
     "original-image-restored-after-zero", "four-rendered-markdown-text-contrasts"] },
   "open-original-runtime-handoff": { action: "handoff", assertions: ["one-dispatch-with-original-context", "original-timeline-metrics", "exact-consumed-preview", "collapse-original-preview"] },
@@ -132,6 +133,7 @@ type EvidenceScreenshot = "header" | "device-terminal" | "actions" | "timeline" 
   | "settled-input-error" | "group-settings-error" | "pdf-task-list-error" | "device-terminal-error" | "saved-node-error"
   | "automation-keep" | "automation-discard" | "leave-automation-draft-error"
   | "handoff-surface-error" | "handoff-expanded-error" | "wallpaper-surface-error" | "wallpaper-ember" | "wallpaper-animated" | "offline-creation-error"
+  | "wallpaper-motion-start" | "wallpaper-motion-later" | "wallpaper-still-again"
   | "offline-read-queued" | "offline-read-reopened"
   | "offline-creation-queued" | "offline-creation-reopened" | "offline-creation-original-input"
   | "protected-pdf-entry-error" | "protected-pdf-rejected-password" | "protected-pdf-open" | "protected-pdf-system-share" | "reopened-workspace-pdf"
@@ -187,6 +189,7 @@ type AndroidEvidence = {
     source: { commit: string; tree: "clean"; productionGate: "passed" | "bypassed" | "unavailable" };
     installedSha256?: string;
   };
+  wallpaperMotion?: { passed: boolean; frames: { width: number; height: number; left: number | null; right: number | null }[] };
   website?: { addressEntered: boolean; copiedAddressVerified: boolean; requestCount: number; requestsWithCredentials: number };
   groupHtml?: { files: Array<{ name: string; size: number; sha256Hex: string }>; pixelRequests: number; sameProcess: boolean; pastedSourceSha256?: string };
   workspacePdf?: { name: string; originalSha256: string; revisedSha256: string };
@@ -2654,6 +2657,34 @@ async function verifyAndroidGroupHtml(current: OrchestratorE2eFixture, manager: 
   await completeStep();
 }
 
+async function captureAndroidWallpaperMotion(): Promise<void> {
+  const scale = "transition_animation_scale";
+  const read = async () => (await adb("shell", "settings", "get", "global", scale)).trim();
+  const write = async (value: string) => {
+    if (!ownedAvd || !avd?.startsWith("joko-") || (await adb("emu", "avd", "name")).split(/\r?\n/u)[0]?.trim() !== avd
+      || (await adb("shell", "getprop", "ro.kernel.qemu")).trim() !== "1") {
+      throw new Error("Missing the isolated Android wallpaper emulator.");
+    }
+    if (value === "null") await adb("shell", "settings", "delete", "global", scale);
+    else await adb("shell", "settings", "put", "global", scale, value);
+    expect(await read()).toBe(value);
+  };
+  const original = await read();
+  expect(original).toMatch(/^(?:null|\d+(?:\.\d+)?)$/u);
+  try {
+    // The test AVD disables animations. Exercise the real Android preference
+    // observed by AccessibilityInfo, without changing the saved scene.
+    await write("0.0");
+    await new Promise(resolve => setTimeout(resolve, 1_000));
+    await screenshot("wallpaper-animated");
+    await write("1.0");
+    await new Promise(resolve => setTimeout(resolve, 1_000));
+    await screenshot("wallpaper-motion-start");
+    await new Promise(resolve => setTimeout(resolve, 5_000));
+    await screenshot("wallpaper-motion-later");
+  } finally { await write(original); }
+}
+
 async function verifyAndroidWallpaperGallery(settings: AndroidScreen): Promise<void> {
   const control = (key: string) => (node: AndroidUiNode) => node.resourceId?.endsWith("settings.wallpaper." + key) === true;
   const find = (key: string, direction: "earlier" | "later") =>
@@ -2678,7 +2709,20 @@ async function verifyAndroidWallpaperGallery(settings: AndroidScreen): Promise<v
     const button = await settings.wait(node => control(next)(node) && node.enabled && node.clickable, "available wallpaper action " + next);
     // Saving disables all modes. Inspect the active control again after another action is enabled.
     expect(settings.current()?.find(control("mode." + active))?.enabled).toBe(false);
-    if (active === "dynamic") await screenshot("wallpaper-animated");
+    if (active === "dynamic") {
+      await captureAndroidWallpaperMotion();
+      const items = await settings.refresh();
+      expect(items.find(control("mode.dynamic"))?.enabled).toBe(false);
+      expect(items.find(control(next))?.bounds).toEqual(button.bounds);
+    }
+    if (next === "mode.off") {
+      await screenshot("wallpaper-still-again");
+      const paths = ["animated", "motion-start", "motion-later", "still-again"]
+        .map(name => join(dirname(apkPath!), "ui-evidence", "wallpaper-" + name + ".png"));
+      const motion = JSON.parse(await runWallpaperObserver("motion", ...paths)) as NonNullable<AndroidEvidence["wallpaperMotion"]>;
+      evidence!.wallpaperMotion = motion;
+      expect(motion.passed, JSON.stringify(motion.frames)).toBe(true);
+    }
     await interaction("tap", () => tapNode(button));
   };
   await mode("static", "mode.dynamic");

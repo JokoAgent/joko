@@ -4,9 +4,32 @@ import { mkdtemp, rm, rmdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { observeHtmlTitle, observeWallpaperFrame, wallpaperTestWords, writeWallpaperTestImage } from "./native-wallpaper-observation.mjs";
+import { observeHtmlTitle, observeWallpaperFrame, observeWallpaperMotion, wallpaperTestWords, writeWallpaperTestImage } from "./native-wallpaper-observation.mjs";
 
 const sharp = createRequire(new URL("../../apps/orchestrator/package.json", import.meta.url))("sharp");
+
+test("tracks Ember across both margins while moving and returning to still", async () => {
+  const frame = async (left, right = left, center = 0, width = 400) => {
+    const height = 800, data = Buffer.alloc(width * height * 3);
+    for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
+      const side = x < width * 0.04 || x > width * 0.96;
+      const offset = x < width / 2 ? left : right;
+      const edge = height * 0.765 + (width / 2 - x) * 0.494 + offset;
+      data.set(!side ? [center, 128, 128] : y < edge ? [222, 209, 195] : [204, 199, 193], (y * width + x) * 3);
+    }
+    return sharp(data, { raw: { width, height, channels: 3 } }).png().toBuffer();
+  };
+  const still = await frame(0), early = await frame(19), later = await frame(33);
+  assert.equal((await observeWallpaperMotion(still, early, later, still)).passed, true);
+  for (const sequence of [
+    [still, early, early, still],
+    [still, early, await frame(19, 19, 255), still],
+    [still, early, await frame(19, 33), still],
+    [still, early, later, later],
+    [still, early, await frame(33, 33, 0, 390), still],
+    [still, still, later, still]
+  ]) assert.equal((await observeWallpaperMotion(...sequence)).passed, false);
+});
 
 test("requires every rendered HTML title word to have legible ink on the document canvas", async () => {
   const words = ["silver", "peak"].map((text, index) => ({ text, x: index * 64, y: 0, w: 60, h: 36 }));

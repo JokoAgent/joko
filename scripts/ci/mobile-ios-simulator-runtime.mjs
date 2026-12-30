@@ -7,7 +7,7 @@ import { dirname, isAbsolute, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
-import { observeWallpaperFrame, writeWallpaperTestImage } from "./native-wallpaper-observation.mjs";
+import { observeWallpaperFrame, observeWallpaperMotion, writeWallpaperTestImage } from "./native-wallpaper-observation.mjs";
 import { assertNoNativeModuleError, collectHostResources, collectRuntimeFailureDiagnostics, isSimulatorStartupTimeout, isUiRunnerAccessibilityStartupFailure,
   computerPhases, computerScreenshots, computerVerified,
   partnerWallpaperScreenshots, partnerWallpaperVerified,
@@ -779,6 +779,7 @@ async function runConnectionUiTests(app, metroLocation, expectedSha, expectedHas
   const externalImportScreenshots = ["16-cross-project-import-progress", "17-cross-project-import-result", "17-cross-project-original-task-opened"];
   const runtimeHandoffScreenshot = "original-runtime-handoff";
   const runtimeHandoffClosedScreenshot = "original-runtime-handoff-closed";
+  const sceneFrames = ["ios-builtin-still", "ios-builtin-motion-start", "ios-builtin-motion-later", "ios-builtin-scenes"];
   const wallpaperScreenshots = verifyWorkspacePdf ? ["wallpaper-light-12", "wallpaper-light-90", "wallpaper-light-0",
     "wallpaper-light-restored", "wallpaper-dark-12", "wallpaper-dark-0", "wallpaper-dark-90"] : [];
   const protectedPdfScreenshots = ["protected-pdf-rejected-password", "protected-pdf-open", "protected-pdf-system-share"];
@@ -788,7 +789,7 @@ async function runConnectionUiTests(app, metroLocation, expectedSha, expectedHas
     ...(verifyWorkspacePdf ? [...terminalScreenshots, ...pdfScreenshots, ...diagramScreenshots, ...workspaceHtmlScreenshots, ...privateInputScreenshots, ...pairedDraftScreenshots, ...modelPickerScreenshots, ...externalImportScreenshots,
       runtimeHandoffScreenshot, runtimeHandoffClosedScreenshot, ...protectedPdfScreenshots] : []),
     ...(verifyNarrowPartnerDirectory ? ["11-partner-directory-390"] : []), ...wallpaperScreenshots,
-    ...(verifyWorkspacePdf ? ["ios-app-icon-choices", "ios-app-icon-portrait", "ios-app-icon-default", "ios-builtin-scenes",
+    ...(verifyWorkspacePdf ? ["ios-app-icon-choices", "ios-app-icon-portrait", "ios-app-icon-default", ...sceneFrames,
       ...partnerWallpaperScreenshots, ...groupPhotoScreenshots, ...groupHtmlScreenshots, "ios-automation-keep", "ios-automation-discard"] : []),
     ...(verifyWorkspacePdf ? computerScreenshots : [])];
   const homeSearchScreenshot = "11-home-search-above-keyboard";
@@ -1127,6 +1128,9 @@ async function runConnectionUiTests(app, metroLocation, expectedSha, expectedHas
         && protectedPdfScreenshots.every(name => steps.some(step => step.name === name && step.screenshotExported)) };
     const wallpaper = verifyWorkspacePdf ? { photoImport, sampleVerified: workspacePdf?.wallpaperSampleVerified === true,
       partnerVerified: partnerWallpaperVerified(groupObservations?.prepare, steps),
+      motion: sceneFrames.every(name => steps.some(step => step.name === name && step.screenshotExported))
+        ? await observeWallpaperMotion(...sceneFrames.map(name => join(selectedScreenshots, `${name}.png`)))
+        : { passed: false },
       observations: await Promise.all(wallpaperScreenshots.map(async name => {
       const step = steps.find(item => item.name === name);
       if (!step?.screenshotExported) return { name, passed: false };
@@ -1137,7 +1141,7 @@ async function runConnectionUiTests(app, metroLocation, expectedSha, expectedHas
         ? JSON.parse(await command(join(evidence, "screen-text"), [frame, "--wallpaper-words"], { timeout: 10_000 })).words : [];
       return { name, sha256: step.sha256, ...await observeWallpaperFrame(frame, visibility, theme === "dark", words) };
     })) } : undefined;
-    if (wallpaper) wallpaper.passed = wallpaper.sampleVerified && wallpaper.partnerVerified
+    if (wallpaper) wallpaper.passed = wallpaper.motion.passed && wallpaper.sampleVerified && wallpaper.partnerVerified
       && photoImport?.result === "passed" && wallpaper.observations.every(observed => observed.passed);
     const handoffReceipt = workspacePdf?.runtimeHandoffReceipt;
     const handoffFrame = steps.find(step => step.name === runtimeHandoffScreenshot && step.screenshotExported);
