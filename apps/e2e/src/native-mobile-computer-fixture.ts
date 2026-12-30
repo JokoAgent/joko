@@ -6,7 +6,7 @@ import { promisify } from "node:util";
 import { create, type MessageInitShape } from "@bufbuild/protobuf";
 import { Code, ConnectError } from "@connectrpc/connect";
 import {
-  DeviceKind, EXTENSION_LIVE_SCREEN_PERMISSION, OperationMutationSchema, OperationState, PermissionMode, RunState,
+  DeviceKind, EntityKind, EXTENSION_LIVE_SCREEN_PERMISSION, OperationMutationSchema, OperationState, PermissionMode, RunState,
   TaskModelGroupSchema, TaskModelGroupStrategy, verifyMobileDiagnosticJournal
 } from "@joko/contracts";
 
@@ -435,6 +435,26 @@ export async function provisionMobileComputer(platform: "android" | "ios") {
           const main = await projectGit("rev-parse", "HEAD");
           const tip = await projectGit("commit-tree", "HEAD^{tree}", "-p", main, "-m", "Independent checkout source");
           await projectGit("branch", topic, tip);
+          // A completed Pi turn still owns its live main checkout. Confirm
+          // protection on that exact task, then close only its idle runtime.
+          const review = async () => (await owner.clients.worktree.reviewTargetBranchCheckout({
+            targetId, sourceRef: "refs/heads/" + topic
+          })).review;
+          const before = groupScope(), busy = await review();
+          if (busy?.blocked !== "BUSY" || !busy.status?.busy || !busy.status.sessions.some(row => row.sessionId === task && row.running)
+            || store.listRuns({ sessionId: task, activeOnly: true }).length || phone().id !== connectionId) {
+            throw new Error("Missing the idle phone task's main checkout protection.");
+          }
+          const closed = await submit(owner.clients.operation, owner.connectionId, create(OperationMutationSchema, {
+            preconditions: [{ entity: { kind: EntityKind.SESSION, id: task }, expectedGeneration: binding() }],
+            payload: { case: "closeSession", value: { sessionId: task } }
+          }));
+          const ready = await review();
+          if (closed.state !== OperationState.SUCCEEDED || ready?.blocked !== "" || ready.status?.busy !== false
+            || !ready.status.sessions.some(row => row.sessionId === task && !row.running)
+            || ready.destination !== topic || ready.files.length || groupScope() !== before || phone().id !== connectionId) {
+            throw new Error("The paired checkout was not released by the original phone task.");
+          }
           const initial = await probe();
           if (!initial.onDemandAvailable || !initial.sourcePreference?.projectBinding
             || initial.sourcePreference.sourceRef !== undefined || initial.sourcePreference.sequence !== 0n) {
