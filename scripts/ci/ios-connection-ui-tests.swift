@@ -1197,23 +1197,29 @@ final class JokoConnectionUITests: XCTestCase {
         XCTAssertEqual(observed["singleRun"], "true", "The picker must not send the pending draft or start another run.")
     }
 
+    // A keyboard or a retiring sheet can own the first window. Match the title
+    // and Back action inside the same task window on every observation.
+    private func taskHeaderBackButton(for title: String) -> (button: XCUIElement, frame: CGRect)? {
+        let windows = app.windows.containing(.button, identifier: "task.header.back")
+        guard windows.count == 1 else { return nil }
+        let owner = windows.firstMatch
+        let titles = owner.descendants(matching: .any).matching(identifier: "task.header.title")
+        let buttons = owner.buttons.matching(identifier: "task.header.back")
+        guard titles.count == 1, buttons.count == 1,
+              let bounds = try? owner.snapshot().frame, !bounds.isEmpty,
+              let header = try? titles.firstMatch.snapshot(), header.label == title,
+              !header.frame.isEmpty, bounds.contains(header.frame) else { return nil }
+        let button = buttons.firstMatch
+        guard let back = try? button.snapshot(), back.label == "Back to Tasks",
+              !back.frame.isEmpty, bounds.contains(back.frame), back.frame.midX < header.frame.minX,
+              back.frame.minY <= header.frame.midY, back.frame.maxY >= header.frame.midY,
+              button.isEnabled else { return nil }
+        return (button, back.frame)
+    }
+
     private func returnToPairedHome(from title: String) {
         let header = app.descendants(matching: .any).matching(identifier: "task.header.title").firstMatch
-        // A retained project or new-task form also has a "Back to Tasks" action.
-        // Only the active task's SwiftUI header owns task.header.back.
         let back = app.buttons.matching(identifier: "task.header.back")
-        let window = app.windows.firstMatch
-        func activeBackButtons() -> [(button: XCUIElement, frame: CGRect)] {
-            guard window.exists, header.exists, header.label == title,
-                  let row = try? header.snapshot().frame, !row.isEmpty, window.frame.contains(row) else { return [] }
-            return back.allElementsBoundByIndex.compactMap { button in
-                guard let snapshot = try? button.snapshot(), snapshot.label == "Back to Tasks" else { return nil }
-                let frame = snapshot.frame
-                guard !frame.isEmpty, window.frame.contains(frame), frame.minY <= row.midY,
-                      frame.maxY >= row.midY, frame.midX < row.minX, button.isEnabled else { return nil }
-                return (button, frame)
-            }
-        }
         // Applying runtime settings can invalidate both header reads. Recover
         // only through a visible native read action, never by reapplying settings.
         let retryIDs = ["task.header-role.retry", "task.partner-read.retry"]
@@ -1233,13 +1239,12 @@ final class JokoConnectionUITests: XCTestCase {
         while ProcessInfo.processInfo.systemUptime < deadline {
             let pending = retryIDs.filter { !attempted.contains($0) }
             let ready = NSPredicate { _, _ in
-                activeBackButtons().count == 1 || recovery(pending) != nil
+                self.taskHeaderBackButton(for: title) != nil || recovery(pending) != nil
             }
             let remaining = deadline - ProcessInfo.processInfo.systemUptime
             guard remaining > 0, XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: ready, object: nil)],
                                                 timeout: remaining) == .completed else { break }
-            let matches = activeBackButtons()
-            if matches.count == 1 { confirmed = matches.first?.frame; break }
+            if let match = taskHeaderBackButton(for: title) { confirmed = match.frame; break }
             guard let button = recovery(pending), pending.contains(button.identifier) else { continue }
             let id = button.identifier
             guard let fresh = recovery([id]) else { continue }
@@ -1262,15 +1267,12 @@ final class JokoConnectionUITests: XCTestCase {
         let settleUntil = ProcessInfo.processInfo.systemUptime + 10
         var previous: CGRect?
         var verified: XCUIElement?
-        var matchCount = 0
         var hittable = false
         var frameMatched = false
         repeat {
-            let candidates = activeBackButtons()
-            matchCount = candidates.count
             hittable = false
             frameMatched = false
-            if candidates.count == 1, let hit = candidates.first, hit.button.exists {
+            if let hit = taskHeaderBackButton(for: title), hit.button.exists {
                 frameMatched = hit.frame == hit.button.frame
                 hittable = hit.button.isEnabled && hit.button.isHittable
                 if frameMatched && hittable && previous == hit.frame {
@@ -1285,7 +1287,7 @@ final class JokoConnectionUITests: XCTestCase {
         } while ProcessInfo.processInfo.systemUptime < settleUntil
         guard let hit = verified else {
             let matched = header.exists && header.label == title
-            XCTFail("The original task must still own its active Back button. titleMatched=\(matched), candidates=\(matchCount), frameMatched=\(frameMatched), hittable=\(hittable).")
+            XCTFail("The original task must still own its active Back button. titleMatched=\(matched), candidates=\(back.count), frameMatched=\(frameMatched), hittable=\(hittable).")
             return
         }
         // Tap the verified native button once, as for the other header actions.
@@ -1297,11 +1299,11 @@ final class JokoConnectionUITests: XCTestCase {
         }
         if XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: restored, object: nil)], timeout: 30) != .completed {
             let menuExists = menu.exists
-            let stillActive = activeBackButtons()
+            let stillActive = taskHeaderBackButton(for: title)
             let sameTitle = header.exists && header.label == title
             let loading = header.exists && header.label == "Loading…"
-            let stillHittable = stillActive.count == 1 && stillActive[0].button.isHittable
-            XCTFail("Back from \(title) must close the original task and restore the paired Home. headerExists=\(header.exists), backCount=\(back.count), sameTitle=\(sameTitle), loading=\(loading), sameFrame=\(stillActive.first?.frame == previous), backHittable=\(stillHittable), menuExists=\(menuExists), menuEnabled=\(menuExists && menu.isEnabled), menuHittable=\(menuExists && menu.isHittable).")
+            let stillHittable = stillActive?.button.isHittable == true
+            XCTFail("Back from \(title) must close the original task and restore the paired Home. headerExists=\(header.exists), backCount=\(back.count), sameTitle=\(sameTitle), loading=\(loading), sameFrame=\(stillActive?.frame == previous), backHittable=\(stillHittable), menuExists=\(menuExists), menuEnabled=\(menuExists && menu.isEnabled), menuHittable=\(menuExists && menu.isHittable).")
         }
     }
 
@@ -1440,32 +1442,28 @@ final class JokoConnectionUITests: XCTestCase {
         }
         result.tap()
         reportCheckpoint("17-cross-project-result-tapped")
-        // A retained task can own the first header while the import sheet retires.
-        // Read the full label and bounds from the same native snapshot on each poll.
-        let headers = app.descendants(matching: .any).matching(identifier: "task.header.title")
-        let window = app.windows.firstMatch
         let opened = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-            guard window.exists, !result.exists else { return false }
-            let bounds = window.frame
-            let visible = headers.allElementsBoundByIndex.compactMap { element -> String? in
-                guard let snapshot = try? element.snapshot(), !snapshot.frame.isEmpty,
-                      bounds.contains(snapshot.frame) else { return nil }
-                return snapshot.label
-            }
-            return visible == [codexTitle]
+            guard !result.exists, let hit = self.taskHeaderBackButton(for: codexTitle) else { return false }
+            return hit.button.isHittable
         }, object: nil)
         guard XCTWaiter.wait(for: [opened], timeout: 20) == .completed else {
             let state = offline.exists ? "disconnected" : !result.exists ? "left the receipt"
                 : result.isEnabled ? "result still enabled" : "result busy"
+            let headers = app.descendants(matching: .any).matching(identifier: "task.header.title")
             let exact = headers.matching(NSPredicate(format: "label == %@", codexTitle)).count
-            XCTFail("The selected import did not show the exact Codex task title (\(state), headers=\(headers.count), exact=\(exact)).")
+            let owners = app.windows.containing(.button, identifier: "task.header.back")
+            let bounds = owners.allElementsBoundByIndex.compactMap { try? $0.snapshot().frame }
+            let frames = headers.allElementsBoundByIndex.compactMap { try? $0.snapshot().frame }
+            let back = app.buttons.matching(identifier: "task.header.back").allElementsBoundByIndex.compactMap { try? $0.snapshot().frame }
+            XCTFail("The selected import did not show the exact Codex task title (\(state), headers=\(headers.count), exact=\(exact), windows=\(bounds), titles=\(frames), back=\(back)).")
             return
         }
         reportCheckpoint("17-cross-project-header-visible")
-        XCTAssertTrue(app.buttons["Back to Tasks"].firstMatch.waitForExistence(timeout: 15), "The import receipt must open the original task view.")
-        let originalReply = app.descendants(matching: .any).matching(NSPredicate(
+        let owner = app.windows.containing(.button, identifier: "task.header.back").firstMatch
+        let originalReply = owner.descendants(matching: .any).matching(NSPredicate(
             format: "label == %@", "The original Codex reply describes the copper key.")).firstMatch
         XCTAssertTrue(originalReply.waitForExistence(timeout: 20), "The selected task must display the original Codex reply.")
+        XCTAssertNotNil(taskHeaderBackButton(for: codexTitle), "The original task must still own the reply.")
         screenshot("17-cross-project-original-task-opened")
     }
 
