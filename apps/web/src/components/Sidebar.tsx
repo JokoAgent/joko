@@ -6275,10 +6275,18 @@ function ProjectGroupHeading({ target, sessions, displayedSessionCount, collapse
   const removalSchedules = removalCandidates.reduce((count, member) => count + member.activeScheduleCount, 0);
   const removalScheduleNames = removalCandidates.flatMap(member => member.activeScheduleNames).slice(0, 20);
   const archiveRemoval = archiveOnRemoval && removalCandidates.length > 0 ? removalReview : undefined;
-  const archiveCandidates = actions.showArchived
-    ? sessions.filter((session) => session.archived)
-    : sessions.filter((session) => !session.archived && !session.pinned
-      && session.state !== "running" && session.state !== "waiting" && session.state !== "retrying");
+  const skipped = { pinned: 0, running: 0, attached: 0 };
+  const archiveCandidates = sessions.filter(session => {
+    if (actions.showArchived) return session.archived;
+    if (session.archived) return false;
+    if (session.pinned) { skipped.pinned++; return false; }
+    if (session.activeRunId || session.compacting || session.state === "running" || session.state === "waiting" || session.state === "retrying") {
+      skipped.running++;
+      return false;
+    }
+    return true;
+  });
+  const skipReason = !archiveCandidates.length && skipped.pinned + skipped.running > 0 ? t("projects.batchSkipped", skipped) : undefined;
   const canSetArchived = actions.onSetTargetSessionsArchived !== undefined && archiveCandidates.length > 0;
   const activeSessionCount = sessions.filter((session) => session.state === "running" || session.state === "waiting" || session.state === "retrying").length;
 
@@ -6497,7 +6505,7 @@ function ProjectGroupHeading({ target, sessions, displayedSessionCount, collapse
       {actions.onCopyTargetLink !== undefined && <button type="button" role="menuitem" onClick={() => runMenuAction(() => actions.onCopyTargetLink?.(target))}><span>{t("projects.copyLink")}</span></button>}
       <hr />
       {actions.onRemoveTarget !== undefined && <button type="button" role="menuitem" onClick={() => runMenuAction(() => setRemoveConfirmation(true))}><span>{t("projects.removeFromSidebar")}</span></button>}
-      <button type="button" role="menuitem" disabled={!canSetArchived}
+      <button type="button" role="menuitem" disabled={!canSetArchived} title={skipReason} aria-description={skipReason}
         onClick={() => runMenuAction(() => actions.onSetTargetSessionsArchived?.(target, archiveCandidates, !actions.showArchived))}>
         <span>{t(actions.showArchived ? "projects.unarchiveAll" : "projects.archiveAll")}</span>
       </button>

@@ -948,6 +948,7 @@ import type {
   SessionStatisticsView,
   SessionView,
   SessionWorktreeRemovalPreviewView,
+  ProjectTaskBatchGuard,
   SessionWorktreeView,
   TaskTagColorView,
   TaskTagDeletePreviewView,
@@ -3565,22 +3566,20 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     }], scope.signal);
   }
 
-  async archiveSession(sessionId: string, archived: boolean, archiveConfirmation = "", projectId?: string): Promise<void> {
-    const payload: MutationPayload = { case: "archiveSession", value: { sessionId, archived, archiveConfirmation } };
-    if (projectId === undefined) {
-      await this.submit(payload);
+  async archiveSession(sessionId: string, archived: boolean, archiveConfirmation = "", batch?: ProjectTaskBatchGuard): Promise<void> {
+    if (batch === undefined) {
+      await this.submit({ case: "archiveSession", value: { sessionId, archived, archiveConfirmation } });
       return;
     }
     const scope = this.captureActionScope();
     const session = this.#rawSnapshot?.sessions.find(candidate => candidate.sessionId === sessionId);
-    const revision = session?.version?.revision?.value;
-    if (session === undefined || session.projectId !== projectId || session.archived === archived || (archived && session.pinned)
-      || revision === undefined || revision < 1n) {
+    if (session === undefined || session.projectId !== batch.targetId || session.archived === archived || (archived && session.pinned)) {
       throw new GatewayError("The task changed since the project action started.");
     }
-    await this.submit(payload, true, [{
+    await this.submit({ case: "archiveSession", value: { sessionId, archived, archiveConfirmation,
+      projectBatch: { targetId: batch.targetId, targetRevision: { value: batch.targetRevision } } } }, true, [{
       entity: { kind: EntityKind.SESSION, id: sessionId },
-      expectedRevision: { value: revision }
+      expectedRevision: { value: batch.sessionRevision }
     }], scope.signal);
   }
 
@@ -4069,12 +4068,12 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     return readProjectArtwork(targetId, revision, online, reply);
   }
 
-  async getProjectArchivePreview(targetId: string, signal?: AbortSignal): Promise<GetProjectArchivePreviewResponse> {
+  async getProjectArchivePreview(targetId: string, signal?: AbortSignal, archiveTasks?: boolean): Promise<GetProjectArchivePreviewResponse> {
     const scope = this.captureActionScope(signal);
-    const preview = await createClient(TargetService, scope.transport).getProjectArchivePreview({ targetId }, { signal: scope.signal });
+    const preview = await createClient(TargetService, scope.transport).getProjectArchivePreview({ targetId, archiveTasks }, { signal: scope.signal });
     scope.signal.throwIfAborted();
     if (preview.targetId !== targetId || (preview.targetRevision?.value ?? 0n) < 1n) throw new GatewayError("The project archive review is unavailable.");
-    this.#projectArchiveReviews.set(preview, scope.transport);
+    if (archiveTasks === undefined) this.#projectArchiveReviews.set(preview, scope.transport);
     return preview;
   }
 

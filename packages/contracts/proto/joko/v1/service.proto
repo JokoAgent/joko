@@ -4496,6 +4496,9 @@ message PrepareTargetWorkspaceResponse {
 
 message GetProjectArchivePreviewRequest {
   string target_id = 1;
+  // Set for a task batch (true archives active tasks, false restores archived
+  // tasks). When absent, review project removal with worktrees kept in place.
+  optional bool archive_tasks = 2;
 }
 
 enum ProjectArchiveBlocker {

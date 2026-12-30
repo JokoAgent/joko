@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { JSX } from "react";
-import { Archive, LoaderCircle, Sparkles, Trash2 } from "lucide-react";
+import { Archive, ArchiveRestore, LoaderCircle, Sparkles, Trash2 } from "lucide-react";
+import type { ProjectTaskBatch } from "../project-task-batch.js";
 import type { SessionTitleSuggestionView, SessionView } from "../model.js";
 import type { WorktreeRemovalPreflightSummary } from "../worktree-removal-preflight.js";
 import type { Translator } from "./types.js";
@@ -115,18 +116,25 @@ export function RenameSessionDialog({ session, t, onClose, onRename, onSuggest }
   </Modal>;
 }
 
-export function ArchiveSessionDialog({ sessions, preflight, t, onClose, onArchive, onRetry }: {
+export function ArchiveSessionDialog({ sessions, preflight, project, t, onClose, onArchive, onRetry }: {
   readonly sessions: readonly SessionView[];
+  readonly project?: ProjectTaskBatch;
   readonly preflight?: WorktreeRemovalPreflightSummary;
   readonly t: Translator;
   readonly onClose: () => void;
   readonly onArchive: () => void;
   readonly onRetry?: () => void;
 }): JSX.Element {
-  return <Modal open={sessions.length > 0} title={t("session.archive")} description={sessions.length === 1 ? sessions[0]?.name : undefined} closeLabel={t("common.close")} size="small" onClose={onClose}>
+  const restore = project?.archived === false;
+  const Icon = restore ? ArchiveRestore : Archive;
+  const title = project === undefined ? t("session.archive")
+    : t(restore ? "projects.unarchiveAllTitle" : "projects.archiveAllTitle", { name: project.target.name });
+  return <Modal open={sessions.length > 0} title={title} description={!project && sessions.length === 1 ? sessions[0]?.name : undefined} closeLabel={t("common.close")} size="small" onClose={onClose}>
     <div className="delete-dialog">
-      <div className="delete-dialog__warning"><Archive aria-hidden="true" /><div>
-        <p>{t("session.archiveWarning")}</p>
+      <div className="delete-dialog__warning"><Icon aria-hidden="true" /><div>
+        {project && <p>{t(restore ? "projects.unarchiveAllBody" : "projects.archiveAllBody", { count: sessions.length })}</p>}
+        {project && Object.values(project.skipped).some(count => count > 0) && <p>{t("projects.batchSkipped", project.skipped)}</p>}
+        {!restore && <p>{t("session.archiveWarning")}</p>}
         <WorktreeRemovalWarnings disposition="archive" preflight={preflight} t={t} />
         {(preflight?.activeBoundScheduleCount ?? 0) > 0 && <div role="alert">
           <p>{t("session.archiveSchedulesWarning", { count: preflight?.activeBoundScheduleCount ?? 0 })}</p>
@@ -134,8 +142,8 @@ export function ArchiveSessionDialog({ sessions, preflight, t, onClose, onArchiv
         </div>}
         {preflight?.archiveUnavailable === true && <p role="alert">{t("session.archiveSchedulesUnavailable")}</p>}
       </div></div>
-      {sessions.length > 1 && <ul className="delete-dialog__sessions">{sessions.map((session) => <li key={session.id}>{session.name}</li>)}</ul>}
-      <div className="modal__actions"><Button onClick={onClose}>{t("common.cancel")}</Button>{preflight?.archiveUnavailable === true && onRetry !== undefined && <Button onClick={onRetry}>{t("common.retry")}</Button>}<Button tone="primary" disabled={preflight?.archiveUnavailable === true} onClick={onArchive}><Archive aria-hidden="true" />{t("session.archive")}</Button></div>
+      {(project || sessions.length > 1) && <ul className="delete-dialog__sessions">{sessions.map((session) => <li key={session.id}>{session.name}</li>)}</ul>}
+      <div className="modal__actions"><Button onClick={onClose}>{t("common.cancel")}</Button>{preflight?.archiveUnavailable === true && onRetry !== undefined && <Button onClick={onRetry}>{t("common.retry")}</Button>}<Button tone="primary" disabled={preflight?.archiveUnavailable === true} onClick={onArchive}><Icon aria-hidden="true" />{t(restore ? "session.unarchive" : "session.archive")}</Button></div>
     </div>
   </Modal>;
 }

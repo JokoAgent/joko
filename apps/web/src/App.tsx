@@ -201,6 +201,7 @@ import {
   summarizeSessionArchivePreflights,
   type WorktreeRemovalPreflightSummary
 } from "./worktree-removal-preflight.js";
+import { reviewProjectTasks, type ProjectTaskBatch } from "./project-task-batch.js";
 import { PartnerConversationScope } from "./components/PartnerConversation.js";
 import { PartnerGroupPage, PartnerGroupsNavigation } from "./components/PartnerGroups.js";
 import { PartnerNetworkPage, PartnerNetworkNavigation } from "./components/PartnerNetwork.js";
@@ -272,15 +273,19 @@ interface NavigationDragState {
   readonly mode: Exclude<NavigationMode, "hidden">;
 }
 
-interface SessionRemovalDialogRequest {
+interface SessionDeleteDialogRequest {
   readonly sessions: readonly SessionView[];
   readonly preflight: WorktreeRemovalPreflightSummary;
+}
+
+interface SessionArchiveDialogRequest {
+  readonly sessions: readonly SessionView[];
+  readonly preflight?: WorktreeRemovalPreflightSummary;
   readonly onArchived?: () => void;
   readonly projectArchive?: ProjectSessionArchiveRequest;
 }
 
-interface ProjectSessionArchiveRequest {
-  readonly projectId: string;
+interface ProjectSessionArchiveRequest extends ProjectTaskBatch {
   readonly ownerId: string;
   readonly connectionGeneration: number | undefined;
 }
@@ -469,9 +474,9 @@ function ApplicationWorkspace({ controller, initialInspectorSubagentFocusRequest
     setRenameRequest({ session, owner: connectionOwner, commandFocus, navigationRevision: state.navigationRevision });
   };
   const [taskTagSessionId, setTaskTagSessionId] = useState<string>();
-  const [archiveRemoval, setArchiveRemoval] = useState<SessionRemovalDialogRequest>();
+  const [archiveRemoval, setArchiveRemoval] = useState<SessionArchiveDialogRequest>();
   const removeArchivedSessions = useRef<((sessions: readonly SessionView[], navigate?: boolean, fallbackSessionIds?: readonly string[]) => void) | undefined>(undefined);
-  const [deleteRemoval, setDeleteRemoval] = useState<SessionRemovalDialogRequest>();
+  const [deleteRemoval, setDeleteRemoval] = useState<SessionDeleteDialogRequest>();
   const [actionError, setActionError] = useState<string>();
   const [retryableMessageDeepLinkKey, setRetryableMessageDeepLinkKey] = useState<string>();
   const [applicationMenuNotice, setApplicationMenuNotice] = useState<(DesktopUpdateCheckNotice & { readonly id: number })>();
@@ -672,7 +677,7 @@ function ApplicationWorkspace({ controller, initialInspectorSubagentFocusRequest
     removalRequestGenerationRef.current += 1;
     setArchiveRemoval(undefined);
     setDeleteRemoval(undefined);
-  }, [removalOwnerId]);
+  }, [removalOwnerId, state.connectionGeneration]);
   const providerModelRefreshLifecycleRef = useRef<ReturnType<typeof createProviderModelRefreshLifecycle> | undefined>(undefined);
   providerModelRefreshLifecycleRef.current ??= createProviderModelRefreshLifecycle({
     refresh: async () => {
@@ -3110,9 +3115,9 @@ function ApplicationWorkspace({ controller, initialInspectorSubagentFocusRequest
   const setProjectSessionsArchived = async (
     project: ProjectSessionArchiveRequest,
     sessions: readonly SessionView[],
-    archived: boolean,
     preflight?: WorktreeRemovalPreflightSummary
   ): Promise<void> => {
+    const { archived, target } = project;
     if (!checkArchiveSelection(sessions, archived)) return;
     const navigationRevision = controllerRef.current.state.navigationRevision;
     const originalPaneIds = sessionSplitPanes(sessionSplitLayout.root).map(pane => pane.sessionId);
@@ -3127,7 +3132,11 @@ function ApplicationWorkspace({ controller, initialInspectorSubagentFocusRequest
     for (const session of sessions) {
       if (!current()) return;
       try {
-        await controllerRef.current.archiveSession(session.id, archived, preflight?.archiveConfirmations?.[session.id], project.projectId);
+        const sessionRevision = project.revisions.get(session.id);
+        if (sessionRevision === undefined) throw new Error(t("projects.batchChanged"));
+        await controllerRef.current.archiveSession(session.id, archived, preflight?.archiveConfirmations?.[session.id], {
+          targetId: target.id, targetRevision: target.revision, sessionRevision
+        });
         completed.push(session);
       } catch (error) { firstFailure ??= { error }; }
     }
@@ -3136,7 +3145,12 @@ function ApplicationWorkspace({ controller, initialInspectorSubagentFocusRequest
       const unchangedRoute = controllerRef.current.state.navigationRevision === navigationRevision;
       removeArchivedSessions.current?.(completed, true, unchangedRoute ? originalPaneIds : []);
     }
-    if (firstFailure !== undefined) throw firstFailure.error;
+    const result = t(archived ? "projects.batchArchived" : "projects.batchRestored", { count: completed.length });
+    if (firstFailure !== undefined) {
+      throw new Error(t("projects.batchFailed", { result, count: sessions.length - completed.length,
+        reason: messageOf(firstFailure.error, t("error.unexpected")) }));
+    }
+    setLayoutNotice(result);
   };
   const prepareWorktreeRemoval = async (
     sessions: readonly SessionView[],
@@ -3174,7 +3188,7 @@ function ApplicationWorkspace({ controller, initialInspectorSubagentFocusRequest
   ): Promise<void> => {
     if (preflight?.archiveUnavailable === true) return;
     if (projectArchive !== undefined) {
-      await setProjectSessionsArchived(projectArchive, sessions, true, preflight);
+      await setProjectSessionsArchived(projectArchive, sessions, preflight);
       return;
     }
     if (!checkArchiveSelection(sessions, true)) return;
@@ -3212,7 +3226,7 @@ function ApplicationWorkspace({ controller, initialInspectorSubagentFocusRequest
       }
       const preflight = await prepareWorktreeRemoval(batch, true);
       if (preflight === undefined) return;
-      if (preflight.dirty > 0 || preflight.unknown > 0 || (preflight.activeBoundScheduleCount ?? 0) > 0) {
+      if (projectArchive !== undefined || preflight.dirty > 0 || preflight.unknown > 0 || (preflight.activeBoundScheduleCount ?? 0) > 0) {
         setArchiveRemoval({
           sessions: batch,
           preflight,
@@ -3222,6 +3236,21 @@ function ApplicationWorkspace({ controller, initialInspectorSubagentFocusRequest
         return;
       }
       await archiveSessionsNow(batch, onArchived, preflight, projectArchive);
+    });
+  };
+  const requestProjectTaskBatch = (target: ProjectTaskBatch["target"], sessions: readonly SessionView[], archived: boolean): void => {
+    if (removalOwnerId === undefined) return;
+    const request = ++removalRequestGenerationRef.current;
+    runAction(`project-task-review:${target.id}`, async () => {
+      const preview = await controller.getProjectArchivePreview?.(target.id, undefined, archived);
+      if (request !== removalRequestGenerationRef.current || authenticatedConnectionKey(controllerRef.current.state) !== connectionOwner) return;
+      const review = preview && reviewProjectTasks(target, sessions, archived, preview);
+      if (review === undefined) throw new Error(t("projects.batchChanged"));
+      const candidates = sessions.filter(session => review.revisions.has(session.id));
+      if (candidates.length === 0) throw new Error(t("projects.batchSkipped", review.skipped));
+      const projectArchive = { ...review, ownerId: removalOwnerId, connectionGeneration: state.connectionGeneration };
+      if (archived) requestArchiveSessions(candidates, undefined, projectArchive);
+      else if (checkArchiveSelection(candidates, false)) setArchiveRemoval({ sessions: candidates, projectArchive });
     });
   };
   const requestArchiveSession = (session: SessionView, onArchived?: () => void): void => {
@@ -3750,15 +3779,7 @@ function ApplicationWorkspace({ controller, initialInspectorSubagentFocusRequest
             await controller.archiveProjectKeepingFiles(target.id, archive);
           }
         })}
-        onSetTargetSessionsArchived={(target, sessions, archived) => {
-          if (removalOwnerId === undefined) return;
-          const projectArchive = { projectId: target.id, ownerId: removalOwnerId, connectionGeneration: state.connectionGeneration };
-          if (archived) {
-            requestArchiveSessions(sessions, undefined, projectArchive);
-            return;
-          }
-          runAction(`project-unarchive-all:${target.id}`, () => setProjectSessionsArchived(projectArchive, sessions, false));
-        }}
+        onSetTargetSessionsArchived={requestProjectTaskBatch}
         onCopyTargetLink={copyTargetLink}
         onArchive={requestArchiveSession}
         onMarkUnread={state.connectionState === "connected" && controller.markSessionUnread && !state.sessionAccess
@@ -4040,10 +4061,12 @@ function ApplicationWorkspace({ controller, initialInspectorSubagentFocusRequest
       <ArchiveSessionDialog
         sessions={archiveRemoval?.sessions ?? []}
         preflight={archiveRemoval?.preflight}
+        project={archiveRemoval?.projectArchive}
         onRetry={() => {
           const request = archiveRemoval;
           setArchiveRemoval(undefined);
-          if (request !== undefined) requestArchiveSessions(request.sessions, request.onArchived, request.projectArchive);
+          if (request?.projectArchive) requestProjectTaskBatch(request.projectArchive.target, request.sessions, true);
+          else if (request !== undefined) requestArchiveSessions(request.sessions, request.onArchived);
         }}
         t={t}
         onClose={() => {

@@ -2016,7 +2016,9 @@ describe("Sidebar organizer display controls", () => {
     }
     await view.rerender({ ...preferences, status: "all" });
     await view.rerenderSnapshot({ ...snapshot, sessions: [pinned, archived] });
-    expect(buttonWithText(await openProjectMenu(), "projects.archiveAll").disabled).toBe(true);
+    const disabled = buttonWithText(await openProjectMenu(), "projects.archiveAll");
+    expect(disabled.disabled).toBe(true);
+    expect(disabled.getAttribute("aria-description")).toContain("projects.batchSkipped");
     await act(async () => document.body.dispatchEvent(new MouseEvent("pointerdown", { bubbles: true })));
     const pinnedRow = required(view.container.querySelector<HTMLElement>("[data-session-id='pinned']"));
     await act(async () => pinnedRow.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, clientX: 170, clientY: 140 })));

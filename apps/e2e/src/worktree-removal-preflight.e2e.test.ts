@@ -192,6 +192,62 @@ describe("managed worktree removal preflight", () => {
     });
   });
 
+  it("guards project task batches and restores the original dirty checkout without removing its project", { timeout: 60_000 }, async () => {
+    fixture = await OrchestratorE2eFixture.start();
+    await initializeRepository(fixture.workspaceDirectory);
+    const { clients, connectionId } = await fixture.pair("Confirm task batch");
+    const backendId = fixture.adapter().id;
+    const targetId = fixture.targetId(backendId);
+    const sessionId = sessionIdFrom(await submit(clients.operation, connectionId,
+      createSessionMutation({ backendId, targetId, displayName: "Batch checkout", useWorktree: true })));
+    const { store } = fixture.application;
+    const original = store.getSession(sessionId).descriptor.worktree!;
+    const note = join(original.path, "batch-dirty.txt");
+    await writeFile(note, "Keep this change\n", "utf8");
+    const review = (archiveTasks: boolean) => clients.target.getProjectArchivePreview({ targetId, archiveTasks });
+    const apply = (archived: boolean, preview: GetProjectArchivePreviewResponse,
+      options: { stale?: boolean; missing?: boolean; mixed?: boolean; operationId?: string } = {}) => {
+      const guard = { targetId, targetRevision: { value: preview.targetRevision!.value + (options.stale ? 1n : 0n) } };
+      return submit(clients.operation, connectionId, create(OperationMutationSchema, {
+        preconditions: options.missing ? [] : [{ entity: { kind: EntityKind.SESSION, id: sessionId },
+          expectedRevision: preview.members.find(member => member.sessionId === sessionId)!.revision }],
+        payload: { case: "archiveSession", value: { sessionId, archived, projectBatch: guard,
+          ...(options.mixed ? { projectArchive: guard } : {}) } }
+      }), options.operationId);
+    };
+    expect((await review(false)).members).toEqual([]);
+    await submit(clients.operation, connectionId, pinMutation(sessionId, true));
+    const pinned = await review(true);
+    expect(pinned.members[0]?.blocker).toBe(ProjectArchiveBlocker.PINNED);
+    await expect(apply(true, pinned)).rejects.toMatchObject({ code: Code.Aborted });
+    await submit(clients.operation, connectionId, pinMutation(sessionId, false));
+    await expect(apply(true, pinned)).rejects.toMatchObject({ code: Code.Aborted });
+    const active = await review(true);
+    await expect(apply(true, active, { missing: true })).rejects.toMatchObject({ code: Code.InvalidArgument });
+    await expect(apply(true, active, { mixed: true })).rejects.toMatchObject({ code: Code.InvalidArgument });
+    await expect(apply(true, active, { stale: true })).rejects.toMatchObject({ code: Code.Aborted });
+    expect(store.getSession(sessionId).descriptor.worktree).toEqual(original);
+    const archiveId = randomUUID();
+    for (let attempt = 0; attempt < 2; attempt++) {
+      expect((await apply(true, active, { operationId: archiveId })).state).toBe(OperationState.SUCCEEDED);
+    }
+    expect((await review(true)).members).toEqual([]);
+    expect(store.getSession(sessionId).descriptor).toMatchObject({ archived: true, worktree: { state: "preserved" } });
+    await expect(access(original.path)).rejects.toMatchObject({ code: "ENOENT" });
+    const archived = await review(false);
+    expect(archived.members.map(member => member.sessionId)).toEqual([sessionId]);
+    await expect(apply(false, archived, { stale: true })).rejects.toMatchObject({ code: Code.Aborted });
+    await expect(access(original.path)).rejects.toMatchObject({ code: "ENOENT" });
+    const restoreId = randomUUID();
+    for (let attempt = 0; attempt < 2; attempt++) {
+      expect((await apply(false, archived, { operationId: restoreId })).state).toBe(OperationState.SUCCEEDED);
+    }
+    expect(store.getSession(sessionId).descriptor).toMatchObject({ archived: false, projectId: targetId,
+      worktree: { leaseId: original.leaseId, path: original.path, state: "active" } });
+    expect(await readFile(note, "utf8")).toBe("Keep this change\n");
+    expect((await clients.target.getTarget({ targetId })).target?.state).toBe(TargetState.ACTIVE);
+  });
+
   it("reviews local grouping membership, preserves both tasks and the dirty worktree, and fences partial removals", { timeout: 60_000 }, async () => {
     fixture = await OrchestratorE2eFixture.start();
     await initializeRepository(fixture.workspaceDirectory);

@@ -964,13 +964,28 @@ describe("session host, durable events, and reconnect semantics", () => {
       await page.waitForURL(url => url.hash.includes(expectedFirst));
       await page.locator(`.timeline[data-timeline-session-id="${survivor}"]`).waitFor({ state: "visible" });
     }
-    await project.locator(".project-group__heading").hover();
-    await project.getByRole("button", { name: "More", exact: true }).click();
-    await page.getByRole("menuitem", { name: "Archive all tasks", exact: true }).click();
+    const review = async (restore = false) => {
+      await project.locator(".project-group__heading").hover();
+      await project.getByRole("button", { name: "More", exact: true }).click();
+      await page.getByRole("menuitem", { name: restore ? "Unarchive all tasks" : "Archive all tasks", exact: true }).click();
+      const dialog = page.getByRole("dialog", { name: restore ? "Unarchive tasks in Original project?" : "Archive tasks in Original project?", exact: true });
+      await dialog.getByText(restore ? "Tasks to unarchive: 2" : "Tasks to archive: 3", { exact: true }).waitFor();
+      expect(await dialog.locator(".delete-dialog__sessions li").count()).toBe(restore ? 2 : 3);
+      return dialog;
+    };
+    const store = fixture.application.store;
+    const initialReview = await review();
+    await initialReview.getByRole("button", { name: "Cancel", exact: true }).click();
+    await initialReview.waitFor({ state: "detached" });
+    expect(archiveRequests).toHaveLength(0);
+    expect(tasks.every(id => !store.getSession(id).descriptor.archived)).toBe(true);
+    await (await review()).getByRole("button", { name: "Archive task", exact: true }).click();
     await firstClosing.promise;
     const first = archiveRequests[0]?.mutation?.payload;
     if (first?.case !== "archiveSession") throw new Error("The first project archive was not submitted.");
     expect(first.value.sessionId).toBe(expectedFirst);
+    expect(first.value.projectArchive).toBeUndefined();
+    expect(first.value.projectBatch).toMatchObject({ targetId: projectId, targetRevision: { value: store.getTarget(projectId).revision } });
     expect(archiveRequests[0]?.mutation?.preconditions[0]).toMatchObject({ entity: { kind: EntityKind.SESSION, id: first.value.sessionId } });
     const move = (sessionId: string) => submit(manager.clients.operation, manager.connectionId, create(OperationMutationSchema, {
       payload: { case: "moveSessionProject", value: { sessionId, projectId: destinationId } }
@@ -979,7 +994,6 @@ describe("session host, durable events, and reconnect semantics", () => {
     releaseClose.release();
     await firstCommitted.promise;
     expect(firstState).toBe(OperationState.SUCCEEDED);
-    const store = fixture.application.store;
     let heldRunId: string | undefined;
     if (change === "moved") {
       const staleRevision = (await manager.clients.session.getSession({ sessionId: changed })).session!.version!.revision!;
@@ -999,9 +1013,16 @@ describe("session host, durable events, and reconnect semantics", () => {
       heldRunId = runId;
     }
     releaseAcknowledgement.release();
-    await waitFor(async () => store.getSession(remaining).descriptor.archived, Boolean, "the other original project task to archive");
+    await waitFor(async () => ({
+      archived: store.getSession(remaining).descriptor.archived,
+      submissions: archiveRequests.map(request => request.mutation?.preconditions[0]).map(precondition => ({
+        session: precondition?.entity?.id, reviewed: precondition?.expectedRevision?.value,
+        current: precondition?.entity && store.getSession(precondition.entity.id).revision
+      }))
+    }), state => state.archived, "the other original project task to archive");
     await page.getByText(change === "busy" ? /A running or queued task|Revision precondition failed/u : "The task changed since the project action started.")
       .first().waitFor({ state: "visible" });
+    await page.getByText("Tasks archived: 2. Failed: 1.").first().waitFor({ state: "visible" });
     const submitted = archiveRequests.map(request => request.mutation!.payload).flatMap(payload =>
       payload.case === "archiveSession" ? [payload.value.sessionId] : []);
     expect(submitted).toEqual(change === "busy" ? [expectedFirst, changed, remaining] : [expectedFirst, remaining]);
@@ -1017,6 +1038,20 @@ describe("session host, durable events, and reconnect semantics", () => {
     if (middleRunId !== undefined) {
       await waitFor(() => manager.clients.run.getRun({ runId: middleRunId }), receipt => receipt.run?.state === RunState.SUCCEEDED,
         "the same middle task Run to finish");
+    }
+    if (change === "moved") {
+      await page.locator(".sidebar .archive-toggle").click();
+      await project.locator(`[data-session-id="${remaining}"]`).first().waitFor({ state: "visible" });
+      const restore = await review(true);
+      expect(archiveRequests).toHaveLength(2);
+      await restore.getByRole("button", { name: "Unarchive task", exact: true }).click();
+      await page.getByText("Tasks unarchived: 2.", { exact: true }).waitFor();
+      const restored = archiveRequests.slice(2).map(request => request.mutation!.payload);
+      expect(restored).toHaveLength(2);
+      expect(restored.every(payload => payload.case === "archiveSession" && !payload.value.archived
+        && payload.value.projectBatch?.targetId === projectId && !payload.value.projectArchive)).toBe(true);
+      expect(tasks.every(id => !store.getSession(id).descriptor.archived)).toBe(true);
+      expect(store.getSession(changed).descriptor.projectId).toBe(destinationId);
     }
   });
 
