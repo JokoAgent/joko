@@ -89,7 +89,7 @@ const WORKER_SPEC_PROPERTIES = Object.freeze({
   parent_worker_id: ID_SCHEMA,
   working_directory: { type: "string", minLength: 1, maxLength: 32768, description: "Existing directory in the selected trusted project; omission inherits the lead's actual current checkout." },
   worktree: { type: "object", additionalProperties: false, properties: {
-    source_ref: { type: "string", minLength: 1, maxLength: 1024, description: "Existing branch or commit; omission pins the selected directory's current HEAD." }
+    source_ref: { type: "string", minLength: 1, maxLength: 1024, description: "Existing branch or commit. Omit to use the current checkout in the Lead repository. In another repository, use its remembered source branch when available, otherwise the current checkout." }
   } },
   ...WORKER_ROUTE_PROPERTIES
 });
@@ -1335,7 +1335,7 @@ function publicWorker(worker: CollaborationWorkerProjection): Readonly<Record<st
     runtime_released: worker.runtimeReleased,
     soft_limit_warning: worker.softLimitWarning,
     ...(worker.workspace === undefined ? {} : { working_directory: worker.workspace.workingDirectory,
-      worktree: worker.workspace.worktreePath ? { path: worker.workspace.worktreePath, source_ref: worker.workspace.sourceRef ?? null } : null }),
+      worktree: worker.workspace.worktreePath ? { path: worker.workspace.worktreePath, source_ref: worker.workspace.sourceRef ?? null, source_kind: worker.workspace.sourceKind ?? null } : null }),
     route: {
       backend_id: worker.backendId,
       target_id: worker.targetId,

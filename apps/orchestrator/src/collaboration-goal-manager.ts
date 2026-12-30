@@ -43,7 +43,7 @@ import { serviceSessionIdForOperation, type EnqueueResult, type SessionHost, typ
 import { boundTaskModelGroupId } from "./task-model-groups.js";
 import { assignedPartner, COLLABORATION_PARTNER_KEY, partnerSnapshot, type AssignedPartner, type CollaborationPartners, type SelectedPartner } from "./collaboration-partners.js";
 import {
-  assertWorkerWorkspacePlan, planWorkerWorkspace, readWorkerWorkspaceBinding,
+  assertWorkerWorkspacePlan, assertWorkerSourcePreference, planWorkerWorkspace, readWorkerWorkspaceBinding,
   WORKER_WORKSPACE_PLAN_KEY, type WorkerWorkspacePlan, type WorkerWorkspaceRequest, type WorkerWorkspaceView
 } from "./collaboration-worker-workspace.js";
 
@@ -507,7 +507,7 @@ export class CollaborationGoalManager {
     const current = this.captureDraftLeadForExecutionDevice(lead);
     const target = this.#store.getTarget(targetId);
     if (isTargetDeleted(target)) throw new AuthorizationError("The Worker project is unavailable.");
-    const plan = await planWorkerWorkspace({ store: this.#store, target: target.descriptor, request, signal });
+    const plan = await planWorkerWorkspace({ store: this.#store, draftLeadTargetId: lead.targetId, target: target.descriptor, request, signal });
     current();
     return this.#workerProjectReview(lead.targetId, plan);
   }
@@ -529,10 +529,11 @@ export class CollaborationGoalManager {
       version: 1, lead: describe(leadTargetId), project, defaultPermissionMode,
       savedPermission: this.#readSettings().defaultWorkerPermissionMode,
       root: plan.projectRoot, directory: plan.realDirectory, checkout: plan.worktreeRoot ?? null,
-      sourceRef: plan.sourceRef ?? null, commit: plan.sourceCommit ?? null
+      sourceRef: plan.sourceRef ?? null, commit: plan.sourceCommit ?? null,
+      sourceKind: plan.sourceKind, preferenceRevision: plan.preferenceRevision
     });
     return { ...project, defaultPermissionMode, projectFingerprint, workingDirectory: plan.realDirectory,
-      ...(plan.sourceCommit && { sourceCommit: plan.sourceCommit }) };
+      ...(plan.sourceCommit && { sourceCommit: plan.sourceCommit, sourceRef: plan.sourceRef, sourceKind: plan.sourceKind }) };
   }
 
   #assertWorkerReview(leadTargetId: string, plan: WorkerWorkspacePlan | undefined, fingerprint: unknown) {
@@ -677,6 +678,7 @@ export class CollaborationGoalManager {
             }
             if (workspace) {
               assertWorkerWorkspacePlan(store, workspace);
+              assertWorkerSourcePreference(store, workspace);
               store.setSetting("service", workerId, WORKER_WORKSPACE_PLAN_KEY, workspace);
             }
             store.reserveCollaborationWorker({
@@ -2515,7 +2517,7 @@ export class CollaborationGoalManager {
     const plan = this.#store.findSetting<WorkerWorkspacePlan>("service", worker.id, WORKER_WORKSPACE_PLAN_KEY)?.value;
     return { ...projected, workspace: { workingDirectory: binding.path,
       ...(session?.worktree === undefined ? {} : { worktreePath: session.worktree.path }),
-      ...(plan?.sourceRef === undefined ? {} : { sourceRef: plan.sourceRef }) } };
+      ...(plan?.sourceRef === undefined ? {} : { sourceRef: plan.sourceRef, sourceKind: plan.sourceKind }) } };
   }
 
   #restoreLease(worker: CollaborationWorkerRecord): WorkerCapacityLease {

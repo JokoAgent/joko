@@ -5,6 +5,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import type { AdapterContext, CreateNativeSessionInput } from "@joko/core";
+import { createClient, createRouterTransport } from "@connectrpc/connect";
+import { WorktreeService, CollaborationService, CollaborationWorkerSourceKind as Kind } from "@joko/contracts";
+import { createWorktreeConnectService } from "./worktree-connect-service.js";
+import { createCollaborationConnectService } from "./collaboration-connect-service.js";
 import { OperationalStore } from "@joko/store";
 import { createSideChatWorkspaceReference, workerWorkspaceTarget } from "./collaboration-worker-workspace.js";
 import { DEFAULT_COLLABORATION_SETTINGS } from "@joko/runtime-governance";
@@ -18,7 +22,7 @@ import { SessionWorktreeCoordinator } from "./session-worktree-coordinator.js";
 import { projectNativeHistory } from "./native-history.js";
 import { WorkspaceService } from "./workspace-service.js";
 import { mkdtemp } from "./test-paths.js";
-import { planWorkerWorkspace, prepareWorkerRuntimeWorkspace, readWorkerWorkspaceBinding, WORKER_WORKSPACE_PLAN_KEY } from "./collaboration-worker-workspace.js";
+import { assertWorkerSourcePreference, planWorkerWorkspace, prepareWorkerRuntimeWorkspace, readWorkerWorkspaceBinding, WORKER_WORKSPACE_PLAN_KEY } from "./collaboration-worker-workspace.js";
 
 const execute = promisify(execFile), cleanups: Array<() => Promise<void>> = [];
 afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); });
@@ -234,4 +238,69 @@ it("rejects stale project authority and resolves a linked checkout's own HEAD be
   expect(plan).toMatchObject({ directory: linked, worktreeRoot: await realpath(f.project), sourceCommit: await git(linked, "rev-parse", "HEAD") });
   f.store.upsertTarget({ ...target, trusted: false });
   await expect(prepareWorkerRuntimeWorkspace(f.store, plan, "not-admitted", { path: linked, workspaceId: "workspace" })).rejects.toThrow("project changed");
+});
+
+it("reviews and pins only the other repository’s remembered Worker source and rechecks it before admission", { timeout: 60_000 }, async () => {
+  const f = await fixture(), { store } = f;
+  const targetId = "other", other = join(f.root, targetId), sourceRef = "refs/heads/topic";
+  await git(f.root, "clone", "--no-local", f.project, other);
+  await git(other, "checkout", "-b", "topic");
+  await writeFile(join(other, "topic.txt"), "remembered source");
+  await git(other, "add", "topic.txt");
+  await git(other, "-c", "user.name=Worker", "-c", "user.email=worker@example.test", "commit", "-m", "Worker topic");
+  const sourceCommit = await git(other, "rev-parse", "HEAD");
+  await git(other, "checkout", "main");
+  await f.host.registerTarget({ id: targetId, backendId: f.adapter.id, displayName: "Other", workspaceRoot: other, managed: false, trusted: true });
+  await f.workspaces.register({ id: targetId, root: other, displayName: "Other", trusted: true });
+  const actor = { connectionId: "owner", authKeyDigest: createHash("sha256").update("owner").digest("hex") };
+  const rpc = createRouterTransport(router => {
+    router.service(WorktreeService, createWorktreeConnectService(f.worktrees, store, () => actor));
+    router.service(CollaborationService, createCollaborationConnectService(f.manager, () => actor));
+  });
+  const prefs = createClient(WorktreeService, rpc), review = createClient(CollaborationService, rpc);
+  const target = store.getTarget("project");
+  const lead = { targetId: "project", backendId: f.adapter.id, expectedTargetRevision: { value: target.revision },
+    expectedBackendGeneration: BigInt(store.getBackend(f.adapter.id).descriptor.instanceGeneration) };
+  const workspace = { createWorktree: true };
+  const preview = (ref?: string) => review.previewCollaborationWorkerProject({ lead, targetId, workspace: { ...workspace, sourceRef: ref } });
+  const remember = async (id: string, ref?: string) => {
+    const current = (await prefs.probeTargetWorktree({ targetId: id })).sourcePreference!;
+    await prefs.setTargetWorktreeSourcePreference({ targetId: id, expectedRevision: current.revision, sourceRef: ref });
+  };
+  expect(await preview()).toMatchObject({ sourceKind: Kind.NO_PREFERENCE, sourceCommit: f.sourceCommit });
+  await remember(targetId, sourceRef);
+  const first = await preview();
+  expect(first).toMatchObject({ sourceCommit, sourceRef, sourceKind: Kind.REMEMBERED });
+  expect(await preview("main")).toMatchObject({ sourceCommit: f.sourceCommit, sourceRef: "main", sourceKind: Kind.EXPLICIT });
+  await expect(preview("missing")).rejects.toBeDefined();
+  const createWorker = (id: string, expectedProjectFingerprint = first.projectFingerprint) => {
+    const input = f.input(id);
+    return f.manager.createWorker({ ...input, route: { ...input.route, targetId }, workspace, expectedProjectFingerprint });
+  };
+  const candidate = (await planWorkerWorkspace({ store, lead: store.getSession(f.leadId).descriptor,
+    target: store.getTarget(targetId).descriptor, request: workspace }))!;
+  assertWorkerSourcePreference(store, candidate);
+  await remember(targetId);
+  expect(() => assertWorkerSourcePreference(store, candidate)).toThrow("Review the member again");
+  await expect(createWorker("changed-source")).rejects.toThrow("Review the member again");
+  expect(store.findOperation("changed-source")).toBeUndefined();
+  await remember(targetId, sourceRef);
+  const selected = (await preview()).projectFingerprint;
+  expect(selected).not.toBe(first.projectFingerprint);
+  const result = await createWorker("remembered-source", selected);
+  const worker = result.tree.workers[0]!;
+  expect(worker.workspace).toMatchObject({ sourceRef, sourceKind: "remembered" });
+  expect(store.getSession(worker.sessionId!).descriptor.worktree?.sourceCommit).toBe(sourceCommit);
+  expect(await readFile(join(worker.workspace!.workingDirectory, "topic.txt"), "utf8")).toBe("remembered source");
+  await git(other, "branch", "-D", "topic");
+  expect(await preview()).toMatchObject({ sourceRef: "refs/heads/main", sourceCommit: f.sourceCommit, sourceKind: Kind.UNAVAILABLE_PREFERENCE });
+  expect(await git(other, "branch", "--show-current")).toBe("main");
+  await git(other, "checkout", "--detach");
+  expect(await preview()).toMatchObject({ sourceRef: f.sourceCommit, sourceCommit: f.sourceCommit, sourceKind: Kind.UNAVAILABLE_PREFERENCE });
+  expect(store.getSession(worker.sessionId!).descriptor.worktree?.sourceCommit).toBe(sourceCommit);
+  await git(f.project, "branch", "topic");
+  await remember("project", sourceRef);
+  const alias = store.upsertTarget({ ...target.descriptor, id: "alias", workspaceRoot: f.subproject }).descriptor;
+  const same = await planWorkerWorkspace({ store, lead: store.getSession(f.leadId).descriptor, target: alias, request: workspace });
+  expect(same).toMatchObject({ sourceRef: "refs/heads/main", sourceCommit: f.sourceCommit, sourceKind: "current" });
 });

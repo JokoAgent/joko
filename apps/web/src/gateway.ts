@@ -195,6 +195,7 @@ import {
   CollaborationSessionRole as ProtoCollaborationSessionRole,
   CollaborationService,
   CollaborationWorkerStatus as ProtoCollaborationWorkerStatus,
+  CollaborationWorkerSourceKind,
   CompactionState,
   ContextRebuildReason,
   CompositeArgumentKind,
@@ -12369,15 +12370,19 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
       lead: { ...lead, expectedTargetRevision: { value: lead.expectedTargetRevision } }, targetId, workspace
     }, { signal: scope.signal });
     scope.signal.throwIfAborted();
+    const sourceKind = workerSourceKind(result.sourceKind, result.sourceRef);
     if (result.$unknown?.length || result.targetId !== targetId || !result.targetRevision?.value
       || !validCollaborationOwnedIdentity(result.backendId) || !result.workingDirectory || /[\0\n\r]/u.test(result.workingDirectory)
-      || workspace.createWorktree !== (result.sourceCommit !== undefined)
+      || workspace.createWorktree !== (result.sourceCommit !== undefined) || workspace.createWorktree !== !!sourceKind
+      || (workspace.sourceRef !== undefined) !== (sourceKind === "explicit")
+      || workspace.sourceRef !== undefined && result.sourceRef !== workspace.sourceRef
       || result.sourceCommit !== undefined && !/^[a-f0-9]{40,64}$/u.test(result.sourceCommit)
       || !/^sha256:[a-f0-9]{64}$/u.test(result.projectFingerprint)) {
       throw new GatewayError("The Worker project review does not match the selection.");
     }
     return { targetId, targetRevision: result.targetRevision.value, backendId: result.backendId, backendGeneration: result.backendGeneration,
-      workingDirectory: result.workingDirectory, sourceCommit: result.sourceCommit, projectFingerprint: result.projectFingerprint,
+      workingDirectory: result.workingDirectory, sourceCommit: result.sourceCommit, sourceRef: result.sourceRef, sourceKind,
+      projectFingerprint: result.projectFingerprint,
       defaultPermissionMode: collaborationPermission(result.defaultPermissionMode) };
   }
 
@@ -26502,6 +26507,20 @@ function protoCollaborationGoalStatus(
   }
 }
 
+function workerSourceKind(kind: CollaborationWorkerSourceKind, ref?: string): import("./model.js").WorkerSourceKind | undefined {
+  if (kind === CollaborationWorkerSourceKind.UNSPECIFIED && ref === undefined) return undefined;
+  if (ref && ref.length <= 1024 && !/[\0-\x1f\x7f]/u.test(ref)) {
+    switch (kind) {
+      case CollaborationWorkerSourceKind.CURRENT: return "current";
+      case CollaborationWorkerSourceKind.EXPLICIT: return "explicit";
+      case CollaborationWorkerSourceKind.REMEMBERED: return "remembered";
+      case CollaborationWorkerSourceKind.NO_PREFERENCE: return "noPreference";
+      case CollaborationWorkerSourceKind.UNAVAILABLE_PREFERENCE: return "unavailablePreference";
+    }
+  }
+  throw new GatewayError("The Worker checkout source could not be verified.");
+}
+
 function collaborationWorkerStatus(value: ProtoCollaborationWorkerStatus): CollaborationWorkerStatusView {
   switch (value) {
     case ProtoCollaborationWorkerStatus.PROVISIONING: return "provisioning";
@@ -26654,6 +26673,7 @@ function mapCollaborationWorker(value: ProtoCollaborationWorker | undefined): Co
     ...(value.workspace === undefined ? {} : { workspace: {
       workingDirectory: value.workspace.workingDirectory,
       ...(value.workspace.worktreePath === undefined ? {} : { worktreePath: value.workspace.worktreePath }),
+      sourceKind: workerSourceKind(value.workspace.sourceKind, value.workspace.sourceRef),
       ...(value.workspace.sourceRef === undefined ? {} : { sourceRef: value.workspace.sourceRef })
     } }),
     revision,

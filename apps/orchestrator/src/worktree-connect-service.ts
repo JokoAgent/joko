@@ -1,6 +1,5 @@
-import { resolve } from "node:path";
+import { canRememberSource, repositoryPreference, sourceKey } from "./worktree-source-preference.js";
 import { create } from "@bufbuild/protobuf";
-import { isPersonalDevelopmentTarget } from "./personal-development-purpose.js";
 import { ProjectionPulse } from "./projection-pulse.js";
 import { supportsProjectCheckout } from "./session-project-checkout.js";
 import { Code, ConnectError, type HandlerContext, type ServiceImpl } from "@connectrpc/connect";
@@ -13,7 +12,7 @@ import {
 } from "@joko/worktree";
 import { createWorktreeBranchSyncService } from "./worktree-branch-sync-service.js";
 import { suggestWorktreeName, WORKTREE_NAME_INPUT_LIMIT, type WorktreeNamingRoute } from "./worktree-naming.js";
-import { operationBodyHash, type StoredTarget, AuthorizationError, isTargetDeleted, NotFoundError, StoreClosedError, type OperationalStore } from "@joko/store";
+import { AuthorizationError, isTargetDeleted, NotFoundError, StoreClosedError, type OperationalStore } from "@joko/store";
 import { toProtoTarget } from "./proto-mapper.js";
 import type { MainCheckoutStatusWithSessions } from "./session-worktree-cleanup.js";
 
@@ -27,26 +26,7 @@ import {
 const DEFAULT_PAGE_SIZE = 100;
 const MAXIMUM_PAGE_SIZE = 500;
 
-const sourceKey = "new-task-worktree-source";
 const sourceObservers = new WeakMap<OperationalStore, Map<string, Set<ProjectionPulse>>>();
-function canRememberSource(target: StoredTarget) {
-  return target.descriptor.trusted && !target.descriptor.remoteWorkspace && !target.descriptor.managed
-    && !isPersonalDevelopmentTarget(target) && !isTargetDeleted(target) && toProtoTarget(target).state === contract.TargetState.ACTIVE;
-}
-
-// The original service owns a single preference for the repository. No path
-// or setting key supplied by a client participates in this lookup.
-function repositoryPreference(store: OperationalStore, target: StoredTarget, root: string) {
-  const path = resolve(root);
-  const scope = "worktree-source:" + operationBodyHash(process.platform === "win32" ? path.toLowerCase() : path);
-  const record = store.findSetting<{ sourceRef?: string }>("service", scope, sourceKey);
-  const targetId = target.descriptor.id;
-  const projectBinding = operationBodyHash([scope, targetId, target.revision.toString()]).slice("sha256:".length);
-  const sequence = record?.revision ?? 0n;
-  const revision = operationBodyHash([projectBinding, sequence.toString()]).slice("sha256:".length);
-  return { scope, preference: create(contract.TargetWorktreeSourcePreferenceSchema,
-    { targetId, revision, projectBinding, sequence, sourceRef: record?.value.sourceRef }) };
-}
 
 export interface WorktreeConnectServiceOptions {
   readonly auxiliary?: WorktreeNamingRoute;

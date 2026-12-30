@@ -245,6 +245,15 @@ message PreviewCollaborationWorkerProjectRequest {
   CollaborationWorkerWorkspaceRequest workspace = 3;
 }
 
+enum CollaborationWorkerSourceKind {
+  COLLABORATION_WORKER_SOURCE_KIND_UNSPECIFIED = 0;
+  COLLABORATION_WORKER_SOURCE_KIND_EXPLICIT = 1;
+  COLLABORATION_WORKER_SOURCE_KIND_CURRENT = 2;
+  COLLABORATION_WORKER_SOURCE_KIND_REMEMBERED = 3;
+  COLLABORATION_WORKER_SOURCE_KIND_NO_PREFERENCE = 4;
+  COLLABORATION_WORKER_SOURCE_KIND_UNAVAILABLE_PREFERENCE = 5;
+}
+
 message PreviewCollaborationWorkerProjectResponse {
   string target_id = 1;
   Revision target_revision = 2;
@@ -255,6 +264,8 @@ message PreviewCollaborationWorkerProjectResponse {
   PermissionMode default_permission_mode = 7;
   // A comparison value only. The caller still needs the original authority.
   string project_fingerprint = 8;
+  optional string source_ref = 9;
+  CollaborationWorkerSourceKind source_kind = 10;
 }
 
 enum CollaborationGoalStatus {
@@ -375,6 +386,7 @@ message CollaborationWorkerWorkspace {
   string working_directory = 1;
   optional string worktree_path = 2;
   optional string source_ref = 3;
+  CollaborationWorkerSourceKind source_kind = 4;
 }
 
 message CollaborationWorker {

@@ -6,6 +6,7 @@ import { promisify } from "node:util";
 import type { SessionDescriptor, TargetDescriptor } from "@joko/core";
 import { AuthorizationError, StoreError, WORKER_WORKSPACE_BINDING_KEY, isTargetDeleted, operationBodyHash, readWorkerWorkspaceBinding,
   type WorkerWorkspaceBinding, type OperationalStore } from "@joko/store";
+import { canRememberSource, repositoryPreference } from "./worktree-source-preference.js";
 import { assertCanonicalDirectory, sameDirectory } from "./managed-workspace-trash.js";
 import type { PairedWorkerProject } from "./paired-worker-execution.js";
 
@@ -19,6 +20,8 @@ export interface WorkerWorkspaceRequest {
   readonly createWorktree: boolean;
   readonly sourceRef?: string;
 }
+export type WorkerSourceKind = "explicit" | "current" | "remembered" | "noPreference" | "unavailablePreference";
+
 export interface WorkerWorkspacePlan {
   readonly format: 1;
   readonly targetId: string;
@@ -34,11 +37,14 @@ export interface WorkerWorkspacePlan {
   readonly allowRootFallback?: boolean;
   readonly sourceRef?: string;
   readonly sourceCommit?: string;
+  readonly sourceKind?: WorkerSourceKind;
+  readonly preferenceRevision?: string;
   readonly inherited?: { readonly sessionId: string; readonly generation: number; readonly worktreeLeaseId?: string };
 }
 export interface WorkerWorkspaceView {
   readonly workingDirectory: string;
   readonly worktreePath?: string;
+  readonly sourceKind?: WorkerSourceKind;
   readonly sourceRef?: string;
 }
 
@@ -88,6 +94,7 @@ export async function reviewPairedWorkerDirectory(store: OperationalStore, proje
 export async function planWorkerWorkspace(options: {
   readonly store: OperationalStore;
   readonly lead?: SessionDescriptor;
+  readonly draftLeadTargetId?: string;
   readonly target: TargetDescriptor;
   readonly request?: WorkerWorkspaceRequest;
   readonly captureLead?: () => { readonly root: string; readonly remote: boolean; readonly assertCurrent: () => void };
@@ -118,21 +125,21 @@ export async function planWorkerWorkspace(options: {
     throw new AuthorizationError("Select and trust this directory as a project before creating a worker there.");
   }
   if (request?.sourceRef !== undefined && !request.createWorktree) throw new StoreError("A source revision requires a new worker worktree.");
-  let worktree: Pick<WorkerWorkspacePlan, "worktreeRoot" | "relativeDirectory" | "allowRootFallback" | "sourceRef" | "sourceCommit"> = {};
+  let worktree: Pick<WorkerWorkspacePlan, "worktreeRoot" | "relativeDirectory" | "allowRootFallback" | "sourceRef" | "sourceCommit" | "sourceKind" | "preferenceRevision"> = {};
   if (request?.createWorktree) {
-    const sourceRef = request.sourceRef ?? "HEAD";
-    if (!sourceRef || sourceRef.length > 1024 || sourceRef.startsWith("-") || /[\0-\x1f\x7f]/u.test(sourceRef)) {
+    if (request.sourceRef !== undefined && (!request.sourceRef || request.sourceRef.length > 1024
+      || request.sourceRef.startsWith("-") || /[\0-\x1f\x7f]/u.test(request.sourceRef))) {
       throw new StoreError("The worker worktree source must name an existing branch or commit.");
     }
-    // Pin the exact commit before reserving a worker or creating a checkout.
-    const sourceCommit = await git(realDirectory, ["rev-parse", "--verify", "--quiet", "--end-of-options", `${sourceRef}^{commit}`], true, options.signal);
-    if (!/^[a-f0-9]{40,64}$/u.test(sourceCommit)) throw new StoreError("The worker worktree source is unavailable.");
     const checkoutRoot = await realpath(await git(realDirectory, ["rev-parse", "--show-toplevel"], true, options.signal));
     const listed = await git(realDirectory, ["worktree", "list", "--porcelain", "-z"], false, options.signal);
     const mainRoot = listed.split("\0").find(line => line.startsWith("worktree "))?.slice(9);
     if (!mainRoot || !workerPathWithin(checkoutRoot, realDirectory)) throw new StoreError("The worker checkout is unavailable.");
     const worktreeRoot = await realpath(mainRoot);
-    worktree = { worktreeRoot, relativeDirectory: relative(checkoutRoot, realDirectory), allowRootFallback: workerPathWithin(projectRoot, worktreeRoot), sourceRef, sourceCommit };
+    const leadTargetId = lead?.targetId ?? options.draftLeadTargetId;
+    const source = await workerSource(store, target.id, realDirectory, worktreeRoot, request.sourceRef, leadTargetId, options.signal);
+    worktree = { worktreeRoot, relativeDirectory: relative(checkoutRoot, realDirectory),
+      allowRootFallback: workerPathWithin(projectRoot, worktreeRoot), ...source };
   }
   inherited?.assertCurrent();
   options.signal?.throwIfAborted();
@@ -142,7 +149,60 @@ export async function planWorkerWorkspace(options: {
     ...(inherited === undefined || !lead ? {} : { inherited: { sessionId: lead.id, generation: lead.binding.generation,
       ...(lead.worktree === undefined ? {} : { worktreeLeaseId: lead.worktree.leaseId }) } }) };
   assertWorkerWorkspacePlan(store, plan);
+  assertWorkerSourcePreference(store, plan);
   return plan;
+}
+
+// Determine the repository from Git, including linked checkouts and registered
+// subdirectories. Project ids alone cannot distinguish another checkout from
+// another repository. Never run Git in a remote or untrusted Lead directory.
+async function sameLeadRepository(store: OperationalStore, leadTargetId: string, root: string, signal?: AbortSignal) {
+  const lead = store.getTarget(leadTargetId);
+  if (!lead.descriptor.trusted || lead.descriptor.remoteWorkspace || isTargetDeleted(lead)) {
+    throw new AuthorizationError("The Lead project is unavailable.");
+  }
+  const cwd = await realpath(lead.descriptor.workspaceRoot);
+  if (relative(cwd, root) === "") return true;
+  const list = await git(cwd, ["worktree", "list", "--porcelain", "-z"], false, signal, 128);
+  const primary = list.split("\0").find(line => line.startsWith("worktree "))?.slice(9);
+  return !!primary && relative(await realpath(primary), root) === "";
+}
+
+async function workerSource(store: OperationalStore, targetId: string, directory: string, root: string,
+  explicit: string | undefined, leadTargetId?: string, signal?: AbortSignal) {
+  const pin = (ref: string, optional = false) => git(directory,
+    ["rev-parse", "--verify", "--quiet", "--end-of-options", ref + "^{commit}"], true, signal, optional ? 1 : undefined);
+  const target = store.getTarget(targetId);
+  let sourceKind: WorkerSourceKind = explicit ? "explicit" : "current";
+  let sourceRef = explicit, sourceCommit: string | undefined, preferenceRevision: string | undefined;
+  if (!explicit && leadTargetId && canRememberSource(target) && !await sameLeadRepository(store, leadTargetId, root, signal)) {
+    const { preference } = repositoryPreference(store, target, root);
+    preferenceRevision = preference.revision;
+    sourceKind = "noPreference";
+    if (preference.sourceRef) {
+      sourceCommit = await pin(preference.sourceRef, true);
+      sourceKind = sourceCommit ? "remembered" : "unavailablePreference";
+      if (sourceCommit) sourceRef = preference.sourceRef;
+    }
+  }
+  if (!sourceRef) {
+    const branch = await git(directory, ["symbolic-ref", "--quiet", "HEAD"], true, signal, 1);
+    sourceRef = branch || await pin("HEAD");
+  }
+  if (!sourceCommit) sourceCommit = await pin(sourceRef);
+  if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u.test(sourceCommit)) throw new StoreError("The worker worktree source is unavailable.");
+  return { sourceRef, sourceCommit, sourceKind, ...(preferenceRevision && { preferenceRevision }) };
+}
+
+// Check this at admission only. A reserved worker owns its pinned commit,
+// including on crash recovery after a later preference change.
+export function assertWorkerSourcePreference(store: OperationalStore, plan: WorkerWorkspacePlan): void {
+  if (!plan.preferenceRevision) return;
+  const target = store.getTarget(plan.targetId);
+  if (!plan.worktreeRoot || !canRememberSource(target)
+    || repositoryPreference(store, target, plan.worktreeRoot).preference.revision !== plan.preferenceRevision) {
+    throw new AuthorizationError("The Worker project source changed. Review the member again.");
+  }
 }
 
 export function assertWorkerWorkspacePlan(store: OperationalStore, plan: WorkerWorkspacePlan): void {
@@ -250,9 +310,13 @@ export function workerPathWithin(root: string, path: string): boolean {
   return offset === "" || offset !== ".." && !offset.startsWith(`..${sep}`) && !isAbsolute(offset);
 }
 
-async function git(cwd: string, args: readonly string[], trim = true, signal?: AbortSignal): Promise<string> {
+async function git(cwd: string, args: readonly string[], trim = true, signal?: AbortSignal, missingExit?: number): Promise<string> {
   try {
     const { stdout } = await execute("git", [...args], { cwd, timeout: 5_000, maxBuffer: 1024 * 1024, windowsHide: true, encoding: "utf8", ...(signal ? { signal } : {}) });
     return trim ? stdout.replace(/[\r\n]+$/u, "") : stdout;
-  } catch { throw new StoreError("The worker Git project or source revision is unavailable."); }
+  } catch (error) {
+    signal?.throwIfAborted();
+    if (missingExit !== undefined && (error as { code?: number }).code === missingExit) return "";
+    throw new StoreError("The worker Git project or source revision is unavailable.");
+  }
 }

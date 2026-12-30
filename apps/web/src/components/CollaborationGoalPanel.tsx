@@ -642,7 +642,7 @@ export function CollaborationGoalPanel({
                 <label className="is-wide">{t("collaboration.workerDirectory")}<input value={workerDraft.workingDirectory} maxLength={32768} placeholder={inheritedDirectory ?? t("collaboration.workerInheritDirectory")} onChange={event => { const value = event.currentTarget.value; setWorkerDraft(current => ({ ...current, workingDirectory: value })); }} /></label>
                 <p className="is-wide">{t("collaboration.workerDirectoryRule")}</p>
                 <label className="collaboration-panel__choice"><CheckboxControl checked={workerDraft.createWorktree} onChange={event => { const checked = event.currentTarget.checked; setWorkerDraft(current => ({ ...current, createWorktree: checked })); }} />{t("collaboration.workerWorktree")}</label>
-                {workerDraft.createWorktree && <label>{t("collaboration.workerSourceRef")}<input value={workerDraft.sourceRef} maxLength={1024} placeholder="HEAD" onChange={event => { const value = event.currentTarget.value; setWorkerDraft(current => ({ ...current, sourceRef: value })); }} /></label>}
+                {workerDraft.createWorktree && <label>{t("collaboration.workerSourceRef")}<input value={workerDraft.sourceRef} maxLength={1024} placeholder={t("collaboration.sourceDefault")} onChange={event => { const value = event.currentTarget.value; setWorkerDraft(current => ({ ...current, sourceRef: value })); }} /></label>}
                 {workerDraft.createWorktree && draftWorkspace?.dirty && <p className="is-wide" role="status">{t("collaboration.workerDirtySource")}</p>}
               </>}
               {localProject && draftTarget.trusted && <PartnerAvatarProvider controller={controller} ownerKey={ownerKey}>
@@ -773,7 +773,8 @@ export function CollaborationGoalPanel({
               <div><dt>{t("subagents.target")}</dt><dd>{targetName(controller.state.snapshot.targets, selectedWorker.route.targetId)}</dd></div>
               {selectedWorker.workspace && <div><dt>{t("collaboration.workerDirectory")}</dt><dd>{selectedWorker.workspace.workingDirectory}</dd></div>}
               {selectedWorker.workspace?.worktreePath && <div><dt>{t("collaboration.workerWorktree")}</dt><dd>{selectedWorker.workspace.worktreePath}</dd></div>}
-              {selectedWorker.workspace?.sourceRef && <div><dt>{t("collaboration.workerSourceRef")}</dt><dd>{selectedWorker.workspace.sourceRef}</dd></div>}
+              {selectedWorker.workspace?.sourceRef && <div><dt>{t("collaboration.workerSourceRef")}</dt><dd>{[selectedWorker.workspace.sourceKind && t(`collaboration.source.${selectedWorker.workspace.sourceKind}`),
+                selectedWorker.workspace.sourceRef].filter(Boolean).join(" · ")}</dd></div>}
               <div><dt>{t("settings.provider")}</dt><dd>{selectedWorker.route.providerId ?? t("common.none")}</dd></div>
               <div><dt>{t("controls.model")}</dt><dd>{selectedWorker.route.modelId ?? t("common.none")}</dd></div>
               <div><dt>{t("controls.effort")}</dt><dd>{selectedWorker.route.effort ?? t("common.none")}</dd></div>

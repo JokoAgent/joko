@@ -114,7 +114,7 @@ export function createCollaborationConnectService<Actor>(
       if (!request.lead || !request.targetId) throw new ConnectError("Choose a Lead and Worker project.", Code.InvalidArgument);
       const review = await owner().previewWorkerProject(request.lead, request.targetId, request.workspace ?? { createWorktree: false }, signal);
       return create(contract.PreviewCollaborationWorkerProjectResponseSchema, {
-        ...review, targetRevision: toProtoRevision(BigInt(review.targetRevision)), backendGeneration: BigInt(review.backendGeneration),
+        ...review, sourceKind: toWorkerSourceKind(review.sourceKind), targetRevision: toProtoRevision(BigInt(review.targetRevision)), backendGeneration: BigInt(review.backendGeneration),
         defaultPermissionMode: toProtoPermissionMode(review.defaultPermissionMode)
       });
     })),
@@ -532,7 +532,7 @@ function toProtoWorker(worker: CollaborationWorkerProjection): contract.Collabor
     goalId: worker.goalId,
     ...(worker.parentWorkerId === undefined ? {} : { parentWorkerId: worker.parentWorkerId }),
     ...(worker.sessionId === undefined ? {} : { sessionId: worker.sessionId }),
-    ...(worker.workspace === undefined ? {} : { workspace: worker.workspace }),
+    ...(worker.workspace === undefined ? {} : { workspace: { ...worker.workspace, sourceKind: toWorkerSourceKind(worker.workspace.sourceKind) } }),
     route: create(contract.CollaborationWorkerRouteSchema, {
       backendId: worker.backendId,
       targetId: worker.targetId,
@@ -582,6 +582,12 @@ function toProtoDispatch(dispatch: CollaborationDispatchRecord): contract.Collab
     updatedAt: toProtoTimestamp(dispatch.updatedAt),
     revision: toProtoRevision(dispatch.revision)
   });
+}
+
+function toWorkerSourceKind(kind: import("./collaboration-worker-workspace.js").WorkerSourceKind | undefined) {
+  const values = contract.CollaborationWorkerSourceKind;
+  return kind ? { current: values.CURRENT, explicit: values.EXPLICIT, remembered: values.REMEMBERED,
+    noPreference: values.NO_PREFERENCE, unavailablePreference: values.UNAVAILABLE_PREFERENCE }[kind] : values.UNSPECIFIED;
 }
 
 function toProtoGoalStatus(status: CollaborationGoalStatus): contract.CollaborationGoalStatus {

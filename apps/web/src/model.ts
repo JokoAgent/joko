@@ -395,6 +395,8 @@ export interface CollaborationDraftLeadView {
   readonly expectedBackendGeneration: bigint;
 }
 
+export type WorkerSourceKind = "explicit" | "current" | "remembered" | "noPreference" | "unavailablePreference";
+
 export interface CollaborationWorkerProjectReviewView {
   readonly targetId: string;
   readonly targetRevision: bigint;
@@ -402,6 +404,8 @@ export interface CollaborationWorkerProjectReviewView {
   readonly backendGeneration: bigint;
   readonly workingDirectory: string;
   readonly sourceCommit?: string;
+  readonly sourceRef?: string;
+  readonly sourceKind?: WorkerSourceKind;
   readonly defaultPermissionMode: PermissionMode;
   readonly projectFingerprint: string;
 }
@@ -1066,7 +1070,7 @@ export interface CollaborationWorkerRouteView {
 
 export interface CollaborationWorkerView {
   readonly partner?: CollaborationPartnerView;
-  readonly workspace?: { readonly workingDirectory: string; readonly worktreePath?: string; readonly sourceRef?: string };
+  readonly workspace?: { readonly workingDirectory: string; readonly worktreePath?: string; readonly sourceRef?: string; readonly sourceKind?: WorkerSourceKind };
   readonly id: string;
   readonly revision: bigint;
   readonly goalId: string;

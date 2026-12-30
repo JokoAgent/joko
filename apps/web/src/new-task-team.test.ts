@@ -291,3 +291,28 @@ it.each(["pending", "missing", "confirmed", "uncertain", "rejected", "wrong-rele
     expect(create).not.toHaveBeenCalled();
     expect(send).not.toHaveBeenCalled();
   });
+
+it("keeps the reviewed Worker branch and selection reason separate from the user's explicit source", async () => {
+  const identity = { id: "original", displayName: "Indigo", profileVersion: 4n };
+  const form = { ...member, providerId: "", modelId: "", createWorktree: true, sourceRef: "",
+    partner: { id: identity.id, name: identity.displayName, version: "4" } };
+  let sourceKind = "remembered", sourceRef = "refs/heads/topic";
+  const api = { state: { activeProfile: profile, connectionState: "connected", snapshot: project() },
+    listDraftCollaborationPartners: async () => [identity],
+    previewCollaborationWorkerProject: async () => ({ targetId: "repo", targetRevision: 4n, backendId: "pi", backendGeneration: 3n,
+      defaultPermissionMode: "ask", workingDirectory: "/project", projectFingerprint: "sha256:" + "4".repeat(64),
+      sourceCommit: "a".repeat(40), sourceRef, sourceKind }) } as unknown as AppController;
+  const signal = new AbortController().signal;
+  const { review } = await inspectTeamMember(api, "repo", form, signal);
+  expect(review).toMatchObject({ sourceKind, sourceRef, commit: "a".repeat(40) });
+  const checked = { ...form, review };
+  expect(validTaskTeam({ ...team, members: [checked] })).toBe(true);
+  const selected = await checkedMember(api, "repo", checked, signal);
+  if (selected.kind !== "local") throw new Error("Missing local route");
+  expect(selected.draft.workspace).not.toHaveProperty("sourceRef");
+  sourceKind = "unavailablePreference";
+  await expect(checkedMember(api, "repo", checked, signal)).rejects.toThrow("Review each member");
+  sourceKind = "remembered";
+  sourceRef = "refs/heads/main";
+  await expect(checkedMember(api, "repo", checked, signal)).rejects.toThrow("Review each member");
+});

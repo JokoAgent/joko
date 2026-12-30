@@ -248,7 +248,7 @@ export function NewTaskTeamEditor({ controller, t, team, onChange, lead, dialogu
               projectMode: "project", dialogueBackendId: undefined })} /></label>
           <label className="choice"><CheckboxControl checked={member.createWorktree} onChange={e => patch({ createWorktree: e.target.checked,
             ...(member.projectMode === "dialogue" && { projectMode: "project" as const, dialogueBackendId: undefined }) })} />{t("collaboration.workerWorktree")}</label>
-          {member.createWorktree && <label>{t("collaboration.workerSourceRef")}<input maxLength={1024} placeholder="HEAD" value={member.sourceRef}
+          {member.createWorktree && <label>{t("collaboration.workerSourceRef")}<input maxLength={1024} placeholder={t("collaboration.sourceDefault")} value={member.sourceRef}
             onChange={e => patch({ sourceRef: e.target.value })} /></label>}
         </> : lead && <>
           {pendingDialogue && <p className="wide">{zh ? "这个模板成员需要新建并信任空白对话工作区。" :
@@ -276,7 +276,9 @@ export function NewTaskTeamEditor({ controller, t, team, onChange, lead, dialogu
             {zh ? "移除成员" : "Remove member"}
           </Button>}
         </div>
-        <p className="wide" role="status">{confirmed(member) ? [member.review!.directory, member.review!.commit?.slice(0, 12),
+        <p className="wide" role="status">{confirmed(member) ? [member.review!.directory,
+          member.review!.sourceKind && t(`collaboration.source.${member.review!.sourceKind}`), member.review!.sourceRef,
+          member.review!.commit?.slice(0, 12),
           t(permissionLabels[member.permissionMode])].filter(Boolean).join(" · ") : zh ? "等待复核" : "Review required"}</p>
       </div>}
       {!recovery && <><div className="new-task-team__bar">

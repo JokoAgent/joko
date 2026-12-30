@@ -22,6 +22,8 @@ export interface TeamReview {
   readonly scope: string;
   readonly directory: string;
   readonly commit?: string;
+  readonly sourceRef?: string;
+  readonly sourceKind?: import("./model.js").WorkerSourceKind;
   readonly fingerprint?: string;
   readonly modelGroupRevision?: string;
 }
@@ -130,7 +132,12 @@ function validMember(item: unknown): item is TeamMember {
     && optional(item["partner"], value => !item["computer"] && record(value) && id(value["id"]) && version(value["version"])
       && value["version"] !== "0" && id(value["name"]))
     && (review === undefined || record(review) && id(review["scope"]) && text(review["directory"], 32_768)
-      && optional(review["commit"], id) && optional(review["fingerprint"], id) && optional(review["modelGroupRevision"], version));
+      && (review["commit"] === undefined
+        ? review["sourceRef"] === undefined && review["sourceKind"] === undefined
+        : item["createWorktree"] && id(review["commit"]) && text(review["sourceRef"], 1024) && !!review["sourceRef"]
+          && !/[\0-\x1f\x7f]/u.test(review["sourceRef"])
+          && ["explicit", "current", "remembered", "noPreference", "unavailablePreference"].some(kind => kind === review["sourceKind"]))
+      && optional(review["fingerprint"], id) && optional(review["modelGroupRevision"], version));
 }
 
 export function validTaskTeam(value: unknown): value is NewTaskTeamDraft {
@@ -326,7 +333,8 @@ export async function inspectTeamMember(controller: AppController, leadTargetId:
     if (result.targetId !== member.targetId || result.backendId !== backend.id
       || result.backendGeneration !== project.expectedBackendGeneration || result.targetRevision !== project.expectedTargetRevision) throw bad();
     if (member.followDefault && result.defaultPermissionMode !== permissionMode) throw bad();
-    review = { scope, directory: result.workingDirectory, fingerprint: result.projectFingerprint, commit: result.sourceCommit, modelGroupRevision };
+    review = { scope, directory: result.workingDirectory, fingerprint: result.projectFingerprint, commit: result.sourceCommit,
+      sourceKind: result.sourceKind, sourceRef: result.sourceRef, modelGroupRevision };
     selected = { kind: "local", draft: { label, role, assignment: "", targetId: member.targetId,
       workspace: { ...workspace, workingDirectory: directory || result.workingDirectory },
       expectedProjectFingerprint: result.projectFingerprint, permissionMode, planMode, fastMode, ...(effort && { effort }),
@@ -340,6 +348,7 @@ export async function inspectTeamMember(controller: AppController, leadTargetId:
 export async function checkedMember(controller: AppController, targetId: string, member: TeamMember, signal: AbortSignal) {
   const { selected, review } = await inspectTeamMember(controller, targetId, member, signal);
   if (!member.review || member.review.scope !== review.scope || member.review.fingerprint !== review.fingerprint
+    || member.review.sourceRef !== review.sourceRef || member.review.sourceKind !== review.sourceKind
     || member.review.commit !== review.commit || member.review.modelGroupRevision !== review.modelGroupRevision
     || member.review.directory !== review.directory) throw invalidTeam(controller);
   return selected;
