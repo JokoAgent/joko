@@ -1684,7 +1684,14 @@ async function verifyAndroidGroupFavorite(second: Awaited<ReturnType<typeof prov
     if (label === "Cancel") await screenshot("group-favorite-menu");
     const choice = await view.wait(button(label), "the group alert action " + label);
     await interaction("tap", () => tapNode(choice));
-    await view.wait(action("Phone review"), "the original group row after the alert");
+    // Closing a system alert can return Android focus to the first field.
+    // Reacquire the original form, then the still expanded group. Never
+    // reopen the picker or select a model to make the readback pass.
+    await view.wait(item => item.resourceId?.endsWith("newTask.form") === true && item.scrollable === true,
+      "the original new task form after the group alert");
+    await view.scroll(item => item.clickable && shows(item, "Phone review"), "the original group row after the alert",
+      "later", "newTask.form", true);
+    await view.wait(action("Phone review"), "the enabled original group after saving");
   };
   await inspect(false);
   await choose("Cancel");
