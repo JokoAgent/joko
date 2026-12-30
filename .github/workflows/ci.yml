@@ -2158,10 +2158,10 @@ jobs:
         shell: bash
         run: pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/Inspector.trees.test.tsx src/components/Inspector.browser-panel.test.tsx src/components/Composer.model-source.test.tsx
 
-      - name: Check saved connection and MCP removal confirmations
+      - name: Check managed startup, saved connections and MCP removal confirmations
         if: ${{ matrix.workload == 'browser-regressions' && !cancelled() && steps.source_check.outcome == 'success' }}
         shell: bash
-        run: pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/ConnectionScreen.test.tsx src/components/ConnectionScreen.connection-choice.test.tsx src/components/McpServerEditor.test.tsx src/local-state-credentials.test.ts src/controller.native-task-status-source.test.tsx
+        run: pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/ConnectionScreen.test.tsx src/components/ConnectionScreen.connection-choice.test.tsx src/components/McpServerEditor.test.tsx src/local-state-credentials.test.ts src/controller.native-task-status-source.test.tsx src/controller.event-connection.test.tsx
 
       - name: Check product feedback review and the original GitHub publication receipt
         if: ${{ matrix.workload == 'browser-regressions' && !cancelled() && steps.source_check.outcome == 'success' }}
