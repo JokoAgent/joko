@@ -160,6 +160,24 @@ it("keeps copy failures on the code that was visible when the clipboard was requ
     expect(document.body.textContent).not.toContain(t("inputHandoff.qrCopied"));
   } finally { vi.unstubAllGlobals(); }
 });
+it("keeps the input dialog above navigation in the originating document and returns focus there", async () => {
+  const frame = document.createElement("iframe");
+  document.body.append(frame);
+  const owner = frame.contentDocument!;
+  const task = owner.body.appendChild(owner.createElement("div"));
+  const root = createRoot(task);
+  roots.push(root);
+  await act(async () => root.render(<InputHandoffCard t={t} api={api().value} snapshot={snapshot()} viewer={{ local: true }} />));
+  const opener = [...task.querySelectorAll("button")].find(node => node.textContent === "在此设备填写")!;
+  opener.focus();
+  await act(async () => opener.click());
+  expect(task.querySelector('[role="dialog"]')).toBeNull();
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+  expect(owner.body.querySelector('[role="dialog"]')?.contains(owner.activeElement)).toBe(true);
+  await act(async () => { owner.dispatchEvent(new owner.defaultView!.KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
+  expect(owner.body.querySelector('[role="dialog"]')).toBeNull();
+  expect(owner.activeElement).toBe(opener);
+});
 it("translates product controls in English while keeping the external form text", async () => {
   const f = api();
   await mount(<InputHandoffCard api={f.value} snapshot={snapshot({ source: { app: "Browser", warning: "insecure" }, agentControlled: true })} viewer={{ local: true }} t={(key, values) => translate("en", key, values)} />);

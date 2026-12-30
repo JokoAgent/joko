@@ -43,6 +43,7 @@ export function InputHandoffCard({ api, snapshot, viewer, t }: { readonly t: Tra
   return <InputHandoffStep key={stepKey} following={following} setFollowing={setFollowing} api={api} snapshot={snapshot} viewer={viewer} t={t} />;
 }
 function InputHandoffStep({ api, snapshot, viewer, t, following, setFollowing }: { readonly following: boolean; readonly setFollowing: (value: boolean) => void; readonly t: Translator; readonly api: InputHandoffApi; readonly snapshot: InputHandoffSnapshot; readonly viewer: InputHandoffPanelProps["viewer"] }): JSX.Element {
+  const [card, setCard] = useState<HTMLElement | null>(null);
   const [accepted, setAccepted] = useState<number>(), started = useRef(false);
   const waiting = accepted !== undefined && !(snapshot.failure && snapshot.revision > accepted);
   const raise = snapshot.directSignIn && snapshot.canBringToFront && api.bringInputHandoffToFront;
@@ -135,7 +136,7 @@ function InputHandoffStep({ api, snapshot, viewer, t, following, setFollowing }:
     } else window.open(link.url, "_blank", "noopener,noreferrer");
   };
   const phase = phaseText(waiting && actionable ? { ...snapshot, phase: "working" } : snapshot, now, t);
-  return <section className="input-handoff-card" aria-label={t("inputHandoff.title")}>
+  return <section ref={setCard} className="input-handoff-card" aria-label={t("inputHandoff.title")}>
     <div className="input-handoff-heading"><div><strong>{t("inputHandoff.needed")}</strong><p>{snapshot.accountVerification ? t("inputHandoff.verifyAccount") : snapshot.purpose}</p></div><Pill>{phase}</Pill></div>
     <div className="input-handoff-source"><span>{snapshot.source.app}{snapshot.source.window ? ` · ${snapshot.source.window}` : ""}</span>{snapshot.source.origin && <code>{snapshot.source.origin}</code>}</div>
     {snapshot.requester && <p className="input-handoff-muted">{t("inputHandoff.requester", { name: snapshot.requester })}</p>}
@@ -159,7 +160,10 @@ function InputHandoffStep({ api, snapshot, viewer, t, following, setFollowing }:
       {!snapshot.terminal && <Button tone="ghost" disabled={busy} onClick={() => void decide("cancel")}>{t("inputHandoff.cancel")}</Button>}
     </div>
     {error && <p role="alert" className="input-handoff-warning">{error}</p>}
-    <Modal open={open && actionable && !held && !waiting && snapshot.qr !== "scanned"} title={snapshot.qr === "scan" ? t("inputHandoff.scanQr") : t("inputHandoff.fillStep")} onClose={() => { if (!busy) { if (snapshot.accountVerification) void decide("cancel"); else close(); } }} closeLabel={t(snapshot.accountVerification ? "inputHandoff.cancel" : "common.close")} showClose className="input-handoff-modal">
+    <Modal ownerDocument={card?.ownerDocument} open={card !== null && open && actionable && !held && !waiting && snapshot.qr !== "scanned"}
+      title={snapshot.qr === "scan" ? t("inputHandoff.scanQr") : t("inputHandoff.fillStep")}
+      onClose={() => { if (!busy) { if (snapshot.accountVerification) void decide("cancel"); else close(); } }}
+      closeLabel={t(snapshot.accountVerification ? "inputHandoff.cancel" : "common.close")} showClose className="input-handoff-modal">
         <p>{snapshot.source.origin ?? snapshot.source.app}</p>
         {snapshot.picture ? <>
           {picture && "accountVerification" in picture
