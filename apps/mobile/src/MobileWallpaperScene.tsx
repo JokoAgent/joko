@@ -49,22 +49,25 @@ export function WallpaperScene({ preset }: { preset: MobileWallpaperPreset }) {
 export function MobileWallpaperScene({ preset, moving, blur }: {
   preset: MobileWallpaperPreset; moving: boolean; blur: number;
 }) {
+  return <View style={[StyleSheet.absoluteFill, blur ? { filter: [{ blur }] } : null]} testID="wallpaper.preset">
+    {moving ? <MovingWallpaperScene preset={preset} /> : <WallpaperScene preset={preset} />}
+  </View>;
+}
+
+function MovingWallpaperScene({ preset }: { preset: MobileWallpaperPreset }) {
   const [motion] = useState(() => new Animated.Value(0));
   useEffect(() => {
-    if (!moving) { motion.setValue(0); return; }
     const slide = (toValue: number) => Animated.timing(motion, {
       toValue, duration: 14_000, useNativeDriver: true, isInteraction: false
     });
     const loop = Animated.loop(Animated.sequence([slide(1), slide(0)]));
     loop.start();
     return () => loop.stop();
-  }, [moving, motion]);
-  return <View style={[StyleSheet.absoluteFill, blur ? { filter: [{ blur }] } : null]} testID="wallpaper.preset">
-    <Animated.View style={[StyleSheet.absoluteFill, moving && { transform: [
-      { scale: motion.interpolate({ inputRange: [0, 1], outputRange: [1.12, 1.22] }) },
-      { translateX: motion.interpolate({ inputRange: [0, 1], outputRange: [-9, 9] }) }
-    ] }]}>
-      <WallpaperScene preset={preset} />
-    </Animated.View>
-  </View>;
+  }, [motion]);
+  return <Animated.View style={[StyleSheet.absoluteFill, { transform: [
+    { scale: motion.interpolate({ inputRange: [0, 1], outputRange: [1.12, 1.22] }) },
+    { translateX: motion.interpolate({ inputRange: [0, 1], outputRange: [-9, 9] }) }
+  ] }]}>
+    <WallpaperScene preset={preset} />
+  </Animated.View>;
 }

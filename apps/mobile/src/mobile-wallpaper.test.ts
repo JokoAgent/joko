@@ -48,9 +48,8 @@ vi.mock("react-native", async () => {
   return {
     Platform: { get OS() { return motion.platform; } },
     Animated: {
-      View: ({ children }: { children?: ReactNode }) => React.createElement("div", {}, children),
+      View: ({ children }: { children?: ReactNode }) => React.createElement("div", { "data-animated-layer": "yes" }, children),
       Value: class {
-        setValue() {}
         interpolate() { return 0; }
       },
       timing: vi.fn(),
@@ -362,6 +361,36 @@ describe("Mobile global wallpaper (iOS + Android) and WCAG contrast bounds", () 
     expect(contrastRatio("#242a2d", compositeFill(reading100, "#000000"))).toBeGreaterThanOrEqual(7);
   });
 
+  it.each(["android", "ios"])("retires the native %s transform when restoring the same static preset", async platform => {
+    const host = document.createElement("div");
+    const root = createRoot(host);
+    const render = (dynamic: boolean) => act(async () => {
+      root.render(createElement(MobileWallpaperBackdrop, { file: "ember", dynamic, fill: "#15191d", dark: false,
+        appearance: { visibility: 12, blur: 0 } }));
+    });
+    try {
+      motion.platform = platform;
+      await render(false);
+      const artwork = host.querySelector("svg")!.getAttribute("data-xml");
+      await render(true);
+      const moving = host.querySelector("[data-animated-layer]")!;
+      expect(moving.querySelector("svg")!.getAttribute("data-xml")).toBe(artwork);
+      await render(false);
+      expect(host.contains(moving)).toBe(false);
+      expect(host.querySelector("[data-animated-layer]")).toBeNull();
+      expect(host.querySelector("svg")!.getAttribute("data-xml")).toBe(artwork);
+      await render(true);
+      expect(host.querySelector("[data-animated-layer]")).not.toBe(moving);
+      expect(motion.start).toHaveBeenCalledTimes(2);
+      expect(motion.stop).toHaveBeenCalledTimes(1);
+    } finally {
+      await act(async () => root.unmount());
+      motion.platform = "ios";
+      motion.start.mockClear();
+      motion.stop.mockClear();
+    }
+  });
+
   it("renders five different local scenes and stops motion for still, reduced and invisible backgrounds", async () => {
     const host = document.createElement("div");
     const root = createRoot(host);
@@ -390,6 +419,7 @@ describe("Mobile global wallpaper (iOS + Android) and WCAG contrast bounds", () 
       await render("tide", true);
       expect(motion.stop).toHaveBeenCalledOnce();
       expect(host.querySelector("svg")).not.toBeNull();
+      expect(host.querySelector("[data-animated-layer]")).toBeNull();
       motion.reduced = false;
       await render("tide", true);
       await render("tide", true, 0);
