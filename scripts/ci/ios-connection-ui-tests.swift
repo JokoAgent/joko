@@ -1355,7 +1355,9 @@ final class JokoConnectionUITests: XCTestCase {
         func reveal(_ label: String) -> XCUIElement {
             let button = app.buttons[label].firstMatch
             wait(button, "exists == true AND enabled == true", timeout: 20)
-            for _ in 0..<4 where !button.isHittable || !app.frame.contains(button.frame) { app.swipeUp() }
+            for _ in 0..<4 where !button.isHittable || !app.frame.contains(button.frame) {
+                if button.frame.midY < app.frame.midY { app.swipeDown() } else { app.swipeUp() }
+            }
             waitForStableLayout(button, requireButton: true)
             return button
         }
@@ -1386,6 +1388,18 @@ final class JokoConnectionUITests: XCTestCase {
         inspect(true)
         try observe("favorite-saved")
         screenshot("group-favorite-saved")
+        tapPresentedButton(reveal("Model"))
+        tapPresentedButton(reveal("Show models: Favorites"))
+        wait(app.buttons["Show models: Favorites"].firstMatch, "exists == true AND selected == true")
+        let group = reveal("Phone review")
+        XCTAssertEqual(app.buttons.matching(NSPredicate(format: "label == %@", "Phone review")).count, 1)
+        XCTAssertFalse(group.isSelected)
+        XCTAssertTrue(reveal("Remove favorite · Phone review").isSelected)
+        XCTAssertFalse(app.buttons["Use a specific model"].firstMatch.exists)
+        screenshot("group-favorite-filter")
+        tapPresentedButton(reveal("Model"))
+        tapPresentedButton(reveal("Model group · Use a specific model"))
+        inspect(true)
         choose("Remove favorite")
         inspect(false)
         screenshot("group-favorite-removed")

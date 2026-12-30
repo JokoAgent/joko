@@ -54,7 +54,7 @@ test("requires every paired iOS observation, plugin screen frame, shortcut trans
     "extensions-all", "extensions-unavailable", "extensions-restored", "extensions-market", "extension-source",
     "diagnostics-recording", "diagnostics-shared", "plugin-screen-preview", "plugin-screen-controlled", "shortcut-guide",
     "shortcut-blue", "shortcut-gold", "shortcut-minimized", "shortcut-restored", "group-favorite-menu", "group-favorite-saved",
-    "group-favorite-removed", "worker-configured", "worker-remembered", "automation-original", "automation-returned", "account-invitations", "account-withdrawn",
+    "group-favorite-filter", "group-favorite-removed", "worker-configured", "worker-remembered", "automation-original", "automation-returned", "account-invitations", "account-withdrawn",
     "account-member-note"].map(name => ({ name, screenshotExported: true }));
   const widget = { verified: true };
   assert.deepEqual(computerPhases, receipts.verified);

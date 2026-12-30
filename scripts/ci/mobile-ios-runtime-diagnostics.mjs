@@ -15,7 +15,7 @@ export const computerPhases = ["prepare", "pair", "catalog-interrupt", "catalog-
 export const computerScreenshots = ["usage-all", "usage-source", "usage-automatic", "usage-widget-sources",
   "extensions-all", "extensions-unavailable", "extensions-restored", "extensions-market", "extension-source",
   "diagnostics-recording", "diagnostics-shared", "plugin-screen-preview", "plugin-screen-controlled", "shortcut-guide", "shortcut-blue",
-  "shortcut-gold", "shortcut-minimized", "shortcut-restored", "group-favorite-menu", "group-favorite-saved", "group-favorite-removed",
+  "shortcut-gold", "shortcut-minimized", "shortcut-restored", "group-favorite-menu", "group-favorite-saved", "group-favorite-filter", "group-favorite-removed",
   "worker-configured", "worker-remembered", "automation-original", "automation-returned", "account-invitations", "account-withdrawn", "account-member-note"];
 
 export function computerVerified(observations, widgetUsage, steps) {

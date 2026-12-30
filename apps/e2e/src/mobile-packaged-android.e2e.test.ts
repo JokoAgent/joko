@@ -101,7 +101,7 @@ const evidenceSteps = {
   "play-plugin-shortcut": { action: "plugin-shortcut", assertions: ["installed-card-and-header", "localized-guide",
     "script-from-original-snapshot", "touch-changes-state", "minimize-resume-preserves-document", "original-card-and-task-no-extra-run"] },
   "toggle-group-favorite": { action: "model-picker", assertions: ["original-paired-pi-project", "long-press-cancel-no-write",
-    "one-favorite-write-per-toggle", "unchanged-group-and-specific-model", "original-connection-and-no-extra-run"] },
+    "one-favorite-write-per-toggle", "group-in-model-favorites", "unchanged-group-and-specific-model", "original-connection-and-no-extra-run"] },
   "restore-worker-choices": { action: "collaboration", assertions: ["original-paired-pi-project", "reviewer-in-configured-draft",
     "fresh-role-after-removal", "explicit-ask-and-original-group-remembered", "unchanged-pairing-goals-tasks-and-runs"] },
   "switch-automation-computers": { action: "automation", assertions: ["both-authenticated-list-owners", "original-template-on-both-computers",
@@ -145,7 +145,7 @@ type EvidenceScreenshot = "header" | "device-terminal" | "actions" | "timeline" 
   | "diagnostics-recording" | "diagnostics-shared" | "account-invitations" | "account-withdrawn" | "account-member-note" | "read-account-member-note-error"
   | "plugin-screen-preview" | "plugin-screen-key" | "plugin-screen-delta" | "plugin-screen-rotated" | "view-plugin-screen-error"
   | "shortcut-guide" | "shortcut-blue" | "shortcut-gold" | "shortcut-minimized" | "shortcut-restored" | "shortcut-row-restored" | "play-plugin-shortcut-error"
-  | "group-favorite-menu" | "group-favorite-saved" | "group-favorite-removed" | "toggle-group-favorite-error"
+  | "group-favorite-menu" | "group-favorite-saved" | "group-favorite-filter" | "group-favorite-removed" | "toggle-group-favorite-error"
   | "worker-configured" | "worker-remembered" | "restore-worker-choices-error"
   | "automation-original" | "automation-returned" | "switch-automation-computers-error"
   | "browse-computer-extensions-error" | "consent-to-task-diagnostics-error" | "withdraw-account-invitation-error" | WallpaperFrame;
@@ -1775,6 +1775,22 @@ async function verifyAndroidGroupFavorite(second: Awaited<ReturnType<typeof prov
   await inspect(true);
   second.verifyGroupFavorite("saved");
   await screenshot("group-favorite-saved");
+  const openControl = async (label: string) => {
+    await view.scroll(action(label), label, "later", "newTask.form", true, true);
+    await view.tap(label);
+  };
+  await openControl("Model");
+  await openControl("Show models: Favorites");
+  await view.wait(item => action("Show models: Favorites")(item) && selected(item), "the selected model Favorites source");
+  await view.scroll(action("Phone review"), "the group in model Favorites", "later", "newTask.form", true, true);
+  await waitFor(() => view.refresh(), items => items.filter(action("Phone review")).length === 1
+    && items.some(item => action("Phone review")(item) && !selected(item))
+    && items.some(item => action("Remove favorite · Phone review")(item) && selected(item))
+    && !items.some(action("Use a specific model")), "the saved group outside the group chooser");
+  await screenshot("group-favorite-filter");
+  await openControl("Model");
+  await openControl(picker);
+  await inspect(true);
   await choose("Remove favorite");
   await inspect(false);
   await screenshot("group-favorite-removed");
