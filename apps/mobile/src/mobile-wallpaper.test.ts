@@ -23,7 +23,12 @@ vi.mock("react-native-svg", () => ({
 vi.mock("react-native-safe-area-context", () => ({
   useSafeAreaInsets: () => ({ top: 44, bottom: 0, left: 0, right: 0 }),
 }));
-const motion = vi.hoisted(() => ({ reduced: false, start: vi.fn(), stop: vi.fn() }));
+const motion = vi.hoisted(() => ({ platform: "ios", reduced: false, start: vi.fn(), stop: vi.fn() }));
+vi.mock("expo-image", () => ({
+  Image: ({ testID, source, blurRadius, allowDownscaling, accessible, contentFit, contentPosition, cachePolicy, transition }: import("expo-image").ImageProps) =>
+    createElement("img", { "data-testid": testID, "data-expo": "yes", "data-blur": blurRadius,
+      "data-source": JSON.stringify(source), "data-options": JSON.stringify({ allowDownscaling, accessible, contentFit, contentPosition, cachePolicy, transition }) }),
+}));
 vi.mock("./MobileDrawer", () => ({
   useReducedMotion: () => motion.reduced,
 }));
@@ -41,6 +46,7 @@ vi.mock("react-native", async () => {
     return Object.assign({}, ...list.filter(Boolean).map(item => (Array.isArray(item) ? flatten(item) : item)));
   };
   return {
+    Platform: { get OS() { return motion.platform; } },
     Animated: {
       View: ({ children }: { children?: ReactNode }) => React.createElement("div", {}, children),
       Value: class {
@@ -60,6 +66,7 @@ vi.mock("react-native", async () => {
       return React.createElement("div", {
         ...(testID ? { "data-testid": testID } : {}),
         "data-bg": typeof merged.backgroundColor === "string" ? merged.backgroundColor : undefined,
+        "data-opacity": merged.opacity,
         "data-filter": merged.filter ? JSON.stringify(merged.filter) : undefined,
       }, children);
     },
@@ -389,6 +396,60 @@ describe("Mobile global wallpaper (iOS + Android) and WCAG contrast bounds", () 
       expect(motion.stop).toHaveBeenCalledTimes(2);
       expect(host.querySelector("svg")).toBeNull();
     } finally {
+      motion.reduced = false;
+      await act(async () => root.unmount());
+    }
+  });
+
+  it.each([false, true])("downscales Android stills and retains the original image as blur changes in dark mode %s", async dark => {
+    const host = document.createElement("div");
+    const root = createRoot(host);
+    const fill = dark ? "#15191d" : "#ffffff";
+    const render = (blur: number, dynamic = false, visibility = 60) => act(async () => {
+      root.render(createElement(MobileWallpaperBackdrop, { file: sampleWallpaper, dynamic, fill, dark, appearance: { blur, visibility } }));
+    });
+    const image = () => host.querySelector('[data-testid="wallpaper.image"]');
+    const tint = () => host.querySelector('[data-testid="wallpaper.staticBlurTint"]');
+    motion.platform = "android";
+    try {
+      await render(0);
+      const original = image();
+      expect(original?.getAttribute("data-expo")).toBe("yes");
+      expect(original?.getAttribute("data-source")).toBe(JSON.stringify({ uri: sampleWallpaper.imageUri }));
+      expect(JSON.parse(original!.getAttribute("data-options")!)).toEqual({ allowDownscaling: true, accessible: false,
+        contentFit: "cover", contentPosition: "center", cachePolicy: "memory-disk", transition: 0 });
+      expect(original?.hasAttribute("data-blur")).toBe(false);
+      expect(tint()).toBeNull();
+      for (const [level, radius, alpha] of [[1, 1, dark ? 8 : 9], [4, 5, dark ? 35 : 39], [10, 13, dark ? 87 : 99],
+        [20, 25, dark ? 175 : 198], [42, 25, dark ? 175 : 198]] as const) {
+        await render(level);
+        expect(image()).toBe(original);
+        expect(original?.getAttribute("data-blur")).toBe(String(radius));
+        expect(tint()?.getAttribute("data-bg")).toBe(fill);
+        expect(Number(tint()?.getAttribute("data-opacity"))).toBeCloseTo(alpha / 255, 7);
+        expect(original?.nextElementSibling).toBe(tint());
+        expect(tint()?.nextElementSibling?.getAttribute("data-testid")).toBe("wallpaper.scrim");
+      }
+      for (const invalid of [0, -1, Number.NaN]) {
+        await render(invalid);
+        expect(image()).toBe(original);
+        expect(original?.hasAttribute("data-blur")).toBe(false);
+        expect(tint()).toBeNull();
+      }
+      await render(20, true);
+      expect(image()?.hasAttribute("data-expo")).toBe(false);
+      expect(host.querySelector("video")).not.toBeNull();
+      expect(tint()).toBeNull();
+      motion.reduced = true;
+      await render(20, true);
+      expect(host.querySelector("video")).toBeNull();
+      expect(image()?.getAttribute("data-expo")).toBe("yes");
+      expect(image()?.getAttribute("data-blur")).toBe("25");
+      await render(20, true, 0);
+      expect(image()).toBeNull();
+      expect(tint()).toBeNull();
+    } finally {
+      motion.platform = "ios";
       motion.reduced = false;
       await act(async () => root.unmount());
     }

@@ -1,10 +1,12 @@
 import { lazy, Suspense, type ComponentType } from "react";
-import { Image, StyleSheet, View } from "react-native";
+import { Image, Platform, StyleSheet, View } from "react-native";
+import { Image as ExpoImage } from "expo-image";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { MobileWallpaperScene } from "./MobileWallpaperScene";
 import { useReducedMotion } from "./MobileDrawer";
 import {
   defaultWallpaperAppearance,
+  normalizeWallpaperBlur,
   wallpaperReadingFill,
   wallpaperScrimOpacity,
   type CustomWallpaper,
@@ -44,7 +46,12 @@ export function MobileWallpaperBackdrop({
       />
     );
   }
-  const blur = appearance.blur > 0 ? appearance.blur : 0;
+  const blur = normalizeWallpaperBlur(appearance.blur);
+  const video = typeof file !== "string" && dynamic && !reduced ? file.videoUri : undefined;
+  const androidStill = Platform.OS === "android" && typeof file !== "string" && !video;
+  // Map the 0–20 control to the Android image transform's 0–25 radius.
+  const radius = Math.round(blur * 25 / 20);
+  const tint = Math.floor(255 * (blur / 20) * (dark ? 0.69 : 0.78)) / 255;
   return (
     <View
       pointerEvents="none"
@@ -53,20 +60,34 @@ export function MobileWallpaperBackdrop({
       importantForAccessibility="no-hide-descendants"
       style={[StyleSheet.absoluteFill, styles.clip]}
     >
-      {typeof file === "string" ? <MobileWallpaperScene preset={file} moving={dynamic && !reduced} blur={blur} /> : <Image
+      {typeof file === "string" ? <MobileWallpaperScene preset={file} moving={dynamic && !reduced} blur={blur} /> : androidStill ? <ExpoImage
+        testID="wallpaper.image"
+        accessible={false}
+        source={{ uri: file.imageUri }}
+        allowDownscaling
+        contentFit="cover"
+        contentPosition="center"
+        cachePolicy="memory-disk"
+        transition={0}
+        blurRadius={radius || undefined}
+        style={StyleSheet.absoluteFill}
+      /> : <Image
         testID="wallpaper.image"
         source={{ uri: file.imageUri }}
         resizeMode="cover"
         blurRadius={blur > 0 ? blur : undefined}
         style={StyleSheet.absoluteFill}
       />}
-      {typeof file !== "string" && dynamic && !reduced && file.videoUri && (
+      {androidStill && tint > 0 && (
+        <View testID="wallpaper.staticBlurTint" style={[StyleSheet.absoluteFill, { backgroundColor: fill, opacity: tint }]} />
+      )}
+      {video && (
         <View
           testID="wallpaper.video"
           style={[StyleSheet.absoluteFill, blur > 0 ? { filter: [{ blur }] } : null]}
         >
           <Suspense fallback={null}>
-            <Motion key={file.videoUri} uri={file.videoUri} />
+            <Motion key={video} uri={video} />
           </Suspense>
         </View>
       )}
