@@ -65,6 +65,8 @@ const evidenceSteps = {
   "open-imported-history": { action: "external-import", assertions: ["two-ready-tasks", "original-projects-and-source-bytes", "exact-codex-task-opened", "no-extra-runs"] },
   "restore-accepted-input": { action: "lifecycle", assertions: ["original-queue-and-operation", "persisted-input-after-earlier-answer-before-and-after-reopen", "no-dispatch-while-paused"] },
   "settle-restored-input": { action: "lifecycle", assertions: ["original-run-completed", "single-canonical-input-before-reply", "no-duplicate-send-after-reopen"] },
+  "leave-automation-draft": { action: "automation", assertions: ["clean-back-without-alert", "dirty-system-back-alert", "keep-original-template",
+    "swipe-header-discard", "new-editor-clean", "unchanged-schedule-catalog"] },
   "read-over-imported-wallpaper": { action: "appearance", assertions: ["system-photo-picker", "five-built-in-scenes", "ember-static-animated-static-off",
     "return-to-original-import-without-reselecting", "light-and-dark-visibility-0-12-90", "blur-removes-photo-detail-and-restores-it",
     "original-image-restored-after-zero", "four-rendered-markdown-text-contrasts"] },
@@ -114,6 +116,7 @@ type EvidenceScreenshot = "header" | "device-terminal" | "actions" | "timeline" 
   | "cross-project-import-progress" | "cross-project-import-result" | "cross-project-import-error" | "recovery-anchor-error" | "persisted-accepted-input" | "recovered-accepted-input" | "recovered-canonical-input"
   | "persisted-accepted-input-error" | "recovered-accepted-input-error" | "original-runtime-handoff"
   | "settled-input-error" | "group-settings-error" | "pdf-task-list-error" | "device-terminal-error" | "saved-node-error"
+  | "automation-keep" | "automation-discard" | "leave-automation-draft-error"
   | "handoff-surface-error" | "handoff-expanded-error" | "wallpaper-surface-error" | "wallpaper-ember" | "wallpaper-animated" | "offline-creation-error"
   | "offline-creation-queued" | "offline-creation-reopened" | "offline-creation-original-input"
   | "protected-pdf-entry-error" | "protected-pdf-rejected-password" | "protected-pdf-open" | "protected-pdf-system-share" | "reopened-workspace-pdf"
@@ -1102,6 +1105,7 @@ async function runNativeScenario(): Promise<void> {
     ["imported history", verifyImportedHistory],
     ["protected Workspace PDF", () => verifyAndroidProtectedPdf(current, sessionId)],
     ["accepted input and delivery", () => verifyAndroidAcceptedInput(current, manager, profile.id, connectionId)],
+    ["unsaved Automation draft", () => verifyAndroidAutomationDraft(manager)],
     ["wallpaper appearance", () => verifyAndroidReadingAppearance(current, manager, profile.id)],
     ["runtime handoff", () => verifyAndroidRuntimeHandoff(current, manager, profile.id)],
     ["offline task creation", () => verifyAndroidOfflineCreation(current, manager, profile.id, projectLabel, deviceId, connectionId)],
@@ -1138,7 +1142,7 @@ async function runNativeScenario(): Promise<void> {
         await screenshot("group-settings-error").catch(() => undefined);
       if (failedStep === "browse-computer-extensions" || failedStep === "consent-to-task-diagnostics" || failedStep === "withdraw-account-invitation"
         || failedStep === "read-account-member-note" || failedStep === "view-plugin-screen" || failedStep === "play-plugin-shortcut"
-        || failedStep === "read-group-html")
+        || failedStep === "read-group-html" || failedStep === "leave-automation-draft")
         await screenshot(`${failedStep}-error`).catch(() => undefined);
       failActiveStep();
       await persistEvidence();
@@ -1849,6 +1853,57 @@ async function verifyAndroidAcceptedInput(current: OrchestratorE2eFixture, manag
   expect(acceptedRows().map(item => [item.id, item.operationId, item.runId])).toEqual([[admitted.id, admitted.operationId, admitted.runId]]);
   expect(current.adapter(backendId).sendCalls.filter(input => input.text === recoveryInput)).toHaveLength(1);
   await screenshot("recovered-canonical-input");
+  await completeStep();
+}
+
+async function verifyAndroidAutomationDraft(manager: PairedClient): Promise<void> {
+  await beginStep("leave-automation-draft");
+  const catalog = async () => {
+    const result = await manager.clients.scheduler.listSchedules({});
+    expect(result.page?.nextPageToken).toBeFalsy();
+    return result.schedules.map(row => [row.scheduleId, row.version]);
+  };
+  const before = await catalog();
+  const view = await returnToAndroidTasks();
+  await view.tap("Open menu", true);
+  await view.tap("Automations", true);
+  const open = async () => {
+    await view.wait(node => node.enabled && node.clickable && shows(node, "New"), "the online Automations list");
+    await view.tap("New");
+    await view.wait(node => shows(node, "No unsaved changes"), "a clean Automation editor");
+  };
+  const back = () => interaction("system-back", () => adb("shell", "input", "keyevent", "KEYCODE_BACK"));
+  const confirm = async (label: "Keep editing" | "Discard") => {
+    await view.wait(node => shows(node, "Discard Automation draft?"), "Automation draft discard confirmation");
+    const button = await view.wait(node => node.enabled && node.clickable && node.className === "android.widget.Button"
+      && node.text?.toLowerCase() === label.toLowerCase(), "system alert " + label);
+    await screenshot(label === "Keep editing" ? "automation-keep" : "automation-discard");
+    await interaction("tap", () => tapNode(button));
+  };
+  await open();
+  await back();
+  await open();
+  await view.wait(node => shows(node, "PR gatekeeper") && node.enabled && node.clickable, "the PR template");
+  await view.tap("PR gatekeeper");
+  await view.wait(node => shows(node, "Unsaved changes"), "dirty Automation editor");
+  await back();
+  await confirm("Keep editing");
+  await view.wait(node => shows(node, "Unsaved changes"), "the original unsaved editor after cancelling discard");
+  const name = (node: AndroidUiNode) => node.className === "android.widget.EditText" && node.contentDescription === "Automation name";
+  expect((await view.scroll(name, "original template name in the editable field", "later")).text).toBe("PR gatekeeper");
+  const { bounds } = await view.scroll(node => shows(node, "New Automation"), "the Automation editor header", "earlier");
+  const x = String(Math.round((bounds.x1 + bounds.x2) / 2)), y = Math.round((bounds.y1 + bounds.y2) / 2);
+  const height = Math.max(...view.current()!.map(node => node.bounds.y2));
+  await interaction("swipe", () => adb("shell", "input", "swipe", x, String(y), x, String(Math.round(y + height * 0.38)), "450"));
+  await confirm("Discard");
+  await open();
+  expect((await view.scroll(name, "the fresh Automation name field", "later")).text).not.toBe("PR gatekeeper");
+  await view.scroll(node => shows(node, "Close editor") && node.clickable && node.enabled, "the new editor header", "earlier");
+  await view.tap("Close editor");
+  await view.wait(node => shows(node, "New") && node.enabled && node.clickable, "the Automations list after closing the new draft");
+  await view.tap("Back");
+  await view.wait(node => shows(node, "Open menu"), "Home after leaving Automations");
+  expect(await catalog()).toEqual(before);
   await completeStep();
 }
 
