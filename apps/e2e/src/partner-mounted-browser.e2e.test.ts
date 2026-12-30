@@ -16,6 +16,7 @@ import {
   PublishPartnerNetworkActorRequestSchema,
   GetPartnerDelegationRequestSchema,
   GetPartnerDelegationResponseSchema,
+  GetPartnerGlanceResponseSchema,
   CancelPartnerDelegationRequestSchema,
   CancelPartnerDelegationResponseSchema,
   CreatePartnerNetworkRequestSchema,
@@ -941,17 +942,32 @@ describe("mounted Partner collaboration product chain", () => {
     await page.locator(partnerCard(partner.partnerId)).getByRole("button", { name: "Open task", exact: true }).click();
     const pane = page.locator(`.session-pane[data-input-session-id="${partner.canonicalSessionId}"]`);
     const toggle = pane.locator('.partner-conversation-header[aria-busy="false"] details.partner-glance > summary');
-    await toggle.focus();
-    await page.keyboard.press("Enter");
+    const openGlance = async (keyboard: boolean) => {
+      await toggle.waitFor({ state: "visible" });
+      const [response] = await Promise.all([
+        page.waitForResponse(item => {
+          const url = new URL(item.url());
+          return url.origin === new URL(node.baseUrl).origin && url.pathname === "/joko.v1.PartnerService/GetPartnerGlance";
+        }),
+        keyboard ? toggle.press("Enter") : toggle.click()
+      ]);
+      expect(response.ok()).toBe(true);
+      await pane.locator("details.partner-glance[open]").waitFor({ state: "visible" });
+      const { rows } = fromBinary(GetPartnerGlanceResponseSchema, await response.body());
+      const generation = BigInt(node.application.store.getSession(sessionId).descriptor.binding.generation);
+      expect(rows.filter(row => row.sessionId === sessionId)).toMatchObject([{ title, targetId, generation, online: true }]);
+    };
+    await openGlance(true);
     const sections = pane.locator(".partner-glance__content section");
     const quietSection = sections.filter({ has: page.getByRole("heading", { name: "Silent tasks", exact: true }) });
     await quietSection.getByRole("button", { name: title, exact: true }).waitFor();
     await captureGlance(page, "silent-1280");
     await toggle.click();
+    await pane.locator("details.partner-glance[open]").waitFor({ state: "detached" });
     const active = await sendPartnerPrompt(node, owner, sessionId, "Notify me about this inspection");
     expect(notices).toMatchObject([{ ok: true }, { ok: true }]);
     expect(node.application.store.findSetting("session", sessionId, "task.activity")?.value).toMatchObject({ runId: active, inboxPolicy: "notify" });
-    await toggle.click();
+    await openGlance(false);
     const inbox = sections.filter({ has: page.getByRole("heading", { name: "Inbox", exact: true }) });
     await inbox.getByRole("button").filter({ hasText: title }).waitFor();
     expect(await quietSection.count()).toBe(0);
