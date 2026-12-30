@@ -3,6 +3,7 @@ import type {
   ExtensionCatalogView,
   ExtensionPackagePreviewView,
   ExtensionRecommendationView,
+  ExtensionSuggestionBinding,
   PendingExtensionSuggestionView,
   ResourceView,
   TargetView
@@ -144,7 +145,7 @@ export function extensionSuggestionApplicable(
 /** Resolve only an exact, ready descriptor. Command recommendations additionally
  * need the same live runtime command and a session on the selected backend/target. */
 export function resolvePendingExtensionSuggestion(
-  pending: PendingExtensionSuggestionView,
+  pending: ExtensionSuggestionBinding & Pick<PendingExtensionSuggestionView, "phase" | "runtimeSessionId">,
   catalog: ExtensionCatalogView,
   context: {
     readonly backendId: string;
@@ -177,6 +178,15 @@ export function resolvePendingExtensionSuggestion(
     || !extension.commands.some((command) => command.name === pending.recommendation.command
       && command.sessionId === pending.runtimeSessionId)) return undefined;
   return extension;
+}
+
+export function extensionCommandInDraft(
+  text: string,
+  binding: ExtensionSuggestionBinding | undefined
+): ExtensionSuggestionBinding | undefined {
+  if (!binding?.recommendation.command || /^\s*\/(\S+)/u.exec(text)?.[1] !== binding.recommendation.command) return undefined;
+  const { extensionId, extensionRevision, owner, recommendation, contextKey, backendId, targetId } = binding;
+  return { extensionId, extensionRevision, owner, recommendation, contextKey, backendId, ...(targetId === undefined ? {} : { targetId }) };
 }
 
 export function extensionSuggestionPrompt(

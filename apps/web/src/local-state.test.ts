@@ -183,6 +183,26 @@ describe("owner-scoped delayed-create drafts", () => {
     ]);
   });
 
+  it("saves the suggestion command and original owner without nesting a frozen draft or accepting a different command", async () => {
+    const memory = memoryDatabase();
+    const state = Reflect.construct(LocalState as unknown as Function, [memory.database]) as LocalState;
+    const handoff = pendingExtensionSuggestion();
+    const { extensionId, extensionRevision, owner, contextKey, backendId, targetId } = handoff;
+    const binding = { extensionId, extensionRevision, owner, contextKey, backendId, targetId,
+      recommendation: { ...handoff.recommendation, command: "review" } };
+    const text = "/review Updated request";
+    const form = { ...handoff.draft, text, editorDocument: plainTextToComposerDocument(text),
+      extensionCommand: { ...handoff, ...binding } };
+    await state.saveNewSessionDraft("owner", form);
+    const stored = await state.readNewSessionDraft("owner");
+    expect(stored?.extensionCommand).toEqual(binding);
+    expect(stored?.text).toBe(text);
+    expect(stored?.attachments[0]?.file.name).toBe("notes.txt");
+    expect(await state.readNewSessionDraft("other")).toBeUndefined();
+    expect(normalizeNewSessionLocalDraft({ ...form, text: "/review-other Updated request" })).toBeUndefined();
+    expect(normalizeNewSessionLocalDraft({ ...form, extensionCommand: { ...binding, extensionRevision: "" } })).toBeUndefined();
+  });
+
   it("persists the frozen draft and atomically CASes and consumes one exact nonce", async () => {
     const memory = memoryDatabase();
     const state = Reflect.construct(LocalState as unknown as Function, [memory.database]) as LocalState;

@@ -6401,11 +6401,16 @@ export interface NewSessionModelRequest {
   readonly modelId: string;
 }
 
+/** Owner to recheck on the first runtime while the suggested slash command remains in the draft. */
+export type ExtensionSuggestionBinding = Pick<PendingExtensionSuggestionView,
+  "extensionId" | "extensionRevision" | "owner" | "recommendation" | "contextKey" | "backendId" | "targetId">;
+
 /** Owner/connection-scoped delayed-create state. Attachment bytes stay in the
  * local browser draft store. Extra-directory authority is represented only by
  * opaque approved-record IDs and is revalidated against the current snapshot
  * before it is shown or sent; server paths are never copied into this record. */
 export interface NewSessionLocalDraft {
+  readonly extensionCommand?: ExtensionSuggestionBinding;
   readonly team?: import("./new-task-team.js").NewTaskTeamDraft;
   readonly taskModelGroupId?: string;
   readonly preparation?: ProvisionalTaskReceipt;

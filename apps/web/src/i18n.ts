@@ -3875,7 +3875,7 @@ const en = {
   "extensions.recommendation.install": "Install this Extension to continue. Your original task draft is preserved.",
   "extensions.recommendation.enable": "Enable this Extension to continue your task.",
   "extensions.recommendation.setup": "Finish setting up this Extension to continue your task.",
-  "extensions.recommendation.ready": "This Extension is ready. Return to your original task and send the suggestion once.",
+  "extensions.recommendation.ready": "This Extension is ready. Return to your task to review and edit the suggestion before sending.",
   "extensions.recommendation.changed": "The suggestion or its original project changed. Your draft is preserved; choose the suggestion again.",
   "extensions.recommendation.continue": "Continue task",
   "browser.takeover": "Take over",
@@ -14007,7 +14007,7 @@ const zhBase: Record<MessageKey, string> = {
   "extensions.recommendation.install": "安装此扩展即可继续。原任务草稿已保留。",
   "extensions.recommendation.enable": "启用此扩展以继续任务。",
   "extensions.recommendation.setup": "完成此扩展的配置以继续任务。",
-  "extensions.recommendation.ready": "扩展已经就绪。返回原任务并发送一次建议。",
+  "extensions.recommendation.ready": "扩展已就绪。返回原任务，确认或编辑建议后再发送。",
   "extensions.recommendation.changed": "建议或原项目已经变化。原草稿已保留，请重新选择建议。",
   "extensions.recommendation.continue": "继续任务",
   ...{

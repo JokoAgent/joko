@@ -71,7 +71,7 @@ import { remapComposerInlineMentionReplacement } from "../composer-mention-range
 import { composerMentionsAllowed, resolveComposerMentionPolicy } from "../composer-mention-policy.js";
 import { browserCommentPreviewTag, removeBrowserCommentAndRepairChains } from "../browser-comment-draft.js";
 import { applyPendingExtensionUse, resolvePendingExtensionUse } from "../extension-use-handoff.js";
-import { extensionSuggestionApplicable, extensionSuggestionPrompt, resolvePendingExtensionSuggestion, sameExtensionRecommendation, sameExtensionSuggestionOwner, serializeExtensionSuggestionOwner } from "../extension-suggestion-handoff.js";
+import { extensionCommandInDraft, extensionSuggestionApplicable, extensionSuggestionPrompt, resolvePendingExtensionSuggestion, sameExtensionRecommendation, sameExtensionSuggestionOwner, serializeExtensionSuggestionOwner } from "../extension-suggestion-handoff.js";
 import { newSessionSuggestionContext, pendingExtensionSuggestionContext } from "../new-session-suggestion-context.js";
 import type { HomeTaskSuggestion } from "../extension-home-suggestions.js";
 import type {
@@ -84,6 +84,7 @@ import type {
   NativeSessionCandidateView,
   NewSessionDraftSelection,
   NewSessionLocalDraft,
+  ExtensionCatalogEntryView,
   NewSessionModelRequest,
   NewSessionDraft,
   ProvisionalTaskReceipt,
@@ -353,6 +354,7 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
   const [browserComments, setBrowserComments] = useState<readonly BrowserCommentDraftItem[]>([]);
   const [extraDirectoryIds, setExtraDirectoryIds] = useState<readonly string[]>([]);
   const builtinSkillIntentRef = useRef<NewSessionLocalDraft["builtinSkillIntent"]>(undefined);
+  const extensionCommandRef = useRef<NewSessionLocalDraft["extensionCommand"]>(undefined);
   const [attachmentError, setAttachmentError] = useState<string>();
   const [draftError, setDraftError] = useState<string>();
   const [preparation, setPreparation] = useState<ProvisionalTaskReceipt>();
@@ -381,7 +383,7 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
   const [hydrationRevision, setHydrationRevision] = useState(0);
   const [restoredQueueRevision, setRestoredQueueRevision] = useState(0);
   const [queuedCreations, setQueuedCreations] = useState<readonly QueuedTaskCreationView[]>([]);
-  const [recommendationReturn, setRecommendationReturn] = useState<PendingExtensionSuggestionView>();
+  const [recommendationReturn, setRecommendationReturn] = useState<{ pending: PendingExtensionSuggestionView; document: JSONContent }>();
   const [recommendationBusy, setRecommendationBusy] = useState(false);
   const [recommendationRetry, setRecommendationRetry] = useState(false);
   const [recommendationRetryRevision, setRecommendationRetryRevision] = useState(0);
@@ -512,7 +514,7 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
   const modelSelectionScope = useMemo(() => ({}), [selection, profileScope, controller.state.connectionGeneration]);
   const modelSelectionScopeRef = useRef(modelSelectionScope);
   modelSelectionScopeRef.current = modelSelectionScope;
-  useLayoutEffect(() => { builtinSkillIntentRef.current = undefined; }, [profileScope]);
+  useLayoutEffect(() => { builtinSkillIntentRef.current = undefined; extensionCommandRef.current = undefined; }, [profileScope]);
   useLayoutEffect(() => {
     remoteProjectConnectionEpochRef.current += 1;
     remoteProjectCreateEpochRef.current += 1;
@@ -746,7 +748,7 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
   const suggestionCatalogRuntimeSessionId = snapshot.sessions.find((item) => item.backendId === backend?.id
     && item.runtimeAttached === true && item.state !== "closed" && !item.archived
     && (selection?.kind === "target" ? item.targetId === selection.targetId : item.projectId === undefined))?.id;
-  const suggestionContextKey = selection === undefined ? undefined : newSessionSuggestionContext(controller, snapshot, selection, recommendationReturn?.runtimeSessionId);
+  const suggestionContextKey = selection === undefined ? undefined : newSessionSuggestionContext(controller, snapshot, selection, recommendationReturn?.pending.runtimeSessionId);
   const suggestionContextRef = useRef(suggestionContextKey); suggestionContextRef.current = suggestionContextKey;
   const extensionSuggestions = useNewSessionExtensionSuggestions(controller, suggestionContextKey, suggestionCatalogRuntimeSessionId, snapshot.extensionCatalogRevision, selected?.id);
   const applicableExtensionSuggestions = useMemo(() => backend === undefined ? [] : extensionSuggestions.extensions.filter((entry) =>
@@ -1373,6 +1375,7 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
       }
       setPrewarmInputIntent(false);
       const pending = recommendationNonce === undefined && pendingResult.status === "fulfilled" ? pendingResult.value : undefined;
+      let readySuggestion: PendingExtensionSuggestionView | undefined;
       let hydrationError = draftResult.status === "rejected"
         ? messageOf(draftResult.reason)
         : pendingResult.status === "rejected" ? messageOf(pendingResult.reason) : undefined;
@@ -1384,7 +1387,7 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
           || pendingExtensionSuggestionContext(controllerRef.current, snapshot, suggestion) !== suggestion.contextKey) {
           hydrationError = translatorRef.current("extensions.recommendationExpired");
           if (suggestion !== undefined) await controllerRef.current.compareAndSetPendingExtensionSuggestion(suggestion);
-        } else setRecommendationReturn(suggestion);
+        } else readySuggestion = suggestion;
       }
       const preferredBackend = (remoteAppDefaultRef.current
         ?? readAppDefaultModelPreference(controllerRef.current.state.activeProfile?.serverId).current)?.backendId ?? suggestedDialogue;
@@ -1437,6 +1440,8 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
 
       restoredExecutionRef.current = restored;
       builtinSkillIntentRef.current = draft?.builtinSkillIntent;
+      extensionCommandRef.current = draft?.extensionCommand;
+      if (readySuggestion) setRecommendationReturn({ pending: readySuggestion, document: restoredDocument });
       setSelection(restoredSelection);
       editorDocumentRef.current = restoredDocument;
       setEditorDocument(restoredDocument);
@@ -1793,7 +1798,11 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
     if (resolveModelSpeed(selectedModel, fastMode) !== fastMode) setFastMode(false);
   }, [modelKey, selectedModel?.modelId, selectedModel?.providerId, selectedModel?.supportsFast, selectedModel?.supportsUltrafast, fastMode]);
 
-  const pairedEligible = !team && !!pairedPin && pairedHydration === pairedPin && hydrated && hydratedProfileScope === profileScope
+  const boundCommand = extensionCommandInDraft(text, extensionCommandRef.current);
+  useLayoutEffect(() => {
+    if (!extensionCommandInDraft(text, extensionCommandRef.current)) extensionCommandRef.current = undefined;
+  }, [text]);
+  const pairedEligible = !team && !boundCommand && !!pairedPin && pairedHydration === pairedPin && hydrated && hydratedProfileScope === profileScope
     && !controller.state.sessionAccess && !controller.state.partnerWindowOwner && controller.state.taskSource?.kind !== "joined"
     && !contactsDraft && !recommendationNonce && !regionCaptureAttachment && !recommendationBusy && startKind === "fresh"
     && !personalDevelopmentLaunch && !objectiveDialog && !composerBuiltInCommand(text, commandOptions)
@@ -1804,6 +1813,7 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
     const linkedCheckout = wtExistingWorktree ?? linkedCheckoutToRestore;
     const draft: NewSessionLocalDraft = {
       ...(team && { team }),
+      ...(boundCommand && { extensionCommand: boundCommand }),
       ...(taskModelGroupId === undefined || !taskModelGroupsAllowed ? {} : { taskModelGroupId }),
       ...(contactsDialogueRef.current === undefined ? {} : { contactsDialogue: contactsDialogueRef.current }),
       ...(preparationRef.current === undefined ? {} : { preparation: preparationRef.current }),
@@ -1868,7 +1878,7 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
       && (startKind === "fresh" || nativeSelectionReady);
   const canQueueCreation = !team && (offlineTargetReady || offlineDialogueReady) && startKind === "fresh" && contactsDraft === undefined && recommendationNonce === undefined
     && preparation?.adoptOperationId === undefined && !linkedCheckoutToRestore && !onDemandUnavailable && !worktreePreferenceSaving && !worktreeSourceMissing && !worktreeProfileMissing
-    && !builtinSkillIntentForText(text, builtinSkillIntentRef.current)
+    && !builtinSkillIntentForText(text, builtinSkillIntentRef.current) && !boundCommand
     && !composerBuiltInCommand(text, { learnSupported: true, goalSupported: true, personalDevelopmentSupported: true });
   const modelRouteReady = groupPreview?.selected !== undefined || modelSourceAccess(backend, modelSelection, selectedModel, snapshot.providers).available;
   const worktreeDecisionReady = !linkedCheckoutToRestore && !onDemandUnavailable && !worktreeProfileMissing && (!worktreePreferenceRelevant || (
@@ -2062,8 +2072,6 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
   });
   const submitRef = useRef<(
     document?: JSONContent,
-    onAccepted?: (acceptance: FirstInputAcceptance) => void,
-    beforeFirstInput?: (sessionId: string) => Promise<void>,
     options?: NewTaskSubmitOptions
   ) => Promise<void>>(async () => undefined);
   const voiceSendFlight = useRef<object | undefined>(undefined);
@@ -2523,7 +2531,7 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
         language: translated!
       })
         : action === "explain" ? t("composer.screenshotExplain") : t("composer.screenshotExtract");
-      void submitRef.current(plainTextToComposerDocument(prompt), undefined, undefined, {
+      void submitRef.current(plainTextToComposerDocument(prompt), {
         captureAttachment: { id: regionCaptureAttachment.id, file, kind: "image" }, firstInputDisposition: { kind: "send" }, propagateError: true
       }).catch(error => { if (mountedRef.current) setDraftError(messageOf(error)); });
     }
@@ -2668,8 +2676,6 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
 
   const submit = async (
     activeDocument: JSONContent = editorDocumentRef.current,
-    onAccepted?: (acceptance: FirstInputAcceptance) => void,
-    beforeFirstInput?: (sessionId: string) => Promise<void>,
     options: NewTaskSubmitOptions = {}
   ): Promise<void> => {
     const capture = options.captureAttachment;
@@ -2689,6 +2695,19 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
     const candidateCommand = contactsDraft === undefined && !capture ? composerBuiltInCommand(sourceText, commandOptions) : undefined;
     const parsedCommand = candidateCommand?.kind === "personalDevelopment" && runtimeCommandOwnsApplicationCommand(availableGlobalCommands,
       candidateCommand.mode === "check" ? "joko-make-doctor" : "joko-make") ? undefined : candidateCommand;
+    const binding = useComposer && !options.firstInputDisposition ? extensionCommandInDraft(sourceText, extensionCommandRef.current) : undefined;
+    if (binding && (binding.contextKey !== suggestionContextKey || parsedCommand || binding.backendId !== backend?.id || binding.targetId !== selected?.id)) {
+      setDraftError(t("extensions.recommendationExpired"));
+      return;
+    }
+    const beforeFirstInput = binding && (async (sessionId: string) => {
+      const catalog = await controller.getExtension(binding.extensionId, sessionId);
+      const extension = resolvePendingExtensionSuggestion({ ...binding, phase: "ready", runtimeSessionId: sessionId }, catalog, {
+        backendId: binding.backendId, ...(binding.targetId === undefined ? {} : { targetId: binding.targetId }),
+        targets: snapshot.targets, resources: snapshot.resources
+      });
+      if (!extension) throw new Error(t("extensions.recommendationExpired"));
+    });
     const learnCommand = parsedCommand?.kind === "learn" ? parsedCommand : undefined;
     const objectiveCommand = parsedCommand?.kind === "objective" ? parsedCommand : undefined;
     const personalCommand = parsedCommand?.kind === "personalDevelopment" ? parsedCommand : undefined;
@@ -2884,10 +2903,9 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
     const acceptFirstInput = (acceptance?: FirstInputAcceptance, durableClear = false): void => {
       if (acceptance === undefined) return;
       if (acceptance.kind === "sent" && !durableClear) void clearPaired?.().catch(() => undefined);
-      if (!clearDraftOnAccepted && onAccepted === undefined) return;
+      if (!clearDraftOnAccepted) return;
       clearAcceptedSource();
       void provisionalTask.accepted().catch(() => undefined);
-      onAccepted?.(acceptance);
     };
     const attempt = {}; submissionRef.current = attempt;
     const request = new AbortController(); submissionAbortRef.current = request;
@@ -2901,7 +2919,7 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
       ...(contactsDialogue === undefined ? {} : { contactsDialogueRequestId: contactsDialogue.requestId }),
       ...(beforeFirstInput === undefined ? {} : { beforeFirstInput }),
       ...(firstInputDisposition === undefined ? {} : { firstInputDisposition }),
-      ...(onAccepted === undefined && !clearDraftOnAccepted && !clearPaired
+      ...(!clearDraftOnAccepted && !clearPaired
         ? {}
         : { onFirstInputAccepted: acceptFirstInput }),
       isCurrent: () => submissionScopeRef.current === sourceScope && submissionEpochRef.current === sourceEpoch && submissionRef.current === attempt
@@ -3124,7 +3142,7 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
       || dialog.submissionEpoch !== submissionEpochRef.current) {
       throw new Error(t("composer.inputUnavailable"));
     }
-    await submitRef.current(plainTextToComposerDocument(`/goal ${objectiveText}`), undefined, undefined, {
+    await submitRef.current(plainTextToComposerDocument(`/goal ${objectiveText}`), {
       firstInputDisposition: {
         kind: "objective",
         source: "dialog",
@@ -3148,8 +3166,11 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
     )) setObjectiveDialog(undefined);
   }, [goalCommandSupported, objectiveDialog, submissionScope, voiceRoot?.ownerDocument]);
 
-  const replaceSuggestionPrompt = (prompt: string): JSONContent => {
+  const replaceSuggestionPrompt = (prompt: string, pending?: PendingExtensionSuggestionView): void => {
     voiceDictionaryLearning.clear();
+    builtinSkillIntentRef.current = undefined;
+    extensionCommandRef.current = extensionCommandInDraft(prompt, pending);
+    setPrewarmInputIntent(false);
     const nextDocument = plainTextToComposerDocument(prompt);
     editorDocumentRef.current = nextDocument;
     textRef.current = prompt;
@@ -3159,20 +3180,14 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
     replaceMentions([], []);
     closePalette();
     const latest = latestDraftRef.current;
-    if (latest !== undefined) latestDraftRef.current = { ...latest, draft: { ...latest.draft, text: prompt, editorDocument: nextDocument, mentions: [], inlineMentionRanges: [] } };
-    return nextDocument;
+    if (latest !== undefined) latestDraftRef.current = { ...latest, draft: { ...latest.draft, text: prompt, editorDocument: nextDocument,
+      mentions: [], inlineMentionRanges: [], voiceDictation: undefined, builtinSkillIntent: undefined, extensionCommand: extensionCommandRef.current } };
   };
 
-  const suggestionFirstInputGuard = (pending: PendingExtensionSuggestionView, sourceController: AppController): ((sessionId: string) => Promise<void>) | undefined => {
-    if (pending.recommendation.command === undefined) return undefined;
-    return async (sessionId) => {
-      const catalog = await sourceController.getExtension(pending.extensionId, sessionId);
-      const extension = resolvePendingExtensionSuggestion({ ...pending, phase: "ready", runtimeSessionId: sessionId }, catalog, {
-        backendId: pending.backendId, ...(pending.targetId === undefined ? {} : { targetId: pending.targetId }),
-        targets: snapshot.targets, resources: snapshot.resources
-      });
-      if (extension === undefined) throw new Error(t("extensions.recommendationExpired"));
-    };
+  const fillExtensionSuggestion = (pending: PendingExtensionSuggestionView, extension: ExtensionCatalogEntryView): void => {
+    replaceSuggestionPrompt(extensionSuggestionPrompt(extension, pending.recommendation, pending.selectedPrompt), pending);
+    void controller.recordExtensionSuggestionUse(extension.id, extension.revision,
+      extension.pendingRecommendation ? extension.addedAt : undefined).catch(() => undefined);
   };
 
   const selectExtensionSuggestion = (item: HomeTaskSuggestion): void => {
@@ -3215,11 +3230,7 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
         setDraftError(t("extensions.recommendationExpired")); return;
       }
       if (ready !== undefined) {
-        const nextDocument = replaceSuggestionPrompt(extensionSuggestionPrompt(extension, recommendation, item.prompt));
-        await submit(nextDocument, () => {
-          void sourceController.recordExtensionSuggestionUse(extension.id, extension.revision,
-            extension.pendingRecommendation ? extension.addedAt : undefined).catch(() => undefined);
-        }, suggestionFirstInputGuard(pending, sourceController));
+        fillExtensionSuggestion(pending, ready);
         return;
       }
       await enqueueNewSessionDraftSave(draftSaveChainRef, { current: sourceController }, frozenDraft);
@@ -3237,11 +3248,10 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
   useEffect(() => {
     if (recommendationReturn === undefined || !hydrated || !recommendationRestored || hydratedProfileScope !== profileScope
       || recommendationFlightRef.current !== undefined) return;
-    if (suggestionContextKey === recommendationReturn.contextKey && (!canFinishVoiceSend || voice.active)) return;
-    const pending = recommendationReturn;
+    const { pending, document: sourceDocument } = recommendationReturn;
+    if (suggestionContextKey === pending.contextKey && (submitting || voice.active)) return;
     const sourceController = controller;
     const sourceScope = submissionScopeRef.current;
-    const sourceDocument = editorDocumentRef.current;
     const sourceEpoch = submissionEpochRef.current;
     const flight = {}; recommendationFlightRef.current = flight;
     const request = new AbortController();
@@ -3249,11 +3259,11 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
     const isCurrent = (): boolean => !request.signal.aborted && mountedRef.current && recommendationFlightRef.current === flight
       && suggestionContextRef.current === pending.contextKey && submissionScopeRef.current === sourceScope
       && submissionEpochRef.current === sourceEpoch && sourceEpoch !== undefined && pageRef.current?.isConnected === true
-      && editorDocumentRef.current === sourceDocument;
+      && editorDocumentRef.current === sourceDocument && !voice.isActive() && !submittingRef.current;
     void (async () => {
-      if (suggestionContextRef.current !== pending.contextKey) {
+      if (suggestionContextRef.current !== pending.contextKey || editorDocumentRef.current !== sourceDocument) {
         await sourceController.compareAndSetPendingExtensionSuggestion(pending);
-        if (!request.signal.aborted) { setRecommendationReturn(undefined); setDraftError(t("extensions.recommendationExpired")); }
+        if (!request.signal.aborted) { setRecommendationReturn(undefined); setRecommendationRetry(false); setDraftError(t("extensions.recommendationExpired")); }
         return;
       }
       const catalog = await sourceController.getExtension(pending.extensionId, pending.runtimeSessionId, request.signal);
@@ -3269,23 +3279,24 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
       if (!isCurrent()) return;
       setRecommendationReturn(undefined);
       if (consumed === undefined) { setDraftError(t("extensions.recommendationExpired")); return; }
-      const nextDocument = replaceSuggestionPrompt(extensionSuggestionPrompt(extension, pending.recommendation, pending.selectedPrompt));
-      await submitRef.current(nextDocument, () => {
-        void sourceController.recordExtensionSuggestionUse(extension.id, extension.revision,
-          extension.pendingRecommendation ? extension.addedAt : undefined).catch(() => undefined);
-      }, suggestionFirstInputGuard(pending, sourceController));
+      fillExtensionSuggestion(pending, extension);
     })().catch((error: unknown) => {
       if (isCurrent()) { setDraftError(messageOf(error)); setRecommendationRetry(true); }
     }).finally(() => {
       if (recommendationFlightRef.current === flight) { recommendationFlightRef.current = undefined; if (mountedRef.current) setRecommendationBusy(false); }
     });
-    return () => { request.abort(); if (recommendationFlightRef.current === flight) recommendationFlightRef.current = undefined; };
-  }, [recommendationReturn, recommendationRestored, hydrated, hydratedProfileScope, profileScope, recommendationRetryRevision, suggestionContextKey, canFinishVoiceSend, voice.active]);
+    return () => {
+      request.abort();
+      if (recommendationFlightRef.current === flight) {
+        recommendationFlightRef.current = undefined;
+        setRecommendationBusy(false);
+      }
+    };
+  }, [recommendationReturn, recommendationRestored, hydrated, hydratedProfileScope, profileScope, recommendationRetryRevision, suggestionContextKey, submitting, voice.active, editorDocument]);
 
   const selectHomeSuggestion = (id: HomeSuggestionId): void => {
-    if (submittingRef.current || submissionRef.current !== undefined) return;
-    const nextDocument = replaceSuggestionPrompt(t(homeSuggestionPromptKey(id)));
-    void submit(nextDocument);
+    if (submittingRef.current || submissionRef.current !== undefined || voice.isActive() || recommendationFlightRef.current) return;
+    replaceSuggestionPrompt(t(homeSuggestionPromptKey(id)));
   };
 
   const handleEditorKeyDown = (event: KeyboardEvent, activeDocument: JSONContent): boolean => {
@@ -3626,7 +3637,7 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
           {externalHistorySelected && nativeSelectionReady && <>
             <p>{t("session.piHistoryReview")}</p>
             <Button type="button" disabled={!canCreateTask || voice.active} onClick={() => {
-              void submit(undefined, undefined, undefined, { importHistoryOnly: true, allowEmpty: true });
+              void submit(undefined, { importHistoryOnly: true, allowEmpty: true });
             }}>{t("session.importPiHistory")}</Button>
           </>}
         </section>}

@@ -17,7 +17,7 @@ import { sameSparseProfile, validSparseProfile } from "@joko/contracts";
 import { canCancelQueuedTaskCreation, type QueuedTaskCreation } from "./offline-task-creation.js";
 import { setupGroupIds, type SetupGroupId, type SetupGroupOperation } from "./setup-migration.js";
 import { normalizeBrowserCommentStyleChanges, normalizeBrowserCommentTarget, sanitizeBrowserCommentPageUrl } from "./browser-comment-draft.js";
-import { normalizeExtensionRecommendation, sameExtensionRecommendation } from "./extension-suggestion-handoff.js";
+import { extensionCommandInDraft, normalizeExtensionRecommendation, sameExtensionRecommendation } from "./extension-suggestion-handoff.js";
 import { normalizeRecentProjects, normalizeStoredProjectPath, publishRecentProjectsChange, withRecentProject, withoutRecentProject, type RecentProject } from "./recent-projects.js";
 import { machineCacheCanReplace, normalizeMachineCache, normalizeMachineSelection, type MachineSelection } from "./machine-federation.js";
 import {
@@ -2159,7 +2159,7 @@ export class LocalState {
     const normalized = normalizeNewSessionLocalDraft(draft);
     if (normalized === undefined) throw new Error("The new-task draft is invalid.");
     const key = newSessionDraftKey(scope), value = persistNewSessionLocalDraft(normalized);
-    if (!paired || normalized.team || normalized.nativeStart.kind !== "fresh" || normalized.contactsDialogue || normalized.builtinSkillIntent
+    if (!paired || normalized.team || normalized.nativeStart.kind !== "fresh" || normalized.contactsDialogue || normalized.builtinSkillIntent || normalized.extensionCommand
       || normalized.extraDirectoryIds?.length || draft.browserComments?.length || draft.attachments.length !== normalized.attachments.length
       || !newDraftSelectionMatches(normalized, paired)) return this.put(DRAFT_STORE, key, value);
     const tx = this.#database.transaction([PROFILE_STORE, DRAFT_STORE], "readwrite"), done = transactionDone(tx);
@@ -2203,7 +2203,7 @@ export class LocalState {
     const linkedMatches = !record.linkedWorktree || !!linked && !record.dialogueTargetOperationId && !record.draft.worktree
       && linked.worktreeKey === record.linkedWorktree.worktreeKey && linked.branch === record.linkedWorktree.branch;
     if (!source || !newTaskFormHasInput(source) || source.attachments.length !== form.attachments.length
-      || source.nativeStart.kind !== "fresh" || source.contactsDialogue || source.builtinSkillIntent || source.preparation?.adoptOperationId
+      || source.nativeStart.kind !== "fresh" || source.contactsDialogue || source.builtinSkillIntent || source.extensionCommand || source.preparation?.adoptOperationId
       || record.draft.worktree?.name !== undefined || record.worktreeNaming && (record.worktreeNaming.phase !== "requested"
         || !record.draft.worktree || !source.worktree?.enabled || linked || !source.text.trim())
       || !selectionMatches || !linkedMatches || !scopeMatches || record.draft.nativeStart.kind !== "fresh" || record.revision !== 1
@@ -3035,7 +3035,10 @@ export function normalizeNewSessionLocalDraft(value: unknown): NewSessionLocalDr
   const taskModelGroupId = record["taskModelGroupId"];
   const team = record["team"];
   if (team !== undefined && !validTaskTeam(team)) return undefined;
+  const extensionCommand = extensionCommandInDraft(record["text"], normalizeExtensionSuggestionBinding(record["extensionCommand"]));
+  if (record["extensionCommand"] !== undefined && !extensionCommand) return undefined;
   return {
+    ...(extensionCommand && { extensionCommand }),
     ...(team && { team }),
     ...(preparation === undefined ? {} : { preparation }),
     ...(nativeStart.kind === "fresh" && validId(taskModelGroupId) && taskModelGroupId.length <= 96 ? { taskModelGroupId } : {}),
@@ -3117,40 +3120,44 @@ export function normalizePendingExtensionUse(value: unknown): PendingExtensionUs
   };
 }
 
-export function normalizePendingExtensionSuggestion(value: unknown): PendingExtensionSuggestionView | undefined {
+function normalizeExtensionSuggestionBinding(value: unknown): NewSessionLocalDraft["extensionCommand"] {
   if (value === null || typeof value !== "object" || Array.isArray(value)) return undefined;
   const record = value as Record<string, unknown>;
   const owner = normalizePendingExtensionSuggestionOwner(record["owner"]);
   const recommendation = normalizeExtensionRecommendation(record["recommendation"]);
+  if (owner === undefined || recommendation === undefined || !validExtensionId(record["extensionId"])
+    || !validExtensionRevision(record["extensionRevision"]) || !validExtensionSuggestionContextKey(record["contextKey"])
+    || !validExtensionIdentity(record["backendId"])
+    || record["targetId"] !== undefined && !validExtensionIdentity(record["targetId"])) return undefined;
+  return {
+    extensionId: record["extensionId"], extensionRevision: record["extensionRevision"], owner, recommendation,
+    contextKey: record["contextKey"], backendId: record["backendId"],
+    ...(record["targetId"] === undefined ? {} : { targetId: record["targetId"] })
+  };
+}
+
+export function normalizePendingExtensionSuggestion(value: unknown): PendingExtensionSuggestionView | undefined {
+  const binding = normalizeExtensionSuggestionBinding(value);
+  if (!binding) return undefined;
+  const record = value as Record<string, unknown>;
   const draft = normalizeNewSessionLocalDraft(record["draft"]);
   const runtimeSessionId = record["runtimeSessionId"];
   const selectedLabel = record["selectedLabel"];
   const selectedPrompt = record["selectedPrompt"];
-  if (owner === undefined || recommendation === undefined || draft === undefined
+  if (draft === undefined
     || !validRecommendationNonce(record["nonce"])
     || record["phase"] !== "setup" && record["phase"] !== "ready"
-    || !validExtensionId(record["extensionId"])
-    || !validExtensionRevision(record["extensionRevision"])
     || typeof selectedLabel !== "string" || typeof selectedPrompt !== "string"
-    || !selectedRecommendationMatches(recommendation, selectedLabel, selectedPrompt)
-    || !validExtensionSuggestionContextKey(record["contextKey"])
-    || runtimeSessionId !== undefined && !validExtensionIdentity(runtimeSessionId)
-    || !validExtensionIdentity(record["backendId"])
-    || record["targetId"] !== undefined && !validExtensionIdentity(record["targetId"])) return undefined;
+    || !selectedRecommendationMatches(binding.recommendation, selectedLabel, selectedPrompt)
+    || runtimeSessionId !== undefined && !validExtensionIdentity(runtimeSessionId)) return undefined;
   return {
+    ...binding,
     nonce: record["nonce"],
     phase: record["phase"],
-    extensionId: record["extensionId"],
-    extensionRevision: record["extensionRevision"],
-    owner,
-    recommendation,
     selectedLabel,
     selectedPrompt,
-    contextKey: record["contextKey"],
     ...(runtimeSessionId === undefined ? {} : { runtimeSessionId }),
-    draft,
-    backendId: record["backendId"],
-    ...(record["targetId"] === undefined ? {} : { targetId: record["targetId"] })
+    draft
   };
 }
 

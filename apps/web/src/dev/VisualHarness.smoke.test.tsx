@@ -143,6 +143,11 @@ describe("Visual harness smoke matrix", () => {
     observer.observe(document.documentElement, { attributeFilter: ["data-harness-last-action"], attributeOldValue: true });
     try {
       await act(async () => suggestion!.click());
+      const editor = container.querySelector<HTMLElement>(".composer-rich-editor__content");
+      expect(editor?.textContent?.trim().length).toBeGreaterThan(0);
+      expect(container.querySelector("[data-session-id='session-100']")).toBeNull();
+      expect(actions).not.toContain("send:session-100:prompt");
+      await act(async () => container.querySelector<HTMLButtonElement>(".send-button")!.click());
       await vi.waitFor(() => expect(container.querySelector("[data-session-id='session-100']")).not.toBeNull());
       expect(container.querySelector("h1")?.textContent).not.toBe("New task");
       await vi.waitFor(() => expect(actions).toContain("send:session-100:prompt"));

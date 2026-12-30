@@ -13,9 +13,14 @@ import { NewSessionPage } from "./NewSessionPage.js";
 import type { DelayedNewSessionDraft, NewSessionSubmissionOwner } from "../new-session-flow.js";
 
 vi.mock("./ComposerRichTextEditor.js", () => ({
-  ComposerRichTextEditor: forwardRef(function Editor(props: { readonly document: Parameters<typeof composerDocumentPlainText>[0] }, ref) {
+  ComposerRichTextEditor: forwardRef(function Editor(props: {
+    readonly document: Parameters<typeof composerDocumentPlainText>[0];
+    readonly onDocumentChange: (doc: ReturnType<typeof plainTextToComposerDocument>) => void;
+  }, ref) {
     useImperativeHandle(ref, () => ({ focus: vi.fn(), focusFromBlankSurface: vi.fn(), routeReferenceDrop: vi.fn(), insertRouteReference: vi.fn(), editPastedText: vi.fn() }));
-    return <div data-testid="draft-editor">{composerDocumentPlainText(props.document)}</div>;
+    return <><div data-testid="draft-editor">{composerDocumentPlainText(props.document)}</div>
+      <button onClick={() => props.onDocumentChange(plainTextToComposerDocument("/sort-docs Just the reports."))}>Edit arguments</button>
+      <button onClick={() => props.onDocumentChange(plainTextToComposerDocument("Different message"))}>Rewrite</button></>;
   })
 }));
 vi.mock("./ModelPicker.js", () => ({ ModelPicker: () => null }));
@@ -92,10 +97,15 @@ it.each([true, false])("reads recent suggestions from only the current platform,
   expect(readExtensionSuggestionHistory).toHaveBeenCalledTimes(desktop ? 0 : 1);
 });
 
-it("revalidates an installed commandless recommendation and submits through the existing owner exactly once", async () => {
+it("fills an installed commandless suggestion once and waits for Send through the existing owner", async () => {
   const view = await mount();
   await act(async () => { button("Sort my documents").click(); button("Sort my documents").click(); });
   expect(view.getExtension).toHaveBeenCalledOnce();
+  expect(view.onSubmit).not.toHaveBeenCalled();
+  expect(editor()).toContain("Sort the project documents.");
+  expect(editor()).toContain(view.extension.id);
+  expect(view.recordExtensionSuggestionUse).toHaveBeenCalledExactlyOnceWith(view.extension.id, view.extension.revision, 123);
+  await view.send();
   expect(view.onSubmit).toHaveBeenCalledOnce();
   const input = view.onSubmit.mock.calls[0]![1];
   expect(input.text).toContain("Sort the project documents.");
@@ -110,17 +120,58 @@ it("revalidates an installed commandless recommendation and submits through the 
 it.each([true, false])("binds an authored command to the actual first runtime rather than requiring an old task; advertised=%s", async (advertised) => {
   const view = await mount({ command: true, missingNewCommand: !advertised });
   await act(async () => button("Sort my documents").click());
+  expect(view.onSubmit).not.toHaveBeenCalled();
+  expect(editor()).toBe("/sort-docs Sort the project documents.");
+  expect(view.recordExtensionSuggestionUse).toHaveBeenCalledExactlyOnceWith(view.extension.id, view.extension.revision, 123);
+  await view.send();
   expect(view.onSubmit).toHaveBeenCalledOnce();
   expect(view.getExtension).toHaveBeenCalledTimes(2);
   expect(view.getExtension.mock.calls[1]?.slice(0, 2)).toEqual([view.extension.id, "created-runtime"]);
   expect(view.onSubmit.mock.calls[0]![1].text).toBe("/sort-docs Sort the project documents.");
-  if (advertised) expect(view.recordExtensionSuggestionUse).toHaveBeenCalledExactlyOnceWith(view.extension.id, view.extension.revision, 123);
-  else {
-    expect(view.recordExtensionSuggestionUse).not.toHaveBeenCalled();
+  expect(view.recordExtensionSuggestionUse).toHaveBeenCalledOnce();
+  expect(view.dispatched).toHaveBeenCalledTimes(advertised ? 1 : 0);
+  if (!advertised) {
     expect(editor()).toBe("/sort-docs Sort the project documents.");
     await view.render();
     expect(view.getExtension).toHaveBeenCalledTimes(2);
   }
+});
+
+it("persists the command owner with edited arguments and rechecks it on the new runtime after reopening", async () => {
+  const view = await mount({ command: true, missingNewCommand: true });
+  await act(async () => button("Sort my documents").click());
+  await act(async () => button("Edit arguments").click());
+  await vi.waitFor(() => expect(view.saveNewSessionDraft.mock.lastCall?.[0].text).toBe("/sort-docs Just the reports."));
+  const restored = await mount({ command: true, missingNewCommand: true, restored: view.saveNewSessionDraft.mock.lastCall![0] });
+  expect(restored.onSubmit).not.toHaveBeenCalled();
+  await restored.send();
+  expect(restored.getExtension).toHaveBeenCalledExactlyOnceWith(restored.extension.id, "created-runtime");
+  expect(restored.dispatched).not.toHaveBeenCalled();
+  expect(restored.recordExtensionSuggestionUse).not.toHaveBeenCalled();
+});
+
+it("rejects a changed target before creating a task and releases the binding when the command is replaced", async () => {
+  const view = await mount({ command: true });
+  await act(async () => button("Sort my documents").click());
+  await view.changeTargetRevision();
+  await view.send();
+  expect(view.onSubmit).not.toHaveBeenCalled();
+  expect(view.host.textContent).toContain("extensions.recommendationExpired");
+  await act(async () => button("Rewrite").click());
+  await view.send();
+  expect(view.dispatched).toHaveBeenCalledExactlyOnceWith("Different message");
+  expect(view.getExtension).toHaveBeenCalledOnce();
+});
+
+it("keeps attachments, browser annotations and extra directories when filling a suggestion", async () => {
+  const view = await mount({ richDraft: true });
+  await act(async () => button("Sort my documents").click());
+  expect(view.onSubmit).not.toHaveBeenCalled();
+  await vi.waitFor(() => expect(view.saveNewSessionDraft.mock.lastCall?.[0].text).toContain("Sort the project documents."));
+  const draft = view.saveNewSessionDraft.mock.lastCall![0];
+  expect(draft.attachments[0]?.file.name).toBe("notes.txt");
+  expect(draft.browserComments?.[0]?.screenshot.file.name).toBe("page.png");
+  expect(draft.extraDirectoryIds).toEqual(["extra"]);
 });
 
 it("freezes the full draft before taking an unavailable recommendation to the exact Extension", async () => {
@@ -156,15 +207,30 @@ it("does not apply a changed descriptor or a late result from another Target rev
   expect(editor()).toBe("Keep my original draft");
 });
 
-it("atomically consumes a ready return under StrictMode and never repeats it after send failure", async () => {
+it("atomically consumes a ready return under StrictMode and waits for an explicit send without replaying on failure", async () => {
   const view = await mount({ pending: true, sendFailure: true, strict: true });
   expect(view.consumePendingExtensionSuggestion).toHaveBeenCalledOnce();
-  expect(view.onSubmit).toHaveBeenCalledOnce();
+  expect(view.onSubmit).not.toHaveBeenCalled();
   expect(editor()).toContain("Sort the project documents.");
-  expect(view.recordExtensionSuggestionUse).not.toHaveBeenCalled();
+  expect(view.recordExtensionSuggestionUse).toHaveBeenCalledExactlyOnceWith(view.extension.id, view.extension.revision, 123);
+  await view.send();
   await view.render();
   expect(view.onSubmit).toHaveBeenCalledOnce();
+  expect(view.recordExtensionSuggestionUse).toHaveBeenCalledOnce();
+  expect(editor()).toContain("Sort the project documents.");
   expect(view.consumePendingExtensionSuggestion).toHaveBeenCalledOnce();
+});
+
+it("retires the setup return when the user replaces the restored draft before a retry", async () => {
+  const view = await mount({ pending: true, readFailure: true });
+  await act(async () => button("Rewrite").click());
+  expect(view.compareAndSetPendingExtensionSuggestion).toHaveBeenCalledOnce();
+  expect(view.consumePendingExtensionSuggestion).not.toHaveBeenCalled();
+  expect(view.recordExtensionSuggestionUse).not.toHaveBeenCalled();
+  expect(view.host.textContent).not.toContain("common.retry");
+  expect(editor()).toBe("Different message");
+  await view.send();
+  expect(view.dispatched).toHaveBeenCalledExactlyOnceWith("Different message");
 });
 
 it("keeps a transient return failure retryable and rejects deterministic owner drift without following it", async () => {
@@ -172,7 +238,8 @@ it("keeps a transient return failure retryable and rejects deterministic owner d
   expect(view.onSubmit).not.toHaveBeenCalled();
   expect(view.consumePendingExtensionSuggestion).not.toHaveBeenCalled();
   await act(async () => button("common.retry").click());
-  expect(view.onSubmit).toHaveBeenCalledOnce();
+  expect(view.onSubmit).not.toHaveBeenCalled();
+  expect(editor()).toContain("Sort the project documents.");
   expect(view.consumePendingExtensionSuggestion).toHaveBeenCalledOnce();
   const drift = await mount({ pending: true, drift: true });
   expect(drift.onSubmit).not.toHaveBeenCalled();
@@ -181,7 +248,7 @@ it("keeps a transient return failure retryable and rejects deterministic owner d
   expect(drift.host.textContent).toContain("extensions.recommendationExpired");
 });
 
-async function mount(options: { unavailable?: boolean; pending?: boolean; sendFailure?: boolean; readFailure?: boolean; drift?: boolean; strict?: boolean; richDraft?: boolean; command?: boolean; missingNewCommand?: boolean } = {}) {
+async function mount(options: { unavailable?: boolean; pending?: boolean; sendFailure?: boolean; readFailure?: boolean; drift?: boolean; strict?: boolean; richDraft?: boolean; command?: boolean; missingNewCommand?: boolean; restored?: NewSessionLocalDraft } = {}) {
   let snapshot: AppSnapshot = { ...emptySnapshot(), generation: 2n,
     backends: [{ id: "backend", name: "Backend", version: "1", health: "healthy", instanceGeneration: 1,
       capabilities: new Map([["input.text", { name: "input.text", supported: true, options: [] }], ["permission.modes", { name: "permission.modes", supported: true, options: ["ask"] }],
@@ -221,7 +288,7 @@ async function mount(options: { unavailable?: boolean; pending?: boolean; sendFa
   const navigate = vi.fn(); const recordExtensionSuggestionUse = vi.fn(async (_id: string, _revision: bigint) => undefined);
   let stored: PendingExtensionSuggestionView | undefined;
   const consumePendingExtensionSuggestion = vi.fn(async (_nonce: string, _key: string) => { const value = stored; stored = undefined; return value; });
-  const controller = { state, readNewSessionDraft: vi.fn(async () => draft), saveNewSessionDraft,
+  const controller = { state, readNewSessionDraft: vi.fn(async () => options.restored ?? draft), saveNewSessionDraft,
     readPendingExtensionUse: vi.fn(async () => undefined),
     listExtensions: vi.fn(async () => ({ revision: 7n, extensions: [extension], recoveredFromCorruption: false })), getExtension,
     readExtensionSuggestionHistory: vi.fn(async () => ({ recentIds: [], usedInstallations: {} })), recordExtensionSuggestionUse, savePendingExtensionSuggestion,
@@ -233,9 +300,11 @@ async function mount(options: { unavailable?: boolean; pending?: boolean; sendFa
   if (options.pending) stored = { nonce, phase: "ready", extensionId: extension.id, extensionRevision: "7", owner: serializeExtensionSuggestionOwner(extension.owner),
     recommendation: extension.recommendations![0]!, selectedLabel: "Sort my documents", selectedPrompt: "Sort the project documents.",
     contextKey: newSessionSuggestionContext(controller, snapshot, draft.selection)!, backendId: "backend", targetId: "project", draft };
-  const onSubmit = vi.fn(async (_session: DelayedNewSessionDraft, _input: ComposerDraft, owner: NewSessionSubmissionOwner) => {
+  const dispatched = vi.fn();
+  const onSubmit = vi.fn(async (_session: DelayedNewSessionDraft, input: ComposerDraft, owner: NewSessionSubmissionOwner) => {
     if (options.sendFailure) throw new Error("Send failed");
     await owner.beforeFirstInput?.("created-runtime");
+    dispatched(input.text);
     owner.onFirstInputAccepted?.({ kind: "sent", sessionId: "created-runtime" });
   });
   const host = document.body.appendChild(document.createElement("div")); const root = createRoot(host); roots.push(root);
@@ -243,7 +312,8 @@ async function mount(options: { unavailable?: boolean; pending?: boolean; sendFa
     navigationOpen t={(key) => key} onOpenNavigation={vi.fn()} onClose={vi.fn()} onSubmit={onSubmit} />;
     root.render(options.strict ? <StrictMode>{page}</StrictMode> : page); await Promise.resolve(); }); };
   await render();
-  return { host, extension, getExtension, onSubmit, saveNewSessionDraft, savePendingExtensionSuggestion, compareAndSetPendingExtensionSuggestion,
+  return { host, extension, getExtension, onSubmit, dispatched, saveNewSessionDraft, savePendingExtensionSuggestion, compareAndSetPendingExtensionSuggestion,
+    send: () => act(async () => host.querySelector<HTMLButtonElement>(".send-button")!.click()),
     consumePendingExtensionSuggestion, recordExtensionSuggestionUse, navigate, render,
     changeTargetRevision: async () => { snapshot = { ...snapshot, targets: snapshot.targets.map((target) => ({ ...target, revision: target.revision + 1n })) };
       (state as { snapshot: AppSnapshot }).snapshot = snapshot; await render(); } };
