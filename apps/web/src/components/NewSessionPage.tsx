@@ -2138,6 +2138,8 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
   }, [canMention, mentionPolicy.directories, palette]);
 
   const updateDocument = (nextDocument: JSONContent, isComposing = false, mapRanges?: (ranges: readonly ComposerInlineMentionRange[]) => readonly ComposerInlineMentionRange[]): void => {
+    // Pasting and direct text insertion can change the editor without a keydown.
+    setSuggestionPreview(undefined);
     setPrewarmInputIntent(true);
     const normalizedDocument = normalizeComposerDocument(nextDocument);
     const nextText = composerDocumentPlainText(normalizedDocument);

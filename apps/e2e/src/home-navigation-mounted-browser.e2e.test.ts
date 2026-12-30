@@ -101,9 +101,15 @@ mountedIt("keeps a multiline draft editable with smart sending and delivers sing
     await page.getByText("Enter sends a single line. For multiple lines, lists or code, use Ctrl/Command+Enter to send.", { exact: true }).waitFor();
     await page.evaluate(hash => { location.hash = hash; }, task);
     const draft = page.locator(".new-task-page .composer-rich-editor__content[contenteditable=true]");
+    await draft.focus();
+    await page.locator("button[data-home-suggestion-id]").first().hover();
+    const preview = page.locator(".new-task-editor__preview");
+    await preview.waitFor();
     await draft.fill("first line");
+    await expect.poll(() => preview.count()).toBe(0);
     await draft.press("Shift+Enter");
     await page.keyboard.insertText("second line");
+    await expect.poll(() => draft.innerText()).toMatch(/first line\s+second line/u);
     await draft.press("Enter");
     await page.keyboard.insertText("last line");
     await expect.poll(() => draft.innerText()).toMatch(/first line\s+second line\s+last line/u);
