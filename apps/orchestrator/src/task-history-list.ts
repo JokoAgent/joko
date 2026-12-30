@@ -6,6 +6,7 @@ import { isInternalContinuation, redactSecrets } from "@joko/core";
 import { TaskShareStore, type OperationalStore, type StoredSession } from "@joko/store";
 import { z } from "zod";
 import { incomingPairedWorker } from "./paired-worker-execution.js";
+import { isCollaborationWorkerSession } from "./paired-worker-binding.js";
 import { sessionHandoffChildren } from "./session-handoff-links.js";
 import { taskInboxActivity } from "./session-task-activity.js";
 
@@ -241,11 +242,16 @@ export function listHistoryTasks(
   const limit = args.limit ?? 30;
   const offset = taskListOffset(args.cursor)!;
   const callerLink = callerId ? context.partnerLink?.(callerId) : undefined;
-  const teammate = args.teammate_id ?? callerLink?.partnerId;
+  const teammate = args.teammate_id ?? (args.scope === "mine" ? callerLink?.partnerId : undefined);
   const origin = args.origin_session_id ?? (args.scope === "mine" && !teammate ? callerId : undefined);
   const visible = historyVisibility(store, context, !callerId, callerLink?.partnerId);
-  const hiddenOrigin = !!origin && !origin.includes("::") && !visible(origin);
-  const dispatched = origin ? dispatchedBy(store, context, origin) : undefined;
+  // A qualified dispatch belongs to the controller, even if a local task
+  // happens to have the same ID. Only inspect origins owned by this node.
+  const localOrigin = origin && !origin.includes("::") ? origin : undefined;
+  const source = !callerId && localOrigin ? store.findSession(localOrigin)?.descriptor : undefined;
+  const hiddenOrigin = localOrigin && (!visible(localOrigin) || source && (source.hidden || source.archived
+    || source.deletedAt !== undefined || isCollaborationWorkerSession(store, localOrigin)));
+  const dispatched = origin && !hiddenOrigin ? dispatchedBy(store, context, origin) : undefined;
   const read = createTaskListReader(store, now);
   const shared = sharedTasks(store);
   const counts = { inbox: 0, working: 0, needsAttention: 0, snoozed: 0, archived: 0 };
@@ -255,7 +261,7 @@ export function listHistoryTasks(
     const sessionId = task.id;
     const link = context.partnerLink?.(sessionId);
     if (hiddenOrigin || !visible(sessionId) || teammate && link?.partnerId !== teammate) continue;
-    if ((args.teammate_id || args.scope === "mine") && (link?.role === "canonical" || link?.role === "history")) continue;
+    if (teammate && (link?.role === "canonical" || link?.role === "history")) continue;
     const incoming = incomingPairedWorker(store, sessionId);
     if (incoming && (incoming.state === "ready" || incoming.state === "opening")) continue;
     if (dispatched && !dispatched(sessionId)) continue;

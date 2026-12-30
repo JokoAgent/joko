@@ -637,6 +637,43 @@ describe("cross-device history discovery, search, and read", () => {
     expect(await list()).toMatchObject(single);
   });
 
+  it("does not disclose remote dispatch relationships for a hidden or archived origin", async () => {
+    const { localProvider, remoteStore: store } = setupTwoNodes();
+    recordSessionHandoff(store, "remote-s1", "remote-s2", "remote-target", "/work/remote");
+    const list = (query?: string) => callNested(localProvider, "list_tasks",
+      { device: "dev-mac", origin_session_id: "remote-s1", query });
+    const visible = { data: { groups: [{ totalMatching: 1, tasks: [{ id: "dev-mac::remote-s2" }] }] } };
+    expect(await list()).toMatchObject(visible);
+    for (const state of [{ hidden: true }, { hidden: false, archived: true }]) {
+      store.updateSession("remote-s1", state);
+      for (const query of [undefined, "unrelated"]) {
+        const page = await list(query);
+        expect(page).toMatchObject({ data: { groups: [{ totalMatching: 0, counts: { inbox: 0 }, tasks: [] }] } });
+        expect(JSON.stringify(page)).not.toMatch(/recentInView|remote-s2|Large Transcript/u);
+      }
+      expect(await callNested(localProvider, "list_tasks", { device: "dev-mac", query: "Large" })).toMatchObject(visible);
+    }
+    store.updateSession("remote-s1", { archived: false });
+    expect(await list()).toMatchObject(visible);
+  });
+
+  it("keeps teammate visibility distinct from an explicit teammate inbox filter", async () => {
+    const { localStore: store } = setupTwoNodes();
+    seedNode(store, "local", [{ id: "delegated", title: "Delegated", messages: [] },
+      { id: "external", title: "External", messages: [] }]);
+    store.createRun({ id: "work", sessionId: "delegated", state: "completed", source: "user", createdAt: NOW, endedAt: NOW + 1 });
+    persistSessionTaskActivity(store, "delegated", { runId: "work", completionNotification: "teammate" });
+    const partner = new SessionHelperToolBridgeProvider({ store, host: () => undefined, now: () => NOW,
+      taskHistory: { partnerLink: id => id === "external" ? undefined :
+        { partnerId: "a", role: id === "local-caller" ? "canonical" : "routine" } } });
+    const list = (args: Record<string, unknown>) => callNested(partner, "list_tasks", { view: "inbox", ...args });
+    expect(await list({})).toMatchObject({ data: { counts: { inbox: 0 }, tasks: [] } });
+    expect(await list({ scope: "all" })).toMatchObject({ data: { totalMatching: 0, tasks: [] } });
+    for (const filter of [{ scope: "mine" }, { teammate_id: "a" }]) {
+      expect(await list(filter)).toMatchObject({ data: { totalMatching: 1, tasks: [{ id: "delegated" }] } });
+    }
+  });
+
   it("qualifies task results and no-match suggestions and keeps mine tied to the original controller", async () => {
     const { localProvider, localStore, remoteStore, remoteProvider } = setupTwoNodes();
     recordSessionHandoff(remoteStore, "dev-local::local-caller", "remote-s1", "remote-target", "/work/remote");
