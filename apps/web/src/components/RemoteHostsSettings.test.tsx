@@ -49,6 +49,7 @@ it("uses one authoritative catalog stream and keeps an edited root through snaps
 });
 
 it("reviews a paired computer without enrolling and confirms only an explicit withdrawal", async () => {
+  const errors = vi.spyOn(console, "error");
   const fixture = await mountSettings({ strict: true });
   const source = { id: "paired", name: "Named device", deviceId: "controller", origin: "https://example.test", serverId: "peer" };
   const fingerprint = "SHA256:" + "K".repeat(43);
@@ -65,6 +66,8 @@ it("reviews a paired computer without enrolling and confirms only an explicit wi
   }) } };
   await fixture.render(controller);
   await fixture.publish([]);
+  const workspace = input("Remote workspace path");
+  await change(workspace, "/home/joko/keep");
   await act(async () => button("Review access").click());
   expect(request).toHaveBeenCalledWith("");
   expect(document.body.textContent).toContain("Account fixture · Port 2222");
@@ -81,6 +84,11 @@ it("reviews a paired computer without enrolling and confirms only an explicit wi
   expect(controller.createRemoteHost).not.toHaveBeenCalled();
   expect(document.body.textContent).toContain("Key withdrawn");
   expect(document.body.textContent).not.toContain(fingerprint);
+  await fixture.render(fixture.controller);
+  expect(input("Remote workspace path")).toBe(workspace);
+  expect(workspace.value).toBe("/home/joko/keep");
+  expect(document.body.textContent).not.toContain("Key withdrawn");
+  expect(errors).not.toHaveBeenCalled();
 });
 
 it.each(["studio.local", "198.19.1.2"])("restores only a usable paired address and pin despite a reordered announcement for %s", async previous => {

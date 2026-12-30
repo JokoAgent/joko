@@ -221,7 +221,7 @@ export function RemoteHostsSettings({ controller, snapshot, activeTargetId, show
         </SelectControl>
       </label>
       {target && ready && capabilities.management && capabilities.connectionControl && controller.pairedSsh &&
-        <PairedDeviceSsh key={scope.id} hosts={hosts} api={controller.pairedSsh} controller={controller} target={target} signal={scope.abort.signal} t={t} />}
+        <PairedDeviceSsh key={`paired:${scope.id}`} hosts={hosts} api={controller.pairedSsh} controller={controller} target={target} signal={scope.abort.signal} t={t} />}
       {setupHost && target && <div>
         <p>{t("settings.setupSsh.receiving", { host: setupHost.hostId, project: target.name })}</p>
         {hosts.some(host => host.id === setupHost.hostId) ? <p>{t("settings.setupSsh.existing")}</p> : <Button
@@ -233,7 +233,7 @@ export function RemoteHostsSettings({ controller, snapshot, activeTargetId, show
         <Button tone="ghost" onClick={() => { if (selection) controller.finishSetupSshHost?.(selection); }}>{t("common.cancel")}</Button>
       </div>}
       {target !== undefined && target.remoteWorkspace?.kind !== "device_peer" && <RemoteWorkspaceBinding
-        key={scope.id}
+        key={`workspace:${scope.id}`}
         api={api}
         target={target}
         sourceTargetName={targets.find((candidate) => target.remoteWorkspace?.kind === "ssh"
