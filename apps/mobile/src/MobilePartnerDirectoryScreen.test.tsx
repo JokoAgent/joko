@@ -1013,7 +1013,7 @@ it.each(["Alex", "all"])("sends only the newly picked %s from the reconnected gr
   });
 });
 
-it("loads the system clipboard only for explicit copy of the current original group page", async () => {
+it("loads the system clipboard only for explicit copy of the current original group page or inline text", async () => {
   const f = groupFixture(), name = "meeting.txt", m = groupWire.partnerGroupMessages("en");
   const { mobileTextDocument } = await import("./mobile-text-pages");
   const bytes = new TextEncoder().encode("a".repeat(1_048_576) + "tail");
@@ -1023,10 +1023,17 @@ it("loads the system clipboard only for explicit copy of the current original gr
   f.message.attachments = [create(groupWire.PartnerGroupAttachmentSchema, { id: "approved-text", name,
     category: groupWire.PartnerGroupAttachmentCategory.TEXT, blob: { blobId: "original", fileName: name,
       byteSize: preview.byteSize, mediaType: preview.mediaType, sha256Hex: preview.revisionKey } })];
+  const inlineName = "notes.txt", source = "Group notes 🌿\r\n" + "v".repeat(4_200) + " original tail\n";
+  const inlineBytes = new TextEncoder().encode(source);
+  const inline = { ...preview, pages: undefined, fileName: inlineName, title: inlineName, byteSize: BigInt(inlineBytes.length), revisionKey: "b".repeat(64),
+    ...await mobileTextDocument(inlineBytes, new AbortController().signal) };
+  f.message.attachments.push(create(groupWire.PartnerGroupAttachmentSchema, { id: "inline", name: inlineName,
+    category: groupWire.PartnerGroupAttachmentCategory.TEXT, blob: { blobId: "notes", fileName: inlineName,
+      byteSize: inline.byteSize, mediaType: inline.mediaType, sha256Hex: inline.revisionKey } }));
   const write = vi.fn(async () => true), load = vi.fn(() => ({ setStringAsync: write })), assertCurrent = vi.fn();
   const media = { ownerKey: f.api.ownerKey, photoLibrary: { directlyBrowsable: async () => false },
     prepareMediaFile: vi.fn(async () => preview), releaseMediaFile: vi.fn(async () => {}),
-    prepareMediaTextPage: vi.fn(async () => ({ text: preview.pages!.read(1).text, kind: "source", assertCurrent })) };
+    prepareMediaTextCopy: vi.fn(async () => ({ text: preview.pages!.read(1).text, kind: "source", assertCurrent })) };
   vi.doMock("expo-clipboard", load);
   try {
     await render(transport(), undefined, undefined, undefined, undefined, undefined, undefined, undefined,
@@ -1037,11 +1044,22 @@ it("loads the system clipboard only for explicit copy of the current original gr
     expect(load).not.toHaveBeenCalled();
     await press("Copy this page");
     await act(async () => { await vi.waitFor(() => expect(write).toHaveBeenCalledOnce()); });
-    expect(media.prepareMediaTextPage).toHaveBeenCalledExactlyOnceWith(preview, 1, expect.any(AbortSignal));
+    expect(media.prepareMediaTextCopy).toHaveBeenCalledExactlyOnceWith(preview, 1, expect.any(AbortSignal));
     expect(assertCurrent).toHaveBeenCalledTimes(2);
     expect(write).toHaveBeenCalledWith(preview.pages!.read(1).text);
     await press("Close", container.querySelector('[role="dialog"]')!);
     expect(media.releaseMediaFile).toHaveBeenCalledWith(preview);
+    media.prepareMediaFile.mockResolvedValueOnce(inline);
+    media.prepareMediaTextCopy.mockResolvedValueOnce({ text: source, kind: "source", assertCurrent });
+    await press(inlineName);
+    expect(write).toHaveBeenCalledTimes(1);
+    await press("Copy source");
+    await act(async () => { await vi.waitFor(() => expect(write).toHaveBeenCalledTimes(2)); });
+    expect(media.prepareMediaTextCopy).toHaveBeenLastCalledWith(inline, undefined, expect.any(AbortSignal));
+    expect(write).toHaveBeenLastCalledWith(source);
+    expect(assertCurrent).toHaveBeenCalledTimes(4);
+    await press("Close", container.querySelector('[role="dialog"]')!);
+    expect(media.releaseMediaFile).toHaveBeenLastCalledWith(inline);
   } finally { vi.doUnmock("expo-clipboard"); }
 });
 

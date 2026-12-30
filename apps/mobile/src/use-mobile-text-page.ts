@@ -4,11 +4,11 @@ import type { MobileFilesClipboardResult } from "./mobile-files-clipboard";
 import { findMobileTextPages, mobileTextPageRows, type MobileTextPages } from "./mobile-text-pages";
 import type { MobileFilePreview } from "./workspace-files";
 
-export type MobilePageCopy = (page: number, signal: AbortSignal) => Promise<MobileFilesClipboardResult>;
+export type MobileTextCopy = (page: number | undefined, signal: AbortSignal) => Promise<MobileFilesClipboardResult>;
 type Matches = Awaited<ReturnType<typeof findMobileTextPages>> & { readonly pages: MobileTextPages; readonly query: string };
 
 export function useMobileTextPage(preview: Extract<MobileFilePreview, { kind: "text" }>, view: "rendered" | "source",
-  needle: string | undefined, copy: MobilePageCopy | undefined) {
+  needle: string | undefined, copy: MobileTextCopy | undefined) {
   const { pages, focusLine, focusColumn } = preview;
   const initial = useMemo(() => pages && focusLine ? pages.locate(focusLine, focusColumn) : undefined, [pages, focusLine, focusColumn]);
   const [index, setIndex] = useState(initial?.page ?? 0);
@@ -47,20 +47,35 @@ export function useMobileTextPage(preview: Extract<MobileFilePreview, { kind: "t
   useLayoutEffect(() => {
     owner.current = scope;
     setNotice(undefined);
-    if (!pages) return;
     const listener = AppState.addEventListener("change", state => {
       if (state !== "active") { retire(); setNotice(undefined); }
     });
     return () => { listener.remove(); owner.current = undefined; retire(); };
-  }, [pages, scope, retire]);
+  }, [scope, retire]);
   useEffect(() => {
     if (notice !== "copied") return;
     const timer = setTimeout(() => setNotice(undefined), 2_400);
     return () => clearTimeout(timer);
   }, [notice, scope]);
-  if (!pages || !rows) return;
+  async function copySource() {
+    if (!copy || view !== "source" || flight.current || AppState.currentState !== "active" || owner.current !== scope) return;
+    const controller = new AbortController();
+    flight.current = controller; setNotice("copying");
+    const timeout = setTimeout(() => {
+      if (flight.current === controller) { retire(); setNotice("failed"); }
+    }, 15_000);
+    try {
+      const outcome = await copy(pages ? index : undefined, controller.signal);
+      if (flight.current === controller) setNotice(outcome === "retired" ? undefined : outcome);
+    } catch {
+      if (flight.current === controller) setNotice("failed");
+    } finally {
+      clearTimeout(timeout);
+      if (flight.current === controller) flight.current = undefined;
+    }
+  }
   const active = needle ? selected : showInitial ? initial : undefined;
-  return { index, count: pages.count, rows, notice,
+  const page = pages && rows ? { index, count: pages.count, rows,
     focus: active?.page === index ? active.row : undefined,
     offset: active?.page === index ? active.offset : undefined,
     markdownLine: showInitial && initial?.page === index && focusLine ? focusLine - rows.firstLine + 1 : undefined,
@@ -77,23 +92,7 @@ export function useMobileTextPage(preview: Extract<MobileFilePreview, { kind: "t
       if (owner.current !== scope || index + offset < 0 || index + offset >= pages.count) return;
       setShowInitial(false);
       setIndex(index + offset);
-    },
-    async copy() {
-      if (!copy || flight.current || AppState.currentState !== "active" || owner.current !== scope) return;
-      const controller = new AbortController();
-      flight.current = controller; setNotice("copying");
-      const timeout = setTimeout(() => {
-        if (flight.current === controller) { retire(); setNotice("failed"); }
-      }, 15_000);
-      try {
-        const outcome = await copy(index, controller.signal);
-        if (flight.current === controller) setNotice(outcome === "retired" ? undefined : outcome);
-      } catch {
-        if (flight.current === controller) setNotice("failed");
-      } finally {
-        clearTimeout(timeout);
-        if (flight.current === controller) flight.current = undefined;
-      }
     }
-  };
+  } : undefined;
+  return { page, copySource, notice };
 }

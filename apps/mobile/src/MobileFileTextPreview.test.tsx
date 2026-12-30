@@ -860,6 +860,36 @@ describe("native file reading", () => {
     } finally { await act(async () => root.unmount()); }
   });
 
+  it("copies only an explicit inline group source and retires it when returning to rendered HTML", async () => {
+    const text = "<p>Original group</p>\r\n";
+    const bytes = new TextEncoder().encode(text);
+    const preview = { ...base, ...await mobileTextDocument(bytes, new AbortController().signal), fileName: "garden.html",
+      mediaType: "text/html", byteSize: BigInt(bytes.length) };
+    const host = document.createElement("div"), root = createRoot(host);
+    const button = (label: string) => host.querySelector<HTMLButtonElement>('[aria-label="' + label + '"]');
+    const press = async (label: string) => { await act(async () => button(label)!.click()); };
+    let finish!: (value: "copied") => void;
+    const copyText = vi.fn((_page: number | undefined, _signal: AbortSignal) => new Promise<"copied">(resolve => { finish = resolve; }));
+    try {
+      await act(async () => root.render(createElement(MobileFileTextPreview, { preview, groupAttachment: true, colors, locale: "en", copyText })));
+      expect(button("Copy source")).toBeNull();
+      await press("Source");
+      expect(button("Copy source")).not.toBeNull();
+      expect(button("Copy this page")).toBeNull();
+      expect(copyText).not.toHaveBeenCalled();
+      await press("Copy source");
+      expect(copyText).toHaveBeenCalledExactlyOnceWith(undefined, expect.any(AbortSignal));
+      await press("Rendered");
+      expect(copyText.mock.calls[0]![1].aborted).toBe(true);
+      await act(async () => finish("copied"));
+      await press("Source");
+      expect(host.textContent).not.toContain("Copied.");
+      await press("Copy source");
+      await act(async () => finish("copied"));
+      expect(host.textContent).toContain("Copied.");
+    } finally { await act(async () => root.unmount()); }
+  });
+
   it("searches all pages, keeps absolute line numbers and retires a late copy after turning the page", async () => {
     const bytes = new TextEncoder().encode("hit\n" + ("x".repeat(1_023) + "\n").repeat(1_024) + "HIT😀");
     const documentText = await mobileTextDocument(bytes, new AbortController().signal);
@@ -867,17 +897,17 @@ describe("native file reading", () => {
     const host = document.createElement("div"); const root = createRoot(host);
     const press = async (label: string) => { await act(async () => { host.querySelector<HTMLButtonElement>('[aria-label="' + label + '"]')!.click(); }); };
     let finish!: (value: "copied") => void;
-    const copyPage = vi.fn((_page: number, _signal: AbortSignal) => new Promise<"copied">(resolve => { finish = resolve; }));
+    const copyText = vi.fn((_page: number | undefined, _signal: AbortSignal) => new Promise<"copied">(resolve => { finish = resolve; }));
     vi.useFakeTimers();
     try {
-      await act(async () => root.render(createElement(MobileFileTextPreview, { preview, colors, locale: "en", copyPage })));
+      await act(async () => root.render(createElement(MobileFileTextPreview, { preview, colors, locale: "en", copyText })));
       expect(host.textContent).toContain("1 / 16");
       await press("Next page");
       expect(host.querySelector('[data-selectable="false"]')?.textContent).toBe("66");
       await press("Copy this page");
-      expect(copyPage).toHaveBeenLastCalledWith(1, expect.any(AbortSignal));
+      expect(copyText).toHaveBeenLastCalledWith(1, expect.any(AbortSignal));
       await press("Previous page");
-      expect(copyPage.mock.calls[0]![1].aborted).toBe(true);
+      expect(copyText.mock.calls[0]![1].aborted).toBe(true);
       await act(async () => finish("copied"));
       expect(host.textContent).not.toContain("Copied page");
       await press("Find");

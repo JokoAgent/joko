@@ -137,6 +137,23 @@ it.each([["plan.mmd", 100_001], ["layout.drawio", 2_100_000]] as const)(
     await f.tools.releaseMediaFile(preview);
   });
 
+it.each([["meeting.txt", "text/plain"], ["garden.html", "text/html"]])("copies inline %s only from the original visible group message", async (name, mediaType) => {
+  const text = "<b>source 🌈</b>\r\n" + "a".repeat(4_200) + " original tail\n";
+  const f = await fixture({ category: wire.PartnerGroupAttachmentCategory.TEXT, name, mediaType, bytes: new TextEncoder().encode(text) });
+  const signal = new AbortController().signal;
+  const preview = await f.tools.prepareMediaFile(f.group, f.message, f.attachment, signal);
+  if (preview.kind !== "text" || preview.pages) throw new Error("Missing inline text");
+  const copy = await f.tools.prepareMediaTextCopy(preview, undefined, signal);
+  expect(copy.text).toBe(text);
+  copy.assertCurrent();
+  await expect(f.tools.prepareMediaTextCopy(preview, 0, signal)).rejects.toThrow("page");
+  await expect(f.tools.prepareMediaTextCopy({ ...preview }, undefined, signal)).rejects.toThrow("closed");
+  f.hide();
+  await expect(f.tools.prepareMediaTextCopy(preview, undefined, signal)).rejects.toThrow("source changed");
+  await f.tools.releaseMediaFile(preview);
+  expect(() => copy.assertCurrent()).toThrow("closed");
+});
+
 it("copies a single group text page only while the original message and preview remain readable", async () => {
   const f = await fixture({ category: wire.PartnerGroupAttachmentCategory.TEXT, name: "notes.txt", mediaType: "text/plain",
     bytes: new TextEncoder().encode("a".repeat(1_048_576) + "tail😀") });
@@ -144,12 +161,12 @@ it("copies a single group text page only while the original message and preview 
   const preview = await f.tools.prepareMediaFile(f.group, f.message, f.attachment, signal);
   if (preview.kind !== "text" || !preview.pages) throw new Error("Missing text pages");
   const last = preview.pages.count - 1;
-  const copy = await f.tools.prepareMediaTextPage(preview, last, signal);
+  const copy = await f.tools.prepareMediaTextCopy(preview, last, signal);
   expect(copy.text).toBe("a".repeat(65_536) + "tail😀");
   copy.assertCurrent();
-  await expect(f.tools.prepareMediaTextPage({ ...preview }, last, signal)).rejects.toThrow("closed");
+  await expect(f.tools.prepareMediaTextCopy({ ...preview }, last, signal)).rejects.toThrow("closed");
   f.hide();
-  await expect(f.tools.prepareMediaTextPage(preview, last, signal)).rejects.toThrow("source changed");
+  await expect(f.tools.prepareMediaTextCopy(preview, last, signal)).rejects.toThrow("source changed");
   await f.tools.releaseMediaFile(preview);
   expect(() => copy.assertCurrent()).toThrow("closed");
 });

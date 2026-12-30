@@ -16,7 +16,7 @@ import { useMobileRichDocumentColors } from "./use-mobile-rich-document-colors";
 import richRuntime from "./rich-markdown-runtime.richjs";
 import drawioRuntime from "./drawio-viewer-runtime.drawiojs";
 import { mobileDiagramTransfer } from "./mobile-paged-diagram";
-import { useMobileTextPage, type MobilePageCopy } from "./use-mobile-text-page";
+import { useMobileTextPage, type MobileTextCopy } from "./use-mobile-text-page";
 import { mobileFileTextLineCharacters, mobileFileTextSource } from "./mobile-file-text-source";
 import { mobileTextMatchOffset } from "./mobile-text-pages";
 import { MobileStaticHtmlPreview } from "./MobileStaticHtmlPreview";
@@ -30,7 +30,7 @@ interface Props { readonly preview: TextPreview; readonly locale: MobileSupporte
   readonly themePreference?: "system" | "light" | "dark";
   readonly workspaceBrowser?: MobileWorkspaceBrowser;
   readonly actions?: { readonly busy: boolean; quote(text: string): void; copySource(): void; cancel(): void };
-  readonly copyPage?: MobilePageCopy;
+  readonly copyText?: MobileTextCopy;
   readonly groupAttachment?: boolean;
   readonly onViewChange?: (view: MobileFileTextView) => void }
 
@@ -58,7 +58,7 @@ function OwnedDocument(props: Props & { readonly diagram: boolean }) {
   return <FileTextPage key={owner} {...props} workspaceDiagramOwner={props.diagram ? owner : undefined} />;
 }
 
-function FileTextPage({ preview, locale, colors, client, themePreference, onViewChange, actions, copyPage, groupAttachment, workspaceBrowser, workspaceDiagramOwner }:
+function FileTextPage({ preview, locale, colors, client, themePreference, onViewChange, actions, copyText, groupAttachment, workspaceBrowser, workspaceDiagramOwner }:
   Props & { readonly workspaceDiagramOwner?: string }) {
   const mermaid = isMobileWorkspaceMermaid(preview)
     || groupAttachment === true && !preview.workspaceEntry && /\.(?:mmd|mermaid)$/iu.test(preview.fileName ?? "");
@@ -91,7 +91,9 @@ function FileTextPage({ preview, locale, colors, client, themePreference, onView
   const [wrap, setWrap] = useState(true);
   const [numbers, setNumbers] = useState(true);
   const needle = view === "source" ? query?.toLocaleLowerCase() : undefined;
-  const page = useMobileTextPage(preview, view, needle, copyPage);
+  const { page, copySource, notice } = useMobileTextPage(preview, view, needle, copyText);
+  const inlineCopy = !page && (actions?.copySource ?? (groupAttachment && copyText ? copySource : undefined));
+  const copyBusy = actions?.busy || notice === "copying";
   const visibleSource = useMemo(() => page?.rows ?? mobileFileTextSource(preview.text), [preview.text, page?.rows]);
   const lines = visibleSource.lines;
   const initialIndex = preview.startByte === 0n && preview.focusLine && Number.isSafeInteger(preview.focusLine)
@@ -171,10 +173,10 @@ function FileTextPage({ preview, locale, colors, client, themePreference, onView
           style={[styles.sourceAction, { backgroundColor: selected ? colors.surface : colors.background }]}>
           <Text style={{ color: selected ? colors.ink : colors.muted }}>{mobileMessage(locale, label)}</Text>
         </Pressable>)}
-        {actions && !page && <Pressable accessibilityRole="button" disabled={actions.busy} accessibilityState={{ disabled: actions.busy }}
+        {inlineCopy && <Pressable accessibilityRole="button" disabled={copyBusy} accessibilityState={{ disabled: copyBusy }}
           accessibilityLabel={mobileMessage(locale, preview.truncated ? "files.preview.copyPreviewSource" : "files.preview.copySource")}
-          onPress={actions.copySource} style={styles.sourceAction}>
-          <Text style={{ color: actions.busy ? colors.muted : colors.accent }}>
+          onPress={inlineCopy} style={styles.sourceAction}>
+          <Text style={{ color: copyBusy ? colors.muted : colors.accent }}>
             {mobileMessage(locale, preview.truncated ? "files.preview.copyPreviewSource" : "files.preview.copySource")}
           </Text>
         </Pressable>}
@@ -208,12 +210,13 @@ function FileTextPage({ preview, locale, colors, client, themePreference, onView
       focusLine={focusIndex === undefined ? undefined : page ? page.markdownLine : preview.focusLine} /> : lines.length === 0 ? <Text style={[styles.notice, { color: colors.muted }]}>
         {mobileMessage(locale, "preview.emptyFile")}</Text> : wrap ? sourceList : <ScrollView horizontal style={styles.fill} contentContainerStyle={styles.unwrapped}
         keyboardShouldPersistTaps="handled">{sourceList}</ScrollView>}
+    {view === "source" && notice && <Text accessibilityLiveRegion="polite" style={[styles.notice, { color: colors.muted }]}>
+        {notice === "copied" ? page ? mobileMessage(locale, "files.preview.copiedPage", { page: page.index + 1, count: page.count })
+          : mobileMessage(locale, "files.presentation.copied") :
+          mobileMessage(locale, notice === "copying" ? "files.presentation.copying" : notice === "unknown"
+            ? "files.presentation.copyUnknown" : notice === "busy" ? "files.presentation.copyBusy" : "files.presentation.copyFailed")}
+    </Text>}
     {page && (view === "source" || markdown) && <>
-      {page.notice && <Text accessibilityLiveRegion="polite" style={[styles.notice, { color: colors.muted }]}>
-        {page.notice === "copied" ? mobileMessage(locale, "files.preview.copiedPage", { page: page.index + 1, count: page.count }) :
-          mobileMessage(locale, page.notice === "copying" ? "files.presentation.copying" : page.notice === "unknown"
-            ? "files.presentation.copyUnknown" : page.notice === "busy" ? "files.presentation.copyBusy" : "files.presentation.copyFailed")}
-      </Text>}
       <View style={[styles.toolbar, { borderColor: colors.border }]}>
         <Pressable accessibilityRole="button" accessibilityLabel={mobileMessage(locale, "files.preview.previousPage")}
           disabled={!page.index} accessibilityState={{ disabled: !page.index }} onPress={() => page.turn(-1)} style={styles.sourceAction}>
@@ -222,10 +225,10 @@ function FileTextPage({ preview, locale, colors, client, themePreference, onView
         <Pressable accessibilityRole="button" accessibilityLabel={mobileMessage(locale, "files.preview.nextPage")}
           disabled={page.index + 1 >= page.count} accessibilityState={{ disabled: page.index + 1 >= page.count }} onPress={() => page.turn(1)} style={styles.sourceAction}>
           <Text style={{ color: page.index + 1 < page.count ? colors.ink : colors.muted }}>→</Text></Pressable>
-        {copyPage && view === "source" && <Pressable accessibilityRole="button" accessibilityLabel={mobileMessage(locale, "files.preview.copyPage")}
-          disabled={actions?.busy || page.notice === "copying"} accessibilityState={{ disabled: actions?.busy || page.notice === "copying" }}
-          onPress={() => { void page.copy(); }} style={styles.sourceAction}>
-          <Text style={{ color: actions?.busy || page.notice === "copying" ? colors.muted : colors.accent }}>{mobileMessage(locale, "files.preview.copyPage")}</Text>
+        {copyText && view === "source" && <Pressable accessibilityRole="button" accessibilityLabel={mobileMessage(locale, "files.preview.copyPage")}
+          disabled={copyBusy} accessibilityState={{ disabled: copyBusy }}
+          onPress={copySource} style={styles.sourceAction}>
+          <Text style={{ color: copyBusy ? colors.muted : colors.accent }}>{mobileMessage(locale, "files.preview.copyPage")}</Text>
         </Pressable>}
       </View>
     </>}

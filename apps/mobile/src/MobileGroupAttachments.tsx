@@ -118,10 +118,10 @@ function GroupFilePreview({ group, message, attachment, transport, colors, local
         <Text accessibilityRole="alert" style={{ color: colors.negative }}>{partnerGroupMessages(locale).unavailable}</Text>
         {button(mobileMessage(locale, "common.retry"), () => setRetry(value => value + 1))}
       </View> : preview?.kind === "text" ? <MobileFileTextPreview groupAttachment preview={preview} locale={locale} colors={colors}
-        copyPage={async (index, signal) => {
+        copyText={async (index, signal) => {
           const { filesClipboard } = await import("./mobile-files-native-clipboard");
           signal.throwIfAborted();
-          return filesClipboard.copy(await transport.prepareMediaTextPage(preview, index, signal), signal);
+          return filesClipboard.copy(await transport.prepareMediaTextCopy(preview, index, signal), signal);
         }} />
         : preview?.kind === "pdf" ? <MobilePdfViewer key={preview.pdf.leaseId} style={styles.fileViewer} {...colors} title={attachment.name} locale={locale}
           fileName={preview.pdf.fileName} byteSize={preview.pdf.localByteSize} instanceId={preview.pdf.leaseId}

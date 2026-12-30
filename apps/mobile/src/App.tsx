@@ -10944,7 +10944,7 @@ function FilePreviewModal({ colors, preview, source, pager, onNavigate, busy, sh
           : preview.kind === "text" ? <MobileFileTextPreview key={preview.revisionKey + "/" + preview.focusLine + "/" + preview.focusColumn}
             preview={preview} locale={locale} colors={colors} client={client} onViewChange={onTextViewChange}
             themePreference={mobileThemePreferences?.snapshot?.preference ?? "system"}
-            copyPage={async (index, signal) => filesClipboard.copy(await client.prepareFileTextSourceCopy(preview, signal, index), signal)}
+            copyText={async (index, signal) => filesClipboard.copy(await client.prepareFileTextSourceCopy(preview, signal, index), signal)}
             workspaceBrowser={workspaceHtmlNavigation ? { clipboard: filesClipboard } : undefined} actions={{ ...textActions, busy: blocked || !textActions.available }} />
           : <View style={styles.previewMessage}>
             <Text accessibilityRole="alert" style={[styles.label, { color: preview.kind === "error" ? colors.negative : colors.ink }]}>

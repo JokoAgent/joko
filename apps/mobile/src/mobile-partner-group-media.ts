@@ -64,7 +64,7 @@ export function createMobileGroupMedia(input: {
       || source.mediaType !== blob.mediaType) throw new Error("The authorized group attachment changed.");
     await input.fileShare.perform({ source, signal, assertCurrent, onDispatch });
   };
-  const textOwners = new WeakMap<MobileGroupFilePreview, Source>();
+  const textOwners = new WeakMap<MobileGroupFilePreview, { source: Source; document: Awaited<ReturnType<typeof mobileTextDocument>> }>();
   const releaseMediaFile = async (preview: MobileGroupFilePreview): Promise<void> => {
     textOwners.delete(preview);
     if (preview.kind === "pdf") await input.pdfPreview?.files.remove(preview.pdf);
@@ -102,18 +102,20 @@ export function createMobileGroupMedia(input: {
       const preview: MobileGroupFilePreview = { kind: "text", title: attachment.name, fileName: attachment.name, sourceLabel: group.name,
         mediaType: normalizeMediaType(blob.mediaType), byteSize: blob.byteSize, revisionKey: blob.sha256Hex,
         ...document, languageId: "", startByte: 0n };
-      if (document.pages) textOwners.set(preview, source);
+      textOwners.set(preview, { source, document });
       return preview;
     },
-    prepareMediaTextPage: async (preview: MobileGroupFilePreview, page: number, signal: AbortSignal): Promise<MobileFilesClipboardLease> => {
+    prepareMediaTextCopy: async (preview: MobileGroupFilePreview, page: number | undefined, signal: AbortSignal): Promise<MobileFilesClipboardLease> => {
       const owner = textOwners.get(preview);
-      if (!owner || preview.kind !== "text" || !preview.pages) throw new Error("The group text was closed.");
-      const text = preview.pages.read(page).text;
+      if (!owner || preview.kind !== "text") throw new Error("The group text was closed.");
+      const { document } = owner;
+      if (document.pages ? page === undefined : page !== undefined) throw new Error("Select the original text page.");
+      const text = document.pages ? document.pages.read(page!).text : document.text;
       const assertCurrent = (effect?: AbortSignal) => {
         signal.throwIfAborted(); effect?.throwIfAborted(); input.current(signal);
         if (textOwners.get(preview) !== owner) throw new Error("The group text was closed.");
       };
-      const blob = await revalidate(owner, signal);
+      const blob = await revalidate(owner.source, signal);
       assertCurrent();
       if (blob.sha256Hex !== preview.revisionKey) throw new Error("The group text changed.");
       return { kind: "source", text, assertCurrent };
