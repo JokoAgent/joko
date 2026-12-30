@@ -744,7 +744,15 @@ final class JokoConnectionUITests: XCTestCase {
         // The opener is a native toolbar button. The search form it opens belongs to the PDF WebView.
         let openFind = app.buttons.matching(NSPredicate(format: "label == %@", "Find in PDF"))
         XCTAssertEqual(openFind.count, 1, "The PDF toolbar must expose one Find action before opening search.")
-        let originalReader = app.webViews.containing(.staticText, identifier: "Quartz").firstMatch
+        let pdfWindows = app.windows.containing(.button, identifier: "Back to Files")
+        XCTAssertEqual(pdfWindows.count, 1)
+        let pdfWindow = pdfWindows.firstMatch
+        let toolbarFind = pdfWindow.buttons.matching(identifier: "files.pdf.find")
+        XCTAssertEqual(toolbarFind.count, 1)
+        let findButton = toolbarFind.element
+        let readers = pdfWindow.webViews.containing(.staticText, identifier: "Quartz")
+        XCTAssertEqual(readers.count, 1)
+        let originalReader = readers.firstMatch
         let closeFind = originalReader.buttons["Close"].firstMatch
         dismissDevelopmentNotice(overlapping: openFind.element.frame, beforeConnectionInput: false)
         // Find is a toggle. A late WebView accessibility update does not mean
@@ -754,12 +762,18 @@ final class JokoConnectionUITests: XCTestCase {
             XCUIElement.ElementType.searchField.rawValue, XCUIElement.ElementType.textField.rawValue)).firstMatch
         func openSearch(first: Bool) {
             XCTAssertEqual(openFind.count, 1)
-            let findButton = openFind.element
-            wait(findButton, "exists == true AND enabled == true AND hittable == true", timeout: 15)
-            waitForStableLayout(findButton, requireButton: true)
-            findButton.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).press(forDuration: 0.12)
+            wait(findButton, "exists == true AND enabled == true AND hittable == true AND selected == false", timeout: 15)
+            waitForStableLayout(findButton, in: pdfWindow, requireButton: true)
+            let frame = findButton.frame
+            let bounds = pdfWindow.frame
+            XCTAssertEqual(openFind.element.frame, frame)
+            XCTAssertTrue(bounds.contains(frame) && !frame.isEmpty && frame.maxY <= originalReader.frame.minY)
+            pdfWindow.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(
+                dx: frame.midX - bounds.minX, dy: frame.midY - bounds.minY)).press(forDuration: 0.12)
             if first { reportCheckpoint("11-pdf-find-tapped") }
-            XCTAssertTrue(closeFind.waitForExistence(timeout: 14), "Find must open in the original PDF reader.")
+            let opened = closeFind.waitForExistence(timeout: 14)
+            XCTAssertTrue(opened, "PDF Find first=\(first) frame=\(frame) reader=\(originalReader.exists) field=\(findField.exists) selected=\(findButton.isSelected)")
+            wait(findButton, "exists == true AND selected == true")
             if first { reportCheckpoint("11-pdf-find-opened") }
             let ready = XCTNSPredicateExpectation(predicate: NSPredicate(
                 format: "exists == true AND enabled == true AND hittable == true"), object: findField)
@@ -777,6 +791,7 @@ final class JokoConnectionUITests: XCTestCase {
         XCTAssertTrue(matches.waitForExistence(timeout: 10), "The PDF reader must report a single matching page for Quartz.")
         tap(closeFind, atCenter: true)
         wait(findField, "exists == false")
+        wait(findButton, "exists == true AND selected == false")
         wait(matches, "exists == false")
         // Reopening Find must restore the completed search without another submission.
         openSearch(first: false)
@@ -785,6 +800,7 @@ final class JokoConnectionUITests: XCTestCase {
         screenshot("11-pdf-find-result")
         tap(closeFind, atCenter: true)
         wait(findField, "exists == false")
+        wait(findButton, "exists == true AND selected == false")
         let backToFiles = app.buttons["Back to Files"].firstMatch
         XCTAssertTrue(backToFiles.isHittable)
         // The header already has 16 points of padding, and the portrait status bar adds at least 20.
