@@ -56,6 +56,24 @@ it("restores the original model group revision and the distinct Backend adopted 
   });
 });
 
+it("retains the original on-demand checkout reservation across a cold start and rejects substituted fields", async () => {
+  const { driver } = memoryDriver(), store = new MobileNewTaskDraftStore(driver);
+  const worktree = { refreshRemote: false, onDemand: true as const, sourceRef: "refs/heads/main" };
+  const draft = { targetId: "project", name: "Task", input: input("Review"), worktree };
+  store.save(first, draft); await store.flush(first);
+  const pending = await store.beginSubmission(first, draft, authority);
+  const resumed = new MobileNewTaskDraftStore(driver);
+  expect((await resumed.read(first))?.submission?.worktree).toEqual(worktree);
+  const reservation = { leaseId: "original", workspaceId: "isolated", sourceCommit: "a".repeat(40) };
+  await expect(resumed.advanceToSending(first, pending.createOperationId, "task", 7n)).rejects.toThrow(/reservation/);
+  await resumed.advanceToSending(first, pending.createOperationId, "task", 7n, undefined, reservation);
+  reservation.leaseId = "other";
+  expect((await new MobileNewTaskDraftStore(driver).read(first))?.submission).toMatchObject({
+    phase: "sending", worktree, reservation: { ...reservation, leaseId: "original" }
+  });
+  for (const invalid of ["true", 1, null, false]) expect(() => normalizeMobileNewTaskWorktree({ ...worktree, onDemand: invalid })).toThrow(/invalid/);
+});
+
 it("freezes an exact sparse profile in the retained draft without accepting paths from storage", async () => {
   const { driver } = memoryDriver(), store = new MobileNewTaskDraftStore(driver);
   const profile = { id: "src", revision: "c".repeat(64) };

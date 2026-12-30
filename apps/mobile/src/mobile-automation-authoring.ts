@@ -69,6 +69,7 @@ export interface MobileAutomationWorktreeSource {
 }
 
 export interface MobileAutomationWorktreeProof {
+  readonly onDemandAvailable?: boolean;
   readonly sparseProfiles?: WorktreeSparseCatalog;
   readonly targetId: string;
   readonly eligibility: "eligible" | "notGitRepository" | "alreadyLinked" | "gitNotFound" | "unsafe" | "unavailable";

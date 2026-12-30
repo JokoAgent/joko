@@ -655,6 +655,7 @@ export interface ScheduleHistoryPage {
 }
 
 export interface MobileTargetWorktreeProbe {
+  readonly onDemandAvailable?: boolean;
   readonly sparseProfiles?: WorktreeSparseCatalog;
   readonly targetId: string;
   readonly eligibility: "eligible" | "notGitRepository" | "alreadyLinked" | "gitNotFound" | "unsafe" | "unavailable";
@@ -3549,6 +3550,7 @@ export const mobileNetwork: MobileNetwork = {
     return {
       targetId,
       eligibility: mobileWorktreeEligibility(response.eligibility),
+      ...(response.onDemandAvailable && { onDemandAvailable: true }),
       ...(includeSparseProfiles && response.sparseProfiles && { sparseProfiles: mapSparseProfiles(response.sparseProfiles) }),
       canRefreshRemote: response.canRefreshRemote
     };

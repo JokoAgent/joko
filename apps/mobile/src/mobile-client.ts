@@ -43,6 +43,7 @@ import { defaultMobileModelEffort, resolveMobileSharedRuntimeControls } from "./
 import { MobileNewTaskModelMemory, type MobileNewTaskSourceSelection } from "./mobile-new-task-model-memory";
 import { mobileTaskModelGroupChoice, type MobileTaskModelGroupChoice, type MobileTaskModelGroupMedia, type MobileTaskModelGroupTransport } from "./mobile-task-model-groups";
 import type { MobileNewTaskGroup } from "./new-task-draft-store";
+import { matchesMobileReservation, mobileCheckoutRequiresDirectory, mobileCheckoutReservation } from "./mobile-checkout-reservation";
 import { NativeSessionCandidateState, type NativeSessionCandidate } from "@joko/contracts";
 import { nativeAttachDigest, nativeAttachMutation, nativeAttachReceiptMatches, nativeReferenceDigest,
   type MobileNativeSessionBrowser } from "./mobile-native-attach";
@@ -12578,6 +12579,8 @@ export class MobileClient {
       ? await this.network.listTargetWorktreeSources(credential, targetId, signal ?? this.#abort?.signal) : [];
     assertCurrent();
     return { targetId, eligibility: probe.eligibility, canRefreshRemote: probe.canRefreshRemote,
+      ...(probe.eligibility === "eligible" && probe.onDemandAvailable
+        && this.#newTaskAuthority(targetId, this.#state.owner)?.workspace?.trusted && { onDemandAvailable: true }),
       ...(probe.sparseProfiles && { sparseProfiles: probe.sparseProfiles }),
       sources: sources.map(source => ({ ...source })) };
   }
@@ -12885,6 +12888,9 @@ export class MobileClient {
     uploadObserver?: MobileNewTaskUploadObserver, worktree?: MobileNewTaskWorktree, taskModelGroup?: MobileNewTaskGroup): Promise<MobileNewTaskResult> {
     const input = normalizeMobileComposerDraft(firstInput);
     const worktreeInput = worktree === undefined ? undefined : normalizeMobileNewTaskWorktree(worktree);
+    if (worktreeInput?.onDemand && mobileCheckoutRequiresDirectory(input, !!taskModelGroup)) {
+      throw new Error("On-demand checkout requires a specific model and a first message without commands or references.");
+    }
     const objectiveInput = objective === undefined ? undefined : normalizeMobileObjectiveInput(objective);
     const workerForm = collaboration === undefined ? undefined : normalizeMobileWorkerForm(collaboration);
     if (this.#state.status === "offline" && !objectiveInput && !workerForm) {
@@ -13040,6 +13046,9 @@ export class MobileClient {
       const proof = await this.loadNewTaskWorktree(target.targetId, signal);
       this.#assertNewTaskCreateAuthority(submission);
       const { sourceRef, refreshRemote, sparseProfile } = submission.worktree;
+      if (submission.worktree.onDemand && (!proof.onDemandAvailable || mobileCheckoutRequiresDirectory(submission.input, !!submission.taskModelGroup))) {
+        throw new Error("On-demand checkout is unavailable for this draft. Review the project and first message.");
+      }
       if (sparseProfileUnavailable(proof.sparseProfiles, sparseProfile)) {
         throw new Error("The selected checkout profile changed or is unavailable. Reload the options and review this draft.");
       }
@@ -13189,6 +13198,7 @@ export class MobileClient {
         permissionMode: PermissionMode.ASK,
         initialPlacement: NativeSessionPlacement.PROJECT,
         useWorktree: submission.worktree !== undefined,
+        ...(submission.worktree?.onDemand && { worktreeOnDemand: true }),
         ...(submission.worktree?.sparseProfile && { worktreeSparseProfile: submission.worktree.sparseProfile }),
         ...(submission.worktree?.sourceRef === undefined ? {} : { worktreeSourceRef: submission.worktree.sourceRef }),
         refreshWorktreeRemote: submission.worktree?.refreshRemote ?? false
@@ -13210,6 +13220,7 @@ export class MobileClient {
       || !target || target.backendId !== submission.backendId || target.state !== TargetState.ACTIVE
       || !revision || revision.value.toString(10) !== submission.targetRevision
       || (revision.etag || undefined) !== submission.targetRevisionEtag
+      || submission.worktree?.onDemand && !modelTargetWorkspace(owner, target)?.trusted
       || submission.taskModelGroup && submission.phase === "creating" && (!owner?.settings?.taskModelGroupsAvailable
         || target.location?.kind.case !== "serviceNode" || !owner.workspaces.some(workspace =>
           workspace.workspaceId === target.workspaceId && workspace.targetId === target.targetId && workspace.trusted))
@@ -13260,7 +13271,7 @@ export class MobileClient {
       identity,
       submission.createOperationId,
       session.sessionId,
-      generation, adopted
+      generation, adopted, mobileCheckoutReservation(session)
     );
     const deferred = { sessionId: sending.sessionId, created: true, sent: false, definitive: false };
     if (!this.#current(epoch)) return deferred;
@@ -13366,6 +13377,8 @@ export class MobileClient {
     const generation = session?.nativeBinding?.runtimeGeneration;
     if (operation.state !== OperationState.SUCCEEDED || operation.operationId !== submission.createOperationId || operation.connectionId !== submission.connectionId
       || !session || !session.sessionId || session.targetId !== submission.targetId
+      || (submission.worktree?.onDemand === true) !== (session.worktree?.checkoutPending === true)
+      || submission.worktree?.onDemand && !mobileCheckoutReservation(session)
       || submission.worktree?.sparseProfile && !sameSparseProfile(submission.worktree.sparseProfile, session.worktree?.sparseProfile)
       || (submission.taskModelGroup ? !session.backendId || !session.model?.model?.providerId || !session.model.model.modelId
         || session.backendId !== submission.backendId && session.nativeBinding?.backendId !== session.backendId
@@ -13464,6 +13477,8 @@ export class MobileClient {
     const generation = session.nativeBinding?.runtimeGeneration;
     const detailGeneration = detailSession.nativeBinding?.runtimeGeneration;
     if (session.backendId !== runtimeBackend || session.targetId !== submission.targetId
+      || submission.reservation && (!matchesMobileReservation(session, submission.reservation)
+        || !matchesMobileReservation(detailSession, submission.reservation))
       || submission.worktree?.sparseProfile && (!sameSparseProfile(submission.worktree.sparseProfile, session.worktree?.sparseProfile)
         || !sameSparseProfile(submission.worktree.sparseProfile, detailSession.worktree?.sparseProfile))
       || detailSession.backendId !== runtimeBackend || detailSession.targetId !== submission.targetId
@@ -14533,6 +14548,8 @@ export class MobileClient {
     if (!mobileTaskOutboxOwnerMatches(record.owner, credential) || detail.server?.serverId !== credential.serverId
       || owner.generation < 1n || detail.generation !== owner.generation || !observed.device.connectionIds.includes(credential.connectionId)
       || session?.ordinaryInputRecovery !== true || ownerSession?.ordinaryInputRecovery !== true
+      || record.reservation && (!matchesMobileReservation(session, record.reservation, !record.attempted)
+        || !matchesMobileReservation(ownerSession, record.reservation, !record.attempted))
       || session.backendId !== record.backendId || session.targetId !== record.targetId
       || ownerSession.backendId !== record.backendId || ownerSession.targetId !== record.targetId) {
       throw new Error("The original task's input owner could not be verified.");
@@ -22351,7 +22368,7 @@ export class MobileClient {
       providerId: model.providerId, modelId: model.modelId, ...(session.model.effortId ? { effortId: session.model.effortId } : {}),
       fastMode: decodeModelSpeed(session.model)
     } } : undefined;
-    const sending = await drafts.advanceToSending(identity, original.createOperationId, session.sessionId, created, adopted);
+    const sending = await drafts.advanceToSending(identity, original.createOperationId, session.sessionId, created, adopted, mobileCheckoutReservation(session));
     if (current()) await this.#queueCreatedTaskInput(identity, sending, credential, signal, current, session);
   }
 
@@ -22364,6 +22381,7 @@ export class MobileClient {
       item => item.sessionId === submission.sessionId);
     if (!current() || !session) return;
     if (session.state === SessionState.CLOSED || session.archived || session.targetId !== submission.targetId
+      || submission.reservation && !matchesMobileReservation(session, submission.reservation, !submission.sendOperationId)
       || session.backendId !== (submission.adoptedBackendId ?? submission.backendId)
       || session.nativeBinding?.runtimeGeneration.toString() !== submission.runtimeGeneration) {
       await drafts.clearSubmission(identity, submission.sendOperationId ?? submission.createOperationId, "The created task binding changed. Its first message is retained here.");
@@ -22373,6 +22391,7 @@ export class MobileClient {
     const modelJson = mobileTaskOutboxModel(session);
     const row: MobileTaskOutboxRecord = { id: operationId, operationId, owner: credential, sessionId: session.sessionId,
       backendId: session.backendId, targetId: session.targetId, targetBackendId: submission.backendId,
+      ...(submission.reservation && { reservation: submission.reservation }),
       runtimeGeneration: submission.runtimeGeneration, createdAt: submission.offlineQueue!.enqueuedAt,
       permissionMode: session.permissionMode, planMode: session.planMode, deliveryMode: QueueDeliveryMode.PROMPT, modelJson,
       input: submission.input, storageIds: [...new Set(mobileComposerAttachmentStorageIds(submission.input.attachments))],

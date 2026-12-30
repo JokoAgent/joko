@@ -9,12 +9,13 @@ import type { MobilePartnersColors } from "./MobilePartnersScreen";
 import type { MobileNewTaskWorktree as WorktreeSelection } from "./new-task-draft-store";
 import { mobileRadius } from "./mobile-surface-style";
 
-export function MobileNewTaskWorktree({ ownerKey, value, load, onChange, disabled, colors, locale }: {
+export function MobileNewTaskWorktree({ ownerKey, value, load, onChange, disabled, onDemandBlocked, colors, locale }: {
   readonly ownerKey: string | undefined;
   readonly value: WorktreeSelection | undefined;
   readonly load: (signal: AbortSignal) => Promise<MobileAutomationWorktreeProof>;
   readonly onChange: (value: WorktreeSelection | undefined) => void;
   readonly disabled: boolean;
+  readonly onDemandBlocked?: boolean;
   readonly colors: Pick<MobilePartnersColors, "border" | "surface" | "brandBackground" | "ink" | "negative" | "muted">;
   readonly locale: MobileSupportedLocale;
 }) {
@@ -56,6 +57,18 @@ export function MobileNewTaskWorktree({ ownerKey, value, load, onChange, disable
     {proof && proof.eligibility !== "eligible" && <Text style={{ color: colors.muted }}>
       {mobileAutomationWorktreeEligibilityLabel(locale, proof.eligibility)}</Text>}
     {value && <>
+      {(proof?.onDemandAvailable || value.onDemand) && <>
+        {choice(mobileMessage(locale, "newTask.checkout.immediate"), !value.onDemand, () => {
+          const { onDemand: _mode, ...immediate } = value;
+          onChange(immediate);
+        })}
+        {choice(mobileMessage(locale, "newTask.checkout.onDemand"), !!value.onDemand, () => onChange({ ...value, onDemand: true }),
+          !proof?.onDemandAvailable || onDemandBlocked)}
+        {value.onDemand && <Text style={{ color: colors.muted }}>{mobileMessage(locale, "newTask.checkout.explain")}</Text>}
+        {onDemandBlocked ? <Text accessibilityRole="alert" style={{ color: colors.negative }}>
+          {mobileMessage(locale, "newTask.checkout.blocked")}</Text> : value.onDemand && proof && !proof.onDemandAvailable
+          && <Text accessibilityRole="alert" style={{ color: colors.negative }}>{mobileMessage(locale, "newTask.checkout.unavailable")}</Text>}
+      </>}
       {value.sourceRef !== undefined && proof && !proof.sources.some(source => source.ref === value.sourceRef)
         && <Text accessibilityRole="alert" style={{ color: colors.negative }}>{value.sourceRef} · {mobileMessage(locale, "common.unavailable")}</Text>}
       {choice(mobileMessage(locale, "automation.editor.defaultSource"), value.sourceRef === undefined,

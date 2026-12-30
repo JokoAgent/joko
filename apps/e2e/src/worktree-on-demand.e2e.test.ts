@@ -10,8 +10,7 @@ import { createSessionMutation, queueRunIdFrom, resolvePermissionMutation, sendI
 import { createDispatchPhone } from "./paired-worker-mobile.js";
 import { REAL_PI_MODEL_ID, REAL_PI_PROVIDER_ID, RealPiSystemFixture } from "./real-pi-fixture.js";
 
-async function createPinnedTask(fixture: RealPiSystemFixture) {
-  const owner = await fixture.pair();
+async function initializeProject(fixture: RealPiSystemFixture) {
   const root = fixture.workspaceDirectory;
   const git = async (...args: string[]) => (await promisify(execFile)("git", args, { cwd: root, windowsHide: true })).stdout.trim();
   await git("init", "-b", "main");
@@ -21,6 +20,12 @@ async function createPinnedTask(fixture: RealPiSystemFixture) {
   await git("add", "README.md");
   await git("commit", "-m", "original project");
   const pin = await git("rev-parse", "HEAD");
+  return { root, git, pin };
+}
+
+async function createPinnedTask(fixture: RealPiSystemFixture) {
+  const owner = await fixture.pair();
+  const { root, git, pin } = await initializeProject(fixture);
   const availability = await owner.clients.worktree.probeTargetWorktree({ targetId: "workspace-real-pi" });
   expect(availability.onDemandAvailable).toBe(true);
   const create = createSessionMutation({ backendId: "pi", targetId: "workspace-real-pi", displayName: "Pinned project",
@@ -40,6 +45,43 @@ async function createPinnedTask(fixture: RealPiSystemFixture) {
   await expect(readFile(join(isolated, "README.md"))).rejects.toMatchObject({ code: "ENOENT" });
   return { owner, root, git, pin, sessionId, store, before, isolated };
 }
+
+it("creates a pinned on-demand task from the paired phone and delivers one original Pi input without a checkout", { timeout: 125_000 }, async () => {
+  const requests: string[] = [];
+  const fixture = await RealPiSystemFixture.start({ workspaceTrusted: true, providerResponder: ({ request }) => {
+    requests.push(JSON.stringify(request.body["messages"]));
+    return { kind: "text", text: "Read-only task completed." };
+  } });
+  let phone: Awaited<ReturnType<typeof createDispatchPhone>>["phone"] | undefined;
+  try {
+    const { pin } = await initializeProject(fixture);
+    const mobile = await createDispatchPhone();
+    phone = mobile.phone;
+    await phone.start();
+    const name = "New task phone", targetId = "workspace-real-pi";
+    const challenge = await phone.requestPairing(fixture.baseUrl, name);
+    await phone.pair(fixture.baseUrl, fixture.pairingCode(challenge), name);
+    const proof = await phone.loadNewTaskWorktree(targetId);
+    expect(proof.onDemandAvailable).toBe(true);
+    const sourceRef = "refs/heads/main";
+    expect(proof.sources.find(item => item.ref === sourceRef)?.commit).toBe(pin);
+    expect(await phone.selectNewTaskModel(targetId, { backendId: "pi", providerId: REAL_PI_PROVIDER_ID, modelId: REAL_PI_MODEL_ID,
+      fastMode: false })).toBe(targetId);
+    const prompt = "Check the phone reservation 4392";
+    const result = await phone.create(targetId, "Read from the phone", mobile.plainTextMobileComposerDraft(prompt),
+      undefined, undefined, undefined, { sourceRef, refreshRemote: false, onDemand: true });
+    expect(result).toMatchObject({ created: true, sent: true, sessionId: expect.any(String) });
+    const store = fixture.application.store, sessionId = result.sessionId!;
+    const runs = await waitFor(async () => store.listRuns({ sessionId }), items => items.some(item => item.descriptor.endedAt !== undefined),
+      "the first mobile on-demand turn", 60_000);
+    expect(runs).toHaveLength(1);
+    expect(requests).toEqual([expect.stringContaining(prompt)]);
+    const tree = store.getSession(sessionId).descriptor.worktree!;
+    expect(tree).toMatchObject({ checkoutPending: true, sourceCommit: pin });
+    await expect(readFile(join(tree.path, "README.md"))).rejects.toMatchObject({ code: "ENOENT" });
+    expect(phone.canOpenFiles()).toBe(false);
+  } finally { phone?.dispose(); await fixture.close(); }
+});
 
 it.each([
   { selection: "default", tools: undefined },

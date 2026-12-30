@@ -45,6 +45,10 @@ interface DispatchPhone {
   pair(origin: string, code: string, name: string): Promise<void>;
   connectSaved(profileId: string): Promise<void>;
   select(sessionId: string): Promise<void>;
+  selectNewTaskModel(targetId: string, model: { backendId: string; providerId: string; modelId: string; fastMode: boolean }): Promise<string>;
+  loadNewTaskWorktree(targetId: string): Promise<{ onDemandAvailable?: boolean; sources: { ref: string; commit: string }[] }>;
+  create(targetId: string, name: string, input: unknown, objective: undefined, collaboration: undefined, uploads: undefined,
+    worktree: { onDemand: true; sourceRef: string; refreshRemote: boolean }): Promise<{ sessionId?: string; created: boolean; sent: boolean }>;
   refresh(): Promise<void>;
   canOpenFiles(): boolean;
   openFiles(): Promise<void>;
@@ -69,15 +73,16 @@ export async function createDispatchPhone() {
       removeItem: async (key: string) => { values.delete(key); }, getAllKeys: async () => [...values.keys()] };
   };
   type Driver = ReturnType<typeof memoryDriver>;
-  const [{ mobileNetwork }, { MobileClient }, { createMobileStorage }, { plainTextMobileComposerDraft }, { MobileComposerDraftStore }] = await Promise.all([
+  const [{ mobileNetwork }, { MobileClient }, { createMobileStorage }, { plainTextMobileComposerDraft }, { MobileComposerDraftStore }, { MobileNewTaskDraftStore }] = await Promise.all([
     vi.importActual<{ mobileNetwork: unknown }>("../../mobile/src/network.js"),
     vi.importActual<{ MobileClient: new (...args: unknown[]) => DispatchPhone }>("../../mobile/src/mobile-client.js"),
     vi.importActual<{ createMobileStorage(plain: Driver, secure: Driver & { isAvailable(): Promise<boolean> }): unknown }>("../../mobile/src/connection-storage.js"),
     vi.importActual<{ plainTextMobileComposerDraft(text: string): unknown }>("../../mobile/src/mobile-composer-document.js"),
-    vi.importActual<{ MobileComposerDraftStore: new (driver: Driver) => unknown }>("../../mobile/src/composer-draft-store.js")
+    vi.importActual<{ MobileComposerDraftStore: new (driver: Driver) => unknown }>("../../mobile/src/composer-draft-store.js"),
+    vi.importActual<{ MobileNewTaskDraftStore: new (driver: Driver) => unknown }>("../../mobile/src/new-task-draft-store.js")
   ]);
   const plain = memoryDriver();
   const phone = new MobileClient(mobileNetwork, createMobileStorage(plain, { ...memoryDriver(), isAvailable: async () => true }),
-    { scan: async () => [] }, randomUUID, "android", Date.now, undefined, undefined, new MobileComposerDraftStore(plain));
-  return { phone, send: (text: string) => phone.send(plainTextMobileComposerDraft(text), { operationId: randomUUID() }) };
+    { scan: async () => [] }, randomUUID, "android", Date.now, undefined, new MobileNewTaskDraftStore(plain), new MobileComposerDraftStore(plain));
+  return { phone, plainTextMobileComposerDraft, send: (text: string) => phone.send(plainTextMobileComposerDraft(text), { operationId: randomUUID() }) };
 }

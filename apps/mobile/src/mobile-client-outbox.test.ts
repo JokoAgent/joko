@@ -7,7 +7,7 @@ import {
   BlobDisposition, BlobRefSchema, CapabilitySupport, ConnectionSchema, ConnectionState, DeviceKind, DeviceSchema,
   CapabilitySchema, ComposerDraftStateSchema, pairedDraftBytes, SessionInboxCompletionSchema, SessionAttentionAcknowledgementIntent,
   EntityKind, EntityVersionSchema, EventCursorSchema, EventSchema, InputContentSchema, JOKO_API_VERSION, MessageRole, OperationMutationSchema, OperationSchema, OperationState, PermissionMode,
-  RunSchema, RunState, ScheduleRunOutcome, ScheduleSchema, ScheduleState, SharedTaskAuthorSchema,
+  RunSchema, RunState, ScheduleRunOutcome, ScheduleSchema, ScheduleState, SharedTaskAuthorSchema, SessionWorktreeState, WorkspaceLocationSchema,
   QueueDeliveryMode, QueueItemSchema, QueueItemState, QueueSourceKind, SessionAttentionKind, SessionAttentionSchema, SessionState, SnapshotSchema, SnapshotScopeSchema, TargetState, WorkspaceKind, capabilityNames,
   extensionCardFormDeliveryScope, releaseExtensionCardFormDelivery, trackExtensionCardFormDelivery,
   type InputContent, type Operation
@@ -144,6 +144,8 @@ async function fixture(savedCredential = credential) {
     readOwner: vi.fn(async (_credential: PairedCredential) => ({ connection, device, snapshot: owner })),
     readSession: vi.fn(async (_credential: PairedCredential, _sessionId: string) => clone(SnapshotSchema, detail)),
     prepareTarget: vi.fn<MobileNetwork["prepareTarget"]>(async () => {}),
+    probeTargetWorktree: vi.fn<MobileNetwork["probeTargetWorktree"]>(),
+    listTargetWorktreeSources: vi.fn<MobileNetwork["listTargetWorktreeSources"]>(),
     pairedDraft: vi.fn<NonNullable<MobileNetwork["pairedDraft"]>>(),
     newComposerDraft: vi.fn<NonNullable<MobileNetwork["newComposerDraft"]>>(),
     streamOwner: vi.fn(async function* (_credential: PairedCredential, _cursor: unknown, signal: AbortSignal) {
@@ -317,6 +319,66 @@ describe("durable ordinary mobile task inputs", () => {
     await expect(client.replayPairedNewTaskDraft(signal)).resolves.toBe(false);
     expect(read).toHaveBeenCalledTimes(4);
     expect(f.network.submit).not.toHaveBeenCalled();
+  });
+
+  it.each(["removed", "replaced", "original"])("checks an offline on-demand reservation after a cold reconnect (%s)", async stage => {
+    const f = await fixture();
+    const location = create(WorkspaceLocationSchema, { kind: { case: "serviceNode", value: {} } });
+    for (const snapshot of [f.owner, f.detail]) {
+      Object.assign(snapshot.targets[0]!, { workspaceId: "workspace", location });
+      Object.assign(snapshot.workspaces[0]!, { trusted: true, location });
+    }
+    await f.cache.save(profileFromCredential(credential), node, f.owner, f.detail);
+    const offline = f.makeClient();
+    await offline.client.start();
+    const input = plainTextMobileComposerDraft("Read from the pinned commit");
+    const worktree = { onDemand: true as const, refreshRemote: false, sourceRef: "refs/heads/main" };
+    await expect(offline.client.create("target", "Read offline", input, undefined, undefined, undefined, worktree)).resolves.toMatchObject({ queued: true });
+    const id = offline.client.state.newTaskOutbox![0]!.operationId;
+    expect(f.network.probeTargetWorktree).not.toHaveBeenCalled();
+    offline.client.dispose();
+    f.network.probeTargetWorktree.mockResolvedValue({ targetId: "target", eligibility: "eligible", canRefreshRemote: false, onDemandAvailable: stage !== "removed" });
+    f.network.listTargetWorktreeSources.mockResolvedValue([{ ref: worktree.sourceRef, commit: "a".repeat(40), displayName: "main", current: true, remote: false }]);
+    f.network.readSession.mockImplementation(async (_owner, sessionId) => {
+      const detail = clone(SnapshotSchema, f.owner);
+      detail.scope = create(SnapshotScopeSchema, { kind: { case: "session", value: { sessionId } } });
+      detail.sessions = detail.sessions.filter(task => task.sessionId === sessionId);
+      if (stage === "replaced" && detail.sessions[0]?.worktree) detail.sessions[0].worktree.leaseId = "other";
+      return detail;
+    });
+    f.network.submit.mockImplementation(async (owner, operationId, mutation) => {
+      toBinary(OperationMutationSchema, mutation);
+      if (mutation.payload.case === "createSession") {
+        expect(operationId).toBe(id);
+        expect(mutation.payload.value).toMatchObject({ useWorktree: true, worktreeOnDemand: true, worktreeSourceRef: worktree.sourceRef });
+        const session = create(SnapshotSchema, { sessions: [{ sessionId: "reserved", backendId: "backend", targetId: "target",
+          state: SessionState.IDLE, permissionMode: PermissionMode.ASK, ordinaryInputRecovery: true, nativeBinding: { runtimeGeneration: nativeGeneration },
+          worktree: { leaseId: "original", workspaceId: "checkout", sourceCommit: "a".repeat(40), state: SessionWorktreeState.ACTIVE, checkoutPending: true } }] }).sessions[0]!;
+        f.owner.sessions.push(session);
+        return create(OperationSchema, { operationId, connectionId: owner.connectionId, mutation, state: OperationState.SUCCEEDED,
+          result: { createdTaskRuntimeGeneration: nativeGeneration, payload: { case: "session", value: session } } });
+      }
+      if (mutation.payload.case !== "sendInput") throw new Error("Unexpected queued operation");
+      const item = admittedQueue(operationId, mutation.payload.value.input);
+      item.sessionId = "reserved"; item.deliveryMode = QueueDeliveryMode.PROMPT;
+      return create(OperationSchema, { operationId, connectionId: owner.connectionId, mutation, state: OperationState.SUCCEEDED,
+        result: { payload: { case: "queueItem", value: item } } });
+    });
+    f.online();
+    const { client } = f.makeClient();
+    await client.start();
+    await client.reconcile();
+    await client.reconcile();
+    expect(f.network.submit.mock.calls.map(([, , request]) => request.payload.case))
+      .toEqual(stage === "removed" ? [] : stage === "replaced" ? ["createSession"] : ["createSession", "sendInput"]);
+    if (stage === "removed") expect(await client.restoreQueuedNewTask(id)).toMatchObject({ input, worktree });
+    if (stage === "replaced") {
+      const disk = new MobileTaskOutboxStore(f.plain);
+      await disk.load();
+      expect(disk.records).toContainEqual(expect.objectContaining({
+        sessionId: "reserved", input, reservation: expect.objectContaining({ leaseId: "original" }), attempted: false
+      }));
+    }
   });
 
   it("keeps multiple offline creations separate and delivers each accepted first input after a cold reconnect", async () => {

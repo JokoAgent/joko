@@ -1,5 +1,6 @@
 import { shouldRecordDraftCheckpoint, type DraftCheckpoint } from "@joko/connection-transport";
 import { LocalOnlyDraft, validSparseProfile, type WorktreeProfileChoice } from "@joko/contracts";
+import { normalizeMobileReservation, type MobileCheckoutReservation } from "./mobile-checkout-reservation";
 import type { MobilePlainStorageDriver } from "./connection-storage";
 import { mobileTaskModelGroupChoice, type MobileTaskModelGroupChoice } from "./mobile-task-model-groups";
 import { normalizeMobileObjectiveInput, type MobileObjectiveInput } from "./mobile-objective";
@@ -40,6 +41,7 @@ function normalizeGroup(value: unknown): MobileNewTaskGroup {
 }
 
 export interface MobileNewTaskWorktree {
+  readonly onDemand?: true;
   readonly sparseProfile?: WorktreeProfileChoice | null;
   readonly sourceRef?: string;
   readonly refreshRemote: boolean;
@@ -81,6 +83,7 @@ export interface MobileNewTaskCreateSubmission extends MobileNewTaskSubmissionBa
 }
 
 export interface MobileNewTaskSendSubmission extends MobileNewTaskSubmissionBase {
+  readonly reservation?: MobileCheckoutReservation;
   readonly adoptedBackendId?: string;
   readonly firstInputAccepted?: true;
   readonly collaborationHandled?: boolean;
@@ -533,7 +536,8 @@ export class MobileNewTaskDraftStore {
     createOperationId: string,
     sessionId: string,
     runtimeGeneration: bigint,
-    adopted?: { backendId: string; model: MobileNewTaskModelSelection }
+    adopted?: { backendId: string; model: MobileNewTaskModelSelection },
+    reservation?: MobileCheckoutReservation
   ): Promise<MobileNewTaskSendSubmission> {
     const exact = normalizeIdentity(identity);
     const current = this.#required(exact);
@@ -546,6 +550,7 @@ export class MobileNewTaskDraftStore {
     const next = normalizeSubmission({
       ...submission,
       phase: "sending",
+      ...(reservation && { reservation }),
       ...(adopted && submission.taskModelGroup ? { adoptedBackendId: adopted.backendId, model: adopted.model } : {}),
       sessionId,
       runtimeGeneration: runtimeGeneration.toString(10)
@@ -835,7 +840,8 @@ function normalizeEditableDraft(value: MobileNewTaskEditableDraft): MobileNewTas
 }
 
 export function normalizeMobileNewTaskWorktree(value: unknown): MobileNewTaskWorktree {
-  if (!isRecord(value) || Object.keys(value).some(key => key !== "sourceRef" && key !== "refreshRemote" && key !== "sparseProfile")
+  if (!isRecord(value) || Object.keys(value).some(key => key !== "sourceRef" && key !== "refreshRemote" && key !== "sparseProfile" && key !== "onDemand")
+    || value["onDemand"] !== undefined && value["onDemand"] !== true
     || typeof value["refreshRemote"] !== "boolean") {
     throw new Error("The retained new-task Worktree selection is invalid.");
   }
@@ -848,7 +854,7 @@ export function normalizeMobileNewTaskWorktree(value: unknown): MobileNewTaskWor
   if (profile !== undefined && profile !== null && !validSparseProfile(profile)) {
     throw new Error("The retained checkout profile is invalid.");
   }
-  return { refreshRemote: value["refreshRemote"], ...(sourceRef === undefined ? {} : { sourceRef }),
+  return { refreshRemote: value["refreshRemote"], ...(value["onDemand"] && { onDemand: true as const }), ...(sourceRef === undefined ? {} : { sourceRef }),
     ...(profile === undefined ? {} : { sparseProfile: profile === null ? null : { id: profile.id, revision: profile.revision } }) };
 }
 
@@ -909,6 +915,7 @@ function normalizeSubmission(value: MobileNewTaskSubmission): MobileNewTaskSubmi
     return { phase: "creating", ...base, ...(value.cancelRequested ? { cancelRequested: true } : {}) };
   }
   if (value.taskModelGroup && (value.adoptedBackendId === undefined || !base.model)) throw new Error("The accepted model group route is missing.");
+  if (!!base.worktree?.onDemand !== (value.reservation !== undefined)) throw new Error("The original checkout reservation is missing or unexpected.");
   if (value.adoptedBackendId !== undefined) {
     if (!value.taskModelGroup) throw new Error("The task has no model group.");
     assertIdentity(value.adoptedBackendId, "adopted Backend");
@@ -925,6 +932,7 @@ function normalizeSubmission(value: MobileNewTaskSubmission): MobileNewTaskSubmi
   return {
     phase: "sending",
     ...base,
+    ...(value.reservation !== undefined && { reservation: normalizeMobileReservation(value.reservation) }),
     sessionId: value.sessionId,
     ...(value.adoptedBackendId === undefined ? {} : { adoptedBackendId: value.adoptedBackendId }),
     runtimeGeneration: value.runtimeGeneration,
@@ -1001,6 +1009,7 @@ function cloneDraft(draft: MobileNewTaskDraft): MobileNewTaskDraft {
 function cloneSubmission(submission: MobileNewTaskSubmission): MobileNewTaskSubmission {
   return {
     ...submission,
+    ...(submission.phase === "sending" && submission.reservation && { reservation: { ...submission.reservation } }),
     ...(submission.offlineQueue === undefined ? {} : { offlineQueue: { ...submission.offlineQueue } }),
     ...(submission.taskModelGroup === undefined ? {} : { taskModelGroup: { ...submission.taskModelGroup } }),
     ...(submission.worktree === undefined ? {} : { worktree: normalizeMobileNewTaskWorktree(submission.worktree) }),

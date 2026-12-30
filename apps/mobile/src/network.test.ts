@@ -2068,6 +2068,7 @@ describe("mobile Automation paging", () => {
       deviceId: "phone", connectionId: "connection", origin: "https://node.example", displayName: "Node", authKey: "fixture-only" };
     const selection = { id: "client", revision: "a".repeat(64) };
     const response = create(ProbeTargetWorktreeResponseSchema, { targetId: "project", eligibility: WorktreeEligibility.ELIGIBLE,
+      onDemandAvailable: true,
       sparseProfiles: { defaultProfile: "client", profiles: [{ selection, label: "Client", pathCount: 2 }] } });
     const reads: boolean[] = [];
     const fetcher = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
@@ -2081,7 +2082,9 @@ describe("mobile Automation paging", () => {
     const load = () => mobileNetwork.probeTargetWorktree(credential, "project", undefined, true);
     try {
       expect((await mobileNetwork.probeTargetWorktree(credential, "project")).sparseProfiles).toBeUndefined();
-      expect((await load()).sparseProfiles).toEqual({ defaultProfile: "client", unavailable: false, profiles: [{ selection, label: "Client", pathCount: 2 }] });
+      const task = await load();
+      expect(task.onDemandAvailable).toBe(true);
+      expect(task.sparseProfiles).toEqual({ defaultProfile: "client", unavailable: false, profiles: [{ selection, label: "Client", pathCount: 2 }] });
       response.sparseProfiles!.profiles.push(response.sparseProfiles!.profiles[0]!);
       await expect(load()).rejects.toThrow(/catalog is invalid/);
       response.targetId = "other";

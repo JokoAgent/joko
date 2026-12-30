@@ -10510,6 +10510,53 @@ describe("native mobile connection and operation ownership", () => {
     expect(saved.pending()).toEqual([]);
   });
 
+  it.each(["unsupported", "untrusted", "slash", "group", "immediate-receipt", "other-lease", "other-pin", "checked-out", "exact"] as const)(
+    "checks an on-demand reservation before submitting the original first message (%s)", async stage => {
+      const network = fakeNetwork(), drafts = memoryDraftStores();
+      const worktree = { ...configureNewTaskWorktree(network), onDemand: true as const };
+      const reservation = create(SessionWorktreeSchema, { leaseId: "lease", workspaceId: "checkout", sourceCommit: "a".repeat(40),
+        state: SessionWorktreeState.ACTIVE, checkoutPending: true });
+      const task = (patch: Partial<typeof reservation> = {}) => create(SessionSchema, { ...snapshot.sessions[0]!,
+        worktree: create(SessionWorktreeSchema, { ...reservation, ...patch }) });
+      const owner = task(stage === "other-lease" ? { leaseId: "other" } : {});
+      const detail = task(stage === "other-pin" ? { sourceCommit: "b".repeat(40) } : stage === "checked-out" ? { checkoutPending: false } : {});
+      const workspace = create(WorkspaceDescriptorSchema, { ...automationAuthoringOwnerSnapshot.workspaces[0]!, trusted: stage !== "untrusted" });
+      vi.mocked(network.readOwner).mockResolvedValue({ connection, device, snapshot: create(SnapshotSchema, { ...automationAuthoringOwnerSnapshot,
+        workspaces: [workspace], sessions: [owner] }) });
+      vi.mocked(network.readSession).mockResolvedValue(create(SnapshotSchema, { ...snapshot, sessions: [detail] }));
+      vi.mocked(network.probeTargetWorktree).mockResolvedValue({ targetId: "target", eligibility: "eligible", canRefreshRemote: true,
+        onDemandAvailable: stage !== "unsupported" });
+      vi.mocked(network.submit).mockImplementation(async (_credential, operationId, mutation) => {
+        toBinary(OperationMutationSchema, mutation);
+        return create(OperationSchema, { operationId, connectionId: credential.connectionId, state: OperationState.SUCCEEDED, mutation,
+          result: { payload: mutation.payload.case === "createSession"
+            ? { case: "session", value: task(stage === "immediate-receipt" ? { checkoutPending: false } : {}) }
+            : { case: "queueItem", value: { queueItemId: "first-message", backendId: "backend", targetId: "target",
+              sessionId: "session", state: QueueItemState.ACCEPTED } } } });
+      });
+      let n = 0;
+      const app = client(network, memoryStorage(credential).storage, undefined, undefined, () => `operation-${++n}`, undefined, drafts);
+      await app.start();
+      const input = plainTextMobileComposerDraft(stage === "slash" ? " /review" : "Inspect the pinned commit");
+      const group = stage === "group" ? { targetId: "target", serverId: credential.serverId, groupId: "team", revision: "5" } : undefined;
+      const creating = app.create("target", "Review", input, undefined, undefined, undefined, worktree, group);
+      const identity = { profileId: credential.profileId };
+      if (stage === "unsupported" || stage === "untrusted" || stage === "slash" || stage === "group") {
+        await expect(creating).rejects.toThrow(stage === "untrusted" ? /project|on-demand/i : /on-demand/i);
+        expect(network.submit).not.toHaveBeenCalled();
+        if (stage === "unsupported") expect(drafts.newTask.readSync(identity)).toMatchObject({ worktree, input });
+      } else {
+        expect((await creating).sent).toBe(stage === "exact");
+        expect(vi.mocked(network.submit).mock.calls[0]?.[2].payload).toMatchObject({ case: "createSession", value: {
+          useWorktree: true, worktreeOnDemand: true, worktreeSourceRef: worktree.sourceRef, refreshWorktreeRemote: true
+        } });
+        expect(network.submit).toHaveBeenCalledTimes(stage === "exact" ? 2 : 1);
+        if (stage === "immediate-receipt") expect(drafts.newTask.readSync(identity)).toMatchObject({ worktree, input });
+        else if (stage !== "exact") expect(drafts.composer.readSync({ ...identity, sessionId: "session" })).toEqual(input);
+      }
+      app.dispose();
+    });
+
   it.each(["removed", "unsupported", "receipt", "owner", "detail", "exact"] as const)(
     "checks the sparse profile before creating and sending the retained first input (%s)", async stage => {
       const network = fakeNetwork(), drafts = memoryDraftStores();

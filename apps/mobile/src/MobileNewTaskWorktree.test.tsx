@@ -21,7 +21,7 @@ vi.mock("react-native", async () => {
 const colors = { border: "#ddd", surface: "#fff", brandBackground: "#efe", ink: "#111", negative: "#900", muted: "#666" };
 const changed = vi.fn();
 let root: Root, host: HTMLDivElement;
-type Props = Pick<ComponentProps<typeof MobileNewTaskWorktree>, "ownerKey" | "load">;
+type Props = Pick<ComponentProps<typeof MobileNewTaskWorktree>, "ownerKey" | "load" | "onDemandBlocked">;
 function Harness(props: Props) {
   const [value, setValue] = useState<WorktreeSelection>();
   return createElement(MobileNewTaskWorktree, { ...props, value, colors, locale: "en", disabled: false,
@@ -74,6 +74,29 @@ it("keeps a sparse profile across source changes and requires a new selection af
   await press("Full checkout");
   expect(host.querySelector('[role="alert"]')).toBeNull();
   expect(changed).toHaveBeenLastCalledWith({ refreshRemote: true, sparseProfile: null });
+});
+
+it("keeps the selected on-demand mode through branch edits and capability loss until explicitly changed", async () => {
+  let allowed = true;
+  const props = { ownerKey: "node-project", load: async () => ({ ...proof("review"), onDemandAvailable: allowed }) };
+  await render(props);
+  await press("Isolated Worktree");
+  await press("Check out on demand");
+  await press("review");
+  await press("Refresh remote before run");
+  const retained = { refreshRemote: true, sourceRef: "refs/heads/review", onDemand: true };
+  expect(changed).toHaveBeenLastCalledWith(retained);
+  await render({ ...props, onDemandBlocked: true });
+  expect(host.querySelector('[role="alert"]')?.textContent).toContain("first message");
+  await render(props);
+  allowed = false;
+  await press("Reload Worktree options");
+  expect(host.querySelector('[role="alert"]')?.textContent).toContain("unavailable");
+  expect(changed).toHaveBeenLastCalledWith(retained);
+  await press("Check out immediately");
+  expect(changed).toHaveBeenLastCalledWith({ refreshRemote: true, sourceRef: "refs/heads/review" });
+  expect(host.querySelector('[role="alert"]')).toBeNull();
+  expect(host.querySelector('[aria-label="Check out on demand"]')).toBeNull();
 });
 
 it("cancels an old owner's lookup and never adopts its branches into the next project", async () => {

@@ -3,6 +3,7 @@ import { MessageRole, ModelSelectionSchema, PermissionMode, QueueDeliveryMode, Q
   type Event, type QueueItem, type Session } from "@joko/contracts";
 import type { MobileConnectionProfile, MobilePlainStorageDriver } from "./connection-storage";
 import { normalizeMobileComposerDraft, type MobileComposerDraft } from "./mobile-composer-document";
+import { matchesMobileReservation, normalizeMobileReservation, type MobileCheckoutReservation } from "./mobile-checkout-reservation";
 
 export type MobileTaskOutboxOwner = Pick<MobileConnectionProfile, "profileId" | "origin" | "serverId" | "connectionId" | "deviceId">;
 
@@ -19,6 +20,7 @@ export interface MobileTaskOutboxRecord {
   readonly sessionId: string;
   readonly backendId: string;
   readonly targetBackendId?: string;
+  readonly reservation?: MobileCheckoutReservation;
   readonly targetId: string;
   readonly runtimeGeneration: string;
   readonly createdAt: number;
@@ -301,6 +303,7 @@ export function mobileTaskOutboxModel(session: Session): string | undefined {
 
 export function mobileTaskOutboxSessionMatches(record: MobileTaskOutboxRecord, session: Session): boolean {
   return session.sessionId === record.sessionId && session.backendId === record.backendId && session.targetId === record.targetId
+    && (!record.reservation || matchesMobileReservation(session, record.reservation, !record.attempted))
     && session.nativeBinding?.runtimeGeneration.toString() === record.runtimeGeneration;
 }
 
@@ -396,6 +399,7 @@ function readRecord(value: unknown): MobileTaskOutboxRecord {
       serverId: record.owner.serverId, connectionId: record.owner.connectionId, deviceId: record.owner.deviceId },
     sessionId: record.sessionId, backendId: record.backendId, targetId: record.targetId, runtimeGeneration: record.runtimeGeneration,
     ...(record.targetBackendId === undefined ? {} : { targetBackendId: record.targetBackendId }),
+    ...(record.reservation === undefined ? {} : { reservation: normalizeMobileReservation(record.reservation) }),
     createdAt: record.createdAt, deliveryMode: record.deliveryMode, permissionMode: record.permissionMode, planMode: record.planMode,
     ...(record.modelJson === undefined ? {} : { modelJson: record.modelJson }), input, storageIds: [...record.storageIds],
     ...(record.sourceDraft === undefined ? {} : { sourceDraft: normalizeMobileComposerDraft(record.sourceDraft) }),
