@@ -6,14 +6,15 @@ import { pathToFileURL } from "node:url";
 const require = createRequire(new URL("../../apps/orchestrator/package.json", import.meta.url));
 export const wallpaperTestWords = ["QUARRY", "CEDAR", "GRANITE", "COBALT"];
 
-export async function writeWallpaperTestImage(path) {
+export async function writeWallpaperTestImage(path, bands = false) {
   const sharp = require("sharp");
   const width = 300, height = 600;
-  const row = Buffer.alloc(width * 3);
+  const row = Buffer.alloc(width * 3), detail = Buffer.alloc(width * 3);
   for (let x = 0; x < width; x++) {
     row.set(x < width / 2 ? [242, 16, 222] : [18, 232, 46], x * 3);
+    detail.set(x < width / 2 ? [190, 40, 180] : [44, 202, 70], x * 3);
   }
-  await writeFile(path, await sharp(Buffer.concat(Array.from({ length: height }, () => row)),
+  await writeFile(path, await sharp(Buffer.concat(Array.from({ length: height }, (_, y) => bands && y % 6 >= 3 ? detail : row)),
     { raw: { width, height, channels: 3 } }).png().toBuffer());
 }
 
@@ -65,13 +66,16 @@ export async function observeHtmlTitle(path, title, words) {
   return { passed: textContrast.every(ratio => ratio >= 4.5), textContrast };
 }
 
-export async function observeWallpaperFrame(path, visibility, dark, words) {
+export async function observeWallpaperFrame(path, visibility, dark, words, detail) {
   const sharp = require("sharp");
   const { data, info: { width, height } } = await sharp(path, { limitInputPixels: 16_000_000 })
     .toColourspace("srgb").removeAlpha().raw().toBuffer({ resolveWithObject: true });
-  const expectedChroma = value => visibility === 0 ? value <= 12
+  const expectedChroma = value => detail === "blurred" ? value >= 24 && value <= 52 : visibility === 0 ? value <= 12
     : visibility === 12 ? value >= 12 && value <= 40 : visibility === 90 && value >= 85;
-  const hues = [[], []], margins = [[], []];
+  const hues = [[], []], margins = [[], []], differences = [[], []];
+  // The Android photo has alternating three-pixel bands on both halves.
+  // Sample a band apart after center-cover scaling, outside the reading card.
+  const band = Math.round(3 * Math.max(width / 300, height / 600));
   function sample(x, y, side) {
     const i = (y * width + x) * 3;
     return ((data[i] + data[i + 2]) / 2 - data[i + 1]) * (side === 0 ? 1 : -1);
@@ -86,6 +90,10 @@ export async function observeWallpaperFrame(path, visibility, dark, words) {
     for (let x = Math.ceil(width * 0.01); x < width * 0.03; x += 3) {
       margins[0].push(sample(x, y, 0));
       margins[1].push(sample(width - 1 - x, y, 1));
+      if (detail) {
+        differences[0].push(Math.abs(sample(x, y, 0) - sample(x, y + band, 0)));
+        differences[1].push(Math.abs(sample(width - 1 - x, y, 1) - sample(width - 1 - x, y + band, 1)));
+      }
     }
   }
   function topChroma(values) {
@@ -103,19 +111,22 @@ export async function observeWallpaperFrame(path, visibility, dark, words) {
     const word = words.find(entry => entry.text.toUpperCase() === term);
     return [term, word ? contrast(data, width, height, word, dark) : 0];
   }));
-  return { visibility, dark, chroma, innerChroma, marginCoverage, wallpaperVisible, textContrast,
-    passed: wallpaperVisible && (visibility !== 90 || Object.values(textContrast).every(ratio => ratio >= 4.5)) };
+  const edges = detail ? differences.map(values => values.sort((a, b) => a - b)[Math.floor(values.length * 0.75)]) : undefined;
+  const detailMatches = !edges || (visibility === 90 && edges.every(delta => detail === "blurred" ? delta <= 6 : delta >= 25));
+  return { visibility, dark, chroma, innerChroma, marginCoverage, wallpaperVisible, textContrast, edges,
+    passed: wallpaperVisible && detailMatches && (visibility !== 90 || Object.values(textContrast).every(ratio => ratio >= 4.5)) };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   const [, , mode, path, ...options] = process.argv;
-  const [visibility, theme, words] = options;
-  if (mode === "fixture" && path) await writeWallpaperTestImage(path);
+  const [visibility, theme, words, detail] = options;
+  if (mode === "fixture" && path) await writeWallpaperTestImage(path, options[0] === "bands");
   else if (mode === "html-title" && path) {
     const [title, transcript] = options;
     process.stdout.write(JSON.stringify(await observeHtmlTitle(path, title, JSON.parse(transcript))));
   }
-  else if (mode === "observe" && path && ["0", "12", "90"].includes(visibility) && ["light", "dark"].includes(theme) && words) {
-    process.stdout.write(JSON.stringify(await observeWallpaperFrame(path, Number(visibility), theme === "dark", JSON.parse(words))));
+  else if (mode === "observe" && path && ["0", "12", "90"].includes(visibility) && ["light", "dark"].includes(theme) && words
+    && (detail === undefined || detail === "sharp" || detail === "blurred" && theme === "light")) {
+    process.stdout.write(JSON.stringify(await observeWallpaperFrame(path, Number(visibility), theme === "dark", JSON.parse(words), detail)));
   } else throw new Error("Expected a native wallpaper fixture or observation with its exact visibility and appearance.");
 }

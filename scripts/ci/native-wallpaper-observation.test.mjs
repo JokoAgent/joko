@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
+import { mkdtemp, rm, rmdir } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
-import { observeHtmlTitle, observeWallpaperFrame } from "./native-wallpaper-observation.mjs";
+import { observeHtmlTitle, observeWallpaperFrame, wallpaperTestWords, writeWallpaperTestImage } from "./native-wallpaper-observation.mjs";
 
 const sharp = createRequire(new URL("../../apps/orchestrator/package.json", import.meta.url))("sharp");
 
@@ -67,4 +70,30 @@ test("requires the original four readable words in addition to strong wallpaper 
   assert.equal(wallpaperVisible, true);
   assert.deepEqual(textContrast, { QUARRY: 0, CEDAR: 0, GRANITE: 0, COBALT: 0 });
   assert.equal(passed, false);
+});
+
+test("requires real picture detail on both sides, rejects tint alone and still checks all four words when blurred", async t => {
+  const dir = await mkdtemp(join(tmpdir(), "joko-wallpaper-"));
+  const path = join(dir, "bands.png");
+  t.after(async () => { await rm(path, { force: true }); await rmdir(dir); });
+  await writeWallpaperTestImage(path, true);
+  const words = wallpaperTestWords.map((text, i) => ({ text, bounds: [0.2, 0.2 + i * 0.1, 0.4, 0.06] }));
+  const frame = async (opacity, softened, flattenRight = false) => {
+    const source = sharp(path);
+    if (softened) source.blur(6);
+    const pixels = await source.raw().toBuffer();
+    for (let i = 0; i < pixels.length; i++) {
+      const x = Math.floor(i / 3) % 300;
+      const channel = flattenRight && x >= 285 ? [18, 232, 46][i % 3] : pixels[i];
+      pixels[i] = x < 15 || x >= 285 ? Math.round(255 + (channel - 255) * opacity) : x % 8 < 2 ? 0 : 255;
+    }
+    return sharp(pixels, { raw: { width: 300, height: 600, channels: 3 } }).png().toBuffer();
+  };
+  const sharpFrame = await frame(0.9, false), blurred = await frame(0.2, true), tinted = await frame(0.2, false);
+  assert.equal((await observeWallpaperFrame(sharpFrame, 90, false, words, "sharp")).passed, true);
+  assert.equal((await observeWallpaperFrame(await frame(0.9, false, true), 90, false, words, "sharp")).passed, false);
+  assert.equal((await observeWallpaperFrame(blurred, 90, false, words, "blurred")).passed, true);
+  assert.equal((await observeWallpaperFrame(tinted, 90, false, words, "blurred")).passed, false);
+  assert.equal((await observeWallpaperFrame(await frame(0.9, true), 90, false, words, "sharp")).passed, false);
+  assert.equal((await observeWallpaperFrame(blurred, 90, false, words.slice(1), "blurred")).passed, false);
 });

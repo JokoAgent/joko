@@ -66,7 +66,8 @@ const evidenceSteps = {
   "restore-accepted-input": { action: "lifecycle", assertions: ["original-queue-and-operation", "persisted-input-after-earlier-answer-before-and-after-reopen", "no-dispatch-while-paused"] },
   "settle-restored-input": { action: "lifecycle", assertions: ["original-run-completed", "single-canonical-input-before-reply", "no-duplicate-send-after-reopen"] },
   "read-over-imported-wallpaper": { action: "appearance", assertions: ["system-photo-picker", "five-built-in-scenes", "ember-static-animated-static-off",
-    "return-to-original-import-without-reselecting", "light-and-dark-visibility-0-12-90", "original-image-restored-after-zero", "four-rendered-markdown-text-contrasts"] },
+    "return-to-original-import-without-reselecting", "light-and-dark-visibility-0-12-90", "blur-removes-photo-detail-and-restores-it",
+    "original-image-restored-after-zero", "four-rendered-markdown-text-contrasts"] },
   "open-original-runtime-handoff": { action: "handoff", assertions: ["one-dispatch-with-original-context", "original-timeline-metrics", "exact-consumed-preview", "collapse-original-preview"] },
   "restore-offline-task-creation": { action: "lifecycle", assertions: ["original-project-and-input", "no-task-created-during-disconnect", "queued-entry-after-process-restart", "one-create-and-first-input-on-original-pairing"] },
   "unlock-protected-workspace-pdf": { action: "resource-navigation", assertions: ["original-task-file", "secure-password-field", "wrong-password-rejected", "exact-original-page-text"] },
@@ -96,7 +97,7 @@ type EvidenceStepName = keyof typeof evidenceSteps;
 type EvidenceAction = "tap" | "text-entry" | "launch" | "double-tap" | "swipe" | "pinch" | "force-stop" | "install" | "system-back" | "system-home";
 type WallpaperVisibility = 0 | 12 | 90;
 type WallpaperTheme = "light" | "dark";
-type WallpaperFrame = `wallpaper-${WallpaperTheme}-${WallpaperVisibility | "restored"}`;
+type WallpaperFrame = `wallpaper-${WallpaperTheme}-${WallpaperVisibility | "restored" | "blurred" | "sharp"}`;
 type EvidenceScreenshot = "header" | "device-terminal" | "actions" | "timeline" | "gallery" | "gallery-zoomed" | "gallery-drag-reset" | "gallery-chrome-hidden"
   | "gallery-chrome-after-drag-hidden" | "gallery-chrome-error" | "gallery-chrome-after-drag-error"
   | "gallery-dismissed" | "gallery-system-back" | "resource-links" | "file-opened" | "file" | "restored"
@@ -2093,7 +2094,7 @@ function runWallpaperObserver(...args: string[]): Promise<string> {
 async function seedAndroidFixturePhoto(): Promise<void> {
   const source = join(dirname(apkPath!), "wallpaper-source.png");
   const phonePhoto = "/sdcard/Pictures/Joko-Wallpaper-Reading.png";
-  await runWallpaperObserver("fixture", source);
+  await runWallpaperObserver("fixture", source, "bands");
   await adb("shell", "mkdir", "-p", "/sdcard/Pictures");
   await adb("push", source, phonePhoto);
   await adb("shell", "am", "broadcast", "-a", "android.intent.action.MEDIA_SCANNER_SCAN_FILE", "-d", `file://${phonePhoto}`);
@@ -2373,7 +2374,7 @@ async function verifyAndroidWallpaper(title: string): Promise<void> {
     "appearance settings above the gallery", "earlier", undefined, false, true).catch(captureFailure);
 
   for (const [theme, level, image] of [
-    ["light", 12, 12], ["light", 90, 90], ["light", 0, 0], ["light", 90, "restored"],
+    ["light", 12, 12], ["light", 90, 90], ["light", 90, "blurred"], ["light", 90, "sharp"], ["light", 0, 0], ["light", 90, "restored"],
     ["dark", 12, 12], ["dark", 0, 0], ["dark", 90, 90]
   ] as const) {
     const appearance = `${theme === "light" ? "Light" : "Dark"} appearance`;
@@ -2385,6 +2386,15 @@ async function verifyAndroidWallpaper(title: string): Promise<void> {
     await interaction("tap", () => adb("shell", "input", "tap", String(x), String(Math.round((bounds.y1 + bounds.y2) / 2))));
     const setting = new AndroidScreen();
     await setting.wait(node => node.text === `${level}%` || node.contentDescription === `${level}%`, "committed wallpaper visibility");
+    if (image === "blurred" || image === "sharp") {
+      const blur = image === "blurred" ? 20 : 0;
+      const track = await setting.scroll(node => node.resourceId?.endsWith("settings.wallpaper.blur") === true
+        && node.enabled && node.bounds.y2 - node.bounds.y1 >= Math.floor(44 * density), "the native blur track", "later", undefined, true, true)
+        .catch(captureFailure);
+      const left = blur ? track.bounds.x2 - inset : track.bounds.x1 + inset;
+      await interaction("tap", () => adb("shell", "input", "tap", String(Math.round(left)), String(Math.round((track.bounds.y1 + track.bounds.y2) / 2))));
+      await setting.wait(node => shows(node, String(blur)), "committed wallpaper blur " + blur);
+    }
     await setting.scroll(retained, "the original photo is retained", "earlier", undefined, true, true).catch(captureFailure);
     // The back button is above the picker in the same ScrollView. Avoid dragging across the sliders.
     const back = await setting.scroll(node => node.enabled && node.clickable && shows(node, "Back to Joko"),
@@ -2430,7 +2440,8 @@ async function verifyAndroidWallpaper(title: string): Promise<void> {
       const words = transcripts.flatMap(readAndroidOcrWords).map(({ text, x, y, w, h }) => ({
         text, bounds: [x / width, y / height, w / width, h / height]
       }));
-      const observed = JSON.parse(await runWallpaperObserver("observe", path, String(level), theme, JSON.stringify(words))) as { passed: boolean };
+      const detail = level === 90 ? [image === "blurred" ? "blurred" : "sharp"] : [];
+      const observed = JSON.parse(await runWallpaperObserver("observe", path, String(level), theme, JSON.stringify(words), ...detail)) as { passed: boolean };
       console.info(JSON.stringify({ phase: name, screenshotSha256: frame.sha256, wordCount: words.length, observed }));
       return observed;
     }, result => result.passed, `rendered wallpaper and reading surfaces at ${theme} ${level}%`, level === 90 ? 45_000 : 14_000);
