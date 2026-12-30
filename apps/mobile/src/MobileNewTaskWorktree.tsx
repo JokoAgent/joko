@@ -1,3 +1,4 @@
+import type { WorktreeSourcePreference } from "@joko/connection-transport";
 import { useEffect, useRef, useState } from "react";
 import { resolveSparseProfile, sameSparseProfile, sparseProfileUnavailable } from "@joko/contracts";
 import { Pressable, StyleSheet, Text, TextInput, View } from "react-native";
@@ -12,7 +13,7 @@ import type { MobilePartnersColors } from "./MobilePartnersScreen";
 import type { MobileNewTaskWorktree as WorktreeSelection } from "./new-task-draft-store";
 import { mobileRadius } from "./mobile-surface-style";
 
-export function MobileNewTaskWorktree({ ownerKey, value, load, onChange, disabled, onDemandBlocked, branchSync, checkout, onCheckoutBusy, saveSource, colors, locale }: {
+export function MobileNewTaskWorktree({ ownerKey, value, load, onChange, disabled, onDemandBlocked, branchSync, checkout, onCheckoutBusy, saveSource, watchSource, followSource, colors, locale }: {
   readonly ownerKey: string | undefined;
   readonly value: WorktreeSelection | undefined;
   readonly load: (signal: AbortSignal) => Promise<MobileAutomationWorktreeProof>;
@@ -21,6 +22,8 @@ export function MobileNewTaskWorktree({ ownerKey, value, load, onChange, disable
   readonly onDemandBlocked?: boolean;
   readonly checkout?: import("@joko/connection-transport").ProjectCheckout;
   readonly onCheckoutBusy?: (busy: boolean) => void;
+  readonly watchSource?: (initial: WorktreeSourcePreference, signal: AbortSignal) => AsyncIterable<WorktreeSourcePreference>;
+  readonly followSource?: boolean;
   readonly saveSource?: (expectedRevision: string, sourceRef: string | undefined, signal: AbortSignal) =>
     Promise<import("@joko/connection-transport").WorktreeSourcePreference>;
   readonly branchSync?: (sourceRef: string) => MobileBranchSync | undefined;
@@ -60,6 +63,32 @@ export function MobileNewTaskWorktree({ ownerKey, value, load, onChange, disable
     };
   }, [ownerKey]);
   const locked = disabled || !ownerKey || loading || switching || saving;
+  const activeSource = useRef({ watchSource, value, followSource, disabled, proof });
+  activeSource.current = { watchSource, value, followSource, disabled, proof };
+  const initial = proof?.sourcePreference;
+  useEffect(() => {
+    if (!initial || !ownerKey || !activeSource.current.watchSource) return;
+    const controller = new AbortController();
+    const watch = activeSource.current.watchSource;
+    void (async () => {
+      for await (const saved of watch(initial, controller.signal)) {
+        const live = activeSource.current;
+        const prior = live.proof?.sourcePreference;
+        if (controller.signal.aborted || !prior || prior.projectBinding !== saved.projectBinding) return;
+        if (saved.sequence <= prior.sequence) continue;
+        setProof(current => current?.owner === ownerKey && current.proof.sourcePreference
+          && current.proof.sourcePreference.sequence < saved.sequence
+          ? { owner: ownerKey, proof: { ...current.proof, sourcePreference: saved } } : current);
+        if (!write.current && live.followSource && !live.disabled && live.value) {
+          controls.current.onChange({ ...live.value, sourceRef: saved.sourceRef });
+        }
+      }
+    })().catch(() => {
+      if (!controller.signal.aborted) setError(locale === "zh-CN" ? "来源分支同步已中断，请刷新。"
+        : "Source updates stopped. Refresh the project.");
+    });
+    return () => controller.abort();
+  }, [ownerKey, initial?.projectBinding, reload]);
   const selectSource = async (sourceRef: string | undefined) => {
     if (!value || !proof || !ownerKey || locked || write.current) return;
     const preference = proof.sourcePreference;
@@ -76,7 +105,9 @@ export function MobileNewTaskWorktree({ ownerKey, value, load, onChange, disable
       if (!saveSource) throw new Error("Cannot save the source on this connection.");
       const saved = await saveSource(preference.revision, sourceRef, controller.signal);
       if (controller.signal.aborted) return;
-      setProof({ owner: ownerKey, proof: { ...proof, sourcePreference: saved } });
+      setProof(current => current?.owner === ownerKey && current.proof.sourcePreference
+        && current.proof.sourcePreference.sequence > saved.sequence ? current
+        : { owner: ownerKey, proof: { ...proof, sourcePreference: saved } });
       controls.current.onChange({ ...value, sourceRef: saved.sourceRef });
     } catch {
       if (!controller.signal.aborted) setError(locale === "zh-CN" ? "未能确认来源分支，请刷新后重试。"
@@ -143,6 +174,9 @@ export function MobileNewTaskWorktree({ ownerKey, value, load, onChange, disable
       </>}
       {value.sourceRef !== undefined && proof && !proof.sources.some(source => source.ref === value.sourceRef)
         && <Text accessibilityRole="alert" style={{ color: colors.negative }}>{value.sourceRef} · {mobileMessage(locale, "common.unavailable")}</Text>}
+      {initial?.sourceRef && initial.sourceRef !== value.sourceRef && proof?.sources.some(item => item.ref === initial.sourceRef)
+        && choice((locale === "zh-CN" ? "使用项目保存的分支" : "Use saved branch") + " · " + initial.sourceRef,
+          undefined, () => void selectSource(initial.sourceRef))}
       {choice(mobileMessage(locale, "automation.editor.defaultSource"), value.sourceRef === undefined,
         () => void selectSource(undefined), proof?.eligibility !== "eligible")}
       {!!proof?.sources.length && <TextInput accessibilityLabel={search} placeholder={search} placeholderTextColor={colors.muted}

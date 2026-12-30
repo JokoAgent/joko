@@ -5089,6 +5089,8 @@ export function NewTaskScreen({ colors, state, locale, onBack, onCreated, onImpo
       onDemandBlocked={onDemandBlocked}
       checkout={worktreeOwnerKey && !draft.worktree ? client.newTaskProjectCheckout?.(draft.targetId) : undefined}
       onCheckoutBusy={setSwitchingProjectBranch}
+      followSource={!draft.name && !draft.input.text && !draft.input.attachments.length && !retained && !pendingCreate}
+      watchSource={(initial, signal) => client.watchTargetWorktreeSourcePreference(draft.targetId, initial, signal)}
       saveSource={(revision, sourceRef, signal) =>
         client.setTargetWorktreeSourcePreference(draft.targetId, revision, sourceRef, signal)}
       branchSync={sourceRef => client.newTaskBranchSync?.(draft.targetId, sourceRef)}

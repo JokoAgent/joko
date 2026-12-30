@@ -12631,6 +12631,19 @@ export class MobileClient {
       current: () => credential === this.#credential && allowed() && this.newTaskWorktreeOwnerKey(targetId) === ownerKey });
   }
 
+  async *watchTargetWorktreeSourcePreference(targetId: string, initial: import("@joko/connection-transport").WorktreeSourcePreference, signal: AbortSignal): AsyncIterable<import("@joko/connection-transport").WorktreeSourcePreference> {
+    const credential = this.#ready(), key = this.newTaskWorktreeOwnerKey(targetId), lifetime = this.#abort?.signal;
+    const valid = () => key && this.#credential === credential && this.newTaskWorktreeOwnerKey(targetId) === key
+      && !this.#joinedTask && this.#state.owner?.scope?.kind.case === "owner"
+      && this.#newTaskAuthority(targetId, this.#state.owner)?.workspace?.trusted;
+    if (!lifetime || !valid()) return;
+    const active = AbortSignal.any([signal, lifetime]);
+    for await (const next of this.network.watchTargetWorktreeSourcePreference(credential, targetId, initial, active)) {
+      if (active.aborted || !valid()) return;
+      yield next;
+    }
+  }
+
   async setTargetWorktreeSourcePreference(targetId: string, expectedRevision: string, sourceRef: string | undefined, signal: AbortSignal): Promise<import("@joko/connection-transport").WorktreeSourcePreference> {
     const credential = this.#ready(), key = this.newTaskWorktreeOwnerKey(targetId);
     const assertCurrent = () => {

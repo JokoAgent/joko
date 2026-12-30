@@ -160,12 +160,22 @@ it.each(["work", "auto-provider-smart"])("retires the exact prepared task before
 
 it.each([
   { onDemand: false, preference: false }, { onDemand: true, preference: false },
-  { onDemand: false, preference: true }, { onDemand: true, preference: true }
-])("precreates the chosen worktree and adopts it on send (project on-demand $onDemand, preference $preference)", async ({ onDemand, preference }) => {
+  { onDemand: false, preference: true }, { onDemand: true, preference: true },
+  { onDemand: false, preference: true, live: true }
+])("precreates the chosen worktree and adopts it on send (project on-demand $onDemand, preference $preference, live $live)", async ({ onDemand, preference, live }) => {
   const preferred = "refs/heads/topic", main = "refs/heads/main";
   const revision = "a".repeat(64);
-  const sourceRef = preference && !onDemand ? preferred : main;
-  const setTargetWorktreeSourcePreference = vi.fn(async () => ({ revision: "b".repeat(64), sourceRef: main }));
+  const sourceRef = preference && !onDemand && !live ? preferred : main;
+  const projectBinding = "d".repeat(64);
+  let publish!: () => void, changeAgain!: () => void;
+  const watchTargetWorktreeSourcePreference = vi.fn(async function* () {
+    if (!live) return;
+    await new Promise<void>(resolve => { publish = resolve; });
+    yield { revision: "b".repeat(64), projectBinding, sequence: 2n, sourceRef: main };
+    await new Promise<void>(resolve => { changeAgain = resolve; });
+    yield { revision: "c".repeat(64), projectBinding, sequence: 3n, sourceRef: preferred };
+  });
+  const setTargetWorktreeSourcePreference = vi.fn(async () => ({ revision: "b".repeat(64), projectBinding, sequence: 2n, sourceRef: main }));
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.stubGlobal("requestAnimationFrame", () => 0);
   const base = emptySnapshot();
@@ -228,7 +238,7 @@ it.each([
         ...(onDemand && { worktreeEnabledByProject: { "d:/project": true }, worktreeOnDemandByProject: { "d:/project": true } }) }
     },
     setProjectWorktreeEnabled: vi.fn(),
-    setTargetWorktreeSourcePreference,
+    watchTargetWorktreeSourcePreference, setTargetWorktreeSourcePreference,
     readNewSessionDraft: vi.fn(async () => undefined),
     saveNewSessionDraft: vi.fn(async (draft: NewSessionLocalDraft) => { saved = draft; }),
     prepareTargetWorkspace: vi.fn(async () => undefined),
@@ -237,7 +247,7 @@ it.each([
       eligibility: "eligible" as const,
       canRefreshRemote: false,
       ...(onDemand && { onDemandAvailable: true as const }),
-      ...(preference && { sourcePreference: { revision, sourceRef: preferred } }),
+      ...(preference && { sourcePreference: { revision, projectBinding, sequence: 1n, sourceRef: preferred } }),
       repositoryRoot: "D:/project",
       currentBranch: "main"
     })),
@@ -273,6 +283,11 @@ it.each([
   if (preference) {
     await vi.waitFor(() => expect(saved?.worktree?.sourceRef).toBe(preferred));
     expect(setTargetWorktreeSourcePreference).not.toHaveBeenCalled();
+    if (live) {
+      expect(watchTargetWorktreeSourcePreference).toHaveBeenCalledOnce();
+      await act(async () => publish());
+      await vi.waitFor(() => expect(saved?.worktree?.sourceRef).toBe(main));
+    }
     if (onDemand) {
       const selector = container.querySelector<HTMLOptionElement>('option[value="refs/heads/main"]')!.closest("select")!;
       await act(async () => { selector.value = main; selector.dispatchEvent(new Event("change", { bubbles: true })); });
@@ -291,6 +306,12 @@ it.each([
   await vi.waitFor(() => expect(saved?.preparation?.sessionId).toBe("prepared-wt-1"));
   expect(saved?.worktree?.onDemand).toBe(onDemand ? true : undefined);
   const wtPrep = saved!.preparation!;
+  if (live) {
+    await act(async () => changeAgain());
+    expect(container.textContent).toContain("worktreeBar.useSavedBranch");
+    expect(saved?.worktree?.sourceRef).toBe(main);
+    expect(setTargetWorktreeSourcePreference).not.toHaveBeenCalled();
+  }
 
   // Sending adopts the precreated worktree session without creating a second session.
   await act(async () => container.querySelector<HTMLButtonElement>("button.send-button")!.click());

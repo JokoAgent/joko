@@ -113,6 +113,35 @@ describe("WorktreeService idle auto-cleanup & main-checkout RPCs", () => {
     }
   }
 
+  it("streams only the original repository source preference and closes on revocation",
+    { timeout: 30_000 }, () => withRepository(async ({ service, store, repoDir, coordinator, ctx }) => {
+      const targetId = "target-main";
+      const first = (await service.probeTargetWorktree(create(contract.ProbeTargetWorktreeRequestSchema, { targetId }), ctx)).sourcePreference!;
+      const phone = store.createConnection({ id: "phone-watch", name: "Phone", authKeyDigest: "digest-watch" });
+      let revoke: (() => void) | undefined;
+      const other = createWorktreeConnectService(coordinator, store, () => ({ connectionId: phone.id, authKeyDigest: phone.authKeyDigest }),
+        { onRevoked: (id, stop) => { expect(id).toBe(phone.id); revoke = stop; return () => { revoke = undefined; }; } });
+      const watch = (projectBinding: string) => other.watchTargetWorktreeSourcePreference(
+        create(contract.WatchTargetWorktreeSourcePreferenceRequestSchema, { targetId, projectBinding }), ctx)[Symbol.asyncIterator]();
+      await expect(watch("0".repeat(64)).next()).rejects.toMatchObject({ code: Code.Aborted });
+      const stream = watch(first.projectBinding!);
+      const write = async (expectedRevision: string, sourceRef?: string) => (await service.setTargetWorktreeSourcePreference(
+        create(contract.SetTargetWorktreeSourcePreferenceRequestSchema, { targetId, sourceRef, expectedRevision }), ctx)).preference!;
+      const saved = await write(first.revision!, "refs/heads/main");
+      expect((await stream.next()).value).toMatchObject({ preference: { revision: saved.revision, sourceRef: "refs/heads/main" } });
+      const clearing = stream.next();
+      const cleared = await write(saved.revision!);
+      const notification = await clearing;
+      expect(notification.value.preference).toEqual(cleared);
+      expect(cleared.sequence).toBeGreaterThan(saved.sequence!);
+      const end = stream.next();
+      store.revokeConnection(phone.id);
+      revoke!();
+      expect((await end).done).toBe(true);
+      expect(revoke).toBeUndefined();
+      expect(await git(repoDir, ["branch", "--show-current"])).toBe("main");
+    }));
+
   it("shares the repository source preference across authorized connections and rejects stale or missing refs",
     { timeout: 30_000 }, () => withRepository(async ({ service, store, repoDir, coordinator, ctx }) => {
       const targetId = "target-main";

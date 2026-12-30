@@ -46,6 +46,8 @@ interface DispatchPhone {
   connectSaved(profileId: string): Promise<void>;
   select(sessionId: string): Promise<void>;
   selectNewTaskModel(targetId: string, model: { backendId: string; providerId: string; modelId: string; fastMode: boolean }): Promise<string>;
+  watchTargetWorktreeSourcePreference(targetId: string, initial: import("@joko/connection-transport").WorktreeSourcePreference,
+    signal: AbortSignal): AsyncIterable<import("@joko/connection-transport").WorktreeSourcePreference>;
   setTargetWorktreeSourcePreference(targetId: string, expectedRevision: string, sourceRef: string | undefined,
     signal: AbortSignal): Promise<import("@joko/connection-transport").WorktreeSourcePreference>;
   loadNewTaskWorktree(targetId: string): Promise<{ onDemandAvailable?: boolean;

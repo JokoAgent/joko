@@ -165,9 +165,17 @@ it("creates a pinned on-demand task from the paired phone and delivers one origi
       const received = await second.loadNewTaskWorktree(targetId);
       expect(received.sourcePreference).toEqual(saved);
       expect(saved.sourceRef).toBe(sourceRef);
-      const reset = await second.setTargetWorktreeSourcePreference(targetId, saved.revision, undefined, signal);
-      expect(reset.sourceRef).toBeUndefined();
-      expect((await phone.loadNewTaskWorktree(targetId)).sourcePreference).toEqual(reset);
+      const watch = new AbortController();
+      const notices = phone.watchTargetWorktreeSourcePreference(targetId, saved,
+        AbortSignal.any([watch.signal, signal]))[Symbol.asyncIterator]();
+      try {
+        const [changed, reset] = await Promise.all([notices.next(),
+          second.setTargetWorktreeSourcePreference(targetId, saved.revision, undefined, signal)]);
+        expect(reset.sourceRef).toBeUndefined();
+        expect(changed.done).toBeFalsy();
+        expect(changed.value).toEqual(reset);
+        expect((await phone.loadNewTaskWorktree(targetId)).sourcePreference).toEqual(reset);
+      } finally { watch.abort(); await notices.return?.(); }
       await expect(phone.setTargetWorktreeSourcePreference(targetId, saved.revision, sourceRef, signal)).rejects.toThrow();
       expect(await git("rev-parse", "HEAD")).toBe(pin);
       expect(requests).toEqual([]);

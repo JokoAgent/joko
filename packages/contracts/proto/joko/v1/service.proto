@@ -574,6 +574,7 @@ service BrowserService {
 service WorktreeService {
   rpc SuggestWorktreeName(SuggestWorktreeNameRequest) returns (SuggestWorktreeNameResponse);
   rpc ProbeTargetWorktree(ProbeTargetWorktreeRequest) returns (ProbeTargetWorktreeResponse);
+  rpc WatchTargetWorktreeSourcePreference(WatchTargetWorktreeSourcePreferenceRequest) returns (stream WatchTargetWorktreeSourcePreferenceResponse);
   rpc SetTargetWorktreeSourcePreference(SetTargetWorktreeSourcePreferenceRequest) returns (SetTargetWorktreeSourcePreferenceResponse);
   rpc ListTargetWorktreeSources(ListTargetWorktreeSourcesRequest) returns (ListTargetWorktreeSourcesResponse);
   rpc GetTargetWorktreeBranchStatus(GetTargetWorktreeBranchStatusRequest) returns (GetTargetWorktreeBranchStatusResponse);
@@ -2034,6 +2035,18 @@ message TargetWorktreeSourcePreference {
   // Missing means follow the project's default for a fresh draft.
   optional string source_ref = 2;
   string revision = 3;
+  // Binds the probe to the registered target and its repository.
+  string project_binding = 4;
+  uint64 sequence = 5;
+}
+
+message WatchTargetWorktreeSourcePreferenceRequest {
+  string target_id = 1;
+  string project_binding = 2;
+}
+
+message WatchTargetWorktreeSourcePreferenceResponse {
+  TargetWorktreeSourcePreference preference = 1;
 }
 
 message SetTargetWorktreeSourcePreferenceRequest {

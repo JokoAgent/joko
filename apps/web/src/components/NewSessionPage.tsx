@@ -1883,6 +1883,29 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
     usableWorkspace?.id
   );
   const hasInput = !composerDocumentIsEmpty(editorDocument) || attachments.length > 0 || browserComments.length > 0;
+  const followProjectSource = useRef(false);
+  followProjectSource.current = !hasInput && !preparation && !submitting && !worktreePreferenceSaving
+    && !wtExistingWorktree && !linkedCheckoutToRestore;
+  const sourcePreference = currentWorktreeProbe?.sourcePreference;
+  useEffect(() => {
+    if (!selected || !sourcePreference || !worktreeCatalogReady) return;
+    const controller = new AbortController();
+    const targetId = selected.id;
+    void (async () => {
+      for await (const saved of controllerRef.current.watchTargetWorktreeSourcePreference(targetId, sourcePreference, controller.signal)) {
+        if (controller.signal.aborted) return;
+        setWorktreeProbe(current => current?.targetId === targetId && current.sourcePreference?.projectBinding === saved.projectBinding
+          && current.sourcePreference.sequence < saved.sequence ? { ...current, sourcePreference: saved } : current);
+        if (!sourceWrite.current && followProjectSource.current) {
+          const ref = saved.sourceRef ?? suggestedWorktreeSource?.ref;
+          setWorktreeChoice(current => current?.owner === worktreeOwnerKey ? { ...current, sourceRef: ref } : current);
+        }
+      }
+    })().catch(() => {
+      if (!controller.signal.aborted) setWorktreeError(translatorRef.current("worktreeBar.sourceUpdatesStopped"));
+    });
+    return () => controller.abort();
+  }, [worktreeOwnerKey, worktreeCatalogReady, sourcePreference?.projectBinding, selected?.id, suggestedWorktreeSource?.ref]);
   const validContext = selection?.kind === "dialogue"
     ? backend !== undefined && unavailableDialogueBackend === undefined
     : selection?.kind === "target" && selected !== undefined && backend !== undefined && targetWorkspaceReady
@@ -3574,6 +3597,14 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
           <button type="button" disabled={submitting || worktreePreferenceSaving}
             onClick={() => updateWorktreeEnabled(true)}>{t("worktreeBar.immediate")}</button>
         </div>}
+        {worktreeRequested && sourcePreference?.sourceRef && sourcePreference.sourceRef !== worktreeSourceRef
+          && worktreeSources.some(source => source.ref === sourcePreference.sourceRef)
+          && <div className="new-task-worktree__recovery">
+            <button type="button" disabled={submitting || worktreePreferenceSaving}
+              onClick={() => setWorktreeSourceRef(sourcePreference.sourceRef)}>
+              {t("worktreeBar.useSavedBranch", { branch: sourcePreference.sourceRef })}
+            </button>
+          </div>}
         {worktreeRequested && worktreeSourceMissing && <div className="new-task-worktree__recovery" role="alert">
           <p className="inline-error">{worktreeSourceRef}: {t("common.unavailable")}</p>
           {suggestedWorktreeSource && <button type="button" disabled={submitting || worktreePreferenceSaving}

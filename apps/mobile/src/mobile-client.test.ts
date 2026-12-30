@@ -1134,8 +1134,9 @@ function fakeNetwork(): MobileNetwork {
     readSchedule: vi.fn(async () => { throw new Error("No Automation Schedule fixture was configured."); }),
     listScheduleHistory: vi.fn(async () => ({ history: [], nextPageToken: "", totalSize: 0 })),
     readSchedulerRuntime: vi.fn(async () => { throw new Error("No Scheduler runtime fixture was configured."); }),
+    watchTargetWorktreeSourcePreference: vi.fn(async function* () {}),
     setTargetWorktreeSourcePreference: vi.fn(async (_credential, _targetId, _revision, sourceRef) => ({
-      revision: "b".repeat(64), sourceRef
+      revision: "b".repeat(64), projectBinding: "e".repeat(64), sequence: 2n, sourceRef
     })),
     probeTargetWorktree: vi.fn(async (_credential, targetId) => ({
       targetId, eligibility: "eligible" as const, canRefreshRemote: true
@@ -10787,7 +10788,7 @@ describe("native mobile connection and operation ownership", () => {
 
   it("binds the shared Worktree source preference to the original trusted phone connection", async () => {
     const network = fakeNetwork(), choice = configureNewTaskWorktree(network);
-    const first = { revision: "a".repeat(64), sourceRef: choice.sourceRef };
+    const first = { revision: "a".repeat(64), projectBinding: "e".repeat(64), sequence: 1n, sourceRef: choice.sourceRef };
     vi.mocked(network.probeTargetWorktree).mockResolvedValueOnce({ targetId: "target", eligibility: "eligible",
       canRefreshRemote: true, sourcePreference: first });
     const app = client(network, memoryStorage(credential).storage);
@@ -10796,9 +10797,21 @@ describe("native mobile connection and operation ownership", () => {
     const signal = new AbortController().signal;
     await expect(app.setTargetWorktreeSourcePreference("other", first.revision, undefined, signal)).rejects.toThrow();
     expect(network.setTargetWorktreeSourcePreference).not.toHaveBeenCalled();
+    let release!: () => void;
+    vi.mocked(network.watchTargetWorktreeSourcePreference).mockImplementationOnce(async function* () {
+      yield first;
+      await new Promise<void>(resolve => { release = resolve; });
+      yield { ...first, sequence: 3n };
+    });
+    const stream = app.watchTargetWorktreeSourcePreference("target", first, signal)[Symbol.asyncIterator]();
+    expect((await stream.next()).value).toEqual(first);
+    const late = stream.next();
+    await vi.waitFor(() => expect(release).toBeDefined());
     const clearing = app.setTargetWorktreeSourcePreference("target", first.revision, undefined, signal);
     app.setForeground(false);
     await expect(clearing).rejects.toThrow();
+    release();
+    expect((await late).done).toBe(true);
     expect(network.setTargetWorktreeSourcePreference).toHaveBeenCalledExactlyOnceWith(
       expect.objectContaining({ serverId: credential.serverId }), "target", first.revision, undefined, signal);
     expect(network.submit).not.toHaveBeenCalled();

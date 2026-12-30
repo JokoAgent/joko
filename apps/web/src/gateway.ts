@@ -113,7 +113,7 @@ import { toPartnerWorkingPhase, workingStatusTurnKey, type SessionWorkingStatus 
 import { createClient, ConnectError, Code, type Client, type Interceptor, type Transport } from "@connectrpc/connect";
 import { databaseWarningPort, taskArchivePort, createTaskShortcutAccess, createExternalSessionImportClient, createProjectCreationClient, newComposerDraftPort, pairedDraftPort, watchPairedDraftPresence, type ExternalSessionImportClient, type PairedDraftPort, type PairedDraftPresenceState } from "@joko/connection-transport";
 import { StateImpact } from "@joko/contracts";
-import { readWorktreeSourcePreference, writeWorktreeSourcePreference, projectCheckout, readProjectDirectoryReview, readReviewedSshDirectoryPage, reviewedProjectDirectories, type ProjectDirectoryReview, type ProjectDirectoryChange } from "@joko/connection-transport";
+import { watchWorktreeSourcePreference, readWorktreeSourcePreference, writeWorktreeSourcePreference, projectCheckout, readProjectDirectoryReview, readReviewedSshDirectoryPage, reviewedProjectDirectories, type ProjectDirectoryReview, type ProjectDirectoryChange } from "@joko/connection-transport";
 import { createConnectTransport, createConnectionFetch, endpointIdentityTimeoutMs, endpointTransportForNewDevice, rememberEndpointTrust, trustedEndpointPublicKey, trustedEndpointTransport, trustedEndpointTransportKind, type EndpointTrust } from "@joko/connection-transport";
 import { assertTrustedEndpointServerId, EndpointTrustError, formatTrustedNodeInvitation, irohTransportForRecipient, isEndpointTrustError, isLoopbackEndpoint, normalizeEndpointPublicKey, observeEndpointTrustFailure, pairingVerificationOrigin, requireIrohRelayInvitationRequest, type NewDeviceAuthorizationOptions, type NodePairingInvitation } from "@joko/connection-transport/trust";
 import { createWebTaskSharingApi } from "./task-sharing-api.js";
@@ -4860,6 +4860,12 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     if (this.#transport !== scope.transport || result.targetId !== targetId || result.targetRevision?.value !== revision
       || !validWorktreeName(result.name)) return;
     return result.name;
+  }
+
+  watchTargetWorktreeSourcePreference(targetId: string, initial: import("@joko/connection-transport").WorktreeSourcePreference, signal: AbortSignal): AsyncIterable<import("@joko/connection-transport").WorktreeSourcePreference> {
+    if (this.#taskSharing || !this.#profile) throw new GatewayError("A normal node connection is required.");
+    const scope = this.captureActionScope(signal);
+    return watchWorktreeSourcePreference(scope.transport, targetId, initial, scope.signal);
   }
 
   async setTargetWorktreeSourcePreference(targetId: string, expectedRevision: string, sourceRef: string | undefined, signal: AbortSignal): Promise<import("@joko/connection-transport").WorktreeSourcePreference> {
