@@ -3,7 +3,7 @@ import { act, useState } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeAll, expect, it, vi } from "vitest";
 import type { AppController, AppRoute } from "./controller.js";
-import type { ComposerDraft, ObjectiveView } from "./model.js";
+import type { ComposerDraft, ObjectiveView, ExtensionCatalogEntryView, RuntimeCommandView } from "./model.js";
 import { emptySnapshot } from "./model.js";
 import type { DelayedNewSessionDraft } from "./new-session-flow.js";
 import { useNewSessionSubmission } from "./use-new-session-submission.js";
@@ -69,6 +69,40 @@ async function mount(controller: AppController, onFirstInputAccepted?: Parameter
   await render(controller);
   return { render, submit: (...args: Parameters<typeof submit>) => submit(...args), error: () => error, busy: () => busy };
 }
+
+it.each(["sent", "rejected", "retired", "new generation", "authored", "missing"] as const)(
+  "records a direct first plugin command from the accepted runtime only (%s)", async mode => {
+    const source = api(), seen = deferred<readonly RuntimeCommandView[]>();
+    const resource = { discoveredRevision: "sha256:" + "a".repeat(64), resourceVersion: 5n, sessionGeneration: 4n };
+    const installed = { id: "installed", revision: 3n, enabled: true, installed: true, owner: { kind: "resource",
+      resourceId: "bundle", resourceRevision: 5n, discoveredRevision: resource.discoveredRevision } } as ExtensionCatalogEntryView;
+    const original = { ...source, recordExtensionSuggestionUse: vi.fn(async () => undefined), listCommands: vi.fn(() => seen.promise),
+      state: { ...source.state, snapshot: { ...source.state.snapshot, extensions: [installed] } } };
+    const probe = await mount(original);
+    const owner = { ownerDocument: document, signal: new AbortController().signal, isCurrent: () => true,
+      ...(mode === "authored" && { beforeFirstInput: vi.fn(async () => undefined) }) };
+    if (mode === "rejected") vi.mocked(original.send).mockRejectedValueOnce(new Error("not accepted"));
+    const submitted = { ...input, text: "/inspect details" };
+    await act(async () => {
+      const result = probe.submit(draft, submitted, owner);
+      if (mode === "rejected") await expect(result).rejects.toThrow("not accepted");
+      else await result;
+    });
+    expect(original.send).toHaveBeenCalledExactlyOnceWith("created", submitted, { expectedGeneration: 4n });
+    expect(original.recordExtensionSuggestionUse).not.toHaveBeenCalled();
+    if (mode === "rejected" || mode === "authored") {
+      expect(original.listCommands).not.toHaveBeenCalled();
+      return;
+    }
+    expect(original.listCommands).toHaveBeenCalledExactlyOnceWith("created");
+    if (mode === "retired") await probe.render({ ...original, state: { ...original.state, connectionGeneration: 3 } });
+    seen.resolve(mode === "missing" ? [] : [{ id: "c", sessionId: "created", inputMode: "text", name: "inspect",
+      description: "", source: "extension", loaded: true, resourceId: "bundle",
+      extensionResource: { ...resource, sessionGeneration: mode === "new generation" ? 5n : 4n } }]);
+    await seen.promise;
+    if (mode === "sent") expect(original.recordExtensionSuggestionUse).toHaveBeenCalledExactlyOnceWith(installed.id, 3n);
+    else expect(original.recordExtensionSuggestionUse).not.toHaveBeenCalled();
+  });
 
 it.each(["ok", "stale", "rejected", "lost"])("checks team drafts before Lead creation, then releases each initial assignment after acceptance (%s)", async mode => {
   const original = api(), steps: string[] = [];

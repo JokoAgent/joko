@@ -8,6 +8,7 @@ import {
   type FirstInputAcceptance,
   type NewSessionSubmissionOwner
 } from "./new-session-flow.js";
+import { composerCommandItems, taskExtensionCommands } from "./components/composer-palette.js";
 import { recentProjectForTarget } from "./recent-projects.js";
 import { contactsDraftOwnerMatches } from "./contacts-draft.js";
 import { isSessionApplicationWindow } from "./session-window-navigation.js";
@@ -168,6 +169,11 @@ export function useNewSessionSubmission(
         await owner.queueFirstInput({ signal: effectLifetime.signal, created, accepted: sessionId => accepted({ kind: "sent", sessionId }) });
         return;
       }
+      // A one-shot Tools handoff can be edited before Send. Attribute only the final
+      // command against this newly created runtime. Authored suggestions own their receipt.
+      const command = !owner.beforeFirstInput && !owner.firstInputDisposition && !input.builtinSkillIntent && !contactsDraft
+        ? /^\s*(\/\S+)(?:\s|$)/u.exec(input.text)?.[1] : undefined;
+      let firstGeneration: bigint | undefined;
       await createDelayedSessionFromFirstInput(original, draft, input, created, undefined, {
         ...(team && leadTarget && {
           team: {
@@ -183,7 +189,9 @@ export function useNewSessionSubmission(
             }
           }
         }),
-        beforeFirstInput: owner.beforeFirstInput,
+        beforeFirstInput: owner.beforeFirstInput
+          ? sessionId => owner.beforeFirstInput!(sessionId)
+          : command ? async (_id, generation) => { firstGeneration = generation; } : undefined,
         disposition: owner.firstInputDisposition,
         signal: effectLifetime.signal,
         ...(contactsDraft === undefined || contactsRequestId === undefined ? {} : {
@@ -194,7 +202,21 @@ export function useNewSessionSubmission(
             return prepared;
           }
         }),
-        onAccepted: accepted
+        onAccepted: receipt => {
+          accepted(receipt);
+          const generation = firstGeneration;
+          if (!command || generation === undefined || receipt.kind !== "sent" || !isCurrent()
+            || !original.state.snapshot.extensions.some(entry => entry.enabled && entry.installed && entry.owner.kind === "resource")) return;
+          const { sessionId } = receipt;
+          void original.listCommands(sessionId).then(commands => {
+            const current = currentController.current.state;
+            if (current.connectionGeneration !== sourceConnectionGeneration || current.connectionState !== "connected"
+              || current.activeProfile?.id !== sourceProfile.id || current.activeProfile.serverId !== sourceProfile.serverId) return;
+            const entry = taskExtensionCommands(composerCommandItems(commands), commands, original.state.snapshot.extensions,
+              { id: sessionId, generation }).owners.get(command);
+            if (entry) return original.recordExtensionSuggestionUse(entry.id, entry.revision);
+          }).catch(() => undefined);
+        }
       });
     } catch (error) {
       if (isCurrent()) setError(describeError(error));

@@ -54,7 +54,7 @@ export interface FirstInputLifecycle {
     prepare(): Promise<void>;
     dispatch(): Promise<void>;
   };
-  readonly beforeFirstInput?: (sessionId: string) => Promise<void>;
+  readonly beforeFirstInput?: (sessionId: string, generation: bigint) => Promise<void>;
   readonly disposition?: FirstInputDisposition;
   readonly signal?: AbortSignal;
   readonly prepareDialogueTarget?: (draft: TargetDraft) => Promise<Pick<TargetView, "id" | "revision">>;
@@ -163,7 +163,7 @@ export async function createSessionFromFirstInput(
     if (creationGeneration !== undefined && generation !== creationGeneration) {
       throw new Error("The created task changed before its first input could be sent.");
     }
-    await lifecycle?.beforeFirstInput?.(sessionId);
+    await lifecycle?.beforeFirstInput?.(sessionId, generation);
     if (lifecycle?.team) {
       lifecycle.signal?.throwIfAborted();
       await lifecycle.team.prepare();
