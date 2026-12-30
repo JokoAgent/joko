@@ -1344,14 +1344,14 @@ async function verifyAndroidComputers(first: OrchestratorE2eFixture, manager: Pa
     const all = await waitNode(item => item.clickable && shows(item, "All computers"), "the computer filter row");
     const y = Math.round((all.bounds.y1 + all.bounds.y2) / 2);
     const width = Math.max(...ready.map(item => item.bounds.x2));
-    const filter = async (address?: string) => {
+    const filter = async (address?: string, verifyOnly = false) => {
       const match = (item: AndroidUiNode) => item.clickable && item.enabled && item.bounds.y1 <= y && item.bounds.y2 >= y
         && (address ? computer(address)(item) : shows(item, "All computers"));
       // The order of saved profiles is local to the phone. Start each search at All.
       for (let move = 0; move <= 4; move++) {
         const button = (await nodes()).find(item => match(item) && item.bounds.x2 - item.bounds.x1 >= 48);
         if (button) {
-          await interaction("tap", () => tapNode(button));
+          if (!verifyOnly) await interaction("tap", () => tapNode(button));
           await waitNode(item => match(item) && item.selected === true, "selected Extension computer");
           return;
         }
@@ -1371,12 +1371,27 @@ async function verifyAndroidComputers(first: OrchestratorE2eFixture, manager: Pa
     await waitFor(nodes, items => items.some(item => item.enabled && shows(item, "Refresh Extensions"))
       && items.some(item => shows(item, "Show installed Extensions")) && !items.some(unavailableMarket)
       && !items.some(installed) && !items.some(offered), "only the first computer's available packages", 30_000);
-    await filter();
-    await filter(origin);
+    const marketTarget = (url: string) => (item: AndroidUiNode) => computer(url)(item)
+      && item.contentDescription!.startsWith("Available extensions on ");
+    const marketSelector = await waitNode(marketTarget(first.baseUrl), "the first computer as the default market");
+    await interaction("tap", () => tapNode(marketSelector));
+    const otherMarket = await waitNode(item => computer(origin)(item) && item.contentDescription!.startsWith("Browse on "),
+      "the independent second computer market choice");
+    await interaction("tap", () => tapNode(otherMarket));
     await waitFor(nodes, items => items.some(item => item.enabled && shows(item, "Refresh Extensions"))
-      && items.some(offered) && !items.some(installed) && !items.some(unavailableMarket),
+      && items.some(marketTarget(origin)) && items.some(offered) && !items.some(installed) && !items.some(unavailableMarket),
       "the second computer's uninstalled market package", 30_000);
     await screenshot("extensions-market");
+    await tap("Show installed Extensions");
+    await waitNode(item => shows(item, "All computers"), "the installed computer filters after browsing");
+    await filter(first.baseUrl, true);
+    await waitFor(nodes, items => !items.some(offered) && !items.some(installed)
+      && items.some(item => shows(item, "Browse available Extensions")), "the original installed computer filter after independent browsing");
+    await filter();
+    await filter(origin);
+    await tap("Browse available Extensions");
+    await waitFor(nodes, items => items.some(marketTarget(origin)) && items.some(offered) && !items.some(installed)
+      && !items.some(unavailableMarket), "the second computer's market through its installed filter", 30_000);
     await tap("Show installed Extensions");
     await waitFor(nodes, items => items.some(installed) && !items.some(offered), "the original installed package without market offers");
     await second.verifyMarket();

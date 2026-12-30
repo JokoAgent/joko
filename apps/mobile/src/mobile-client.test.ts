@@ -956,6 +956,8 @@ function memoryStorage(saved?: PairedCredential | readonly PairedCredential[], a
   const selections = new Map(initial.map((item) => [item.profileId, "session"]));
   const replyDriver = memoryOfflineCache().driver;
   const storage: MobileStorage = {
+    loadExtensionMarketOwner: vi.fn(async () => undefined),
+    rememberExtensionMarket: vi.fn(async () => undefined),
     loadRecentExtensions: vi.fn(async () => []),
     rememberExtension: vi.fn(async () => undefined),
     viewedPartnerReplies: (owner, current) => new ViewedPartnerReplyJournal(replyDriver, [owner.profileId, owner.serverId], async (_key, update) => {
@@ -4047,6 +4049,26 @@ describe("mobile Extension catalog authority", () => {
     const local = computers.sources.find(source => source.profileId === credential.profileId)!;
     return { app, saved, remote, network, computers, original, local, extension, phone, remoteOwner };
   }
+
+  it("restores a market computer without switching the paired session and rejects retired choices", async () => {
+    const { app, saved, remote, network, computers, original, local } = await pairedExtensionComputers();
+    computers.selectMarket({ ...original, key: local.key });
+    expect(saved.storage.rememberExtensionMarket).not.toHaveBeenCalled();
+    computers.selectMarket(original);
+    expect(app.extensionComputers()!.marketProfileId).toBe(remote.profileId);
+    expect(saved.storage.rememberExtensionMarket).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ profileId: remote.profileId }));
+    expect(saved.automaticProfile()).toBe(credential.profileId);
+    expect(network.submit).not.toHaveBeenCalled();
+    app.dispose();
+    computers.selectMarket(local);
+    expect(saved.storage.rememberExtensionMarket).toHaveBeenCalledTimes(1);
+    saved.storage.loadExtensionMarketOwner = vi.fn(async () => pairedOwnerDigest(remote));
+    const restored = client(network, saved.storage);
+    await restored.start();
+    expect(restored.extensionComputers()!.marketProfileId).toBe(remote.profileId);
+    expect(saved.automaticProfile()).toBe(credential.profileId);
+    restored.dispose();
+  });
 
   it("loads both paired Extension computers without switching and removes a lookalike only on its original computer", async () => {
     const { app, saved, remote, network, computers, original, local, extension } = await pairedExtensionComputers();

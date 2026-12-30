@@ -259,7 +259,7 @@ describe("MobileExtensionsScreen", () => {
       }
       return { isCurrent: () => !signal.aborted, catalog: catalog([mail]) };
     });
-    const active = transport(), computers = { revision: "online", sources, read, open: vi.fn() };
+    const active = transport(), computers = { selectMarket: vi.fn(), revision: "online", sources, read, open: vi.fn() };
     await render(active, computers);
     const ids = () => read.mock.calls.map(([source]) => source.profileId);
     const initial = ids();
@@ -279,7 +279,7 @@ describe("MobileExtensionsScreen", () => {
   it("protects the extension directory heading and unavailable computer notice over wallpaper", async () => {
     const home = { key: "home", profileId: "home", name: "Home" };
     const office = { key: "office", profileId: "office", name: "Office" };
-    const computers = { revision: "offline", sources: [home, office],
+    const computers = { selectMarket: vi.fn(), revision: "offline", sources: [home, office],
       read: vi.fn(async (source: typeof home) => {
         if (source === office) throw new Error("offline");
         return { isCurrent: () => true, catalog: catalog([mail]) };
@@ -309,7 +309,7 @@ describe("MobileExtensionsScreen", () => {
   it("ranks local Extension use before host recency, then breaks equal host ranks by addition time", async () => {
     const home = { key: "home-key", profileId: "home", name: "Home", recentExtensions: new Map([[mail.extensionId, 2]]) };
     const office = { key: "office-key", profileId: "office", name: "Office" };
-    const computers = { revision: "online", sources: [home, office],
+    const computers = { selectMarket: vi.fn(), revision: "online", sources: [home, office],
       read: vi.fn(async (source: typeof home) => ({ isCurrent: () => true, catalog: catalog(source === home
         ? [mail, { ...calendar, recentIndex: 0, addedAt: 10 }]
         : [{ ...mail, addedAt: 50 }, { ...calendar, recentIndex: 0, addedAt: 20 }]) })), open: vi.fn() };
@@ -324,7 +324,7 @@ describe("MobileExtensionsScreen", () => {
     const home = { key: "home-key", profileId: "home", name: "Home", recentExtensions: new Map([[calendar.extensionId, 1]]) };
     const office = { key: "office-key", profileId: "office", name: "Office", recentExtensions: new Map([[mail.extensionId, 0]]) };
     const active = transport();
-    const computers = { revision: "online", sources: [home, office],
+    const computers = { selectMarket: vi.fn(), revision: "online", sources: [home, office],
       read: vi.fn(async () => ({ isCurrent: () => true, catalog: catalog([mail, calendar]) })), open: vi.fn() };
     await render(active, computers);
     const labels = () => Array.from(container.querySelectorAll('button[aria-label^="View "]')).map(button => button.getAttribute("aria-label"));
@@ -333,6 +333,62 @@ describe("MobileExtensionsScreen", () => {
     expect(labels()).toEqual(["View Calendar on Home", "View Mail on Home"]);
     await render({ ...active, recentExtensions: home.recentExtensions });
     expect(labels()).toEqual(["View Calendar", "View Mail"]);
+    expect(computers.open).not.toHaveBeenCalled();
+  });
+
+  it("picks a separate market computer without changing the installed search, then honors another installed filter", async () => {
+    const home = { key: "home-key", profileId: "home", name: "Home" };
+    const office = { key: "office-key", profileId: "office", name: "Office" };
+    const available = { ...calendar, installed: false, updateAvailable: false, installState: "available" as const };
+    const read = vi.fn<MobileExtensionComputers["read"]>(async (_source, _signal, scope) => ({
+      isCurrent: () => true, catalog: catalog(scope === "installed" ? [mail] : [available])
+    }));
+    const computers = { selectMarket: vi.fn(), revision: "online", sources: [home, office], activeProfileId: home.profileId,
+      marketProfileId: office.profileId, read, open: vi.fn() };
+    await render(transport(), computers);
+    await changeInput("Search Extensions", "a");
+    expect(read).toHaveBeenLastCalledWith(office, expect.any(AbortSignal), "all");
+    expect(container.querySelector('button[aria-label="View Calendar on Office"]')).toBeTruthy();
+    await press("Home");
+    expect(container.querySelector('button[aria-label="View Calendar on Home"]')).toBeTruthy();
+    await press("Available extensions on Home");
+    await press("Cancel");
+    expect(container.querySelector('button[aria-label="Browse on Office"]')).toBeNull();
+    expect(computers.selectMarket).not.toHaveBeenCalled();
+    await press("Available extensions on Home");
+    await press("Browse on Office");
+    expect(container.querySelector('button[aria-label="Available extensions on Office"]')).toBeTruthy();
+    expect(computers.selectMarket).toHaveBeenCalledExactlyOnceWith(office);
+    expect(container.querySelector('button[aria-label="View Mail on Office"]')).toBeNull();
+    expect(container.querySelector('button[aria-label="View Mail on Home"]')).toBeTruthy();
+    expect(container.querySelector('button[aria-label="View Calendar on Office"]')).toBeTruthy();
+    await press("Home");
+    expect(container.querySelector('button[aria-label="View Calendar on Home"]')).toBeTruthy();
+    await press("All computers");
+    expect(container.querySelector('button[aria-label="View Calendar on Office"]')).toBeTruthy();
+    expect(computers.open).not.toHaveBeenCalled();
+  });
+
+  it("keeps the explicit market computer on failure but initially prefers a reachable paired computer", async () => {
+    const home = { key: "home-key", profileId: "home", name: "Home" };
+    const office = { key: "office-key", profileId: "office", name: "Office" };
+    const read = vi.fn<MobileExtensionComputers["read"]>(async (source) => {
+      if (source === office) throw new Error("offline");
+      return { isCurrent: () => true, catalog: catalog([]) };
+    });
+    const computers = { selectMarket: vi.fn(), revision: "online", sources: [home, office], activeProfileId: home.profileId,
+      marketProfileId: office.profileId, read, open: vi.fn() };
+    await render(transport(), computers);
+    await press("Browse available Extensions");
+    expect(read).toHaveBeenLastCalledWith(home, expect.any(AbortSignal), "all");
+    expect(computers.selectMarket).not.toHaveBeenCalled();
+    expect(container.querySelector('button[aria-label="All computers"]')).toBeNull();
+    await press("Available extensions on Home");
+    await press("Browse on Office");
+    expect(container.textContent).toContain("Unavailable: Office");
+    await press("Refresh Extensions");
+    expect(read).toHaveBeenLastCalledWith(office, expect.any(AbortSignal), "all");
+    expect(computers.selectMarket).toHaveBeenCalledExactlyOnceWith(office);
     expect(computers.open).not.toHaveBeenCalled();
   });
 
@@ -353,7 +409,7 @@ describe("MobileExtensionsScreen", () => {
       return snapshot([mail, installed, source === home ? { ...available, name: "Calendar at Home" } : available]);
     });
     let opened!: () => void;
-    const computers = { revision: "online", sources: [home, office], activeProfileId: home.profileId, read,
+    const computers = { selectMarket: vi.fn(), revision: "online", sources: [home, office], activeProfileId: home.profileId, read,
       open: vi.fn<MobileExtensionComputers["open"]>(() => new Promise(resolve => {
         opened = () => resolve({ ownerKey: other.ownerKey, catalog: catalog([mail, available]), extension: available });
       })) };
@@ -400,7 +456,7 @@ describe("MobileExtensionsScreen", () => {
       if (scope === "all" && source === office) throw new Error("offline");
       return { isCurrent: () => true, catalog: catalog(source === home ? [calendar] : [mail]) };
     });
-    const computers = { revision: "online", sources: [home, office], activeProfileId: home.profileId, read, open: vi.fn() };
+    const computers = { selectMarket: vi.fn(), revision: "online", sources: [home, office], activeProfileId: home.profileId, read, open: vi.fn() };
     await render(active, computers);
     await press("Office");
     await changeInput("Search Extensions", "a");
@@ -438,7 +494,7 @@ describe("MobileExtensionsScreen", () => {
     officeTransport.removePackage = vi.fn(async () => catalog([]));
     let officeCatalog = catalog([mail]);
     let settle!: (value: { ownerKey: string; extension: MobileExtension; catalog: MobileExtensionCatalog }) => void;
-    const computers = { revision: "online", sources: [home, office, offline],
+    const computers = { selectMarket: vi.fn(), revision: "online", sources: [home, office, offline],
       read: vi.fn(async (source: typeof home) => {
         if (source === offline) throw new Error("offline");
         return { isCurrent: () => true, catalog: source === office ? officeCatalog : catalog([mail]) };

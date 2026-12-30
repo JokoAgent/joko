@@ -350,6 +350,7 @@ describe("durable voice dictionary through authenticated generated RPCs", () => 
     const credentials = new Map([[a.profileId, a], [b.profileId, b]]);
     const profiles = [profileFromCredential(a), profileFromCredential(b)];
     const storage = { loadConnectionIndex: async () => ({ profiles, automaticProfileId: a.profileId }),
+      loadExtensionMarketOwner: async () => undefined, rememberExtensionMarket: async () => undefined,
       loadRecentExtensions: async () => [], rememberExtension: async () => undefined,
       loadCredential: async (id: string) => credentials.get(id),
       saveConnection: async () => undefined, deleteCredential: async (id: string) => { credentials.delete(id); },

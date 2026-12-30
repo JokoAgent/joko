@@ -1162,7 +1162,7 @@ final class JokoConnectionUITests: XCTestCase {
         let allComputers = app.buttons["All computers"].firstMatch
         wait(allComputers, "exists == true AND hittable == true")
         let stripY = (allComputers.frame.midY - app.frame.minY) / app.frame.height
-        func filterComputer(_ address: String?) {
+        func filterComputer(_ address: String?, verifyOnly: Bool = false) {
             let item = address.map { value in
                 app.buttons.matching(NSPredicate(format: "label ENDSWITH %@ AND NOT (label BEGINSWITH %@)",
                     " · " + value, "View ")).firstMatch
@@ -1174,7 +1174,7 @@ final class JokoConnectionUITests: XCTestCase {
                 start.press(forDuration: 0.1, thenDragTo: address == nil ? right : left, withVelocity: .slow, thenHoldForDuration: 0.2)
             }
             wait(item, "exists == true AND enabled == true AND hittable == true")
-            item.tap()
+            if !verifyOnly { item.tap() }
             wait(item, "selected == true")
         }
         let offered = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@ AND label ENDSWITH %@",
@@ -1186,12 +1186,31 @@ final class JokoConnectionUITests: XCTestCase {
         XCTAssertFalse(installed.exists)
         XCTAssertFalse(offered.exists)
         XCTAssertFalse(unavailable.exists)
-        filterComputer(nil)
-        filterComputer(origin)
+        let target = app.buttons.matching(identifier: "extensions.market.target").firstMatch
+        wait(target, "exists == true AND enabled == true AND hittable == true")
+        XCTAssertTrue(target.label.hasSuffix(" · " + original))
+        target.tap()
+        let otherMarket = app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@ AND label ENDSWITH %@",
+            "Browse on ", " · " + origin)).firstMatch
+        wait(otherMarket, "exists == true AND enabled == true AND hittable == true")
+        otherMarket.tap()
         wait(offered, "exists == true AND enabled == true AND hittable == true", timeout: 30)
+        XCTAssertTrue(target.label.hasSuffix(" · " + origin))
         XCTAssertFalse(installed.exists)
         XCTAssertFalse(unavailable.exists)
         screenshot("extensions-market")
+        press("Show installed Extensions")
+        wait(allComputers, "exists == true")
+        filterComputer(original, verifyOnly: true)
+        XCTAssertFalse(installed.exists)
+        XCTAssertFalse(offered.exists)
+        filterComputer(nil)
+        filterComputer(origin)
+        press("Browse available Extensions")
+        wait(offered, "exists == true AND enabled == true AND hittable == true", timeout: 30)
+        XCTAssertTrue(target.label.hasSuffix(" · " + origin))
+        XCTAssertFalse(installed.exists)
+        XCTAssertFalse(unavailable.exists)
         press("Show installed Extensions")
         wait(installed, "exists == true AND enabled == true AND hittable == true", timeout: 30)
         XCTAssertEqual(installed.identifier, packageRow)

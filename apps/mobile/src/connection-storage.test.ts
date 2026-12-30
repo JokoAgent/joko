@@ -5,6 +5,7 @@ import {
   type MobilePlainStorageDriver,
   type MobileSecureStorageDriver
 } from "./connection-storage";
+import { pairedOwnerDigest } from "./mobile-paired-workers";
 import { widgetComputer } from "./mobile-widget-usage";
 import { usageComputerKey } from "./mobile-usage-choice";
 import type { PairedCredential } from "./network";
@@ -95,6 +96,27 @@ function drivers() {
 }
 
 describe("current-v1 mobile connection storage", () => {
+  it("remembers a market computer only for the original pairing and retires it with the credential", async () => {
+    const memory = drivers();
+    const storage = createMobileStorage(memory.plain, memory.secure);
+    await storage.saveConnection(first);
+    await storage.saveConnection(second);
+    await storage.rememberExtensionMarket(first);
+    await storage.rememberExtensionMarket(second);
+    const reopened = createMobileStorage(memory.plain, memory.secure);
+    await reopened.deleteConnection(first.profileId);
+    expect(await reopened.loadExtensionMarketOwner()).toBe(pairedOwnerDigest(second));
+    await reopened.deleteCredential(second.profileId);
+    await reopened.rememberExtensionMarket(second);
+    expect(await reopened.loadExtensionMarketOwner()).toBeUndefined();
+    await reopened.saveConnection({ ...second, connectionId: "replacement" });
+    await reopened.rememberExtensionMarket(second);
+    expect(await reopened.loadExtensionMarketOwner()).toBeUndefined();
+    await reopened.rememberExtensionMarket({ ...second, connectionId: "replacement" });
+    await reopened.deleteConnection(second.profileId);
+    expect(await reopened.loadExtensionMarketOwner()).toBeUndefined();
+  });
+
   it("orders recent mobile Extensions by actual use across computers and removes only the retired pairing", async () => {
     const memory = drivers();
     const storage = createMobileStorage(memory.plain, memory.secure);

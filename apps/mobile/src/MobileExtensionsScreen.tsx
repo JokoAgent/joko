@@ -191,6 +191,9 @@ function MobileExtensionComputerDirectory({ computers, ...props }:
   const navigation = useRef<AbortController | undefined>(undefined);
   const [results, setResults] = useState<ReadonlyMap<string, MobileExtensionComputerCatalog | "unavailable" | "unsupported">>(new Map());
   const [filter, setFilter] = useState("");
+  const [marketChoice, setMarketChoice] = useState<string>();
+  const [choosingMarket, setChoosingMarket] = useState(false);
+  const [automaticMarket, setAutomaticMarket] = useState<string>();
   const [query, setQuery] = useState("");
   const [attempt, setAttempt] = useState(0);
   const [opening, setOpening] = useState(false);
@@ -268,8 +271,20 @@ function MobileExtensionComputerDirectory({ computers, ...props }:
   const searching = query.trim().length > 0;
   const showInstalled = searching || !browse;
   const showMarket = searching || browse;
-  const target = selected ? scoped[0] : scoped.find(source => source.profileId === computers.activeProfileId)
-    ?? scoped.find(source => typeof results.get(source.key) === "object") ?? scoped[0];
+  const explicit = supported.find(source => source.key === marketChoice) ?? (selected ? scoped[0] : undefined);
+  const preferred = supported.find(source => source.profileId === computers.marketProfileId);
+  const reachable = (source: MobileExtensionComputer) => {
+    const result = results.get(source.key);
+    return typeof result === "object" && result.isCurrent();
+  };
+  const automatic = supported.find(source => source.key === automaticMarket)
+    ?? (preferred && reachable(preferred) ? preferred : undefined)
+    ?? supported.find(source => source.profileId === computers.activeProfileId && results.get(source.key) !== "unavailable")
+    ?? supported.find(reachable) ?? preferred ?? supported[0];
+  const target = explicit ?? automatic;
+  // A slow second directory must not redirect an open market to another computer.
+  const pin = showMarket && !explicit && automatic && reachable(automatic) ? automatic.key : undefined;
+  useEffect(() => { if (pin) setAutomaticMarket(pin); }, [pin]);
   const targetKey = !view && showMarket ? target?.key : undefined;
   const marketKey = JSON.stringify([targetKey, computers.revision, attempt]);
 
@@ -319,20 +334,40 @@ function MobileExtensionComputerDirectory({ computers, ...props }:
       <Action label={mobileMessage(locale, "extension.refresh")} colors={colors} disabled={loading || opening}
         onPress={() => { setOpenFailed(false); setAttempt(value => value + 1); }} testID="extensions.computers.refresh" />
     </View>
-    <View style={styles.computerFilters}>
+    {showInstalled && <View style={styles.computerFilters}>
       <ScrollView horizontal keyboardShouldPersistTaps="handled" contentContainerStyle={styles.computerFilterActions}>
         <Action label={mobileMessage(locale, "extension.computers.all")} colors={colors} selected={!selected}
           disabled={opening} onPress={() => setFilter("")} />
         {supported.map(computer => <Action key={computer.key} label={computer.name} colors={colors} selected={selected === computer.key}
-          disabled={opening} onPress={() => setFilter(computer.key)} />)}
+          disabled={opening} onPress={() => { setMarketChoice(undefined); setFilter(computer.key); }} />)}
       </ScrollView>
-    </View>
+    </View>}
     <View style={[styles.search, { backgroundColor: colors.surface, borderColor: colors.border }]}>
       <TextInput value={query} onChangeText={setQuery} accessibilityLabel={mobileMessage(locale, "extension.search")}
         placeholder={mobileMessage(locale, "extension.search")} placeholderTextColor={colors.muted} autoCorrect={false}
         style={[styles.searchInput, { color: colors.ink }]} />
       {query.length > 0 && <Action label={mobileMessage(locale, "common.clear")} colors={colors} onPress={() => setQuery("")} />}
     </View>
+    {showMarket && target && <View style={styles.computerFilters}>
+      <Action label={mobileMessage(locale, "extension.computers.market", { name: target.name })} colors={colors}
+        testID="extensions.market.target" disabled={opening || supported.length === 1} onPress={() => setChoosingMarket(true)} />
+      {choosingMarket && <Modal visible transparent animationType="fade" onRequestClose={() => setChoosingMarket(false)}>
+        <View style={styles.modalBackdrop}>
+          <View style={[styles.useSheet, { backgroundColor: colors.background, borderColor: colors.border }]}>
+            <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.useContent}>
+              {supported.map(computer => <Action key={computer.key} label={mobileMessage(locale, "extension.computers.browse", { name: computer.name })}
+                colors={colors} selected={target.key === computer.key} testID={`extensions.market.${computer.profileId}`}
+                onPress={() => {
+                  setChoosingMarket(false);
+                  setMarketChoice(computer.key);
+                  computers.selectMarket(computer);
+                }} />)}
+              <Action label={mobileMessage(locale, "common.cancel")} colors={colors} onPress={() => setChoosingMarket(false)} />
+            </ScrollView>
+          </View>
+        </View>
+      </Modal>}
+    </View>}
     {unavailable.length > 0 && <Text accessibilityRole="alert" style={[styles.notice, styles.caption, readingSurface, { color: colors.muted }]}>
       {mobileMessage(locale, "extension.computers.unavailable", { names: unavailable.join(", ") })}
     </Text>}

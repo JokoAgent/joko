@@ -1185,6 +1185,7 @@ export class MobileClient {
   #profiles: MobileConnectionProfile[] = [];
   #automaticProfileId?: string;
   #usageChoice?: UsageChoice;
+  #extensionMarketOwner?: string;
   #recentExtensions: readonly RecentMobileExtension[] = [];
   #activeProfileId?: string;
   #allPending: PendingOperation[] = [];
@@ -3531,6 +3532,7 @@ export class MobileClient {
     const keyOf = (profile: MobileConnectionProfile) => JSON.stringify([mobilePartnerRosterSourceKey(profile),
       profile.entryId, profile.endpointPublicKey, profile.transportKind ?? "https"]);
     const roster = this.partnerRosterSources();
+    const epoch = this.#epoch;
     const sources = roster.map(({ profile }) => {
       const label = profile.displayName.trim() || profile.origin;
       const others = roster.filter(({ profile: candidate }) => candidate.profileId !== profile.profileId
@@ -3560,6 +3562,17 @@ export class MobileClient {
     return {
       revision: JSON.stringify([this.#epoch, this.#connectionAttemptEpoch, this.#state.status]),
       sources, activeProfileId: this.#activeProfileId,
+      marketProfileId: roster.find(({ profile }) => pairedOwnerDigest(profile) === this.#extensionMarketOwner)?.profile.profileId,
+      selectMarket: source => {
+        if (this.#disposed || !this.#foreground || this.#joinedTask || epoch !== this.#epoch
+          || !sources.some(item => item.key === source.key && item.profileId === source.profileId)) return;
+        const owner = this.partnerRosterSources().find(({ profile }) => profile.profileId === source.profileId
+          && keyOf(profile) === source.key)?.profile;
+        if (!owner) return;
+        this.#extensionMarketOwner = pairedOwnerDigest(owner);
+        void this.storage.rememberExtensionMarket(owner).catch(() => undefined);
+        this.#set({});
+      },
       read: async (source, signal, scope) => {
         const result = await exactCatalog(source, signal, scope);
         return result && { catalog: result.catalog, isCurrent: result.isCurrent };
@@ -5637,9 +5650,10 @@ export class MobileClient {
       if (!current.has(next.widgetUsage.owner)) next = { ...next, widgetUsage: undefined };
       else if (computers.length !== next.widgetUsage.computers.length) next = { ...next, widgetUsage: { ...next.widgetUsage, computers } };
     }
-    if (patch.saved && this.#recentExtensions.length) {
+    if (patch.saved && (this.#recentExtensions.length || this.#extensionMarketOwner)) {
       const current = new Set(patch.saved.filter(profile => !["missing", "identity-conflict"].includes(profile.credentialState)).map(pairedOwnerDigest));
       this.#recentExtensions = this.#recentExtensions.filter(row => current.has(row.owner));
+      if (this.#extensionMarketOwner && !current.has(this.#extensionMarketOwner)) this.#extensionMarketOwner = undefined;
     }
     if (patch.saved && this.#usageChoice) this.#usageChoice = readUsageChoice(this.#usageChoice, patch.saved.filter(profile =>
       !["missing", "identity-conflict"].includes(profile.credentialState)));
@@ -6262,9 +6276,10 @@ export class MobileClient {
   async start(): Promise<void> {
     const epoch = this.#retire();
     try {
-      const [index, pending, choice, widgetUsage, recent] = await Promise.all([
+      const [index, pending, choice, widgetUsage, recent, marketOwner] = await Promise.all([
         this.storage.loadConnectionIndex(), this.storage.loadPending(), this.storage.loadUsageChoice?.().catch(() => undefined),
-        this.storage.loadWidgetUsage?.().catch(() => null), this.storage.loadRecentExtensions().catch(() => [])
+        this.storage.loadWidgetUsage?.().catch(() => null), this.storage.loadRecentExtensions().catch(() => []),
+        this.storage.loadExtensionMarketOwner().catch(() => undefined)
       ]);
       await this.#taskOutbox?.load();
       for (const record of [...(this.#taskOutbox?.records ?? [])]) {
@@ -6287,6 +6302,7 @@ export class MobileClient {
       this.#profiles = [...index.profiles];
       this.#usageChoice = readUsageChoice(choice, this.#profiles);
       this.#recentExtensions = recent;
+      this.#extensionMarketOwner = marketOwner;
       this.#automaticProfileId = index.automaticProfileId;
       this.#allPending = pending;
       this.#set({

@@ -107,6 +107,8 @@ export function recentMobileExtensionList(rows: readonly RecentMobileExtension[]
 }
 
 export interface MobileStorage {
+  loadExtensionMarketOwner(): Promise<string | undefined>;
+  rememberExtensionMarket(profile: MobileConnectionProfile): Promise<void>;
   loadRecentExtensions(): Promise<readonly RecentMobileExtension[]>;
   rememberExtension(profile: MobileConnectionProfile, extensionId: string): Promise<void>;
   readonly viewedTaskAttention?: (owner: MobileConnectionProfile, current: () => boolean) => ViewedTaskAttentionJournal;
@@ -171,6 +173,7 @@ export class MobileCredentialStorageError extends Error {
 }
 
 const profilesKey = "joko.mobile.connection-profiles.v1";
+const extensionMarketOwnerKey = "joko.mobile.extension-market-owner.v1";
 const recentExtensionsKey = "joko.mobile.recent-extensions.v1";
 const widgetUsageKey = "joko.mobile.widget-usage.v1";
 const usageChoiceKey = "joko.mobile.usage-choice.v1";
@@ -406,6 +409,7 @@ export function createMobileStorage(
         for (const key of viewKeys) await plain.removeItem(key);
         if (owner) {
           const retiredOwner = pairedOwnerDigest(owner);
+          if (await plain.getItem(extensionMarketOwnerKey) === retiredOwner) await plain.removeItem(extensionMarketOwnerKey);
           const recent = await readRecentExtensions();
           const remaining = recent.filter(row => row.owner !== retiredOwner);
           if (!remaining.length) await plain.removeItem(recentExtensionsKey);
@@ -462,6 +466,13 @@ export function createMobileStorage(
     }
   };
 
+  const savedExtensionOwner = async (owner: MobileConnectionProfile) => {
+    const saved = (await readProfiles()).find(profile => profile.profileId === owner.profileId);
+    if (!saved || pairedOwnerDigest(saved) !== pairedOwnerDigest(owner)) return false;
+    const credential = await readCredential(owner.profileId);
+    return !!credential && pairedOwnerDigest(credential) === pairedOwnerDigest(owner);
+  };
+
   return {
     ...(profileDrafts ? { profileDrafts } : {}),
     ...(taskOutbox ? { taskOutbox } : {}),
@@ -514,6 +525,15 @@ export function createMobileStorage(
       const owner = entryOwner(profile); await secureAvailable();
       await secure.setItem(`joko.mobile.entries.v1.${profile.profileId}`, JSON.stringify(parseSavedConnectionEntries(entries, owner)));
     }),
+    loadExtensionMarketOwner: () => serialized(async () => {
+      await recoverConnectionMutation();
+      const owner = await plain.getItem(extensionMarketOwnerKey);
+      return owner && (await readProfiles()).some(profile => pairedOwnerDigest(profile) === owner) ? owner : undefined;
+    }),
+    rememberExtensionMarket: owner => serialized(async () => {
+      await recoverConnectionMutation();
+      if (await savedExtensionOwner(owner)) await plain.setItem(extensionMarketOwnerKey, pairedOwnerDigest(owner));
+    }),
     loadRecentExtensions: () => serialized(async () => {
       await recoverConnectionMutation();
       const owners = new Set((await readProfiles()).map(pairedOwnerDigest));
@@ -522,10 +542,7 @@ export function createMobileStorage(
     rememberExtension: (owner, extensionId) => serialized(async () => {
       await recoverConnectionMutation();
       if (!/^extension_[a-f0-9]{32}$/u.test(extensionId)) return;
-      const saved = (await readProfiles()).find(profile => profile.profileId === owner.profileId);
-      if (!saved || pairedOwnerDigest(saved) !== pairedOwnerDigest(owner)) return;
-      const credential = await readCredential(owner.profileId);
-      if (!credential || pairedOwnerDigest(credential) !== pairedOwnerDigest(owner)) return;
+      if (!await savedExtensionOwner(owner)) return;
       const rows = recentMobileExtensionList(await readRecentExtensions(), owner, extensionId);
       await plain.setItem(recentExtensionsKey, JSON.stringify(rows));
     }),

@@ -159,6 +159,11 @@ jobs:
           src/App.home-navigation.test.tsx src/mobile-task-home-navigation.test.ts src/mobile-client.test.ts src/connection-storage.test.ts src/mobile-projects.test.ts
           -t 'mobile project|unknown project save|project receipt|reviewed project identity|keeps the original task Back button|revalidates task Back during draft flush|captured task Home navigation|retires the selected task navigation|wires worker and sharing header state|binds handheld voice only|offers current-task rename'
 
+      - name: Verify paired Extension ownership, market choice and saved ordering
+        run: >-
+          pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/mobile-client.test.ts src/connection-storage.test.ts
+          -t 'mobile Extension catalog authority|market computer|recent mobile Extensions'
+
       - name: Verify native wallpaper screenshot assertions
         run: node --test scripts/ci/native-wallpaper-observation.test.mjs
 
