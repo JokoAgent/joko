@@ -111,6 +111,55 @@ it("loads a QR picture only on explicit owner open and leaves its real app URL u
   expect(f.value.readInputHandoffPicture).not.toHaveBeenCalled(); await act(async () => button("查看登录二维码").click());
   expect(f.value.readInputHandoffPicture).toHaveBeenCalledOnce(); expect(document.querySelector<HTMLAnchorElement>('a[target="_blank"]')?.href).toBe("https://login.example.test/qr");
 });
+it("retries a failed or incomplete QR read in place and retires a late picture with the old revision", async () => {
+  const f = api(), viewer = { deviceId: "owner" };
+  const page = (revision: number) => <InputHandoffCard t={t} api={f.value} snapshot={snapshot({ revision, picture: true, qr: "scan" })} viewer={viewer} />;
+  const image = { mime: "image/jpeg" as const, data: "AQ==", width: 80, height: 80 };
+  const pending = Promise.withResolvers<typeof image>();
+  const read = vi.mocked(f.value.readInputHandoffPicture).mockRejectedValueOnce(new Error("offline"))
+    .mockResolvedValueOnce(null).mockResolvedValueOnce(image).mockReturnValueOnce(pending.promise)
+    .mockResolvedValueOnce({ ...image, qr: { text: "https://login.example.test/new", url: "https://login.example.test/new" } });
+  const { root } = await mount(page(1));
+  await act(async () => button("查看登录二维码").click());
+  for (const attempt of [1, 2, 3]) {
+    expect(read).toHaveBeenCalledTimes(attempt);
+    expect(document.querySelector('[role="dialog"] form, [role="dialog"] img')).toBeNull();
+    expect(document.querySelector('[role="dialog"]')?.textContent).not.toContain(t("inputHandoff.readingWindow"));
+    await act(async () => button("重试").click());
+  }
+  expect(read).toHaveBeenLastCalledWith(expect.objectContaining({ revision: 1 }), expect.any(AbortSignal));
+  const signal = read.mock.calls[3]![1]!;
+  await act(async () => root.render(page(2)));
+  expect(signal.aborted).toBe(true);
+  await act(async () => pending.resolve(image));
+  expect(document.querySelector<HTMLAnchorElement>('a[target="_blank"]')?.href).toBe("https://login.example.test/new");
+  expect(document.body.textContent).not.toContain(t("inputHandoff.pictureFailed"));
+  expect(f.value.decideInputHandoff).not.toHaveBeenCalled();
+  expect(f.sent).toEqual([]);
+});
+it("keeps copy failures on the code that was visible when the clipboard was requested", async () => {
+  const f = api(), write = Promise.withResolvers<void>();
+  const writeText = vi.fn().mockReturnValueOnce(write.promise).mockResolvedValueOnce(undefined);
+  vi.stubGlobal("navigator", { clipboard: { writeText } });
+  try {
+    vi.mocked(f.value.readInputHandoffPicture).mockImplementation(async step => ({
+      mime: "image/jpeg", width: 80, height: 80, data: "AQ==", qr: { text: "code-" + step.revision }
+    }));
+    const page = (revision: number) => <InputHandoffCard t={t} api={f.value} snapshot={snapshot({ revision, controls: [], picture: true, qr: "scan" })} viewer={{ deviceId: "owner" }} />;
+    const { root } = await mount(page(1));
+    await act(async () => button("查看登录二维码").click());
+    await act(async () => button(t("inputHandoff.copyQr")).click());
+    expect(writeText).toHaveBeenLastCalledWith("code-1");
+    await act(async () => root.render(page(2)));
+    await act(async () => write.reject(new Error("denied")));
+    expect(document.body.textContent).not.toContain(t("inputHandoff.copyFailed"));
+    await act(async () => button(t("inputHandoff.copyQr")).click());
+    expect(writeText).toHaveBeenLastCalledWith("code-2");
+    expect(document.body.textContent).toContain(t("inputHandoff.qrCopied"));
+    await act(async () => root.render(page(3)));
+    expect(document.body.textContent).not.toContain(t("inputHandoff.qrCopied"));
+  } finally { vi.unstubAllGlobals(); }
+});
 it("translates product controls in English while keeping the external form text", async () => {
   const f = api();
   await mount(<InputHandoffCard api={f.value} snapshot={snapshot({ source: { app: "Browser", warning: "insecure" }, agentControlled: true })} viewer={{ local: true }} t={(key, values) => translate("en", key, values)} />);

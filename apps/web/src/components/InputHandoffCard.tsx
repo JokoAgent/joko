@@ -47,8 +47,9 @@ function InputHandoffStep({ api, snapshot, viewer, t, following, setFollowing }:
   const waiting = accepted !== undefined && !(snapshot.failure && snapshot.revision > accepted);
   const raise = snapshot.directSignIn && snapshot.canBringToFront && api.bringInputHandoffToFront;
   const [open, setOpen] = useState(snapshot.accountVerification === true || following && !raise), [busy, setBusy] = useState(false), [draft, setDraft] = useState<InputHandoffValues>({}), [revealed, setRevealed] = useState<Record<string, boolean>>({});
-  const [loaded, setPicture] = useState<{ revision: number; value: InputHandoffPrivatePicture } | null>(null), [error, setError] = useState(""), [notice, setNotice] = useState(""), [now, setNow] = useState(Date.now());
-  const picture = loaded?.revision === snapshot.revision ? loaded.value : null;
+  const [loaded, setPicture] = useState<{ revision: number; value: InputHandoffPrivatePicture | null } | null>(null), [error, setError] = useState(""), [notice, setNotice] = useState(""), [now, setNow] = useState(Date.now());
+  const [readAttempt, setReadAttempt] = useState(0);
+  const picture = loaded?.revision === snapshot.revision ? loaded.value : undefined;
   const current = useRef({ active: true, snapshot, api, pending: false, operation: 0, lifetime: new AbortController() });
   current.current.snapshot = snapshot; current.current.api = api;
   useEffect(() => {
@@ -61,14 +62,19 @@ function InputHandoffStep({ api, snapshot, viewer, t, following, setFollowing }:
   const held = inputHandoffHeldElsewhere(snapshot, viewer), actionable = !snapshot.terminal && snapshot.phase === "ready";
   useEffect(() => { if (!actionable || held) { setDraft({}); setRevealed({}); setPicture(null); setOpen(false); } }, [actionable, held]);
   useEffect(() => {
-    const owner = current.current, revision = snapshot.revision; if (!open || waiting || !snapshot.picture || held || !actionable) { setPicture(null); return; }
-    let active = true; setPicture(null); setError("");
-    const signal = owner.lifetime.signal;
-    void Promise.resolve().then(() => active && !signal.aborted ? api.readInputHandoffPicture(snapshot, signal) : null)
-      .then(value => { if (active && owner.active && owner.snapshot.revision === revision) setPicture(value && { revision, value }); })
-      .catch(() => { if (active && owner.active && owner.snapshot.revision === revision) setError(t("inputHandoff.pictureFailed")); });
-    return () => { active = false; };
-  }, [api, open, waiting, snapshot.picture, snapshot.revision, held, actionable]);
+    setNotice("");
+    const owner = current.current, revision = snapshot.revision;
+    if (!open || waiting || !snapshot.picture || held || !actionable) { setPicture(null); return; }
+    const read = new AbortController();
+    const finish = (value: InputHandoffPrivatePicture | null) => {
+      if (read.signal.aborted || !owner.active || owner.snapshot.revision !== revision) return;
+      setPicture({ revision, value: snapshot.qr === "scan" && !value?.qr ? null : value });
+    };
+    setPicture(null); setError("");
+    void Promise.resolve().then(() => read.signal.aborted ? null : api.readInputHandoffPicture(snapshot, read.signal))
+      .then(finish, () => finish(null));
+    return () => read.abort();
+  }, [api, open, waiting, snapshot.picture, snapshot.revision, held, actionable, readAttempt]);
   const act = async (work: (latest: InputHandoffSnapshot, signal: AbortSignal) => Promise<boolean | void>, clears = false): Promise<void> => {
     const owner = current.current; if (!owner.active || owner.pending) return; owner.pending = true; setBusy(true); setError(""); setNotice(""); const operation = ++owner.operation;
     try { const accepted = await work(owner.snapshot, owner.lifetime.signal); if (owner.active && owner.operation === operation && accepted === false) setError(t("inputHandoff.stepChanged")); }
@@ -96,7 +102,7 @@ function InputHandoffStep({ api, snapshot, viewer, t, following, setFollowing }:
     setDraft(previous => ({ ...previous, [id]: value }));
   };
   const submit = (action: InputHandoffAction) => {
-    if (!actionable || held || waiting || !open) return;
+    if (!actionable || held || waiting || !open || current.current.snapshot.revision !== snapshot.revision || (snapshot.picture && !picture)) return;
     const values: InputHandoffValues = {};
     if (action.kind !== "tap") for (const control of snapshot.controls) if (control.kind === "text" && Object.hasOwn(draft, control.id) && !(control.filled && draft[control.id] === "")) values[control.id] = draft[control.id]!;
     void act(async (latest, signal) => { const submission: InputHandoffSubmission = { expectedRevision: latest.revision, values, action };
@@ -114,6 +120,14 @@ function InputHandoffStep({ api, snapshot, viewer, t, following, setFollowing }:
   const close = () => { setFollowing(false); setOpen(false); setDraft({}); setRevealed({}); setPicture(null); current.current.operation++; };
   const qr = picture?.qr, link = qr ? inputHandoffQrLink(qr) : null;
   const code = snapshot.deviceCode && isInputHandoffDeviceCode(snapshot.deviceCode) ? snapshot.deviceCode : undefined;
+  const showForm = !snapshot.accountVerification && snapshot.qr !== "scan" && !qr && !code;
+  const copy = async (effect: () => Promise<void>, success: string, failure: string) => {
+    const owner = current.current, operation = owner.operation;
+    const visible = () => owner.active && owner.operation === operation && owner.snapshot.revision === snapshot.revision;
+    if (!open || !visible()) return;
+    try { await effect(); if (visible()) setNotice(success); }
+    catch { if (visible()) setNotice(failure); }
+  };
   const openAccount = () => {
     if (!link || busy || !open || !current.current.active || current.current.snapshot.revision !== snapshot.revision) return;
     if (window.jokoDesktop) {
@@ -152,18 +166,21 @@ function InputHandoffStep({ api, snapshot, viewer, t, following, setFollowing }:
             ? <DeviceInvitationQr value={picture.qr.url} label={t("inputHandoff.qrAlt")} />
             : picture ? <img className="input-handoff-picture" alt={qr ? t("inputHandoff.qrAlt") : t("inputHandoff.windowAlt")} src={`data:image/jpeg;base64,${picture.data}`} onClick={event => {
             if (busy) return; const bounds = event.currentTarget.getBoundingClientRect(); if (bounds.width && bounds.height) submit({ kind: "tap", x: Math.max(0, Math.min(1, (event.clientX - bounds.left) / bounds.width)), y: Math.max(0, Math.min(1, (event.clientY - bounds.top) / bounds.height)) });
-          }} /> : <p role="status">{t("inputHandoff.readingWindow")}</p>}
+          }} /> : picture === null ? <>
+            <p role="alert" className="input-handoff-warning">{t("inputHandoff.pictureFailed")}</p>
+            <Button tone="secondary" disabled={busy} onClick={() => setReadAttempt(value => value + 1)}>{t("common.retry")}</Button>
+          </> : <p role="status">{t("inputHandoff.readingWindow")}</p>}
           {snapshot.accountVerification && <div className="input-handoff-actions">
             {link && <Button disabled={busy} onClick={openAccount}>{t("inputHandoff.openQrLink", { site: link.site })}</Button>}
             <Button tone="secondary" disabled={busy} onClick={() => void decide("refresh")}>{t("inputHandoff.refresh")}</Button>
             <Button disabled={busy} onClick={() => void decide("done")}>{t("inputHandoff.checkAccount")}</Button>
           </div>}
           {!snapshot.accountVerification && qr && <div className="input-handoff-actions">{link && <a href={link.url} target="_blank" rel="noopener noreferrer">{t("inputHandoff.openQrLink", { site: link.site })}</a>}
-            <Button tone="secondary" onClick={() => { void navigator.clipboard.writeText(qr.text).then(() => setNotice(t("inputHandoff.qrCopied")), () => setNotice(t("inputHandoff.copyFailed"))); }}>{t("inputHandoff.copyQr")}</Button>
-            {picture && "data" in picture && <Button tone="secondary" onClick={() => { void copyPicture(picture).then(() => setNotice(t("inputHandoff.qrImageCopied")), () => setNotice(t("inputHandoff.copyImageFailed"))); }}>{t("inputHandoff.copyQrImage")}</Button>}</div>}
+            <Button tone="secondary" onClick={() => copy(() => navigator.clipboard.writeText(qr.text), t("inputHandoff.qrCopied"), t("inputHandoff.copyFailed"))}>{t("inputHandoff.copyQr")}</Button>
+            {picture && "data" in picture && <Button tone="secondary" onClick={() => copy(() => copyPicture(picture), t("inputHandoff.qrImageCopied"), t("inputHandoff.copyImageFailed"))}>{t("inputHandoff.copyQrImage")}</Button>}</div>}
         </> : null}
-        {code && <div className="input-handoff-device-code"><strong>{code.code}</strong><span>{code.origin}</span><a href={code.url} target="_blank" rel="noopener noreferrer">{t("inputHandoff.openLogin")}</a><Button tone="secondary" onClick={() => { void navigator.clipboard.writeText(code.code).then(() => setNotice(t("inputHandoff.codeCopied")), () => setNotice(t("inputHandoff.copyFailed"))); }}>{t("inputHandoff.copyCode")}</Button></div>}
-        {!snapshot.accountVerification && !qr && !code && <form ref={clearOnDetach} onSubmit={formSubmit} autoComplete="on">
+        {code && <div className="input-handoff-device-code"><strong>{code.code}</strong><span>{code.origin}</span><a href={code.url} target="_blank" rel="noopener noreferrer">{t("inputHandoff.openLogin")}</a><Button tone="secondary" onClick={() => copy(() => navigator.clipboard.writeText(code.code), t("inputHandoff.codeCopied"), t("inputHandoff.copyFailed"))}>{t("inputHandoff.copyCode")}</Button></div>}
+        {showForm && <form ref={clearOnDetach} onSubmit={formSubmit} autoComplete="on">
           {snapshot.controls.map(control => control.kind === "note" ? <p key={control.id} role="alert">{control.text}</p> : <label className="input-handoff-field" key={control.id}>
             <span>{control.label || (control.contentType === "password" ? t("inputHandoff.password") : control.contentType === "one-time-code" ? t("inputHandoff.oneTimeCode") : t("inputHandoff.input"))}</span>
             {control.filled && <small>{t("inputHandoff.filled")}</small>}
@@ -178,7 +195,7 @@ function InputHandoffStep({ api, snapshot, viewer, t, following, setFollowing }:
           </label>)}
           <div className="input-handoff-actions">{snapshot.picture && <Button type="button" disabled={busy || !picture} onClick={() => submit({ kind: "fill" })}>{t("inputHandoff.fillOnly")}</Button>}<Button type="submit" disabled={busy || snapshot.picture && !picture}>{snapshot.picture ? t("inputHandoff.fillReturn") : t("inputHandoff.fillContinue")}</Button></div>
         </form>}
-        {!snapshot.accountVerification && snapshot.picture && !qr && <Button tone="ghost" disabled={busy} onClick={() => void decide("refresh")}>{t("inputHandoff.backToForm")}</Button>}
+        {showForm && snapshot.picture && <Button tone="ghost" disabled={busy} onClick={() => void decide("refresh")}>{t("inputHandoff.backToForm")}</Button>}
         {!snapshot.picture && !code && <Button tone="ghost" disabled={busy} onClick={() => void decide("picture")}>{t("inputHandoff.usePicture")}</Button>}
         {notice && <p role="status">{notice}</p>}
         {error && <p role="alert" className="input-handoff-warning">{error}</p>}

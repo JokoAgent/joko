@@ -60,7 +60,8 @@ function MobileInputHandoffStep(props: Props & { readonly snapshot: InputHandoff
   const [accepted, setAccepted] = useState<number>(), started = useRef(false);
   const waiting = accepted !== undefined && !(snapshot.failure && snapshot.revision > accepted);
   const [busy, setBusy] = useState(false), [draft, setDraft] = useState<InputHandoffValues>({});
-  const [loaded, setPicture] = useState<{ revision: number; value: InputHandoffPrivatePicture }>(), [error, setError] = useState(""), [notice, setNotice] = useState(""), [now, setNow] = useState(Date.now());
+  const [loaded, setPicture] = useState<{ revision: number; value: InputHandoffPrivatePicture | null }>(), [error, setError] = useState(""), [notice, setNotice] = useState(""), [now, setNow] = useState(Date.now());
+  const [readAttempt, setReadAttempt] = useState(0);
   const picture = loaded?.revision === snapshot.revision ? loaded.value : undefined;
   const live = useRef({ active: true, pending: false, serial: 0, abort: new AbortController(), api, snapshot }); live.current.api = api; live.current.snapshot = snapshot;
   const pictureBounds = useRef({ width: 0, height: 0 });
@@ -79,13 +80,17 @@ function MobileInputHandoffStep(props: Props & { readonly snapshot: InputHandoff
     if (!actionable || held) { started.current = false; clear(); }
   }, [actionable, held]);
   useEffect(() => {
+    setNotice("");
     if (!open || !snapshot.picture || held || !actionable || !current()) return;
-    const owner = live.current; let active = true;
+    const owner = live.current, lifetime = owner.abort.signal, read = new AbortController();
+    const finish = (value: InputHandoffPrivatePicture | null) => {
+      if (!current() || read.signal.aborted || lifetime.aborted || owner.snapshot.revision !== snapshot.revision) return;
+      setPicture({ revision: snapshot.revision, value: snapshot.qr === "scan" && !value?.qr ? null : value });
+    };
     setPicture(undefined); setError("");
-    void api.picture(snapshot, owner.abort.signal).then(value => { if (active && current() && owner.snapshot.revision === snapshot.revision) setPicture({ revision: snapshot.revision, value }); })
-      .catch(() => { if (active && current() && owner.snapshot.revision === snapshot.revision) setError(t("pictureFailed")); });
-    return () => { active = false; };
-  }, [open, snapshot.picture, snapshot.revision, held, actionable]);
+    void api.picture(snapshot, read.signal).then(finish, () => finish(null));
+    return () => read.abort();
+  }, [open, snapshot.picture, snapshot.revision, held, actionable, readAttempt]);
   const run = async (work: (latest: InputHandoffSnapshot, signal: AbortSignal) => Promise<boolean | void>, erase = true) => {
     const owner = live.current; if (!current() || owner.pending) return;
     owner.pending = true; setBusy(true); setError(""); setNotice(""); const serial = ++owner.serial, signal = owner.abort.signal;
@@ -121,7 +126,7 @@ function MobileInputHandoffStep(props: Props & { readonly snapshot: InputHandoff
       }
     }); } : undefined;
   const submit = (action: InputHandoffAction) => {
-    if (!open || !current() || snapshot.remoteInput !== true) return;
+    if (!stillVisible() || snapshot.remoteInput !== true || (snapshot.picture && !picture)) return;
     const values: InputHandoffValues = {};
     if (action.kind !== "tap") for (const control of snapshot.controls) if (control.kind === "text" && Object.hasOwn(draft, control.id)
       && !(control.filled && draft[control.id] === "")) values[control.id] = draft[control.id]!;
@@ -132,11 +137,17 @@ function MobileInputHandoffStep(props: Props & { readonly snapshot: InputHandoff
       }
       finally { for (const id of Object.keys(values)) delete values[id]; } });
   };
-  const copy = (effect: () => Promise<unknown>) => { if (!current() || busy) return; void effect().then(value => { if (current()) setNotice(t(value === false ? "copyFailed" : "copied")); }, () => { if (current()) setNotice(t("copyFailed")); }); };
   const qr = picture?.qr, link = qr ? inputHandoffQrLink(qr) : null, code = isInputHandoffDeviceCode(snapshot.deviceCode) ? snapshot.deviceCode : undefined;
+  const showForm = !snapshot.accountVerification && snapshot.qr !== "scan" && !qr && !code;
   const dismiss = () => { if (!snapshot.accountVerification) close(); else if (!busy) decide("cancel"); };
-  const stillVisible = () => current() && open && live.current.snapshot.revision === snapshot.revision && !live.current.snapshot.terminal
+  const lifetime = live.current.abort.signal;
+  const stillVisible = () => !lifetime.aborted && current() && open && live.current.snapshot.revision === snapshot.revision && !live.current.snapshot.terminal
     && !inputHandoffHeldElsewhere(live.current.snapshot, { deviceId: live.current.api.deviceId });
+  const copy = (effect: () => Promise<unknown>) => {
+    if (!stillVisible() || busy) return;
+    const finish = (result: unknown) => { if (stillVisible()) setNotice(t(result === false ? "copyFailed" : "copied")); };
+    void effect().then(finish, () => finish(false));
+  };
   const openQr = () => {
     if (!link || busy || !stillVisible()) return;
     void Linking.openURL(link.url).catch(() => { if (stillVisible()) setError(t("unknown")); });
@@ -191,7 +202,10 @@ function MobileInputHandoffStep(props: Props & { readonly snapshot: InputHandoff
                 if (width > 0 && height > 0) submit({ kind: "tap", x: Math.max(0, Math.min(1, target.locationX / width)), y: Math.max(0, Math.min(1, target.locationY / height)) }); }}
               onLayout={event => { pictureBounds.current = event.nativeEvent.layout; }} style={{ width: "100%", aspectRatio: picture.width / picture.height }}>
                 <Image accessibilityLabel={t(qr ? "qrLabel" : "pictureLabel")} source={{ uri: `data:image/jpeg;base64,${picture.data}` }} resizeMode="contain" style={styles.fill} />
-              </Pressable> : <Text accessibilityLiveRegion="polite" style={{ color: colors.muted }}>{t("pictureLoading")}</Text>)}
+              </Pressable> : picture === null ? <View style={styles.stack}>
+                <Text accessibilityRole="alert" style={{ color: colors.negative }}>{t("pictureFailed")}</Text>
+                {button(t("retry"), () => { if (stillVisible()) setReadAttempt(value => value + 1); })}
+              </View> : <Text accessibilityLiveRegion="polite" style={{ color: colors.muted }}>{t("pictureLoading")}</Text>)}
             {qr && <View style={styles.actions}>
               {link && button(`${t("openLink")} · ${link.site}`, openQr)}
               {!snapshot.accountVerification && button(t("copyText"), () => copy(() => Clipboard.setStringAsync(qr.text)))}
@@ -207,14 +221,14 @@ function MobileInputHandoffStep(props: Props & { readonly snapshot: InputHandoff
             {code && <View style={styles.stack}><Text selectable style={[styles.code, { color: colors.ink }]}>{code.code}</Text><Text style={{ color: colors.muted }}>{code.origin}</Text>
               {button(t("openLink"), () => { void Linking.openURL(code.url).catch(() => { if (current()) setError(t("unknown")); }); })}
               {button(t("copyCode"), () => copy(() => Clipboard.setStringAsync(code.code)))}</View>}
-            {!snapshot.accountVerification && !qr && !code && <>
+            {showForm && <>
               <MobileInputHandoffFields snapshot={snapshot} draft={draft} disabled={busy || snapshot.remoteInput !== true} colors={colors} locale={locale}
                 onChange={change} onSubmit={() => submit({ kind: "submit" })} />
               <View style={styles.actions}>{snapshot.picture && button(t("fill"), () => submit({ kind: "fill" }), busy || !picture || snapshot.remoteInput !== true)}
                 {button(t(snapshot.picture ? "enter" : "submit"), () => submit({ kind: "submit" }), busy || Boolean(snapshot.picture && !picture) || snapshot.remoteInput !== true)}</View>
             </>}
             {viewWindow && button(t("viewWindow"), viewWindow)}
-            {!snapshot.accountVerification && snapshot.picture && !qr && button(t("form"), () => decide("refresh"))}
+            {showForm && snapshot.picture && button(t("form"), () => decide("refresh"))}
             {!snapshot.picture && !code && button(t("picture"), () => decide("picture"))}
             {notice && <Text accessibilityLiveRegion="polite" style={{ color: colors.muted }}>{notice}</Text>}
             {error && <Text accessibilityRole="alert" style={{ color: colors.negative }}>{error}</Text>}

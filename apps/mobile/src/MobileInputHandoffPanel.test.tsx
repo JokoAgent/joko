@@ -68,6 +68,57 @@ async function type(label: string, value: string) { const target = host.querySel
   await act(async () => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(target, value); target.dispatchEvent(new Event("input", { bubbles: true })); }); }
 
 describe("native mobile input handoff owner surface", () => {
+  it("retries only the current QR read without refreshing the request or presenting a form", async () => {
+    const original: InputHandoffSnapshot = { ...step, picture: true, qr: "scan" };
+    const owner = api(original);
+    const next = { ...picture, qr: { text: "current-code" } };
+    vi.mocked(owner.picture).mockRejectedValueOnce(new Error("offline")).mockResolvedValueOnce(picture).mockResolvedValueOnce(next);
+    await render(owner);
+    await click("View sign-in QR code");
+    for (const attempt of [1, 2]) {
+      expect(owner.picture).toHaveBeenCalledTimes(attempt);
+      expect(host.querySelector("input, img")).toBeNull();
+      expect(host.textContent).not.toMatch(/Reading this window|Return to form|Enter only/);
+      await click("Retry");
+    }
+    expect(owner.picture).toHaveBeenLastCalledWith(original, expect.any(AbortSignal));
+    expect(host.textContent).not.toMatch(/Retry|could not be loaded/);
+    await click("Copy QR content");
+    expect(native.copy).toHaveBeenCalledExactlyOnceWith("current-code");
+    expect(owner.decide).not.toHaveBeenCalled();
+    expect(owner.submit).not.toHaveBeenCalled();
+  });
+  it("retires the previous code's copy result and cancels an outstanding private picture read on takeover", async () => {
+    vi.useFakeTimers();
+    try {
+      const original: InputHandoffSnapshot = { ...step, picture: true, controls: [], qr: "scan" };
+      const owner = api(original), copy = Promise.withResolvers<boolean>(), read = Promise.withResolvers<InputHandoffPicture>();
+      native.copy.mockReturnValueOnce(copy.promise);
+      vi.mocked(owner.picture).mockResolvedValueOnce({ ...picture, qr: { text: "old" } })
+        .mockResolvedValueOnce({ ...picture, qr: { text: "current" } }).mockReturnValueOnce(read.promise);
+      await render(owner);
+      await click("View sign-in QR code");
+      await click("Copy QR content");
+      const refresh = async (value: InputHandoffSnapshot) => {
+        vi.mocked(owner.list).mockResolvedValue([value]);
+        await act(() => vi.advanceTimersByTimeAsync(1000));
+      };
+      await refresh({ ...original, revision: 2 });
+      await act(async () => copy.resolve(false));
+      expect(host.textContent).not.toContain("Copy did not finish.");
+      await click("Copy QR content");
+      expect(native.copy).toHaveBeenLastCalledWith("current");
+      expect(host.textContent).toContain("Copied.");
+      await refresh({ ...original, revision: 3 });
+      expect(host.textContent).not.toContain("Copied.");
+      const signal = vi.mocked(owner.picture).mock.calls[2]![1];
+      await refresh({ ...original, revision: 4, holder: { deviceId: "other" } });
+      expect(signal.aborted).toBe(true);
+      await act(async () => read.resolve({ ...picture, qr: { text: "late" } }));
+      expect(host.querySelector('[role="dialog"]')).toBeNull();
+      expect(owner.submit).not.toHaveBeenCalled();
+    } finally { vi.useRealTimers(); }
+  });
   it("opens only the requested private input window and discards a late owner reply", async () => {
     const stepWithWindow = { ...step, liveView: true as const };
     const first = api(stepWithWindow), opened = vi.fn();
