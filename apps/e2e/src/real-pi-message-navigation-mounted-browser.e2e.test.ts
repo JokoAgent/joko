@@ -151,6 +151,13 @@ mountedIt("names the new Git worktree once on submit and sends the untouched fir
     const toggle = page.getByRole("checkbox", { name: "Isolate in new worktree", exact: true });
     if (!await toggle.isChecked()) await toggle.click();
     await pane.locator('[data-worktree-mode="new"]').waitFor();
+    // The computer can default to an isolated snapshot with no working
+    // directory yet. This case verifies the named branch in a live checkout.
+    if (await picker.getAttribute("aria-expanded") !== "true") await picker.click();
+    const immediate = page.getByRole("radiogroup", { name: "Checkout timing", exact: true })
+      .getByRole("radio", { name: "Immediately", exact: true });
+    await immediate.click();
+    await expect.poll(() => immediate.isChecked()).toBe(true);
     if (await picker.getAttribute("aria-expanded") === "true") await page.keyboard.press("Escape");
     await pane.locator(".composer-rich-editor__content[contenteditable=true]").fill(text);
     await expect.poll(() => pane.locator(".send-button").isEnabled()).toBe(true);
@@ -163,6 +170,9 @@ mountedIt("names the new Git worktree once on submit and sends the untouched fir
       store.listQueueItems({ sessionId: descriptor.id }).some(item => item.body.text === text));
     expect(sent).toHaveLength(1);
     const lease = store.findSessionWorktree(sent[0]!.descriptor.id)!;
+    expect(lease).toMatchObject({ state: "active", leaseId: sent[0]!.descriptor.worktree!.leaseId });
+    expect(lease.checkoutPending).toBeFalsy();
+    expect(lease.path).not.toBe(repo);
     expect(lease.branch).toMatch(/^joko\/ephemeral\/repair-sync-[a-f0-9]{12}-[a-f0-9]{8}$/u);
     expect(await git(lease.path, "branch", "--show-current")).toBe(lease.branch);
     expect(await git(repo, "branch", "--show-current")).toBe("main");
