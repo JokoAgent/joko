@@ -1304,11 +1304,32 @@ it("keeps a newly typed audience while an identical-looking personal mention is 
 it("opens files using only a current short-lived download URL and never hands a membership bearer to the system", async () => {
   const f = fixture(); f.rows.push(create(contract.PartnerNetworkMessageSchema, { id: "file-message", authorId: "partner", text: "A document", sequence: 1n, attachments: [{ id: "file", name: "report.txt", mediaType: "text/plain", sizeBytes: 12n }] }));
   const authorize = vi.fn(f.api.mediaPartnerNetwork);
+  const chooser = Promise.withResolvers<void>();
+  native.openURL.mockImplementationOnce(() => chooser.promise);
   await mount(f, { ...f.api, mediaPartnerNetwork: authorize }); await click("Shared room"); await click("report.txt");
   expect(authorize).toHaveBeenCalledWith(expect.objectContaining({ action: "authorize", mediaId: "file" }), expect.anything());
   expect(document.querySelector('[data-message-id="file-message"]')?.getAttribute("data-answer-state-key")).toBe(JSON.stringify(["authority:browser:1", "room", "file-message"]));
   expect(native.openURL).toHaveBeenCalledExactlyOnceWith("https://authority.test/v1/blobs/download/ticket/short-secret");
   expect(authorize.mock.calls[0]![1]?.signal?.aborted).toBe(true);
+  await act(async () => { chooser.resolve(); await pause(); });
+  expect(authorize).toHaveBeenCalledTimes(1);
+  expect(authorize.mock.calls[0]![1]?.signal?.aborted).toBe(true);
+});
+it("keeps a second file launch busy when the retired system chooser settles", async () => {
+  const f = fixture();
+  f.rows.push(create(contract.PartnerNetworkMessageSchema, { id: "document", sequence: 1n,
+    attachments: [{ id: "file", name: "report.txt", mediaType: "text/plain", sizeBytes: 12n }] }));
+  const first = Promise.withResolvers<void>(), second = Promise.withResolvers<void>();
+  native.openURL.mockImplementationOnce(() => first.promise).mockImplementationOnce(() => second.promise);
+  const view = await mount(f); await click("Shared room"); await click("report.txt");
+  await view.setForeground(false); await view.setForeground(true); await click("report.txt");
+  expect(native.openURL).toHaveBeenCalledTimes(2);
+  await act(async () => { first.reject(new Error("Retired chooser")); await pause(); });
+  await click("report.txt");
+  expect(f.media).toHaveBeenCalledTimes(2);
+  await act(async () => { second.resolve(); await pause(); });
+  await click("report.txt");
+  expect(native.openURL).toHaveBeenCalledTimes(3);
 });
 it("retires a pending file open when the user leaves the room", async () => {
   const f = fixture();

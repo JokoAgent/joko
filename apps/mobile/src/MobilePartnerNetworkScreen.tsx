@@ -699,13 +699,19 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
     if (!api || !target || !room || !foreground || busy || mediaRequest.current || roomSignal.aborted) return;
     const opening = new AbortController();
     mediaRequest.current = opening;
-    const signal = AbortSignal.any([roomSignal, opening.signal]);
+    const { signal } = opening;
+    const endRead = () => opening.abort();
+    const current = () => mediaRequest.current === opening && !roomSignal.aborted;
+    roomSignal.addEventListener("abort", endRead, { once: true });
     setBusy(true);
     try {
       if (!attachment.mediaType.startsWith("image/")) {
         const response = await api.mediaPartnerNetwork({ ...target, action: "authorize", mediaId: attachment.id }, { signal }); signal.throwIfAborted();
         const url = new URL(response.downloadUrl); if (url.origin !== room.hostOrigin || !["https:", "http:"].includes(url.protocol) || url.username || url.password || !/^\/v1\/blobs\/download\/[^/]+\/[^/]+$/u.test(url.pathname) || url.search || url.hash) throw new Error();
-        await Linking.openURL(url.href); return;
+        // The system can keep its chooser open. It only needs the signed URL.
+        endRead();
+        if (current()) await Linking.openURL(url.href);
+        return;
       }
       if (attachment.sizeBytes > 20n * 1024n * 1024n) throw new Error();
       const bytes = new Uint8Array(Number(attachment.sizeBytes)); let offset = 0n;
@@ -714,10 +720,11 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
       const decoded = inspectMobileImageGalleryBytes(bytes, attachment.mediaType);
       setImage({ leaseId: randomUUID(), fileName: attachment.name, sourceBase64: encodeMobileBase64(bytes), sourceMediaType: attachment.mediaType, previewUri: mobileImageGalleryPreviewUri(bytes, decoded),
         initialStrokes: [], annotatable: false, expectedWidthPixels: decoded.width, expectedHeightPixels: decoded.height, animated: decoded.animated === true, maximumBytes: 20 * 1024 * 1024 });
-    } catch (reason) { if (!signal.aborted) setError(failure(reason)); }
+    } catch (reason) { if (current()) setError(failure(reason)); }
     finally {
-      if (!signal.aborted) { mediaRequest.current = undefined; setBusy(false); }
-      opening.abort();
+      roomSignal.removeEventListener("abort", endRead);
+      if (current()) { mediaRequest.current = undefined; setBusy(false); }
+      endRead();
     }
   };
   const react = async (item: contract.PartnerNetworkMessage, emoji: string) => {
