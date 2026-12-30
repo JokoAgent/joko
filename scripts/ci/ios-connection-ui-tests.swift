@@ -1306,6 +1306,7 @@ final class JokoConnectionUITests: XCTestCase {
         try checkPhoneGroupFavorite { phase in _ = try observe(phase) }
         try checkPhoneWorkerChoices { phase in _ = try observe(phase) }
         try checkPhoneProjectBranches { phase in _ = try observe(phase) }
+        try checkTaskCheckoutFiles { phase in _ = try observe(phase) }
         try checkAutomationComputers { phase in try observe(phase) }
         let invitations = try observe("invitations")
         let selected = "Revoke invitation " + (try XCTUnwrap(invitations["selected"]))
@@ -1475,6 +1476,36 @@ final class JokoConnectionUITests: XCTestCase {
         tapPresentedButton(reveal("Back to Tasks"))
         wait(app.buttons["Open menu"].firstMatch, "exists == true AND hittable == true")
     }
+
+    private func checkTaskCheckoutFiles(observe: (String) throws -> Void) throws {
+        let title = "Checkout files"
+        try observe("checkout-prepare")
+        let task = app.buttons["Open task " + title].firstMatch
+        XCTAssertTrue(task.waitForExistence(timeout: 45), "The paired Home must show the isolated Files task.")
+        tapPresentedButton(task)
+        let header = app.descendants(matching: .any).matching(identifier: "task.header.title").firstMatch
+        wait(header, "exists == true AND label == 'Checkout files'")
+        tapPresentedButton(app.buttons["Files"].firstMatch)
+        let checkout = app.buttons["Preview file checkout-only.txt"].firstMatch
+        XCTAssertTrue(checkout.waitForExistence(timeout: 25), "The selected Files tree must contain the checkout-only file.")
+        let notes = app.buttons["Preview file notes.txt"].firstMatch
+        wait(notes, "exists == true AND hittable == true")
+        XCTAssertFalse(app.buttons["Preview file main-only.txt"].firstMatch.exists)
+        screenshot("checkout-tree")
+        tapPresentedButton(notes)
+        let content = app.descendants(matching: .any).matching(NSPredicate(
+            format: "label == %@ OR value == %@", "Orchid checkout", "Orchid checkout")).firstMatch
+        XCTAssertTrue(content.waitForExistence(timeout: 25), "Files must read notes.txt from the task checkout.")
+        XCTAssertFalse(app.descendants(matching: .any).matching(NSPredicate(
+            format: "label == %@ OR value == %@", "Project copy", "Project copy")).firstMatch.exists)
+        waitForStableLayout(content)
+        screenshot("checkout-notes")
+        tapPresentedButton(app.buttons["Back to Files"].firstMatch)
+        tapPresentedButton(app.buttons["Back to Task"].firstMatch)
+        returnToPairedHome(from: title)
+        try observe("checkout-read")
+    }
+
 
     private func checkAutomationComputers(observe: (String) throws -> [String: String]) throws {
         let computers = try observe("automation-prepare")

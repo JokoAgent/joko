@@ -713,6 +713,10 @@ describe("mounted Extension Library main-view bridge", () => {
       await computer.checkWorktree("source");
       await clients.worktree.setTargetWorktreeSourcePreference({ targetId, expectedRevision: preference!.revision });
       await computer.checkWorktree("reset");
+      await expect(computer.checkTaskFiles("read")).rejects.toThrow("pending checkout");
+      await computer.checkTaskFiles("prepare");
+      await computer.checkTaskFiles("read");
+      await expect(computer.checkTaskFiles("read")).rejects.toThrow("pending checkout");
       const original = await OrchestratorE2eFixture.start();
       try {
         const mobile = await original.pair("Diagnostic client", DeviceKind.MOBILE);

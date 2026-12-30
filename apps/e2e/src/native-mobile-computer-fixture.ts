@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { execFile } from "node:child_process";
+import { realpath, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { create, type MessageInitShape } from "@bufbuild/protobuf";
@@ -230,6 +231,7 @@ export async function provisionMobileComputer(platform: "android" | "ios") {
     const branchPhases = ["prepare", "switched", "restored", "source", "reset"] as const;
     let branchCheck: { connectionId: string; scope: string; main: string; topic: string; step: number;
       binding: string; sequence: bigint } | undefined;
+    let fileCheck: { sessionId: string; workspaceId: string; leaseId: string; scope: string; read: boolean } | undefined;
     const projectGit = async (...args: string[]) => (await promisify(execFile)("git", args, {
       cwd: fixture.workspaceDirectory, windowsHide: true
     })).stdout.trim();
@@ -461,6 +463,49 @@ export async function provisionMobileComputer(platform: "android" | "ios") {
         }
         check.sequence = preference.sequence;
         check.step++;
+      },
+      async checkTaskFiles(phase: "prepare" | "read") {
+        const original = branchCheck;
+        if (!original || original.step !== branchPhases.length || original.connectionId !== phone().id) {
+          throw new Error("Missing the reviewed project on the original phone.");
+        }
+        const targetId = "workspace-real-pi", relativePath = "notes.txt";
+        if (phase === "prepare") {
+          if (fileCheck || groupScope() !== original.scope) throw new Error("The project changed before opening Files.");
+          const receipt = await submit(owner.clients.operation, owner.connectionId, createSessionMutation({
+            backendId: "pi", targetId, displayName: "Checkout files", providerId: REAL_PI_PROVIDER_ID,
+            modelId: REAL_PI_MODEL_ID, useWorktree: true, worktreeSourceRef: "refs/heads/mobile-topic"
+          }));
+          if (receipt.state !== OperationState.SUCCEEDED) throw new Error("The isolated Files task was not created.");
+          const sessionId = sessionIdFrom(receipt), binding = store.findSessionWorktree(sessionId);
+          if (!binding?.path || binding.state !== "active" || binding.checkoutPending || binding.sourceCommit !== original.topic
+            || binding.workspaceId === targetId || await realpath(binding.path) === await realpath(fixture.workspaceDirectory)
+            || store.getSession(sessionId).descriptor.worktree?.leaseId !== binding.leaseId) {
+            throw new Error("Missing the reviewed checkout for the phone Files task.");
+          }
+          await writeFile(join(fixture.workspaceDirectory, relativePath), "Project copy", { flag: "wx" });
+          await writeFile(join(fixture.workspaceDirectory, "main-only.txt"), "Original only", { flag: "wx" });
+          await writeFile(join(binding.path, relativePath), "Orchid checkout", { flag: "wx" });
+          await writeFile(join(binding.path, "checkout-only.txt"), "Isolated only", { flag: "wx" });
+          fileCheck = { sessionId, workspaceId: binding.workspaceId, leaseId: binding.leaseId, scope: groupScope(), read: false };
+        }
+        const current = fileCheck;
+        if (!current || current.read) throw new Error("Missing the pending checkout Files observation.");
+        const binding = store.findSessionWorktree(current.sessionId);
+        if (!binding || binding.state !== "active" || binding.leaseId !== current.leaseId
+          || binding.workspaceId !== current.workspaceId || binding.sourceCommit !== original.topic
+          || store.listRuns({ sessionId: current.sessionId }).length || store.listQueueItems({ sessionId: current.sessionId }).length) {
+          throw new Error("Opening Files must keep the original checkout and never dispatch a turn.");
+        }
+        const read = async (workspaceId: string) => {
+          const { preview } = await owner.clients.workspace.readWorkspaceFile({ workspaceId, relativePath });
+          return preview?.content.case === "text" ? preview.content.value.utf8Text : undefined;
+        };
+        if (await read(current.workspaceId) !== "Orchid checkout" || await read(targetId) !== "Project copy"
+          || groupScope() !== current.scope || phone().id !== original.connectionId) {
+          throw new Error("The two file copies or their original pairing changed.");
+        }
+        if (phase === "read") current.read = true;
       },
       prepareAutomationSwitch(first: OrchestratorE2eFixture) {
         if (automation || first.application.serverId === inputs.serverId) throw new Error("Missing two independent Automation computers.");

@@ -106,6 +106,8 @@ const evidenceSteps = {
     "fresh-role-after-removal", "explicit-ask-and-original-group-remembered", "unchanged-pairing-goals-tasks-and-runs"] },
   "check-project-branches": { action: "worktree", assertions: ["original-paired-pi-project", "switch-and-undo-exact-commits",
     "on-demand-and-immediate", "saved-and-cleared-source-on-original-node", "no-new-worktree-task-or-run"] },
+  "read-task-checkout": { action: "files", assertions: ["original-paired-phone", "checkout-only-file-visible", "no-project-only-file",
+    "same-name-checkout-content", "original-task-return", "no-run-or-queue-item"] },
   "switch-automation-computers": { action: "automation", assertions: ["both-authenticated-list-owners", "original-template-on-both-computers",
     "selected-pairing-after-return", "no-save-or-extra-run-on-either-computer"] },
   "withdraw-account-invitation": { action: "account-sharing", assertions: ["original-account", "both-invitations-actionable-together",
@@ -149,6 +151,7 @@ type EvidenceScreenshot = "header" | "device-terminal" | "actions" | "timeline" 
   | "shortcut-guide" | "shortcut-blue" | "shortcut-gold" | "shortcut-minimized" | "shortcut-restored" | "shortcut-row-restored" | "play-plugin-shortcut-error"
   | "group-favorite-menu" | "group-favorite-saved" | "group-favorite-filter" | "group-favorite-removed" | "toggle-group-favorite-error"
   | "worker-configured" | "worker-remembered" | "restore-worker-choices-error"
+  | "checkout-tree" | "checkout-notes" | "read-task-checkout-error"
   | "branch-switched" | "branch-restored" | "branch-on-demand" | "branch-source" | "check-project-branches-error"
   | "automation-original" | "automation-returned" | "switch-automation-computers-error"
   | "browse-computer-extensions-error" | "consent-to-task-diagnostics-error" | "withdraw-account-invitation-error" | WallpaperFrame;
@@ -1227,7 +1230,7 @@ async function runNativeScenario(): Promise<void> {
       if (failedStep === "browse-computer-extensions" || failedStep === "consent-to-task-diagnostics" || failedStep === "withdraw-account-invitation"
         || failedStep === "read-account-member-note" || failedStep === "view-plugin-screen" || failedStep === "play-plugin-shortcut"
         || failedStep === "read-group-html" || failedStep === "leave-automation-draft" || failedStep === "toggle-group-favorite"
-        || failedStep === "restore-worker-choices" || failedStep === "check-project-branches" || failedStep === "switch-automation-computers")
+        || failedStep === "restore-worker-choices" || failedStep === "check-project-branches" || failedStep === "read-task-checkout" || failedStep === "switch-automation-computers")
         await screenshot(`${failedStep}-error`).catch(() => undefined);
       failActiveStep();
       await persistEvidence();
@@ -1538,6 +1541,10 @@ async function verifyAndroidComputers(first: OrchestratorE2eFixture, manager: Pa
 
     await beginStep("check-project-branches");
     await verifyAndroidProjectBranches(second);
+    await completeStep();
+
+    await beginStep("read-task-checkout");
+    await verifyAndroidCheckoutFiles(second);
     await completeStep();
 
     await beginStep("switch-automation-computers");
@@ -1864,6 +1871,31 @@ async function verifyAndroidWorkerChoices(second: Awaited<ReturnType<typeof prov
   await view.tap("Back to Tasks");
   await view.wait(action("Open menu"), "the same paired Home after the Worker settings");
 }
+
+async function verifyAndroidCheckoutFiles(second: Awaited<ReturnType<typeof provisionMobileComputer>>): Promise<void> {
+  const title = "Checkout files";
+  await second.checkTaskFiles("prepare");
+  await openFixtureTask(title);
+  await waitFor(nodes, items => items.some(item => shows(item, title))
+    && items.some(item => item.enabled && item.clickable && shows(item, "Files")), "isolated phone task Files", 25_000);
+  await tap("Files");
+  const row = (item: AndroidUiNode, path: string) => item.enabled && item.clickable && item.contentDescription === "Preview file " + path;
+  const items = await waitFor(nodes, values => values.some(item => row(item, "checkout-only.txt"))
+    && values.some(item => row(item, "notes.txt")), "the active checkout file tree", 25_000);
+  expect(items.some(item => row(item, "main-only.txt"))).toBe(false);
+  await screenshot("checkout-tree");
+  await tap("Preview file notes.txt");
+  const preview = await waitFor(nodes, values => values.some(item => shows(item, "Orchid checkout"))
+    && values.some(item => item.clickable && shows(item, "Back to Files")), "the checkout copy of notes.txt", 25_000);
+  expect(preview.some(item => shows(item, "Project copy"))).toBe(false);
+  await screenshot("checkout-notes");
+  await tap("Back to Files");
+  await tap("Back to Task");
+  await waitNode(item => shows(item, title), "the same checkout task");
+  await returnToAndroidTasks();
+  await second.checkTaskFiles("read");
+}
+
 
 async function verifyAndroidProjectBranches(second: Awaited<ReturnType<typeof provisionMobileComputer>>): Promise<void> {
   await second.checkWorktree("prepare");
