@@ -54,15 +54,46 @@ export async function followTaskActivity(port: TaskActivityPort, viewedSessionId
   signal: AbortSignal, changed: (state: TaskActivityState | undefined) => void): Promise<void> {
   const drafts = port.archiveDrafts;
   if (!drafts) return follow(port, viewedSessionIds, generation, signal, changed);
-  let stream: AbortController | undefined, previous: string | undefined, ticket = 0;
+  let stream: AbortController | undefined, confirmed: AbortController | undefined;
+  let previous: string | undefined, ticket = 0;
   let retry: ReturnType<typeof setTimeout> | undefined;
+  let awaitingPause = false, pending: ArchiveProtection | undefined;
   const publish = (protection: ArchiveProtection) => {
+    if (signal.aborted) return;
+    // A fast local read must not cancel the pause before the service sees it.
+    // Another edit supersedes any result waiting for that acknowledgement.
+    if (!protection.ready) pending = undefined;
+    else if (awaitingPause) { pending = protection; return; }
     const key = JSON.stringify(protection);
-    if (key === previous || signal.aborted) return;
+    if (key === previous) return;
     previous = key;
-    stream?.abort();
-    stream = new AbortController();
-    void follow(port, viewedSessionIds, generation, stream.signal, changed, protection);
+    awaitingPause = !protection.ready;
+    // Each stream owns a separate task view. Keep the confirmed view of these
+    // exact panes until the replacement has registered or reported a failure.
+    if (stream !== confirmed) stream?.abort();
+    const next = new AbortController();
+    stream = next;
+    const lifetime = AbortSignal.any([signal, next.signal]);
+    void follow(port, viewedSessionIds, generation, lifetime, state => {
+      if (lifetime.aborted) return;
+      if (stream !== next) {
+        if (!state && confirmed === next) {
+          confirmed = undefined;
+          next.abort();
+          changed(undefined);
+        }
+        return;
+      }
+      if (confirmed !== next) confirmed?.abort();
+      confirmed = state ? next : undefined;
+      if (state) awaitingPause = false;
+      changed(state);
+      if (state && pending) {
+        const ready = pending;
+        pending = undefined;
+        publish(ready);
+      }
+    }, protection);
   };
   const refresh = async () => {
     // Leave the service paused while a cold read or an edit changes the protected set.
@@ -89,7 +120,7 @@ export async function followTaskActivity(port: TaskActivityPort, viewedSessionId
       if (signal.aborted) resolve();
       else signal.addEventListener("abort", () => resolve(), { once: true });
     });
-  } finally { stop(); clearTimeout(retry); stream?.abort(); }
+  } finally { stop(); clearTimeout(retry); stream?.abort(); confirmed?.abort(); }
 }
 
 async function follow(port: TaskActivityPort, viewedSessionIds: readonly string[], generation: bigint,

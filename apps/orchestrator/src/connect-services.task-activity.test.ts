@@ -1,4 +1,5 @@
 import { createClient, createRouterTransport, Code } from "@connectrpc/connect";
+import { followTaskActivity, type TaskActivityPort } from "@joko/connection-transport";
 import { TaskActivityService, type TaskActivityState } from "@joko/contracts";
 import { OperationalStore } from "@joko/store";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -42,6 +43,58 @@ function fixture() {
 }
 
 describe("authenticated task-page activity", () => {
+  it("keeps the original phone viewing its task across a delayed draft protection change", async () => {
+    const f = fixture(), phone = f.pair("phone", "mobile"), api = f.client(), registry = f.connections.taskActivity;
+    const abort = new AbortController();
+    let refresh!: () => void, finish!: (value: string[]) => void, admit!: () => void;
+    const incoming = new Promise<void>(resolve => { admit = resolve; });
+    const read = vi.fn(async () => ["task-a"]);
+    const watching = () => registry.hasConnectionTaskView("task-a", phone.connection);
+    let hold = false;
+    const opened: AbortSignal[] = [];
+    const port: TaskActivityPort = {
+      revoke: vi.fn(),
+      archiveDrafts: { read, subscribe(handler) { refresh = handler; return () => {}; } },
+      async *watch(ids, signal, archiveProtection) {
+        opened.push(signal);
+        if (hold) await incoming;
+        signal.throwIfAborted();
+        for await (const response of api.watchTaskActivity({ viewedSessionIds: [...ids], archiveProtection },
+          { signal, headers: { authorization: `Bearer ${phone.authKey}` } })) {
+          yield response.state!;
+        }
+      }
+    };
+    const probe = f.watch(phone, [], api);
+    await vi.waitFor(() => expect(probe.last?.generation).toBeDefined());
+    const generation = probe.last!.generation;
+    await probe.close();
+    const running = followTaskActivity(port, ["task-a"], generation, abort.signal, () => {});
+    cleanup.push(async () => { admit(); abort.abort(); await running; });
+    await vi.waitFor(() => expect(registry.archiveProtection()).toMatchObject({ ready: true, drafts: new Set(["task-a"]) }));
+    expect(watching()).toBe(true);
+    const original = opened.at(-1)!;
+    read.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    hold = true;
+    refresh();
+    await vi.waitFor(() => expect(opened.at(-1)).not.toBe(original));
+    expect(original.aborted).toBe(false);
+    expect(watching()).toBe(true);
+    admit();
+    await vi.waitFor(() => expect(original.aborted).toBe(true));
+    expect(registry.archiveProtection().ready).toBe(false);
+    expect(watching()).toBe(true);
+    expect(registry.hasConnectionTaskView("task-b", phone.connection)).toBe(false);
+    finish(["task-b"]);
+    await vi.waitFor(() => expect(registry.archiveProtection()).toMatchObject({ ready: true, drafts: new Set(["task-b"]) }));
+    expect(watching()).toBe(true);
+    expect(registry.hasConnectionTaskView("task-b", phone.connection)).toBe(false);
+    abort.abort();
+    await running;
+    await vi.waitFor(() => expect(watching()).toBe(false));
+    expect(opened.every(signal => signal.aborted)).toBe(true);
+  });
+
   it("measures and publishes the original node's database warning, rejects stale writes and replays only the owner's receipt", async () => {
     const f = fixture(), owner = f.pair("owner"), second = f.pair("other"), api = f.client(), observer = f.watch(second, [], api);
     const auth = { headers: { authorization: `Bearer ${owner.authKey}` } };

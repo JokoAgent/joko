@@ -72,6 +72,54 @@ it("rejects a different service generation and retires a permanently unauthorize
   expect(changes).toEqual([undefined, undefined]); expect(attempt).toBe(2); expect(port.revoke).not.toHaveBeenCalled();
 });
 
+it.each(["revoked", "replaced", "left"])("keeps one confirmed task view until the new draft protection arrives or the page is %s", async outcome => {
+  vi.useFakeTimers();
+  let refresh!: () => void, unblock!: () => void;
+  const gate = new Promise<void>(resolve => { unblock = resolve; });
+  const abort = new AbortController();
+  const seen: Array<{ signal: AbortSignal; ready?: boolean; drafts?: readonly string[] }> = [];
+  const read = vi.fn(async () => ["original"]);
+  const changed = vi.fn();
+  const port: TaskActivityPort = {
+    revoke: vi.fn(),
+    archiveDrafts: { read, subscribe(handler) { refresh = handler; return () => {}; } },
+    async *watch(_ids, signal, protection) {
+      seen.push({ signal, ready: protection?.ready, drafts: protection?.draftSessionIds });
+      if (seen.length === 3) {
+        await gate;
+        if (outcome === "revoked") throw new ConnectError("Revoked", Code.PermissionDenied);
+      }
+      yield create(TaskActivityStateSchema, { generation: 4n, revision: BigInt(seen.length) });
+      if (!signal.aborted) await new Promise<void>(resolve => signal.addEventListener("abort", () => resolve(), { once: true }));
+    }
+  };
+  const running = followTaskActivity(port, ["task"], 4n, abort.signal, changed);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(seen).toHaveLength(2);
+  read.mockResolvedValueOnce(["superseded"]).mockResolvedValueOnce(["latest"]);
+  refresh(); await vi.advanceTimersByTimeAsync(0);
+  refresh(); await vi.advanceTimersByTimeAsync(0);
+  expect(seen).toHaveLength(3);
+  expect(seen[1]!.signal.aborted).toBe(false);
+  expect(seen[2]).toMatchObject({ ready: false, drafts: [] });
+  if (outcome === "left") abort.abort();
+  unblock();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(seen[1]!.signal.aborted).toBe(true);
+  if (outcome === "replaced") {
+    expect(seen).toHaveLength(4);
+    expect(seen[3]).toMatchObject({ ready: true, drafts: ["latest"] });
+    expect(changed.mock.calls.map(([state]) => state?.revision)).toEqual([1n, 2n, 3n, 4n]);
+  } else {
+    expect(seen).toHaveLength(3);
+    if (outcome === "revoked") expect(changed).toHaveBeenLastCalledWith(undefined);
+    else expect(changed).toHaveBeenCalledTimes(2);
+  }
+  abort.abort();
+  await running;
+  expect(seen.every(item => item.signal.aborted)).toBe(true);
+});
+
 it("pauses idle archiving until the latest private draft read, recovers a failed read and retires the subscription", async () => {
   vi.useFakeTimers();
   const abort = new AbortController();
