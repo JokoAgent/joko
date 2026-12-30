@@ -2249,6 +2249,7 @@ jobs:
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/session-host.test.ts -t 'hydrates attached native history'
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/gateway.event-projection.test.ts -t 'keeps the live Pi answer visible once'
           pnpm --filter @joko/e2e exec vitest run --config vitest.config.ts --reporter=verbose src/real-pi-provisional-model-group-mounted-browser.e2e.test.ts src/real-pi-thinking-mounted-browser.e2e.test.ts 2>&1 | tee "$RUNNER_TEMP/joko-ci-logs/provisional-model-group.log"
+          pnpm --filter @joko/e2e exec vitest run --config vitest.config.ts --reporter=verbose src/real-pi-provider-speed-mounted-browser.e2e.test.ts 2>&1 | tee "$RUNNER_TEMP/joko-ci-logs/provider-speed.log"
 
       - name: Hear pinned task locations and Worker identities through Orca (Linux)
         id: orca

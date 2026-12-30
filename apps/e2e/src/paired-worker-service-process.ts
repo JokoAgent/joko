@@ -9,12 +9,12 @@ import { makeWindowsDirectoryPrivate, writePrivateFixture } from "@joko/testkit"
 import { createE2eClients, type PairedClient } from "./connect-clients.js";
 import { REAL_PI_MODEL_ID, REAL_PI_PROVIDER_ID, RealPiSystemFixture, type RealPiProviderResponder } from "./real-pi-fixture.js";
 
-export async function allowWorkerModel(operator: PairedClient) {
-  const settings = operator.clients.hostedAgent, model = { backendId: "pi", providerId: REAL_PI_PROVIDER_ID };
+export async function allowWorkerModel(operator: PairedClient, selection = { providerId: REAL_PI_PROVIDER_ID, modelId: REAL_PI_MODEL_ID }) {
+  const settings = operator.clients.hostedAgent, model = { backendId: "pi", providerId: selection.providerId };
   let revision = (await settings.getHostedAgentSettings({})).settings!.revision;
   revision = (await settings.updateHostedAgentSettings({ expectedRevision: revision, update: { case: "remoteControl", value: { enabled: true } } })).settings!.revision;
   revision = (await settings.updateHostedAgentSettings({ expectedRevision: revision, update: { case: "provider", value: { ...model, enabled: true } } })).settings!.revision;
-  await settings.updateHostedAgentSettings({ expectedRevision: revision, update: { case: "modelAccess", value: { ...model, access: { modelIds: [REAL_PI_MODEL_ID] } } } });
+  await settings.updateHostedAgentSettings({ expectedRevision: revision, update: { case: "modelAccess", value: { ...model, access: { modelIds: [selection.modelId] } } } });
 }
 
 type Role = "execution" | "model";
