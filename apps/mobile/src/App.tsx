@@ -2318,7 +2318,10 @@ export function SessionsScreen({ colors, state, locale, onNew, onSelect, onMenu,
           ? "home.empty.search" : projectView === undefined && hasMobileHomeDisplayFilters(display) ? "home.empty.filters"
           : listStatusFilter === "archived" ? "home.empty.archived" : "home.empty.default")} colors={colors} />}
       renderItem={({ item, section }) => {
-        const attention = mobileSessionAttention(state.owner, item.session);
+        const attention = mobileSessionAttention(listSnapshot, item.session);
+        const runNotice = item.unreadRunNotice && mobileMessage(locale,
+          item.unreadRunNotice === "error" ? "automation.run.unreadFailed" : "automation.run.unreadCompleted");
+        const unread = attention !== undefined || runNotice !== undefined;
         const canMarkRead = attention !== undefined && attentionOwnerKey !== undefined || !!inboxRead(item.session);
         const workerSource = mobileWorkerSourceLabel(item.session, locale);
         const snooze = taskSnoozeDeadline(mobileTaskSnooze(item.session));
@@ -2352,7 +2355,7 @@ export function SessionsScreen({ colors, state, locale, onNew, onSelect, onMenu,
               accessibilityRole="button" accessibilityLabel={mobileMessage(locale, "home.openTask", {
               name: item.session.displayName || mobileMessage(locale, "home.untitled")
             })}
-              accessibilityHint={[attention !== undefined && mobileMessage(locale, "home.taskUnread"), hasPairedDraft && mobileMessage(locale, "home.draftBadge"), workerSource].filter(Boolean).join(" · ") || undefined}
+              accessibilityHint={[unread && mobileMessage(locale, "home.taskUnread"), runNotice, hasPairedDraft && mobileMessage(locale, "home.draftBadge"), workerSource].filter(Boolean).join(" · ") || undefined}
               accessibilityState={{ selected: item.session.sessionId === currentSessionId }}
               onPress={() => {
                 if (swipeRegistry.closeOpenRow()) return;
@@ -2362,7 +2365,7 @@ export function SessionsScreen({ colors, state, locale, onNew, onSelect, onMenu,
                 navigate({ kind: "session", sessionId, ...(match?.eventId ? { searchMatch: match } : {}) });
               }} style={styles.sessionRowBody}>
               <View style={styles.fill}><View style={styles.statusTitle}>
-                {attention !== undefined && <View testID="session-unread-dot" accessible={false} style={[styles.taskUnreadDot, { backgroundColor: colors.accent }]} />}
+                {unread && <View testID="session-unread-dot" accessible={false} style={[styles.taskUnreadDot, { backgroundColor: colors.accent }]} />}
                 <Text style={[styles.label, styles.homeTaskTitle, { color: colors.ink }]} numberOfLines={1}>{item.session.displayName
                   || mobileMessage(locale, "home.untitledTask")}</Text>
                 {hasPairedDraft && <Text testID={`session-draft-badge-${item.session.sessionId}`} style={[styles.badge, { color: colors.accent, backgroundColor: colors.brandBackground }]}>{mobileMessage(locale, "home.draftBadge")}</Text>}
@@ -2370,7 +2373,7 @@ export function SessionsScreen({ colors, state, locale, onNew, onSelect, onMenu,
                 {workerSource && <Text style={[styles.badge, { color: colors.muted }]} numberOfLines={1}>{workerSource}</Text>}
                 {item.session.pinned && <Text style={[styles.badge, { color: colors.ink, backgroundColor: colors.brandBackground }]}>{mobileMessage(locale, "common.pinned")}</Text>}
               </View>
-                <Text style={[styles.caption, { color: colors.muted }]} numberOfLines={1}>{item.navigationName} · {
+                <Text style={[styles.caption, { color: colors.muted }]} numberOfLines={1}>{runNotice && runNotice + " · "}{item.navigationName} · {
                   !item.session.archived && snooze > filterNow
                     ? Number.isFinite(snooze) ? new Date(snooze).toLocaleString(locale) : mobileMessage(locale, "taskInbox.indefinitely")
                     : sessionState(item.workerRunning && item.session.state === SessionState.IDLE ? SessionState.RUNNING : item.session.state, locale)}</Text></View>

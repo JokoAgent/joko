@@ -920,6 +920,40 @@ it("shows unread task attention and sends the menu action for its original curso
   }), { kind: "manual" });
 });
 
+it.each([false, true])("shows the unread scheduled outcome on the original offline inbox row (inbox %s)", async taskInbox => {
+  const { owner } = unreadTaskProjection();
+  const task = create(SessionSchema, { ...owner.sessions.find(item => item.sessionId === "current")!, backendId: "backend", targetId: "target",
+    attention: undefined, nativeBinding: create(NativeSessionBindingSchema, { runtimeGeneration: 7n }),
+    lastActivityAt: create(TimestampSchema, { seconds: 1n }), inboxCompletion: create(SessionInboxCompletionSchema, { retentionKey: "binding", keepOpen: true }) });
+  owner.sessions = [task];
+  const schedule = create(ScheduleSchema, { scheduleId: "bound", sessionId: task.sessionId, state: ScheduleState.ENABLED,
+    recentRuns: [{ triggerId: "42", sessionId: task.sessionId, outcome: ScheduleRunOutcome.FAILED, finishedAt: { seconds: 3n } },
+      { triggerId: "43", sessionId: "another", outcome: ScheduleRunOutcome.FAILED, finishedAt: { seconds: 4n } }] });
+  owner.schedules = [schedule];
+  canQueueOfflineInbox.mockReturnValue(true);
+  const show = () => render({ state: { ...state, status: "offline", owner: create(SnapshotSchema, { ...owner,
+    schedules: [create(ScheduleSchema, { ...schedule })] }) }, viewState: { ...viewState, taskInbox } });
+  const row = () => button("Open task Alpha");
+  await show();
+  expect(row().getAttribute("aria-description")).toBe("Unread task · Scheduled run failed");
+  expect(row().textContent).toContain("Scheduled run failed");
+  expect(row().querySelector('[data-testid="session-unread-dot"]')).not.toBeNull();
+  await option("Mark as read");
+  expect(markInboxRead.mock.calls[0]).toMatchObject(["profile/1/offline", { sessionId: "current",
+    choice: { cursor: undefined, runs: [{ scheduleId: "bound", triggerId: "42" }] } }]);
+  schedule.recentRuns[0]!.outcome = ScheduleRunOutcome.SUCCEEDED;
+  await show();
+  expect(row().getAttribute("aria-description")).toBe("Unread task · Scheduled run completed");
+  expect(row().textContent).toContain("Scheduled run completed");
+  schedule.recentRuns[0]!.readAt = create(TimestampSchema, { seconds: 5n });
+  await show();
+  expect(row().getAttribute("aria-description")).toBeNull();
+  expect(row().querySelector('[data-testid="session-unread-dot"]')).toBeNull();
+  expect(row().textContent).not.toContain("Scheduled run completed");
+  expect(acknowledgeSessionAttention).not.toHaveBeenCalled();
+  expect(setSessionPinned).not.toHaveBeenCalled();
+});
+
 it("offers the same original cursor for offline inbox swipes and manual reads without archiving or pinning", async () => {
   const { owner } = unreadTaskProjection();
   const session = create(SessionSchema, { ...owner.sessions.find(task => task.sessionId === "current")!, backendId: "backend", targetId: "target",

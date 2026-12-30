@@ -203,6 +203,8 @@ const rows = [
   ["automation.delete.confirm", "Confirm deletion", "确认删除", "確認刪除", "削除を確定", "삭제 확인"],
   ["automation.delete.retry", "Retry deletion preview", "重试删除预览", "重試刪除預覽", "削除プレビューを再試行", "삭제 미리 보기 다시 시도"],
   ["automation.run.accessibility", "Automation run {state}", "自动化运行 {state}", "自動化執行 {state}", "自動化の実行 {state}", "자동화 실행 {state}"],
+  ["automation.run.unreadCompleted", "Scheduled run completed", "定时运行已完成", "排程執行已完成", "スケジュール実行が完了しました", "예약 실행 완료"],
+  ["automation.run.unreadFailed", "Scheduled run failed", "定时运行失败", "排程執行失敗", "スケジュール実行が失敗しました", "예약 실행 실패"],
   ["automation.run.state.completed", "Completed", "已完成", "已完成", "完了", "완료"],
   ["automation.run.state.failed", "Failed", "失败", "失敗", "失敗", "실패"],
   ["automation.run.state.skipped", "Skipped", "已跳过", "已略過", "スキップ", "건너뜀"],

@@ -1,5 +1,5 @@
 import { matchesPartnerChannelFilters, matchesTaskCreator, taskBackendIds, type TaskBackendSelection, type TaskCreatorFilter,
-  type TaskPluginFilter, activeInboxSchedule, classifyTaskInbox, inboxActivityFromSchedules, InteractionState, matchExplicitConversationSearchText, parseConversationSearchQuery,
+  type TaskPluginFilter, type ScheduleInboxNotice, activeInboxSchedule, classifyTaskInbox, inboxActivityFromSchedules, InteractionState, matchExplicitConversationSearchText, parseConversationSearchQuery,
   SessionAttentionKind, SessionState, TaskCompletionNotification, taskInboxSections, taskInboxPolicy, partnerGlanceTasks,
   matchesTaskListStatus, taskInboxWakeAt, taskSnoozeDeadline, TargetState, WorkspaceKind, type PartnerGlanceRow, type Session, type Snapshot, type TaskInboxSection } from "@joko/contracts";
 import { safeWindowRect, windowDivision, type MobileWindowGeometry } from "./mobile-window-geometry";
@@ -88,6 +88,7 @@ export interface MobileHomeSessionItem {
   readonly groupKey: string;
   readonly groupTitle: string;
   readonly unreadRunAt?: number;
+  readonly unreadRunNotice?: ScheduleInboxNotice;
   readonly workerRunning?: true;
 }
 
@@ -136,16 +137,15 @@ export function matchesMobileHomeSearchName(
 // The last owner snapshot carries the same waiting and unread facts offline.
 // Never infer either the creator or the plugin from the name of a task.
 function mobileContentPredicate(display: MobileHomeContentFilters, snapshot: Snapshot, profileScope: string | undefined,
-  now: number, search = false): (session: Session) => boolean {
+  now: number, activity: ReturnType<typeof inboxActivityFromSchedules> | undefined, search = false): (session: Session) => boolean {
   const cutoff = display.lastActivity === "all" ? undefined : now - MOBILE_HOME_ACTIVITY_DAYS[display.lastActivity] * 86_400_000;
   const backends = taskBackendIds(display.backendId);
   const known = search && backends.length ? new Set(snapshot.backends.map(item => item.backendId)) : undefined;
-  const pending = new Set<string>(), failed = new Set<string>();
+  const pending = new Set<string>();
   if (display.hideTaskCreated) {
     for (const request of snapshot.interactions) {
       if (request.state === InteractionState.PENDING) pending.add(request.sessionId);
     }
-    for (const [id, run] of inboxActivityFromSchedules(snapshot.schedules)) if (run.notice === "error") failed.add(id);
   }
   return session => {
     if (backends.length && (!backends.includes(session.backendId) || known && !known.has(session.backendId))) return false;
@@ -156,7 +156,7 @@ function mobileContentPredicate(display: MobileHomeContentFilters, snapshot: Sna
     if (display.hideTaskCreated && session.listOrigin?.createdByTask
       && session.state !== SessionState.WAITING && session.state !== SessionState.ERROR
       && attention?.kind !== SessionAttentionKind.ERROR && attention?.kind !== SessionAttentionKind.AWAITING
-      && !pending.has(session.sessionId) && !failed.has(session.sessionId)) return false;
+      && !pending.has(session.sessionId) && activity?.get(session.sessionId)?.notice !== "error") return false;
     if (!matchesTaskCreator(display.creators, profileScope, session.listOrigin)) return false;
     const source = display.taskSource;
     if (!source) return true;
@@ -176,7 +176,8 @@ export function buildMobileHomeSections(options: BuildMobileHomeSectionsOptions)
   const inboxLabels = options.projectId === undefined && !normalizedQuery ? options.inboxLabels : undefined;
   const display = (normalizedQuery ? options.searchDisplay : options.display) ?? DEFAULT_MOBILE_HOME_DISPLAY;
   const now = options.now ?? Date.now();
-  const keep = mobileContentPredicate(display, snapshot, options.profileScope, now, !!normalizedQuery);
+  const activity = inboxActivityFromSchedules(snapshot.schedules);
+  const keep = mobileContentPredicate(display, snapshot, options.profileScope, now, activity, !!normalizedQuery);
   const targets = new Map(snapshot.targets.map((target) => [target.targetId, target]));
   const workspaces = new Map(snapshot.workspaces.map((workspace) => [workspace.targetId, workspace]));
   const titleScores = new Map<string, number>();
@@ -221,9 +222,11 @@ export function buildMobileHomeSections(options: BuildMobileHomeSectionsOptions)
           && options.messageSessionIds?.has(session.sessionId) !== true) return [];
       }
     }
+    const unreadRunNotice = !session.archived && !session.provisionalDraftId ? activity.get(session.sessionId)?.notice : undefined;
     return [{
       session,
       navigationName,
+      ...(unreadRunNotice && { unreadRunNotice }),
       groupKind: project ? "project" : "dialogue",
       groupKey,
       groupTitle: project ? navigationName : options.labels.dialogue,
@@ -249,7 +252,6 @@ export function buildMobileHomeSections(options: BuildMobileHomeSectionsOptions)
   if (inboxLabels !== undefined) {
     const awaiting = new Set(snapshot.interactions.filter(item => item.state === InteractionState.PENDING).map(item => item.sessionId));
     const schedules = snapshot.schedules.filter(activeInboxSchedule);
-    const activity = inboxActivityFromSchedules(snapshot.schedules);
     const policy = mobileInboxPolicies(snapshot);
     const subscribedSessions = new Set(schedules.map(schedule => schedule.sessionId));
     const activeScheduleIds = new Set(schedules.map(schedule => schedule.scheduleId));
@@ -347,13 +349,13 @@ function mobileInboxPolicies(snapshot: Snapshot | undefined) {
 
 export function mobilePartnerTasks(rows: readonly PartnerGlanceRow[], snapshot: Snapshot | undefined,
   now: number, display?: MobileHomeContentFilters, profileScope?: string): ReturnType<typeof partnerGlanceTasks<Session>> {
+  const activity = rows.length && snapshot ? inboxActivityFromSchedules(snapshot.schedules) : undefined;
   const keep = snapshot && display && hasMobileHomeDisplayFilters(display)
-    ? mobileContentPredicate(display, snapshot, profileScope, now) : undefined;
+    ? mobileContentPredicate(display, snapshot, profileScope, now, activity) : undefined;
   const projectIds = display && display.projectFilter !== "all"
     ? new Set(snapshot?.workspaces.filter(item => item.kind === WorkspaceKind.USER_PROJECT).map(item => item.targetId)) : undefined;
   const awaiting = new Set(rows.length && snapshot ? snapshot.interactions.filter(item => item.state === InteractionState.PENDING)
     .map(item => item.sessionId) : []);
-  const activity = rows.length && snapshot ? inboxActivityFromSchedules(snapshot.schedules) : undefined;
   const policy = mobileInboxPolicies(snapshot);
   const visible = display ? rows.filter(row => {
     if (!row.channel) return true;
