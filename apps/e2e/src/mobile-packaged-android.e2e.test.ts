@@ -105,9 +105,10 @@ const evidenceSteps = {
   "restore-worker-choices": { action: "collaboration", assertions: ["original-paired-pi-project", "reviewer-in-configured-draft",
     "fresh-role-after-removal", "explicit-ask-and-original-group-remembered", "unchanged-pairing-goals-tasks-and-runs"] },
   "check-project-branches": { action: "worktree", assertions: ["original-paired-pi-project", "switch-and-undo-exact-commits",
-    "on-demand-and-immediate", "legible-on-demand-explanation-over-wallpaper", "saved-and-cleared-source-on-original-node", "no-new-worktree-task-or-run"] },
+    "on-demand-and-immediate", "legible-on-demand-explanation-over-wallpaper", "saved-and-cleared-source-on-original-node",
+    "one-commit-behind-before-explicit-sync", "one-paired-sync-receipt", "topic-updated-main-unchanged", "no-new-worktree-task-or-run"] },
   "read-task-checkout": { action: "files", assertions: ["original-paired-phone", "checkout-only-file-visible", "no-project-only-file",
-    "same-name-checkout-content", "original-task-return", "no-run-or-queue-item"] },
+    "same-name-checkout-content", "synced-topic-commit-and-readme", "original-task-return", "no-run-or-queue-item"] },
   "switch-automation-computers": { action: "automation", assertions: ["both-authenticated-list-owners", "original-template-on-both-computers",
     "selected-pairing-after-return", "no-save-or-extra-run-on-either-computer"] },
   "withdraw-account-invitation": { action: "account-sharing", assertions: ["original-account", "both-invitations-actionable-together",
@@ -152,7 +153,7 @@ type EvidenceScreenshot = "header" | "device-terminal" | "actions" | "timeline" 
   | "group-favorite-menu" | "group-favorite-saved" | "group-favorite-filter" | "group-favorite-removed" | "toggle-group-favorite-error"
   | "worker-configured" | "worker-remembered" | "restore-worker-choices-error"
   | "checkout-tree" | "checkout-notes" | "read-task-checkout-error"
-  | "branch-switched" | "branch-restored" | "branch-on-demand" | "branch-source" | "check-project-branches-error"
+  | "branch-switched" | "branch-restored" | "branch-on-demand" | "branch-source" | "branch-synced" | "check-project-branches-error"
   | "automation-original" | "automation-returned" | "switch-automation-computers-error"
   | "browse-computer-extensions-error" | "consent-to-task-diagnostics-error" | "withdraw-account-invitation-error" | WallpaperFrame;
 type EvidenceResult = "running" | "passed" | "failed";
@@ -1929,6 +1930,13 @@ async function verifyAndroidProjectBranches(second: Awaited<ReturnType<typeof pr
   await reveal("mobile-topic", true);
   await screenshot("branch-source");
   await second.checkWorktree("source");
+  const status = (behind: number) => `Ahead 0 · Behind ${behind} · Changed files 0`;
+  await view.scroll(item => shows(item, status(1)), "the local topic one commit behind", "earlier", "newTask.form", true, true);
+  await press("Sync branch");
+  await view.wait(item => shows(item, "Commits synced · 1"), "the completed phone branch sync");
+  await view.scroll(item => shows(item, status(0)), "the updated local topic", "earlier", "newTask.form", true, true);
+  await screenshot("branch-synced");
+  await second.checkWorktree("synced");
   await press("Default source", false, "earlier");
   await reveal("Default source", true, "earlier");
   await press("Isolated Worktree", true, "earlier");

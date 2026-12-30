@@ -119,6 +119,7 @@ async function observePdfTask(): Promise<void> {
       else if (phase === "branch-switched") await current.checkWorktree("switched");
       else if (phase === "branch-restored") await current.checkWorktree("restored");
       else if (phase === "branch-source") await current.checkWorktree("source");
+      else if (phase === "branch-synced") await current.checkWorktree("synced");
       else if (phase === "branch-reset") await current.checkWorktree("reset");
       else if (phase === "checkout-prepare") await current.checkTaskFiles("prepare");
       else if (phase === "checkout-read") await current.checkTaskFiles("read");

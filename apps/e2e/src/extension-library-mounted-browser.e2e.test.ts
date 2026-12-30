@@ -711,6 +711,16 @@ describe("mounted Extension Library main-view bridge", () => {
         targetId, expectedRevision: sourcePreference!.revision, sourceRef
       });
       await computer.checkWorktree("source");
+      await expect(computer.checkWorktree("synced")).rejects.toThrow("Unexpected tracking status");
+      const { status } = await clients.worktree.getTargetWorktreeBranchStatus({ targetId, sourceRef });
+      expect(status).toMatchObject({ branch: "mobile-topic", remote: "origin", remoteBranch: "phone-tip", ahead: 0, behind: 1 });
+      const operationId = randomUUID();
+      const sync = await clients.worktree.syncTargetWorktreeBranch({ targetId, sourceRef, expectedRevision: status!.revision, operationId });
+      expect(sync.operation).toMatchObject({ operationId, pending: true });
+      const updated = await waitFor(async () => (await clients.worktree.getWorktreeBranchSyncOperation({ operationId })).operation,
+        receipt => !!receipt && !receipt.pending, "the selected phone branch sync", 35_000);
+      expect(updated).toMatchObject({ operationId, updated: 1, unknown: false, status: { behind: 0, ahead: 0 } });
+      await computer.checkWorktree("synced");
       await clients.worktree.setTargetWorktreeSourcePreference({ targetId, expectedRevision: preference!.revision });
       await computer.checkWorktree("reset");
       await expect(computer.checkTaskFiles("read")).rejects.toThrow("pending checkout");

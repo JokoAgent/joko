@@ -7,8 +7,9 @@ import { create, type MessageInitShape } from "@bufbuild/protobuf";
 import { Code, ConnectError } from "@connectrpc/connect";
 import {
   DeviceKind, EntityKind, EXTENSION_LIVE_SCREEN_PERMISSION, NewTaskCheckoutMode, OperationMutationSchema, OperationState, PermissionMode, RunState,
-  TaskModelGroupSchema, TaskModelGroupStrategy, verifyMobileDiagnosticJournal
+  TaskModelGroupSchema, TaskModelGroupStrategy, verifyMobileDiagnosticJournal, type WorktreeBranchSyncOperation
 } from "@joko/contracts";
+import { operationBodyHash } from "@joko/store";
 
 import { installLibraryExtension, writeLibraryPackageCatalog } from "./extension-library-system-fixture.js";
 import { waitFor, type OrchestratorE2eFixture, type PairedClient } from "./fixture.js";
@@ -228,9 +229,10 @@ export async function provisionMobileComputer(platform: "android" | "ios") {
       check(phase: "paired" | "original" | "returned" | "discarded"): void } | undefined;
     let invitations: { shareId: string; selected: string; retained: string } | undefined;
     let recipient: RealPiSystemFixture | undefined;
-    const branchPhases = ["prepare", "switched", "restored", "source", "reset"] as const;
+    const branchPhases = ["prepare", "switched", "restored", "source", "synced", "reset"] as const;
+    const publishedReadme = "Phone branch update";
     let branchCheck: { connectionId: string; scope: string; main: string; topic: string; step: number;
-      binding: string; sequence: bigint } | undefined;
+      binding: string; sequence: bigint; upstream: string; reviewedRevision?: string } | undefined;
     let fileCheck: { sessionId: string; workspaceId: string; leaseId: string; scope: string; read: boolean } | undefined;
     const projectGit = async (...args: string[]) => (await promisify(execFile)("git", args, {
       cwd: fixture.workspaceDirectory, windowsHide: true
@@ -435,6 +437,18 @@ export async function provisionMobileComputer(platform: "android" | "ios") {
           const main = await projectGit("rev-parse", "HEAD");
           const tip = await projectGit("commit-tree", "HEAD^{tree}", "-p", main, "-m", "Independent checkout source");
           await projectGit("branch", topic, tip);
+          // Keep the selected local branch one commit behind an independent
+          // upstream. Merely viewing or switching branches must never sync it.
+          const remote = join(fixture.rootDirectory, "phone-upstream.git"), publisher = join(fixture.rootDirectory, "phone-publisher");
+          await projectGit("init", "--bare", remote);
+          await projectGit("remote", "add", "origin", remote);
+          await projectGit("push", "-u", "origin", topic + ":refs/heads/phone-tip");
+          await projectGit("clone", "--branch", "phone-tip", remote, publisher);
+          await writeFile(join(publisher, "README.md"), publishedReadme + "\n");
+          await projectGit("-C", publisher, "-c", "user.name=Publisher", "-c", "user.email=publisher@example.test", "commit", "-am", "Phone update");
+          await projectGit("-C", publisher, "push", "origin", "phone-tip");
+          const upstream = await projectGit("-C", publisher, "rev-parse", "HEAD");
+          await projectGit("fetch", "origin", "refs/heads/phone-tip:refs/remotes/origin/phone-tip");
           // A completed Pi turn still owns its live main checkout. Confirm
           // protection on that exact task, then close only its idle runtime.
           const review = async () => (await owner.clients.worktree.reviewTargetBranchCheckout({
@@ -467,7 +481,7 @@ export async function provisionMobileComputer(platform: "android" | "ios") {
           if (selected.checkoutDefault?.mode !== NewTaskCheckoutMode.MAIN || selected.checkoutDefault.sequence <= 0n) {
             throw new Error("Missing the reviewed main-directory default for the phone checkout test.");
           }
-          branchCheck = { connectionId, scope: groupScope(), main, topic: tip, step: 0,
+          branchCheck = { connectionId, scope: groupScope(), main, topic: tip, upstream, step: 0,
             binding: initial.sourcePreference.projectBinding, sequence: 0n };
         }
         const check = branchCheck;
@@ -476,14 +490,34 @@ export async function provisionMobileComputer(platform: "android" | "ios") {
         }
         const expected = phase === "switched" ? topic : "main";
         const head = phase === "switched" ? check.topic : check.main;
-        const expectedSource = phase === "source" ? "refs/heads/" + topic : undefined;
+        const sourceRef = "refs/heads/" + topic;
+        const expectedSource = phase === "source" || phase === "synced" ? sourceRef : undefined;
+        const synced = phase === "synced" || phase === "reset";
+        const observed = (await owner.clients.worktree.getTargetWorktreeBranchStatus({ targetId, sourceRef })).status;
+        const operations = store.listOperations<WorktreeBranchSyncOperation>({ kind: "worktree.branch.sync" });
+        if (!observed || observed.branch !== topic || observed.remote !== "origin" || observed.remoteBranch !== "phone-tip"
+          || observed.remoteOnly || observed.blocked || observed.dirtyFiles || observed.ahead || observed.behind !== (synced ? 0 : 1)
+          || await projectGit("rev-parse", "origin/phone-tip") !== check.upstream || operations.length !== (synced ? 1 : 0)) {
+          throw new Error("Unexpected tracking status or sync count for the selected phone branch at " + phase + ".");
+        }
+        if (phase === "source") check.reviewedRevision = observed.revision;
+        if (synced) {
+          const operation = operations[0]!, receipt = operation.response;
+          if (!check.reviewedRevision || operation.connectionId !== connectionId || operation.status !== "completed"
+            || operation.bodyHash !== operationBodyHash({ targetId, sourceRef, expectedRevision: check.reviewedRevision })
+            || !receipt || operation.id !== "worktree-branch:" + receipt.operationId || receipt.updated !== 1
+            || receipt.pending || receipt.unknown || receipt.errorCode || receipt.status?.revision !== observed.revision
+            || await projectGit("show", topic + ":README.md") !== publishedReadme) {
+            throw new Error("Missing the completed update reviewed by this phone.");
+          }
+        }
         const result = await probe(), preference = result.sourcePreference;
         if (result.currentBranch !== expected || result.headCommit !== head || !result.onDemandAvailable
           || result.checkoutDefault?.mode !== NewTaskCheckoutMode.MAIN
           || !preference || preference.projectBinding !== check.binding || preference.sourceRef !== expectedSource
           || (phase === "source" || phase === "reset" ? preference.sequence <= check.sequence : preference.sequence !== check.sequence)
           || await projectGit("branch", "--show-current") !== expected || await projectGit("rev-parse", "HEAD") !== head
-          || await projectGit("status", "--porcelain") || await projectGit("rev-parse", topic) !== check.topic
+          || await projectGit("status", "--porcelain") || await projectGit("rev-parse", topic) !== (synced ? check.upstream : check.topic)
           || await projectGit("rev-parse", "main") !== check.main || (await projectGit("worktree", "list", "--porcelain"))
             .split("\n").filter(line => line.startsWith("worktree ")).length !== 1
           || groupScope() !== check.scope || phone().id !== check.connectionId) {
@@ -506,7 +540,7 @@ export async function provisionMobileComputer(platform: "android" | "ios") {
           }));
           if (receipt.state !== OperationState.SUCCEEDED) throw new Error("The isolated Files task was not created.");
           const sessionId = sessionIdFrom(receipt), binding = store.findSessionWorktree(sessionId);
-          if (!binding?.path || binding.state !== "active" || binding.checkoutPending || binding.sourceCommit !== original.topic
+          if (!binding?.path || binding.state !== "active" || binding.checkoutPending || binding.sourceCommit !== original.upstream
             || binding.workspaceId === targetId || await realpath(binding.path) === await realpath(fixture.workspaceDirectory)
             || store.getSession(sessionId).descriptor.worktree?.leaseId !== binding.leaseId) {
             throw new Error("Missing the reviewed checkout for the phone Files task.");
@@ -521,7 +555,7 @@ export async function provisionMobileComputer(platform: "android" | "ios") {
         if (!current || current.read) throw new Error("Missing the pending checkout Files observation.");
         const binding = store.findSessionWorktree(current.sessionId);
         if (!binding || binding.state !== "active" || binding.leaseId !== current.leaseId
-          || binding.workspaceId !== current.workspaceId || binding.sourceCommit !== original.topic
+          || binding.workspaceId !== current.workspaceId || binding.sourceCommit !== original.upstream
           || store.listRuns({ sessionId: current.sessionId }).length || store.listQueueItems({ sessionId: current.sessionId }).length) {
           throw new Error("Opening Files must keep the original checkout and never dispatch a turn.");
         }
@@ -529,7 +563,8 @@ export async function provisionMobileComputer(platform: "android" | "ios") {
           const { preview } = await owner.clients.workspace.readWorkspaceFile({ workspaceId, relativePath });
           return preview?.content.case === "text" ? preview.content.value.utf8Text : undefined;
         };
-        if (await read(current.workspaceId) !== "Orchid checkout" || await read(targetId) !== "Project copy"
+        if (!binding.path || await projectGit("-C", binding.path, "show", "HEAD:README.md") !== publishedReadme
+          || await read(current.workspaceId) !== "Orchid checkout" || await read(targetId) !== "Project copy"
           || groupScope() !== current.scope || phone().id !== original.connectionId) {
           throw new Error("The two file copies or their original pairing changed.");
         }
