@@ -88,11 +88,15 @@ export function normalizeSelectionQuoteDrafts(value: unknown): readonly Composer
   return result;
 }
 
+export function selectionQuotePrefix(text: string, limit: number): string {
+  return text.slice(0, limit).replace(/[\uD800-\uDBFF]$/u, "");
+}
+
 export function boundedSelectionQuoteText(value: unknown): string | undefined {
   if (typeof value !== "string" || value.trim() === "") return undefined;
   const withoutOuterNewlines = stripOuterNewlines(value.replace(/\r\n?/gu, "\n"));
   if (withoutOuterNewlines.length <= SELECTION_QUOTE_MAX_CHARS) return withoutOuterNewlines;
-  return `${withoutOuterNewlines.slice(0, SELECTION_QUOTE_MAX_CHARS)}…`;
+  return `${selectionQuotePrefix(withoutOuterNewlines, SELECTION_QUOTE_MAX_CHARS)}…`;
 }
 
 /** Validate, but never rewrite, a canonical workspace-relative slash path. */

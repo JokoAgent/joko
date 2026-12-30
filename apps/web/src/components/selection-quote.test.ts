@@ -11,6 +11,8 @@ describe("timeline selection quotes", () => {
     expect(boundedTimelineSelectionText(" \n ")).toBeUndefined();
     const bounded = boundedTimelineSelectionText("x".repeat(TIMELINE_SELECTION_QUOTE_MAX_CHARS + 20));
     expect(bounded).toBe(`${"x".repeat(TIMELINE_SELECTION_QUOTE_MAX_CHARS)}…`);
+    const beforeEmoji = "x".repeat(TIMELINE_SELECTION_QUOTE_MAX_CHARS - 1);
+    expect(boundedTimelineSelectionText(beforeEmoji + "🌲end")).toBe(beforeEmoji + "…");
   });
 
   it.each(["Add to chat", "Ask in a side chat"])("uses the current DOM range when activating %s", async label => {
@@ -60,7 +62,7 @@ describe("timeline selection quotes", () => {
     }
   });
 
-  it("commits an ordinary native range in message order and refuses a span across a tool row", async () => {
+  it.each(["ordinary", "rich", "boundary"])("commits the %s native range in message order and refuses a span across a tool row", async markup => {
     vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
     let activateMenu: (() => void) | undefined;
     vi.stubGlobal("jokoDesktop", { selectionContextMenu: { onAddToChat(callback: () => void) {
@@ -84,11 +86,23 @@ describe("timeline selection quotes", () => {
       message.appendChild(document.createElement("footer")).textContent = "Copy and other message actions";
       return { row, content };
     };
-    const question = addRow(1, "user", "Unselected. Key question.");
-    const answer = addRow(2, "assistant", "Key reply. Unselected.");
+    const prefix = markup === "rich" ? "Intro\n\nAlpha\nBeta\n\nName\tValue\nOne\tTwo\nSummary\nProject Done\n" : "";
+    const questionText = markup === "boundary" ? "x".repeat(TIMELINE_SELECTION_QUOTE_MAX_CHARS - 2) : "Key question.";
+    const question = addRow(1, "user", "Unselected. " + questionText);
+    const answer = addRow(2, "assistant", markup === "boundary" ? "A🌲reply." : "Key reply. Unselected.");
+    if (markup === "rich") {
+      const section = document.createElement("section");
+      section.innerHTML = "<p>Intro</p><p>Alpha<br>Beta</p>"
+        + "<span style='display:none'>hidden</span><span style='user-select:none'>toolbar</span>"
+        + "<button>Copy</button><select><option>private</option></select>"
+        + "<table><tbody><tr><th>Name</th><th>Value</th></tr><tr><td>One</td><td>Two</td></tr></tbody></table>"
+        + "<details><summary>Summary</summary>Collapsed</details>"
+        + "<div style='display:flex;gap:8px'><div>Project</div><div>Done</div></div>";
+      answer.content.before(section);
+    }
     const selection = window.getSelection()!;
     const select = (): void => {
-      selection.setBaseAndExtent(answer.content, "Key reply.".length, question.content, "Unselected. ".length);
+      selection.setBaseAndExtent(answer.content, markup === "boundary" ? answer.content.length : "Key reply.".length, question.content, "Unselected. ".length);
       Object.defineProperty(selection.getRangeAt(0), "getClientRects", { configurable: true, value: () => [new DOMRect(120, 100, 60, 16)] });
     };
     const root = createRoot(host), add = vi.fn(), addRange = vi.fn();
@@ -98,8 +112,8 @@ describe("timeline selection quotes", () => {
       })));
       await act(async () => { select(); activateMenu!(); });
       expect(addRange).toHaveBeenCalledExactlyOnceWith([
-        expect.objectContaining({ sessionId: "session", messageId: "user", sourceEventId: "user-event", role: "user", text: "Key question." }),
-        expect.objectContaining({ sessionId: "session", messageId: "assistant", sourceEventId: "assistant-event", role: "assistant", text: "Key reply." })
+        expect.objectContaining({ sessionId: "session", messageId: "user", sourceEventId: "user-event", role: "user", text: questionText }),
+        expect.objectContaining({ sessionId: "session", messageId: "assistant", sourceEventId: "assistant-event", role: "assistant", text: markup === "boundary" ? "A…" : prefix + "Key reply." })
       ]);
       expect(selection.rangeCount).toBe(0);
 
