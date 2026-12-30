@@ -1558,11 +1558,11 @@ describe("Sidebar organizer display controls", () => {
     const base = scheduleSnapshot([ordinary, plugin, { ...session(), id: "unknown" },
       { ...session(), id: "partial", taskSource: { extensionId: "extension", installationId: "" } },
       { ...session(), id: "pin", pinned: true }, { ...session(), id: "pin-child", projectId: "pinned-project" }]);
-    const onBulkArchive = vi.fn();
+    const onTaskBatch = vi.fn();
     const onSidebarOwnerLayoutChange = vi.fn();
     const view = await renderSidebar(DEFAULT_UI_PREFERENCES.sidebarDisplayPreferences, vi.fn(), {
       snapshot: { ...base, targets: [...base.targets, { ...base.targets[0]!, id: "pinned-project", pinned: true }] },
-      onBulkArchive, onSidebarOwnerLayoutChange
+      onTaskBatch, onSidebarOwnerLayoutChange
     });
     const ids = () => [...view.container.querySelectorAll<HTMLElement>(".sidebar-main-view [data-session-id]")].map(row => row.dataset.sessionId).sort();
     expect(ids()).toEqual(["ordinary", "partial", "plugin", "unknown"]);
@@ -1598,7 +1598,7 @@ describe("Sidebar organizer display controls", () => {
     expect(ids()).toEqual(["plugin"]);
     for (const id of ["pin", "pin-child"]) expect(view.container.querySelector(`.session-section--pinned [data-session-id='${id}']`)).not.toBeNull();
     await act(async () => required(view.container.querySelector<HTMLButtonElement>(".sidebar-bulk-actions button[aria-label='session.archive']")).click());
-    expect(onBulkArchive).toHaveBeenCalledExactlyOnceWith([plugin]);
+    expect(onTaskBatch).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ sessions: [plugin] }));
     await act(async () => buttonWithText(source, "nav.searchSourceOrdinary").click());
     expect(onSidebarOwnerLayoutChange).toHaveBeenLastCalledWith({ taskSource: "ordinary" });
     await view.rerenderOwnerLayouts({ owner: { ...DEFAULT_SIDEBAR_OWNER_LAYOUT, taskSource: "ordinary" } });
@@ -2455,7 +2455,7 @@ describe("Sidebar organizer display controls", () => {
     const onNavigate = vi.fn();
     const onRename = vi.fn();
     const onArchive = vi.fn();
-    const onBulkArchive = vi.fn();
+    const onTaskBatch = vi.fn();
     const sessions = [
       { ...session(), id: "session-a", name: "Alpha" },
       { ...session(), id: "session-b", name: "Beta" },
@@ -2473,7 +2473,7 @@ describe("Sidebar organizer display controls", () => {
       onNavigate,
       onRename,
       onArchive,
-      onBulkArchive
+      onTaskBatch
     });
 
     const first = rendered.container.querySelector<HTMLButtonElement>("[data-session-id='session-a']");
@@ -2492,7 +2492,13 @@ describe("Sidebar organizer display controls", () => {
     const bulkArchive = rendered.container.querySelector<HTMLButtonElement>(`.sidebar-bulk-actions button[aria-label='session.archive']`);
     if (bulkArchive === null) throw new Error("Bulk archive action was not rendered.");
     await act(async () => bulkArchive.click());
-    expect(onBulkArchive).toHaveBeenCalledWith(sessions);
+    expect(rendered.container.querySelectorAll(".session-row.is-selected")).toHaveLength(3);
+    expect(onTaskBatch).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      sessions, archived: true, group: expect.objectContaining({ scope: expect.objectContaining({ group: { case: "selection", value: true } }) })
+    }));
+    await act(async () => onTaskBatch.mock.calls[0]![0].onSettled(new Set([sessions[0]!.id, sessions[2]!.id])));
+    expect(rendered.container.querySelectorAll(".session-row.is-selected")).toHaveLength(1);
+    expect(rendered.container.querySelector(`.session-row.is-selected [data-session-id="${sessions[1]!.id}"]`)).not.toBeNull();
 
     await act(async () => {
       first.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 }));
@@ -2680,7 +2686,7 @@ describe("Sidebar organizer display controls", () => {
   });
 
   it("retires hidden and foreign-owner selections before bulk actions", async () => {
-    const onBulkArchive = vi.fn();
+    const onTaskBatch = vi.fn();
     const first = { ...session(), id: "session-a", name: "Alpha", backendId: "backend-a" };
     const second = { ...session(), id: "session-b", name: "Beta", backendId: "backend-b" };
     const snapshot = {
@@ -2696,7 +2702,7 @@ describe("Sidebar organizer display controls", () => {
     };
     const rendered = await renderSidebar(DEFAULT_UI_PREFERENCES.sidebarDisplayPreferences, vi.fn(), {
       snapshot,
-      onBulkArchive
+      onTaskBatch
     });
 
     await act(async () => {
@@ -2713,7 +2719,10 @@ describe("Sidebar organizer display controls", () => {
     });
     expect(rendered.container.querySelectorAll(".session-row.is-selected")).toHaveLength(1);
     await act(async () => required(rendered.container.querySelector<HTMLButtonElement>(".sidebar-bulk-actions button[aria-label='session.archive']")).click());
-    expect(onBulkArchive).toHaveBeenCalledExactlyOnceWith([first]);
+    expect(onTaskBatch).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ sessions: [first] }));
+    expect(rendered.container.querySelectorAll(".session-row.is-selected")).toHaveLength(1);
+    await act(async () => onTaskBatch.mock.calls[0]![0].onSettled(new Set([first.id])));
+    expect(rendered.container.querySelectorAll(".session-row.is-selected")).toHaveLength(0);
 
     await rendered.rerender(DEFAULT_UI_PREFERENCES.sidebarDisplayPreferences);
     await act(async () => required(rendered.container.querySelector<HTMLElement>("[data-session-id='session-a']"))
@@ -2731,11 +2740,11 @@ describe("Sidebar organizer display controls", () => {
     await rendered.rerenderOwnerId("other-server");
     expect(rendered.container.querySelectorAll(".session-row.is-selected")).toHaveLength(0);
     expect(rendered.container.querySelector(".sidebar-bulk-actions")).toBeNull();
-    expect(onBulkArchive).toHaveBeenCalledTimes(1);
+    expect(onTaskBatch).toHaveBeenCalledTimes(1);
   });
 
   it("submits a Shift range in the current filtered and sorted render order", async () => {
-    const onBulkArchive = vi.fn();
+    const onTaskBatch = vi.fn();
     const oldest = { ...session(), id: "oldest", name: "Oldest", updatedAt: 10 };
     const newest = { ...session(), id: "newest", name: "Newest", updatedAt: 30 };
     const middle = { ...session(), id: "middle", name: "Middle", updatedAt: 20 };
@@ -2748,7 +2757,7 @@ describe("Sidebar organizer display controls", () => {
         targets: [{ id: "target", backendId: "backend", name: "Project", workspaceId: "workspace", revision: 1n, workspaceName: "Project", trusted: true, pinned: false, archived: false }],
         sessions: [oldest, newest, middle]
       },
-      onBulkArchive
+      onTaskBatch
     });
     const renderedOrder = [...rendered.container.querySelectorAll<HTMLElement>(".sidebar-main-view [data-session-id]")]
       .map((element) => element.dataset.sessionId);
@@ -2759,7 +2768,7 @@ describe("Sidebar organizer display controls", () => {
     await act(async () => required(rendered.container.querySelector<HTMLElement>("[data-session-id='oldest']"))
       .dispatchEvent(new MouseEvent("click", { bubbles: true, shiftKey: true, detail: 1 })));
     await act(async () => required(rendered.container.querySelector<HTMLButtonElement>(".sidebar-bulk-actions button[aria-label='session.archive']")).click());
-    expect(onBulkArchive).toHaveBeenCalledExactlyOnceWith([newest, middle, oldest]);
+    expect(onTaskBatch).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ sessions: [newest, middle, oldest] }));
   });
 
   it("retires a selection when the active profile changes on the same server", async () => {
@@ -3109,7 +3118,6 @@ interface SidebarRenderOptions {
   readonly onArchive?: SidebarProps["onArchive"];
   readonly onSnooze?: SidebarProps["onSnooze"];
   readonly onCompleteInboxTask?: SidebarProps["onCompleteInboxTask"];
-  readonly onBulkArchive?: SidebarProps["onBulkArchive"];
   readonly onSidebarOwnerLayoutChange?: SidebarProps["onSidebarOwnerLayoutChange"];
   readonly onRunSchedule?: SidebarProps["onRunSchedule"];
   readonly onToggleSchedule?: SidebarProps["onToggleSchedule"];
@@ -3218,7 +3226,6 @@ async function renderSidebar(
       onSnooze={options.onSnooze}
       {...(options.onCompleteInboxTask === undefined ? {} : { onCompleteInboxTask: options.onCompleteInboxTask })}
       onDelete={noop}
-      onBulkArchive={options.onBulkArchive}
       onRunSchedule={options.onRunSchedule}
       onToggleSchedule={options.onToggleSchedule}
       onPreviewScheduleDeletion={options.onPreviewScheduleDeletion}

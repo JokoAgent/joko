@@ -126,14 +126,16 @@ export function ArchiveSessionDialog({ sessions, preflight, batch, t, onClose, o
   readonly onRetry?: () => void;
 }): JSX.Element {
   const restore = batch?.archived === false;
+  const selected = batch?.group.scope.group.case === "selection";
   const Icon = restore ? ArchiveRestore : Archive;
   const title = batch === undefined ? t("session.archive")
+    : selected ? t("session.archiveSelection")
     : t(restore ? "projects.unarchiveAllTitle" : "projects.archiveAllTitle", { name: batch.group.name });
   return <Modal open={sessions.length > 0} title={title} description={!batch && sessions.length === 1 ? sessions[0]?.name : undefined} closeLabel={t("common.close")} size="small" onClose={onClose}>
     <div className="delete-dialog">
       <div className="delete-dialog__warning"><Icon aria-hidden="true" /><div>
         {batch && <p>{t(restore ? "projects.unarchiveAllBody" : "projects.archiveAllBody", { count: sessions.length })}</p>}
-        {batch && Object.values(batch.skipped).some(count => count > 0) && <p>{t("projects.batchSkipped", batch.skipped)}</p>}
+        {batch && Object.values(batch.skipped).some(count => count > 0) && <p>{t(selected ? "session.selectionSkipped" : "projects.batchSkipped", batch.skipped)}</p>}
         {!restore && <p>{t("session.archiveWarning")}</p>}
         <WorktreeRemovalWarnings disposition="archive" preflight={preflight} t={t} />
         {(preflight?.activeBoundScheduleCount ?? 0) > 0 && <div role="alert">

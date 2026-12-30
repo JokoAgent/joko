@@ -1057,6 +1057,50 @@ describe("session host, durable events, and reconnect semantics", () => {
     }
   });
 
+  mountedTimelineIt("keeps a clean sidebar selection on cancellation and archives only the original reviewed pins", { timeout: 90_000 }, async () => {
+    fixture = await OrchestratorE2eFixture.start({ webDirectory: process.env.JOKO_MOUNTED_WEB_DIR! });
+    const owner = await fixture.pair("Selection Owner");
+    const backendId = fixture.adapter().id, targetId = fixture.targetId();
+    const task = async (displayName: string) => sessionIdFrom(await submit(owner.clients.operation, owner.connectionId,
+      createSessionMutation({ backendId, targetId, displayName })));
+    const pinned = await task("Manual pin"), other = await task("Second selection"), outside = await task("Unselected task");
+    expect((await submit(owner.clients.operation, owner.connectionId, pinMutation(pinned, true))).state).toBe(OperationState.SUCCEEDED);
+    browser = await chromium.launch({ executablePath: process.env.JOKO_BROWSER_EXECUTABLE!, headless: true });
+    const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, locale: "en-US" });
+    await page.goto(fixture.baseUrl);
+    await pairMountedNode(page, fixture, "Selection Web");
+    const { store } = fixture.application;
+    const selected = page.locator(".sidebar-bulk-actions");
+    const review = selected.getByRole("button", { name: "Archive task", exact: true });
+    const confirmation = page.getByRole("dialog", { name: "Archive selected tasks?", exact: true });
+    const submissions: SubmitOperationRequest[] = [];
+    page.on("request", request => {
+      if (!request.url().endsWith("/SubmitOperation")) return;
+      const bytes = request.postDataBuffer();
+      const body = bytes && fromBinary(SubmitOperationRequestSchema, bytes);
+      if (body && body.mutation?.payload.case === "archiveSession") submissions.push(body);
+    });
+    await page.locator(`.session-section--pinned button[data-session-id="${pinned}"]`).first().click({ modifiers: ["Shift"] });
+    await page.locator(`.sidebar button[data-session-id="${other}"]`).first().click({ modifiers: ["Control"] });
+    await expect.poll(() => selected.locator("strong").textContent()).toBe("2");
+    await review.click();
+    await confirmation.waitFor();
+    expect(await confirmation.locator(".delete-dialog__sessions li").allTextContents()).toEqual(["Manual pin", "Second selection"]);
+    await confirmation.getByRole("button", { name: "Cancel", exact: true }).click();
+    expect(submissions).toEqual([]);
+    expect(await selected.locator("strong").textContent()).toBe("2");
+    await review.click();
+    await confirmation.getByRole("button", { name: "Archive task", exact: true }).click();
+    await page.getByText("Tasks archived: 2.", { exact: true }).waitFor();
+    await selected.waitFor({ state: "detached" });
+    expect(submissions.map(request => request.mutation?.preconditions[0]?.entity?.id)).toEqual([pinned, other]);
+    expect(submissions.every(request => request.mutation?.payload.case === "archiveSession"
+      && request.mutation.payload.value.taskBatch?.group.case === "selection")).toBe(true);
+    expect(store.getSession(pinned).descriptor).toMatchObject({ archived: true, pinned: false });
+    expect(store.getSession(other).descriptor.archived).toBe(true);
+    expect(store.getSession(outside).descriptor.archived).toBe(false);
+  });
+
   mountedTimelineIt("locks dialogue title and body search to the original task group until explicit release", { timeout: 90_000 }, async () => {
     fixture = await OrchestratorE2eFixture.start({ webDirectory: process.env.JOKO_MOUNTED_WEB_DIR! });
     const owner = await fixture.pair("Dialogue search Owner");

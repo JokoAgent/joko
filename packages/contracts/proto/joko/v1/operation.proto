@@ -931,6 +931,8 @@ message TaskBatchScope {
     ProjectArchiveSessionGuard project = 1;
     bool dialogue = 2;
     ScheduleTaskBatchGuard schedule = 3;
+    // Explicit sidebar selections can include pinned tasks, unlike group actions.
+    bool selection = 4;
   }
 }
 

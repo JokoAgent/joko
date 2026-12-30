@@ -3470,7 +3470,7 @@ export function createConnectServices(application: OrchestratorApplication, proj
       const members = sessionIds.map(sessionId => {
         const stored = store.getSession(sessionId);
         assertTaskBatchPlacement(stored.descriptor, archived, matches);
-        const blocker = archived ? projectArchiveBlocker(dependencies, stored)
+        const blocker = archived ? projectArchiveBlocker(dependencies, stored, scope.group.case === "selection")
           : isCollaborationWorkerSession(store, sessionId) ? contract.ProjectArchiveBlocker.ATTACHED
             : contract.ProjectArchiveBlocker.UNSPECIFIED;
         return { sessionId, revision: toProtoRevision(stored.revision), blocker };
@@ -10940,6 +10940,9 @@ function requireTaskBatchScope(store: OperationalStore, scope: contract.TaskBatc
       // A bound task is not a generated task, even when both share a project.
       return session => session.automationOrigin?.scheduleId === scheduleId;
     }
+    case "selection":
+      if (group.value && archived) return () => true;
+      break;
     case "dialogue":
       if (group.value) return session => session.projectId === undefined
         || asRecord(requireUndeletedTarget(store, session.projectId).metadata)["state"] === "archived";
@@ -10959,7 +10962,8 @@ function assertTaskBatchMember(store: OperationalStore, archive: contract.Archiv
   if (!archive.taskBatch) return;
   const session = store.getSession(archive.sessionId).descriptor;
   assertTaskBatchPlacement(session, archive.archived, requireTaskBatchScope(store, archive.taskBatch, archive.archived));
-  if (archive.archived && (session.pinned || store.findMessagingConversationBySessionId(session.id) !== undefined)) {
+  if (archive.archived && ((session.pinned && archive.taskBatch.group.case !== "selection")
+    || store.findMessagingConversationBySessionId(session.id) !== undefined)) {
     throw new ConnectError("The task changed since the group action started.", Code.Aborted);
   }
 }
@@ -10980,9 +10984,9 @@ function assertCanUnarchiveCollaborationWorkerSession(store: OperationalStore, s
   }
 }
 
-function projectArchiveBlocker(dependencies: ConnectServiceDependencies, stored: StoredSession): contract.ProjectArchiveBlocker {
+function projectArchiveBlocker(dependencies: ConnectServiceDependencies, stored: StoredSession, explicitlySelected = false): contract.ProjectArchiveBlocker {
   const session = stored.descriptor;
-  if (session.pinned) return contract.ProjectArchiveBlocker.PINNED;
+  if (session.pinned && !explicitlySelected) return contract.ProjectArchiveBlocker.PINNED;
   if (dependencies.store.findMessagingConversationBySessionId(session.id) !== undefined) return contract.ProjectArchiveBlocker.ATTACHED;
   if (isActiveIncomingPairedWorker(dependencies.store, session.id)) return contract.ProjectArchiveBlocker.ATTACHED;
   const activeWorker = dependencies.store.findCollaborationWorkerBySession(session.id);

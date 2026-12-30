@@ -194,6 +194,33 @@ describe("managed worktree removal preflight", () => {
     });
   });
 
+  it("archives an explicitly selected pin only at its reviewed revision", async () => {
+    fixture = await OrchestratorE2eFixture.start();
+    const { clients, connectionId } = await fixture.pair("Selected tasks");
+    const { store } = fixture.application;
+    const sessionId = sessionIdFrom(await submit(clients.operation, connectionId, createSessionMutation({
+      backendId: fixture.adapter().id, targetId: fixture.targetId(), displayName: "Selected task"
+    })));
+    const scope = { group: { case: "selection" as const, value: true } };
+    const review = () => clients.session.getTaskBatchPreview({ scope, archived: true, sessionIds: [sessionId] });
+    const archive = (preview: GetTaskBatchPreviewResponse) => submit(clients.operation, connectionId, create(OperationMutationSchema, {
+      preconditions: [{ entity: { kind: EntityKind.SESSION, id: sessionId }, expectedRevision: preview.members[0]!.revision }],
+      payload: { case: "archiveSession", value: { sessionId, archived: true, taskBatch: scope } }
+    }));
+    await expect(clients.session.getTaskBatchPreview({ scope: { group: { case: "selection", value: false } },
+      archived: true, sessionIds: [sessionId] })).rejects.toMatchObject({ code: Code.InvalidArgument });
+    const stale = await review();
+    await submit(clients.operation, connectionId, pinMutation(sessionId, true));
+    await expect(archive(stale)).rejects.toMatchObject({ code: Code.Aborted });
+    expect(store.getSession(sessionId).descriptor).toMatchObject({ archived: false, pinned: true });
+    const confirmed = await review();
+    expect(confirmed.members).toMatchObject([{ sessionId, blocker: ProjectArchiveBlocker.UNSPECIFIED }]);
+    expect((await archive(confirmed)).state).toBe(OperationState.SUCCEEDED);
+    expect(store.getSession(sessionId).descriptor).toMatchObject({ archived: true, pinned: false });
+    await expect(clients.session.getTaskBatchPreview({ scope, archived: false, sessionIds: [sessionId] }))
+      .rejects.toMatchObject({ code: Code.InvalidArgument });
+  });
+
   it("archives only generated tasks of the reviewed automation without changing its schedule", async () => {
     fixture = await OrchestratorE2eFixture.start();
     const { clients, connectionId } = await fixture.pair("Automation group");
@@ -326,6 +353,13 @@ describe("managed worktree removal preflight", () => {
     await expect(checkDialogues([dialogueId, ordinaryId])).rejects.toMatchObject({ code: Code.Aborted });
     await expect(checkDialogues([dialogueId, dialogueId])).rejects.toMatchObject({ code: Code.InvalidArgument });
     expect((await checkDialogues([dialogueId])).members.map(member => member.sessionId)).toEqual([dialogueId]);
+    const selection = await clients.session.getTaskBatchPreview({ scope: { group: { case: "selection", value: true } },
+      archived: true, sessionIds: [pinnedId, busyId, dialogueId] });
+    expect(selection.members).toMatchObject([
+      { sessionId: pinnedId, blocker: ProjectArchiveBlocker.UNSPECIFIED },
+      { sessionId: busyId, blocker: ProjectArchiveBlocker.RUNNING },
+      { sessionId: dialogueId, blocker: ProjectArchiveBlocker.UNSPECIFIED }
+    ]);
     const first = await review();
     expect(first.members).toHaveLength(4);
     expect(first.members).toEqual(expect.arrayContaining([

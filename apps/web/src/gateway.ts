@@ -3574,7 +3574,7 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     const scope = this.captureActionScope();
     const session = this.#rawSnapshot?.sessions.find(candidate => candidate.sessionId === sessionId);
     const group = batch.scope.group;
-    if (session === undefined || session.archived === archived || (archived && session.pinned)
+    if (session === undefined || session.archived === archived || (archived && session.pinned && group.case !== "selection")
       || (group.case === "project" && session.projectId !== group.value.targetId)
       || (group.case === "schedule" && session.automationOrigin?.scheduleId !== group.value.scheduleId)) {
       throw new GatewayError(group.case === "project" ? "The task changed since the project action started."

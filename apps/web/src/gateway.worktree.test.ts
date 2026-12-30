@@ -1,4 +1,4 @@
-import { create } from "@bufbuild/protobuf";
+import { create, type MessageInitShape } from "@bufbuild/protobuf";
 import type { Transport } from "@connectrpc/connect";
 import {
   GetSnapshotResponseSchema,
@@ -9,6 +9,7 @@ import {
   ProbeTargetWorktreeResponseSchema,
   SnapshotSchema,
   SubmitOperationResponseSchema,
+  TaskBatchScopeSchema,
   WorktreeEligibility
 } from "@joko/contracts";
 import { AskHelpResponseSchema, CreateHelpFeedbackDraftResponseSchema, ListWorktreeRecycleStatusResponseSchema, ControlWorktreeRecycleResponseSchema, WorktreeRecycleState, WorktreeRecycleReason, WorktreeRecycleAction } from "@joko/contracts";
@@ -17,6 +18,31 @@ import { describe, expect, it, vi } from "vitest";
 import { createOrchestratorGateway } from "./gateway.js";
 
 describe("isolated-workspace gateway", () => {
+  it("submits a pinned task only for an explicit selection with its reviewed revision", async () => {
+    const submits: unknown[] = [];
+    const transport = transportWithSnapshot(async (method, input) => {
+      if (method.localName !== "submitOperation") throw new Error(method.localName);
+      submits.push(input.mutation);
+      return response(method, create(SubmitOperationResponseSchema, {
+        operation: { operationId: input.operationId, connectionId: input.connectionId, state: OperationState.SUCCEEDED,
+          result: { payload: { case: "acknowledgement", value: { accepted: true } } } }
+      }));
+    }, [{ sessionId: "pinned", targetId: "target-1", projectId: "target-1", pinned: true, version: { revision: { value: 9n } },
+      location: { kind: { case: "serviceNode", value: {} } } }]);
+    const gateway = createOrchestratorGateway(profile("selection"), "secret", {}, () => transport);
+    await gateway.connect();
+    const project = create(TaskBatchScopeSchema, { group: { case: "project", value: { targetId: "target-1", targetRevision: { value: 1n } } } });
+    const scope = create(TaskBatchScopeSchema, { group: { case: "selection", value: true } });
+    await expect(gateway.archiveSession("pinned", true, "", { scope: project, sessionRevision: 9n })).rejects.toThrow("task changed");
+    expect(submits).toHaveLength(0);
+    await gateway.archiveSession("pinned", true, "", { scope, sessionRevision: 7n });
+    expect(submits).toMatchObject([{
+      preconditions: [{ entity: { id: "pinned" }, expectedRevision: { value: 7n } }],
+      payload: { case: "archiveSession", value: { sessionId: "pinned", archived: true, taskBatch: scope } }
+    }]);
+    gateway.disconnect();
+  });
+
   it("rejects ambiguous extra-directory approval before dispatch and preserves the exact service root", async () => {
     const submits: unknown[] = [];
     const transport = transportWithSnapshot(async (method, input) => {
@@ -363,7 +389,8 @@ function profile(id: string) {
 }
 
 function transportWithSnapshot(
-  handler: (method: any, input: any) => Promise<any>
+  handler: (method: any, input: any) => Promise<any>,
+  sessions: NonNullable<MessageInitShape<typeof SnapshotSchema>["sessions"]> = []
 ): Transport {
   return {
     unary: vi.fn(async (method: any, _signal: unknown, _timeout: unknown, _headers: unknown, input: any) => {
@@ -371,6 +398,7 @@ function transportWithSnapshot(
         return response(method, create(GetSnapshotResponseSchema, {
           snapshot: create(SnapshotSchema, {
             generation: 1n,
+            sessions,
             resumeCursor: { generation: 1n, sequence: 0n },
             targets: [{
               targetId: "target-1",

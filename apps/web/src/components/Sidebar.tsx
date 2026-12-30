@@ -459,7 +459,7 @@ export interface SidebarProps {
   readonly onToggleSchedule?: (schedule: ScheduleView) => Promise<void>;
   readonly onPreviewScheduleDeletion?: (schedule: ScheduleView) => Promise<ScheduleDeletionPreview>;
   readonly onDeleteSchedule?: (schedule: ScheduleView, disposition: GeneratedSessionDisposition) => Promise<void>;
-  readonly onBulkArchive?: (sessions: readonly SessionView[]) => void;
+  readonly selectionPending?: boolean;
   readonly onBulkDelete?: (sessions: readonly SessionView[]) => void;
   readonly onCopyTaskLink?: (session: SessionView, profileId?: string) => void;
   readonly onExportPortableSession?: (session: SessionView) => void;
@@ -1812,6 +1812,19 @@ function SidebarContent(props: SidebarProps & { readonly recovery: SidebarRecove
     setSelectedSessionIds(new Set());
     selectionAnchorRef.current = undefined;
   };
+  const settleSessionSelection = (completed: ReadonlySet<string>): void => {
+    if (sessionSelectionOwnerRef.current !== sessionSelectionOwnerKey || !completed.size) return;
+    setSelectedSessionIds(current => new Set([...current].filter(id => !completed.has(id))));
+    if (selectionAnchorRef.current && completed.has(selectionAnchorRef.current)) selectionAnchorRef.current = undefined;
+  };
+  const archiveSelectedSessions = (): void => {
+    const sessions = takeVisibleBulkSelection();
+    if (!sessions.length || props.selectionPending) return;
+    props.onTaskBatch?.({
+      ...selectTaskBatch(t("session.archiveSelection"), { case: "selection", value: true }, sessions, true),
+      onSettled: settleSessionSelection
+    });
+  };
 
   const activateSearchOption = (option: SidebarSearchOption | undefined): void => {
     if (option === undefined) return;
@@ -2718,9 +2731,10 @@ function SidebarContent(props: SidebarProps & { readonly recovery: SidebarRecove
         {sidebarNotice !== undefined && props.onNotice === undefined && <p className="sidebar-search__notice" role="status">{sidebarNotice}</p>}
         {!searchPopupOpen && selectedSessions.length > 0 && <div className="sidebar-bulk-actions" role="status">
           <span><strong>{selectedSessions.length}</strong> {t("projects.tasks")}</span>
-          <IconButton label={t("session.archive")} disabled={!selectedSessions.some((session) => !session.archived)} disabledReason={t("session.archive")} onClick={() => { const batch = takeVisibleBulkSelection(); clearSessionSelection(); if (batch.length > 0) props.onBulkArchive?.(batch); }}><Archive aria-hidden="true" /></IconButton>
-          <IconButton label={t("session.delete")} onClick={() => { const batch = takeVisibleBulkSelection(); clearSessionSelection(); if (batch.length > 0) props.onBulkDelete?.(batch); }}><Trash2 aria-hidden="true" /></IconButton>
-          <IconButton label={t("common.dismiss")} onClick={clearSessionSelection}><X aria-hidden="true" /></IconButton>
+          <IconButton label={t("session.archive")} disabled={props.selectionPending || !selectedSessions.some(session => !session.archived)}
+            disabledReason={t(props.selectionPending ? "session.selectionPending" : "session.selectionInactive")} onClick={archiveSelectedSessions}><Archive aria-hidden="true" /></IconButton>
+          <IconButton label={t("session.delete")} disabled={props.selectionPending} disabledReason={t("session.selectionPending")} onClick={() => { const batch = takeVisibleBulkSelection(); clearSessionSelection(); if (batch.length > 0) props.onBulkDelete?.(batch); }}><Trash2 aria-hidden="true" /></IconButton>
+          <IconButton label={t("common.dismiss")} disabled={props.selectionPending} disabledReason={t("session.selectionPending")} onClick={clearSessionSelection}><X aria-hidden="true" /></IconButton>
         </div>}
         {!searchPopupOpen && <SidebarListSettings
           layout={listLayout}

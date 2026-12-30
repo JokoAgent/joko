@@ -475,6 +475,7 @@ function ApplicationWorkspace({ controller, initialInspectorSubagentFocusRequest
   };
   const [taskTagSessionId, setTaskTagSessionId] = useState<string>();
   const [archiveRemoval, setArchiveRemoval] = useState<SessionArchiveDialogRequest>();
+  const [selectionFlight, setSelectionFlight] = useState<symbol>();
   const removeArchivedSessions = useRef<((sessions: readonly SessionView[], navigate?: boolean, fallbackSessionIds?: readonly string[]) => void) | undefined>(undefined);
   const [deleteRemoval, setDeleteRemoval] = useState<SessionDeleteDialogRequest>();
   const [actionError, setActionError] = useState<string>();
@@ -677,6 +678,7 @@ function ApplicationWorkspace({ controller, initialInspectorSubagentFocusRequest
     removalRequestGenerationRef.current += 1;
     setArchiveRemoval(undefined);
     setDeleteRemoval(undefined);
+    setSelectionFlight(undefined);
   }, [removalOwnerId, state.connectionGeneration]);
   const providerModelRefreshLifecycleRef = useRef<ReturnType<typeof createProviderModelRefreshLifecycle> | undefined>(undefined);
   providerModelRefreshLifecycleRef.current ??= createProviderModelRefreshLifecycle({
@@ -3112,6 +3114,12 @@ function ApplicationWorkspace({ controller, initialInspectorSubagentFocusRequest
     }
     return true;
   };
+  const submitSelection = async (action: () => Promise<void>): Promise<void> => {
+    const flight = Symbol();
+    setSelectionFlight(flight);
+    try { await action(); }
+    finally { setSelectionFlight(current => current === flight ? undefined : current); }
+  };
   const setTaskBatchArchived = async (
     review: TaskBatchRequest,
     sessions: readonly SessionView[],
@@ -3141,6 +3149,7 @@ function ApplicationWorkspace({ controller, initialInspectorSubagentFocusRequest
       } catch (error) { firstFailure ??= { error }; }
     }
     if (!current()) return;
+    review.onSettled?.(new Set(completed.map(session => session.id)));
     if (archived && completed.length > 0) {
       const unchangedRoute = controllerRef.current.state.navigationRevision === navigationRevision;
       removeArchivedSessions.current?.(completed, true, unchangedRoute ? originalPaneIds : []);
@@ -3188,7 +3197,9 @@ function ApplicationWorkspace({ controller, initialInspectorSubagentFocusRequest
   ): Promise<void> => {
     if (preflight?.archiveUnavailable === true) return;
     if (taskBatch !== undefined) {
-      await setTaskBatchArchived(taskBatch, sessions, preflight);
+      const apply = () => setTaskBatchArchived(taskBatch, sessions, preflight);
+      if (taskBatch.onSettled) await submitSelection(apply);
+      else await apply();
       return;
     }
     if (!checkArchiveSelection(sessions, true)) return;
@@ -3240,14 +3251,15 @@ function ApplicationWorkspace({ controller, initialInspectorSubagentFocusRequest
   };
   const requestTaskBatch = (selection: TaskBatchSelection): void => {
     if (removalOwnerId === undefined) return;
-    if (selection.sessions.length === 0) { setActionError(t("projects.batchSkipped", selection.skipped)); return; }
+    const skipped = selection.group.scope.group.case === "selection" ? "session.selectionSkipped" : "projects.batchSkipped";
+    if (selection.sessions.length === 0) { setActionError(t(skipped, selection.skipped)); return; }
     const request = ++removalRequestGenerationRef.current;
     runAction("task-group-review", async () => {
       const preview = await controller.getTaskBatchPreview(selection.group.scope, selection.archived, selection.sessions.map(session => session.id));
       if (request !== removalRequestGenerationRef.current || authenticatedConnectionKey(controllerRef.current.state) !== connectionOwner) return;
       const review = reviewTaskBatch(selection, preview);
       if (review === undefined) throw new Error(t("projects.batchChanged"));
-      if (review.sessions.length === 0) throw new Error(t("projects.batchSkipped", review.skipped));
+      if (review.sessions.length === 0) throw new Error(t(skipped, review.skipped));
       const taskBatch = { ...review, ownerId: removalOwnerId, connectionGeneration: state.connectionGeneration };
       if (review.archived) requestArchiveSessions(review.sessions, undefined, taskBatch);
       else if (checkArchiveSelection(review.sessions, false)) setArchiveRemoval({ sessions: review.sessions, taskBatch });
@@ -3791,7 +3803,7 @@ function ApplicationWorkspace({ controller, initialInspectorSubagentFocusRequest
         {...(inboxOwner === undefined ? {} : { onCompleteInboxTask: completeInboxTask })}
         onPrefetchRemoval={prefetchRemoval}
         onDelete={(session) => requestDeleteSessions([session])}
-        onBulkArchive={requestArchiveSessions}
+        selectionPending={selectionFlight !== undefined}
         onBulkDelete={requestDeleteSessions}
         onCopyTaskLink={copyTaskLink}
         onExportPortableSession={setPortableExportSession}

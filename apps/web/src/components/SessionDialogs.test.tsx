@@ -97,6 +97,29 @@ describe("Session removal dialogs", () => {
     expect(onArchive).not.toHaveBeenCalled();
   });
 
+  it("confirms hand-picked pinned tasks and reports busy, already archived and attached selections", async () => {
+    const pinned = { ...active, pinned: true };
+    const chosen = selectTaskBatch("Selected tasks", { case: "selection", value: true }, [
+      pinned, { ...active, id: "busy", state: "running" }, { ...active, id: "done", archived: true }, { ...active, id: "linked" }
+    ], true);
+    expect(chosen.sessions.map(session => session.id)).toEqual([pinned.id, "linked"]);
+    const settled = vi.fn();
+    const review = reviewTaskBatch({ ...chosen, onSettled: settled }, { ...preview, scope: chosen.group.scope });
+    expect(review?.sessions).toEqual([pinned]);
+    expect(review?.skipped).toEqual({ running: 1, attached: 1, inactive: 1, pinned: 0 });
+    expect(review?.onSettled).toBe(settled);
+    expect(reviewTaskBatch(chosen, preview)).toBeUndefined();
+    const onArchive = vi.fn(), onClose = vi.fn();
+    await mount(<ArchiveSessionDialog sessions={[pinned]} batch={review} preflight={{ clean: 1, dirty: 0, unknown: 0 }}
+      t={(key, values) => translate("en", key, values)} onClose={onClose} onArchive={onArchive} />);
+    expect(document.body.textContent).toContain("Archive selected tasks?");
+    expect(document.body.textContent).toContain("Skipped 1 busy, 1 linked and 1 already archived.");
+    await act(async () => cancelButton().click());
+    expect(onClose).toHaveBeenCalledOnce();
+    expect(onArchive).not.toHaveBeenCalled();
+    expect(settled).not.toHaveBeenCalled();
+  });
+
   it("rejects replaced, moved, duplicated and missing project batch members", () => {
     const replaced = selectTaskBatch(target.name, { case: "project", value: { targetId: target.id, targetRevision: { value: 4n } } },
       selection.sessions, true);
@@ -111,7 +134,7 @@ describe("Session removal dialogs", () => {
 
   it("confirms project batch restoration without destructive archive warnings", async () => {
     const archived = { ...active, archived: true, pinned: true };
-    const project = reviewTaskBatch({ ...selection, archived: false, sessions: [archived], skipped: { running: 0, pinned: 0, attached: 0 } },
+    const project = reviewTaskBatch({ ...selection, archived: false, sessions: [archived], skipped: { running: 0, pinned: 0, attached: 0, inactive: 0 } },
       { ...preview, archived: false, members: preview.members.slice(-1) });
     const onArchive = vi.fn();
     await mount(<ArchiveSessionDialog sessions={[archived]} batch={project}
