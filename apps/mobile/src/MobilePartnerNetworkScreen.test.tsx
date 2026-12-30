@@ -28,7 +28,8 @@ type ListMeasurements = {
 type ViewItem = Pick<contract.PartnerNetworkMessage, "id" | "sequence">;
 type Viewable = (input: { viewableItems: { item: ViewItem; isViewable: boolean }[] }) => void;
 const hardware = vi.hoisted(() => ({ back: undefined as (() => boolean) | undefined, keyboardVisible: false }));
-const native = vi.hoisted(() => ({ composer: undefined as MobileComposerRichInputProps | undefined, id: 0, openURL: vi.fn(async () => undefined), alert: vi.fn(),
+const native = vi.hoisted(() => ({ composer: undefined as MobileComposerRichInputProps | undefined, id: 0,
+  openURL: vi.fn<(url: string) => Promise<void>>().mockResolvedValue(undefined), alert: vi.fn(),
   scrollToIndex: vi.fn(), scrollToEnd: vi.fn(), geometry: {} as ListMeasurements, viewable: undefined as Viewable | undefined, timeline: [] as ViewItem[] }));
 vi.mock("expo-crypto", () => ({ randomUUID: () => `operation-${++native.id}` }));
 const copyInvitation = vi.hoisted(() => vi.fn(async (_link: string) => true));
