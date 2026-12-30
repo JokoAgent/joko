@@ -143,6 +143,36 @@ it("publishes complete guarded pages, fetches only requested resources, revalida
   expect(native.stop).toHaveBeenCalledExactlyOnceWith(token);
 });
 
+it.each(["revoked", "replaced", "aborted"])("starts both game metadata reads on one click and withholds the guide when %s", async fault => {
+  const local = new AbortController();
+  const html = "<p>Play</p>", entrySha256 = createHash("sha256").update(html).digest("hex");
+  const data = new TextEncoder().encode('{"title":"Local"}');
+  const resources = ["game.json", "locales/en.json"].map(path => ({ path, byteLength: data.length, sha256: metadata(data, "").sha256Hex }));
+  const revision = createHash("sha256").update(shortcutPreviewIndex(entrySha256, true, true, resources)).digest("hex");
+  const response = create(ExtensionCardServicePollShortcutPreviewResponseSchema, {
+    active: true, revision, html, entrySha256, resources, immersive: true, play: true
+  });
+  let active = true;
+  let resume!: () => void;
+  const blocked = new Promise<void>(resolve => { resume = resolve; });
+  const resource = vi.fn(async (value: string, path: string, sha256: string, offset: number) => {
+    if (path === "game.json") await blocked;
+    return create(ExtensionCardServiceReadShortcutResourceResponseSchema, {
+      revision: path === "locales/en.json" && fault === "replaced" ? "another" : value, sha256, offset, data
+    });
+  });
+  const owner = { sessionId: "task", clickId: "one", current: () => active, close: vi.fn(), resource, poll: vi.fn() };
+  const page = openShortcutDocument(owner, response, "en", "", local.signal, vi.fn());
+  const started = resource.mock.calls.map(([id, path]) => [id, path]);
+  if (fault === "revoked") active = false;
+  if (fault === "aborted") local.abort();
+  resume();
+  await expect(page).rejects.toThrow();
+  expect(started).toEqual([[revision, "game.json"], [revision, "locales/en.json"]]);
+  expect(owner.poll).not.toHaveBeenCalled();
+  expect(native.startOnDemand).not.toHaveBeenCalled();
+});
+
 it("serves a private game snapshot, validates localized resources in chunks and rejects changed bytes", async () => {
   const f = await fixture();
   const data = new Map([

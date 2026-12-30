@@ -99,8 +99,10 @@ async function gameInfo(files: ReadonlyMap<string, ExtensionCardPreviewResource>
       return value && typeof value === "object" && !Array.isArray(value) ? value : {};
     } catch { return {}; }
   };
-  const game = await metadata("game.json");
-  const translation = (await metadata("locales/" + locale + ".json"))._meta;
+  // Both files belong to the same verified revision. Start the localized
+  // guide before the base guide returns, and publish only after both checks.
+  const [game, localized] = await Promise.all([metadata("game.json"), metadata("locales/" + locale + ".json")]);
+  const translation = localized._meta;
   const translated = translation && typeof translation === "object" && !Array.isArray(translation) ? translation as Record<string, unknown> : {};
   const text = (value: unknown, length: number) => typeof value === "string" ? value.trim().slice(0, length) : "";
   const field = (name: string, length: number) => text(translated[name], length) || text(game[name], length);
