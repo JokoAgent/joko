@@ -33,11 +33,12 @@ function buildTerminalReader(temporary, environment) {
   const signed = join(temporary, "reader.apk");
   mkdirSync(classes);
   run(join(environment.JAVA_HOME, "bin", "javac"), ["--release", "11", "-classpath", platform, "-d", classes,
-    join(source, "TerminalReader.java"), join(source, "DiagramPinch.java"),
+    join(source, "TerminalReader.java"), join(source, "QrReceiver.java"), join(source, "DiagramPinch.java"),
     join(source, "DiagramSurface.java"), join(source, "DiagramSurfaceTest.java")]);
   run(join(environment.JAVA_HOME, "bin", "java"), ["-cp", classes, "app.joko.test.terminalreader.DiagramSurfaceTest"]);
   run(join(tools, "d8"), ["--lib", platform, "--min-api", "34", "--output", classes,
     join(classes, "app", "joko", "test", "terminalreader", "TerminalReader.class"),
+    join(classes, "app", "joko", "test", "terminalreader", "QrReceiver.class"),
     join(classes, "app", "joko", "test", "terminalreader", "DiagramSurface.class"),
     join(classes, "app", "joko", "test", "terminalreader", "DiagramPinch.class")]);
   run(join(tools, "aapt2"), ["link", "-I", platform, "--manifest", join(source, "AndroidManifest.xml"), "-o", unsigned]);

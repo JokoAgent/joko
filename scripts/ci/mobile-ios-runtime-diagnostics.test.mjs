@@ -12,12 +12,16 @@ import { assertNoNativeModuleError, isSimulatorStartupTimeout, isUiRunnerAccessi
   recoverSimulatorApplicationLaunch, requireSimulatorApplicationContainer, stopOwnedMetroGroup, stopOwnedPdfFixtureProcess, summarizeProcesses } from "./mobile-ios-runtime-diagnostics.mjs";
 
 test("requires the original task's private challenge, one check and confirmed cancellation on iOS", () => {
-  const observations = { start: { verified: true }, checked: { verified: true }, cancelled: { verified: true } };
-  const names = ["private-input-open", "private-input-checked", "private-input-cancelled"];
+  const digest = "f1".repeat(32);
+  const observations = { start: { verified: true }, checked: { verified: true }, cancelled: { verified: true },
+    login: { verified: true, digest }, returned: { verified: true, digest } };
+  const names = ["private-input-open", "private-input-checked", "private-input-cancelled", "login-qr-chooser", "login-qr-returned"];
   const steps = names.map(name => ({ name, screenshotExported: true }));
   assert.deepEqual(privateInputPhases, Object.keys(observations));
   assert.deepEqual(privateInputScreenshots, names);
   assert.equal(privateInputVerified(observations, steps), true);
+  assert.equal(privateInputVerified({ ...observations, returned: { verified: true, digest: "ff".repeat(32) } }, steps), false);
+  assert.equal(privateInputVerified({ ...observations, login: { verified: true }, returned: { verified: true } }, steps), false);
   for (const phase of privateInputPhases) {
     assert.equal(privateInputVerified({ ...observations, [phase]: { verified: false } }, steps), false);
   }

@@ -14,7 +14,7 @@ import { nativeHandoffProfiles, nativeHandoffReceiverId, provisionNativeHandoff 
 import { provisionNativeGroupHtml } from "./native-mobile-group-html-fixture.js";
 import { nativeLocalGroupName, nativeNetworkGroupName, observeNativeGroupPhoto, provisionNativeGroupPhotos } from "./native-mobile-group-photo-fixture.js";
 import { nativeMobileImportFixture } from "./native-mobile-import-fixture.js";
-import { provisionMobileVerification } from "./native-mobile-input-handoff-fixture.js";
+import { mobileLoginQrWindow, provisionMobileVerification } from "./native-mobile-input-handoff-fixture.js";
 import { assertMobileUsageComparison, interruptMobileCatalog, provisionMobileComputer } from "./native-mobile-computer-fixture.js";
 import { provisionNativeMobileDeviceTerminal } from "./native-mobile-device-terminal-fixture.js";
 import { mobileFavoriteModel, nativeMobileModelProfile, provisionMobileModelFavorites } from "./native-mobile-model-fixture.js";
@@ -32,9 +32,10 @@ async function observePdfTask(): Promise<void> {
   setupStep("child-started");
   const profile = nativeMobileModelProfile([{ key: capabilityNames.workspaceFiles, supported: true }]);
   const externalImport = nativeMobileImportFixture();
+  const login = await mobileLoginQrWindow();
   let openedForSimulator = false;
   const fixture = await OrchestratorE2eFixture.start({ ...externalImport.fixtureOptions, profiles: nativeHandoffProfiles(profile),
-    distinctBackendWorkspaceIds: true, partnerGroups: true, taskSharing: true, deviceTerminals: true, inputHandoff: true,
+    distinctBackendWorkspaceIds: true, partnerGroups: true, taskSharing: true, deviceTerminals: true, inputHandoff: login.source,
     serverId: "ios-workspace-pdf", webRtc: true, collaborationGoals: true,
     observeDeviceTerminal(method, status) {
       if (openedForSimulator && process.connected) process.send?.({ kind: "simulatorDeviceTerminal", method, status });
@@ -243,14 +244,16 @@ async function observePdfTask(): Promise<void> {
 
     const originalRuns = runIds();
     let verification: Awaited<ReturnType<typeof provisionMobileVerification>> | undefined;
+    let finishLogin: (() => void) | undefined;
     let requestId: string | undefined;
     observePrivateInput = message => {
       if (!openedForSimulator || !process.connected || !message || typeof message !== "object"
         || !("kind" in message) || message.kind !== "private-input-read" || !("phase" in message)) return;
       const { phase } = message;
-      if (phase !== "start" && phase !== "checked" && phase !== "cancelled") return;
+      if (phase !== "start" && phase !== "checked" && phase !== "cancelled" && phase !== "login" && phase !== "returned") return;
       const reply = (verified: boolean) => {
-        if (process.connected) process.send?.({ kind: "private-input-receipt", phase, verified });
+        if (process.connected) process.send?.({ kind: "private-input-receipt", phase, verified,
+          ...(verified && phase === "login" ? { digest: login.sha256 } : {}) });
       };
       void (async () => {
         if (phase === "start") {
@@ -259,6 +262,18 @@ async function observePdfTask(): Promise<void> {
         }
         const card = verification;
         if (!card || JSON.stringify(runIds()) !== JSON.stringify(originalRuns)) return false;
+        if (phase === "login") {
+          if (finishLogin || card.ends !== 1 || card.checks !== 1) return false;
+          finishLogin = await login.open(fixture, sessionId);
+          const { tasks } = await manager.clients.inputHandoff.listInputHandoffTasks({});
+          return tasks.length === 1 && tasks[0]?.requestId !== requestId
+            && tasks[0]?.sessionId === sessionId && tasks[0].generation === generation;
+        }
+        if (phase === "returned") {
+          if (!finishLogin) return false;
+          finishLogin();
+          return (await manager.clients.inputHandoff.listInputHandoffTasks({})).tasks.length === 0;
+        }
         if (phase === "checked") await waitFor(async () => card.checks, value => value === 1, "one private account check");
         if (phase === "cancelled") await waitFor(async () => card.ends, value => value === 1, "the original verification cancellation");
         const { tasks } = await manager.clients.inputHandoff.listInputHandoffTasks({});

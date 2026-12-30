@@ -1,7 +1,15 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="app.joko.test.terminalreader">
     <uses-sdk android:minSdkVersion="34" android:targetSdkVersion="36" />
-    <application android:testOnly="true" android:allowBackup="false" />
+    <application android:testOnly="true" android:allowBackup="false">
+        <activity android:name=".QrReceiver" android:enabled="false" android:exported="true" android:label="Joko QR test">
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="image/jpeg" />
+            </intent-filter>
+        </activity>
+    </application>
     <instrumentation android:name=".TerminalReader" android:targetPackage="app.joko.test.terminalreader" />
     <instrumentation android:name=".DiagramPinch" android:targetPackage="app.joko.test.terminalreader" />
 </manifest>

@@ -563,7 +563,8 @@ function startWorkspacePdfFixture() {
     } else if (message.kind === "paired-draft-receipt" && pairedDraftRequests.has(message.phase)) {
       pairedDraftReceipts.set(message.phase, { verified: message.verified === true, text: message.text });
     } else if (message.kind === "private-input-receipt" && privateInputRequests.has(message.phase)) {
-      privateInputReceipts.set(message.phase, { verified: message.verified === true });
+      privateInputReceipts.set(message.phase, { verified: message.verified === true,
+        ...(message.phase === "login" && /^[a-f0-9]{64}$/u.test(message.digest) ? { digest: message.digest } : {}) });
     } else if (message.kind === "wallpaper-sample-receipt" && wallpaperSampleRequested) {
       wallpaperSampleVerified = message.verified === true;
     } else if (message.kind === "runtime-handoff-receipt" && runtimeHandoffRequested) {
@@ -811,6 +812,7 @@ async function runConnectionUiTests(app, metroLocation, expectedSha, expectedHas
   let requests = 0, unexpectedRequests = 0, screenshotCount = 0;
   let testAttempt = 0, testStartedAt;
   let protectedPdfShare, protectedPdfShareFinished;
+  let loginQrRead;
   let widgetUsage, widgetRead;
   const progress = [];
   const probe = createHttpServer((request, response) => {
@@ -859,6 +861,19 @@ async function runConnectionUiTests(app, metroLocation, expectedSha, expectedHas
       request.resume();
       const receipt = workspacePdf?.privateInputReceipt(privatePhase);
       if (!receipt) { response.writeHead(workspacePdf === undefined ? 204 : 202); response.end(); return; }
+      if (privatePhase === "returned" && receipt.verified && !receipt.digest) {
+        loginQrRead ??= (async () => {
+          const container = await sim("get_app_container", owner.simulatorUdid, owner.bundleId, "data");
+          const cache = join(container, "Library", "Caches", "joko-input-handoff-qr");
+          if (!lstatSync(cache).isDirectory()) throw new Error("Missing the system share directory.");
+          const files = readdirSync(cache, { withFileTypes: true })
+            .filter(entry => entry.isFile() && /^qr-[a-f0-9-]{36}[.]jpg$/iu.test(entry.name));
+          if (files.length !== 1) throw new Error("Expected exactly one shared sign-in image.");
+          receipt.digest = await hashFile(join(cache, files[0].name));
+          receipt.verified = receipt.digest === workspacePdf.privateInputObservations().login?.digest;
+        })().catch(() => { receipt.verified = false; });
+        response.writeHead(202); response.end(); return;
+      }
       response.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" });
       response.end(JSON.stringify({ verified: String(receipt.verified) }));
       return;

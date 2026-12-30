@@ -907,6 +907,38 @@ final class JokoConnectionUITests: XCTestCase {
         waitForTaskRead(title, composer: taskMessageEditors.firstMatch, timeout: 20)
         XCTAssertFalse(app.staticTexts["Input requests are temporarily unavailable."].firstMatch.exists)
         screenshot("private-input-cancelled")
+
+        try observe("login")
+        wait(app.staticTexts["Sign in to Garden"].firstMatch, "exists == true", timeout: 20)
+        try action("View sign-in QR code").tap()
+        _ = try action("Copy QR image")
+        XCTAssertFalse(app.buttons["Check account"].firstMatch.exists)
+        let share = try action("Share QR image")
+        share.tap()
+        // Inspect the system sheet without activating any destination. The
+        // supervisor hashes the actual app-container JPEG after dismissal.
+        let activities = app.descendants(matching: .any).matching(NSPredicate(
+            format: "label IN %@ OR identifier IN %@", ["Save Image", "Copy Photo", "Copy", "Save to Files"],
+            ["com.apple.UIKit.activity.SaveToCameraRoll", "com.apple.DocumentManagerUICore.SaveToFiles"]))
+        let sheet = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            !share.isHittable && activities.allElementsBoundByIndex.contains { $0.isHittable && $0.isEnabled }
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [sheet], timeout: 25), .completed, "Expected the system image share sheet.")
+        screenshot("login-qr-chooser")
+        let close = app.buttons.matching(NSPredicate(format: "label IN %@", ["Close", "Cancel", "Close share sheet"]))
+            .allElementsBoundByIndex.filter { $0.isEnabled && $0.isHittable }
+        if close.count == 1 {
+            close[0].tap()
+        } else {
+            let activity = try XCTUnwrap(activities.allElementsBoundByIndex.first { $0.isHittable })
+            activity.swipeDown(velocity: .fast)
+        }
+        wait(share, "exists == true AND enabled == true AND hittable == true", timeout: 20)
+        screenshot("login-qr-returned")
+        try action("Close").tap()
+        try observe("returned")
+        wait(app.buttons["View sign-in QR code"].firstMatch, "exists == false", timeout: 20)
+        waitForTaskRead(title, composer: taskMessageEditors.firstMatch, timeout: 20)
     }
 
     private func checkAutomationDraft() {

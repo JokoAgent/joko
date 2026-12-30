@@ -1,14 +1,16 @@
+import { createHash } from "node:crypto";
 import { chromium, type Browser } from "playwright-core";
 import { expect, it, vi } from "vitest";
 import { OrchestratorE2eFixture, pairMountedNode, routeFixtureDiscovery, waitFor } from "./fixture.js";
-import { provisionMobileVerification } from "./native-mobile-input-handoff-fixture.js";
+import { mobileLoginQrWindow, provisionMobileVerification } from "./native-mobile-input-handoff-fixture.js";
 import { createSessionMutation, sessionIdFrom, submit } from "./operations.js";
 
 const browserPath = process.env.JOKO_BROWSER_EXECUTABLE, webDirectory = process.env.JOKO_MOUNTED_WEB_DIR;
 const mountedIt = browserPath && webDirectory ? it : it.skip;
 
 mountedIt("retries the original private QR read in the task without refreshing, exporting or submitting it", { timeout: 90_000 }, async () => {
-  const fixture = await OrchestratorE2eFixture.start({ webDirectory, inputHandoff: true });
+  const login = await mobileLoginQrWindow();
+  const fixture = await OrchestratorE2eFixture.start({ webDirectory, inputHandoff: login.source });
   let browser: Browser | undefined;
   try {
     const { clients, connectionId } = await fixture.pair("Verification inspector");
@@ -60,6 +62,29 @@ mountedIt("retries the original private QR read in the task without refreshing, 
     await waitFor(async () => verification.ends, value => value === 1, "the private request to close");
     expect(decisions.mock.calls.map(([, decision]) => decision.action)).toEqual(["done", "cancel"]);
     expect((await clients.inputHandoff.listInputHandoffTasks({})).tasks).toEqual([]);
+    // The automatic challenge left the original navigation and details open.
+    // Return to the task before opening its ordinary sign-in card by hand.
+    await page.getByLabel("Task navigation").getByRole("button", { name: "Close navigation", exact: true }).click();
+    await page.locator(".inspector-dock-layout").getByRole("button", { name: "Close details", exact: true }).click();
+    await page.locator(".input-handoff-card").getByRole("button", { name: "Check account", exact: true }).waitFor({ state: "detached" });
+    const finish = await login.open(fixture, sessionId);
+    const garden = page.locator(".input-handoff-card").filter({ hasText: "Sign in to Garden" });
+    await garden.getByRole("button", { name: "View sign-in QR code", exact: true }).click({ timeout: 15_000 });
+    const image = dialog.locator("img.input-handoff-picture");
+    const src = await image.getAttribute("src", { timeout: 15_000 });
+    const active = (await clients.inputHandoff.listInputHandoffTasks({})).tasks;
+    expect(active).toHaveLength(1);
+    expect(active[0]?.sessionId).toBe(sessionId);
+    expect(pictures.mock.calls.at(-1)?.[0]).toBe(active[0]?.requestId);
+    expect(pictures.mock.calls.at(-1)?.[0]).not.toBe(pictures.mock.calls[0]?.[0]);
+    expect(src?.startsWith("data:image/jpeg;base64,")).toBe(true);
+    expect(createHash("sha256").update(Buffer.from(src!.split(",")[1]!, "base64")).digest("hex")).toBe(login.sha256);
+    expect(await dialog.getByRole("button", { name: "Copy QR code image" }).isEnabled()).toBe(true);
+    expect(await dialog.getByRole("button", { name: "Check account" }).count()).toBe(0);
+    await page.keyboard.press("Escape");
+    await dialog.waitFor({ state: "hidden" });
+    finish();
+    expect(decisions.mock.calls.map(([, decision]) => decision.action)).toEqual(["done", "cancel"]);
     expect(fixture.application.store.listRuns({ sessionId })).toHaveLength(0);
     expect(fixture.adapter().sendCalls).toHaveLength(0);
   } finally {

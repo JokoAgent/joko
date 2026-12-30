@@ -7,7 +7,7 @@ import { createServer as createHttpServer, type IncomingMessage, type ServerResp
 import type { Duplex } from "node:stream";
 import type { BrowserContext, Page } from "playwright-core";
 import { replaceEndpointTrust, type EndpointTransport } from "@joko/connection-transport/trust";
-import { DeviceKind } from "@joko/contracts";
+import { DeviceKind, type HandoffDriver } from "@joko/contracts";
 
 import type { AdapterContext, BlobRef, PromptInput } from "@joko/core";
 import {
@@ -121,7 +121,7 @@ export interface FixtureOptions {
   readonly terminals?: OrchestratorApplication["terminals"];
   readonly idleTaskArchive?: boolean;
   readonly deviceTerminals?: boolean;
-  readonly inputHandoff?: boolean;
+  readonly inputHandoff?: true | { readonly driver: HandoffDriver; readonly hostPid: number };
   readonly observeDeviceTerminal?: (method: string, status?: number) => void;
   readonly codeHostProviders?: OrchestratorApplication["codeHostProviders"];
   readonly historyMaintenanceClock?: () => number;
@@ -620,11 +620,12 @@ export class OrchestratorE2eFixture {
       vault: await CredentialVault.open(join(dataDirectory, 'credentials', 'master.key')), storagePath: join(dataDirectory, 'credentials', 'records.json') }) : undefined;
     if (serviceCredentials && !auxiliaryServices?.credentials) await serviceCredentials.initialize();
     const accessCredentials = options.serverAccess ? serviceCredentials : undefined;
-    const nativeInputHandoff = options.inputHandoff ? new NativeInputHandoffHost(connections) : undefined;
+    const source = options.inputHandoff;
+    const nativeInputHandoff = source ? new NativeInputHandoffHost(connections) : undefined;
     const inputDisabled = (id: string) => !!partnerStore.getSessionLink(id) || !!store.findCollaborationWorkerBySession(id)
       || store.findSessionRuntimePolicy(id)?.policy === "review_read_only";
     const inputHandoff = nativeInputHandoff && serviceCredentials && new InputHandoffCoordinator({
-      credentials: serviceCredentials, native: nativeInputHandoff,
+      credentials: serviceCredentials, native: typeof source === "object" ? { createDriver: () => source } : nativeInputHandoff,
       isDisabledForSession: async sessionId => inputDisabled(sessionId),
       captureScope: identity => {
         const workspace = sessionHost.captureToolWorkspace(identity);

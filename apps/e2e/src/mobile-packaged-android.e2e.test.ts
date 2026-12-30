@@ -16,7 +16,7 @@ import { afterEach, expect, it, vi } from "vitest";
 
 import { OrchestratorE2eFixture, waitFor, type PairedClient } from "./fixture.js";
 import { firstNativePairedDraft, nativeMobileDraftFixture, nativePairedRouteEdit, pairedProjectLinkLabel, pairedTaskLinkLabel, secondNativePairedDraft } from "./native-mobile-draft-fixture.js";
-import { provisionMobileVerification } from "./native-mobile-input-handoff-fixture.js";
+import { mobileLoginQrWindow, provisionMobileVerification } from "./native-mobile-input-handoff-fixture.js";
 import { nativeHandoffPriorInput, nativeHandoffProfiles, nativeHandoffReceiverId, nativeHandoffReply, nativeHandoffTaskTitle, NativeMobileHandoffReceiver, provisionNativeHandoff } from "./native-mobile-handoff-fixture.js";
 import { observeNativeGroupPhoto, provisionNativeGroupPhotos } from "./native-mobile-group-photo-fixture.js";
 import { provisionNativeGroupHtml } from "./native-mobile-group-html-fixture.js";
@@ -56,6 +56,8 @@ const evidenceSteps = {
   "restore-canonical-file": { action: "lifecycle", assertions: ["restored-file-contents", "restored-line-focus", "no-duplicate-dispatch", "one-persisted-run", "one-mobile-connection", "no-application-crash", "run-succeeded"] },
   "system-back-from-files": { action: "navigation", assertions: ["opened-task-files-root", "system-back-restores-same-task"] },
   "check-private-input": { action: "input-handoff", assertions: ["original-task-private-request", "current-private-qr-without-plaintext-or-export", "check-keeps-request-open", "cancellation-confirmed", "no-extra-run"] },
+  "share-login-qr": { action: "input-handoff", assertions: ["ordinary-qr-only", "owned-android-chooser",
+    "delayed-read-only-jpeg-grant", "original-qr-sha256", "original-request-without-input-or-new-run"] },
   "zoom-workspace-diagram": { action: "gesture", assertions: ["rendered-original-mermaid", "two-finger-native-pinch", "larger-painted-node", "source-and-fresh-render"] },
   "browse-workspace-html": { action: "resource-navigation", assertions: ["canonical-html-link", "child-document-fragment", "back-and-forward", "document-reload"] },
   "open-isolated-html-website": { action: "native-address", assertions: ["native-address-entry", "website-request-received", "website-rendered", "no-node-credentials", "return-to-file-history"] },
@@ -109,6 +111,7 @@ type EvidenceScreenshot = "header" | "device-terminal" | "actions" | "timeline" 
   | "connection-add" | "connection-error" | "connection-identity-error" | "actions-scrolled" | "actions-menu-error" | "share-selection" | "share-selection-error"
   | "native-user-quote-menu" | "native-assistant-quote-menu"
   | "private-input" | "paired-draft-reopened" | "paired-draft-reopen-error" | "paired-draft-after-scroll-error"
+  | "login-qr-chooser" | "login-qr-received" | "login-qr-error"
   | "native-user-message-quote" | "native-assistant-message-quote" | "native-message-quote-error" | "html-guide" | "html-website"
   | "html-guide-link" | "html-guide-chapter" | "html-guide-back" | "html-guide-forward" | "task-model-favorites" | "new-task-model-favorites"
   | "diagram-original" | "diagram-zoomed" | "diagram-source" | "diagram-restored"
@@ -379,8 +382,9 @@ async function runNativeScenario(): Promise<void> {
   ]);
   const externalImport = nativeMobileImportFixture();
   const terminalRequests: NonNullable<AndroidEvidence["deviceTerminal"]> = evidence!.deviceTerminal = [];
+  const login = await mobileLoginQrWindow();
   fixture = await OrchestratorE2eFixture.start({ ...externalImport.fixtureOptions, profiles: nativeHandoffProfiles(profile),
-    distinctBackendWorkspaceIds: true, partnerGroups: true, taskSharing: true, deviceTerminals: true, inputHandoff: true,
+    distinctBackendWorkspaceIds: true, partnerGroups: true, taskSharing: true, deviceTerminals: true, inputHandoff: login.source,
     observeDeviceTerminal(method, status) {
       if (terminalRequests.length < 128) terminalRequests.push({ method, afterMs: elapsed(), ...(status === undefined ? {} : { status }) });
     },
@@ -887,6 +891,44 @@ async function runNativeScenario(): Promise<void> {
   expect((await manager.clients.inputHandoff.listInputHandoffTasks({})).tasks).toEqual([]);
   expect(current.adapter(profile.id).sendCalls.map(input => input.text)).toEqual([prompt]);
   expect(current.application.store.listRuns({ sessionId })).toHaveLength(1);
+  await completeStep();
+
+  await beginStep("share-login-qr");
+  if (!readerInstalled) throw new Error("Missing the test-signed QR receiver on the isolated AVD.");
+  const receiver = readerPackage + "/.QrReceiver";
+  await adb("shell", "pm", "enable", receiver);
+  try {
+    const finish = await login.open(current, sessionId);
+    const action = (label: string) => (node: AndroidUiNode) => node.enabled && node.clickable && shows(node, label);
+    await waitNode(action("View sign-in QR code"), "the ordinary login code on the original task");
+    await tap("View sign-in QR code");
+    await waitFor(nodes, items => items.some(action("Share QR image")) && items.some(action("Copy QR image"))
+      && !items.some(node => shows(node, "Check account")), "the ordinary QR actions");
+    await tap("Share QR image");
+    const select = async (target: (node: AndroidUiNode) => boolean, label: string) => {
+      const items = await waitFor(nativeHierarchy, rows => rows.some(target), label, 25_000);
+      const matches = items.filter(target);
+      expect(matches).toHaveLength(1);
+      return matches[0]!;
+    };
+    const choice = await select(node => (node.packageName === "com.android.intentresolver"
+      || node.packageName === "com.google.android.intentresolver") && shows(node, "Joko QR test"), "the local QR receiver in the system chooser");
+    await screenshot("login-qr-chooser");
+    await interaction("tap", () => tapNode(choice));
+    const read = await select(node => node.packageName === readerPackage && action("Read shared QR")(node), "the delayed receiver action");
+    await interaction("tap", () => tapNode(read));
+    await select(node => node.packageName === readerPackage && shows(node, "Received " + login.sha256), "the exact verified JPEG digest");
+    await screenshot("login-qr-received");
+    await interaction("system-back", () => adb("shell", "input", "keyevent", "KEYCODE_BACK"));
+    await waitFor(nodes, items => items.some(node => node.text === taskName) && items.some(action("View sign-in QR code"))
+      && !items.some(node => shows(node, "Share QR image")), "the original request after the chooser closed", 40_000);
+    finish();
+    expect((await manager.clients.inputHandoff.listInputHandoffTasks({})).tasks).toEqual([]);
+    expect(current.adapter(profile.id).sendCalls.map(input => input.text)).toEqual([prompt]);
+  } catch (error) {
+    await screenshot("login-qr-error").catch(() => undefined);
+    throw error;
+  } finally { await adb("shell", "pm", "disable", receiver); }
   await completeStep();
 
   await beginStep("zoom-workspace-diagram");
