@@ -36,6 +36,13 @@ export interface MobileProjectApi {
   save(patch: MobileProjectPatch, signal: AbortSignal): Promise<"saved" | "pending" | "refresh" | "changed">;
 }
 
+/** Omit Session and Worker directories from project lists and project search. */
+export function registeredProjectWorkspaces(owner: Snapshot | undefined): WorkspaceDescriptor[] {
+  if (!owner) return [];
+  const roots = new Map(owner.targets.map(target => [target.targetId, target.workspaceId]));
+  return owner.workspaces.filter(row => row.workspaceId && row.workspaceId === roots.get(row.targetId));
+}
+
 export function editableProject(owner: Snapshot | undefined, targetId: string) {
   const targets = owner?.targets.filter(row => row.targetId === targetId);
   const target = targets?.length === 1 ? targets[0] : undefined;

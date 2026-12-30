@@ -43,9 +43,19 @@ export function remoteMachineProfileKey(profile: ConnectionProfile): string {
   return `${profile.id}\u0000${profile.origin}\u0000${profile.serverId}\u0000${profile.endpointPublicKey ?? ""}\u0000${profile.transportKind ?? "https"}`;
 }
 
+/** A Target may also have task checkouts. Only its registered root identifies the project. */
+export function registeredProjectWorkspaces({ targets, workspaces }: Pick<AppSnapshot, "targets" | "workspaces">) {
+  const roots = new Map(targets.map(target => [target.id, target.workspaceId]));
+  return workspaces.filter(row => row.id && row.id === roots.get(row.targetId));
+}
+
+export function projectWorkspacePaths(snapshot: Pick<AppSnapshot, "targets" | "workspaces">) {
+  return new Map(registeredProjectWorkspaces(snapshot).map(row => [row.targetId, row.serverPath]));
+}
+
 /** Navigation projects are independent of the execution target sent to a Backend. */
 export function navigationProjectSessionIds(snapshot: Pick<AppSnapshot, "targets" | "workspaces" | "sessions">): ReadonlyMap<string, readonly string[]> {
-  const workspaces = new Set(snapshot.workspaces.filter(workspace => workspace.kind === "userProject").map(workspace => workspace.targetId));
+  const workspaces = new Set(registeredProjectWorkspaces(snapshot).filter(workspace => workspace.kind === "userProject").map(workspace => workspace.targetId));
   const projects = new Map<string, string[]>(snapshot.targets.filter(target => !target.archived && workspaces.has(target.id))
     .map(target => [target.id, []]));
   for (const session of snapshot.sessions) {
@@ -121,7 +131,7 @@ export function machineCacheFromSnapshot(profile: ConnectionProfile, snapshot: A
   const targets = new Map(snapshot.targets.map((target) => [target.id, target] as const));
   const backends = new Map(snapshot.backends.map(backend => [backend.id, backend.name] as const));
   const schedulesBySession = new Map(snapshot.schedules.flatMap(schedule => schedule.sessionId === undefined ? [] : [[schedule.sessionId, schedule.name] as const]));
-  const navigationTargets = new Set(snapshot.workspaces.filter(workspace => workspace.kind === "userProject").map(workspace => workspace.targetId));
+  const navigationTargets = new Set(registeredProjectWorkspaces(snapshot).filter(workspace => workspace.kind === "userProject").map(workspace => workspace.targetId));
   const interactions = new Map(snapshot.interactions.map((interaction) => [interaction.sessionId, interaction.kind] as const));
   const cursor = snapshot.generation > 0n && snapshot.cursor >= 0n
     ? { generation: snapshot.generation.toString(), sequence: snapshot.cursor.toString() }

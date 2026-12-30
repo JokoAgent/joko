@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { schedulePrecheckSummary, timedPullRequestCheck, type ProjectAutomationPreview } from "@joko/contracts";
 import { MobileModelSpeedControl } from "./MobileModelSpeedControl";
+import { registeredProjectWorkspaces } from "./mobile-projects";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { MobileKeyboardAvoidingView, useMobileKeyboardState } from "./MobileKeyboardAvoidingView";
 import { usesBottomMobileSearch } from "./keyboard-layout";
@@ -159,7 +160,7 @@ function PairedAutomations({ colors, state, locale, client, onBack, onOpenTask, 
   const [deleting, setDeleting] = useState<MobileAutomationSchedule>();
   const [reviewTarget, setReviewTarget] = useState<string>();
   const projects = useMemo(() => mobileAutomationTargetOptions(state.owner).filter(target => target.projectAutomationEligible &&
-    state.owner?.workspaces.some(workspace => workspace.workspaceId === target.workspaceId && workspace.trusted)), [state.owner]);
+    state.owner?.workspaces.some(workspace => workspace.targetId === target.targetId && workspace.workspaceId === target.workspaceId && workspace.trusted)), [state.owner]);
   const automations = state.automations;
   const pendingProjects = projects.filter(target => automations.pendingProjectTargetIds?.includes(target.targetId));
   const wide = width >= 700;
@@ -179,11 +180,11 @@ function PairedAutomations({ colors, state, locale, client, onBack, onOpenTask, 
   );
   const groups = useMemo(() => {
     if (!normalizedQuery) return groupMobileAutomationSchedules(schedules, automations.filter);
-    const workspaces = new Map(state.owner?.workspaces.map(workspace => [workspace.targetId, workspace] as const));
+    const workspaces = new Map(registeredProjectWorkspaces(state.owner).map(workspace => [workspace.targetId, workspace] as const));
     const filtered = schedules.filter(schedule => [schedule.displayName, schedule.inputText, state.node?.displayName,
       workspaces.get(schedule.targetId)?.serverPathDisplay].some(value => value?.toLowerCase().includes(normalizedQuery)));
     return groupMobileAutomationSchedules(filtered, automations.filter);
-  }, [automations.filter, schedules, normalizedQuery, state.node?.displayName, state.owner?.workspaces]);
+  }, [automations.filter, schedules, normalizedQuery, state.node?.displayName, state.owner?.targets, state.owner?.workspaces]);
   const selected = automations.schedules.find((schedule) => schedule.scheduleId === automations.selectedScheduleId);
   const sameSelection = useCurrentAutomationView(client, JSON.stringify([automations.selectedScheduleId]));
   const unreadTotal = schedules.reduce((total, schedule) => total + schedule.unreadRunCount, 0);

@@ -23,8 +23,8 @@ import {
 const snapshot = create(SnapshotSchema, {
   generation: 1n,
   targets: [
-    { targetId: "project", backendId: "backend", displayName: "Joko source", state: TargetState.ACTIVE },
-    { targetId: "dialogue", backendId: "backend", displayName: "General", state: TargetState.ACTIVE }
+    { targetId: "project", workspaceId: "project-workspace", backendId: "backend", displayName: "Joko source", state: TargetState.ACTIVE },
+    { targetId: "dialogue", workspaceId: "dialogue-workspace", backendId: "backend", displayName: "General", state: TargetState.ACTIVE }
   ],
   workspaces: [
     { workspaceId: "project-workspace", targetId: "project", displayName: "Joko", kind: WorkspaceKind.USER_PROJECT },

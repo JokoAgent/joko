@@ -338,7 +338,8 @@ describe("GlobalCommandPalette @ projects, task commands, and settings/files mou
         { id: "target-archived", backendId: "b1", name: "Archived Proj", workspaceId: "ws-z", workspaceName: "old", revision: 1n, trusted: true, pinned: false, archived: true }
       ],
       workspaces: [
-        { id: "ws-a", targetId: "target-a", name: "joko", kind: "userProject", serverPath: "/repo/joko", trusted: true, dirty: false, entries: [] }
+        { id: "ws-a", targetId: "target-a", name: "joko", kind: "userProject", serverPath: "/repo/joko", trusted: true, dirty: false, entries: [] },
+        { id: "isolated", targetId: "target-a", name: "Task", kind: "userProject", serverPath: "/checkouts/task", trusted: true, dirty: false, entries: [] }
       ],
       sessions: [
         {
@@ -393,6 +394,8 @@ describe("GlobalCommandPalette @ projects, task commands, and settings/files mou
     // Verify paletteProjects excludes archived projects.
     const settingsCase = makeController({ kind: "settings" });
     expect(paletteProjects(settingsCase.controller.state).map(p => p.label)).toEqual(["Joko Core"]);
+    expect(paletteProjects(settingsCase.controller.state).map(p => p.workspacePath)).toEqual(["/repo/joko"]);
+    expect(paletteTasks(settingsCase.controller.state, (_, source) => source.sessions).map(t => t.workspacePath)).toEqual(["/repo/joko"]);
 
     const current = settingsCase.controller.state;
     const remote = { ...profile, id: "remote", serverId: "remote-server", name: "Remote" };

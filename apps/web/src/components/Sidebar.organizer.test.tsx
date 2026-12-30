@@ -959,6 +959,7 @@ describe("Sidebar organizer display controls", () => {
     const name = "Release task";
     const workspaces = targets.map(target => ({ id: target.workspaceId, targetId: target.id, name: target.name,
       kind: "userProject" as const, serverPath: `/work/${target.id}`, trusted: true, dirty: false, entries: [] }));
+    workspaces.push({ ...workspaces[0]!, id: "isolated", serverPath: "/checkouts/north" });
     const local = targets.map(target => ({ ...session(), id: "task-" + target.id, name, projectId: target.id, targetId: target.id, pinned: true }));
     const dialogue = { ...session(), id: "task-dialogue", name, projectId: undefined, pinned: true };
     const rendered = await renderSidebar(DEFAULT_UI_PREFERENCES.sidebarDisplayPreferences, vi.fn(), {

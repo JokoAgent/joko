@@ -503,7 +503,7 @@ beforeEach(async () => {
   const owner = create(SnapshotSchema, { snapshotId: "owner", generation: 1n, revision: { value: 1n }, sessions,
     connections: [{ connectionId: homeConnectionId }],
     targets: [{ targetId: "dialogue", backendId: "backend", displayName: "Dialogue" },
-      { targetId: "project", backendId: "backend", displayName: "Project" }] });
+      { targetId: "project", workspaceId: "project-workspace", backendId: "backend", displayName: "Project" }] });
   state = { status: "connected", activeProfileId: "profile", selectedId: "current", owner, detail: owner, saved: [], pending: [],
     older: [], live: [], busy: false, historyBusy: false, historyEnd: true, readReceipts: {},
     partnerPrivate: { open: false },
@@ -2338,9 +2338,9 @@ describe("actual Home navigation hosts", () => {
   it("uses the current project or Dialogue for a moved task with the original execution Target", async () => {
     const original = state.owner!;
     const owner = (projectId: string | undefined) => create(SnapshotSchema, { ...original,
-      targets: [...original.targets, create(TargetSchema, { targetId: "destination", backendId: "backend", displayName: "Destination" })],
+      targets: [...original.targets, create(TargetSchema, { targetId: "destination", workspaceId: "destination-workspace", backendId: "backend", displayName: "Destination" })],
       workspaces: [
-        create(WorkspaceDescriptorSchema, { targetId: "project", workspaceId: "original-workspace", kind: WorkspaceKind.USER_PROJECT }),
+        create(WorkspaceDescriptorSchema, { targetId: "project", workspaceId: "project-workspace", kind: WorkspaceKind.USER_PROJECT }),
         create(WorkspaceDescriptorSchema, { targetId: "destination", workspaceId: "destination-workspace", kind: WorkspaceKind.USER_PROJECT })
       ],
       sessions: original.sessions.map(session => session.sessionId === "other" ? create(SessionSchema, { ...session, projectId }) : session)
@@ -2461,7 +2461,7 @@ describe("actual Home navigation hosts", () => {
     const now = Date.UTC(2026, 10, 18, 17);
     vi.setSystemTime(now);
     const timestamp = (offsetSeconds: number) => create(TimestampSchema, { seconds: BigInt(now / 1_000 + offsetSeconds) });
-    const project = (id: string) => create(TargetSchema, { targetId: id, displayName: "Twin project", backendId: "codex", state: TargetState.ACTIVE });
+    const project = (id: string) => create(TargetSchema, { targetId: id, workspaceId: `workspace-${id}`, displayName: "Twin project", backendId: "codex", state: TargetState.ACTIVE });
     const workspace = (id: string) => create(WorkspaceDescriptorSchema, { targetId: id, workspaceId: `workspace-${id}`,
       displayName: "Twin project", serverPathDisplay: `/${id}`, kind: WorkspaceKind.USER_PROJECT });
     const makeTask = (name: string, projectId: string, backendId: string, created: number, activity: number) =>
@@ -2548,7 +2548,7 @@ describe("actual Home navigation hosts", () => {
     const now = Date.UTC(2026, 10, 18, 17);
     vi.setSystemTime(now);
     const timestamp = (offsetSeconds: number) => create(TimestampSchema, { seconds: BigInt(now / 1_000 + offsetSeconds) });
-    const target = (id: string, name: string) => create(TargetSchema, { targetId: id, displayName: name, backendId: "backend", state: TargetState.ACTIVE });
+    const target = (id: string, name: string) => create(TargetSchema, { targetId: id, workspaceId: id, displayName: name, backendId: "backend", state: TargetState.ACTIVE });
     const workspace = (id: string, name: string) => create(WorkspaceDescriptorSchema, { targetId: id, workspaceId: id,
       displayName: name, serverPathDisplay: `/${id}`, kind: WorkspaceKind.USER_PROJECT });
     const makeTask = (id: string, name: string, projectId: string, index: number, archived = false) => create(SessionSchema, {
@@ -2612,7 +2612,7 @@ describe("actual Home navigation hosts", () => {
     const projectIds = ["alpha", "bravo", "charlie", "delta"] as const;
     const names = { alpha: "Alpha project", bravo: "Bravo project", charlie: "Charlie project", delta: "Delta project" };
     const owner = create(SnapshotSchema, { ...state.owner!, targets: projectIds.map(id => create(TargetSchema, {
-      targetId: id, displayName: names[id], backendId: "backend", state: TargetState.ACTIVE
+      targetId: id, workspaceId: id, displayName: names[id], backendId: "backend", state: TargetState.ACTIVE
     })), workspaces: projectIds.map(id => create(WorkspaceDescriptorSchema, {
       targetId: id, workspaceId: id, displayName: names[id], serverPathDisplay: `/${id}`, kind: WorkspaceKind.USER_PROJECT
     })), sessions: projectIds.map((id, index) => create(SessionSchema, {
@@ -2691,7 +2691,7 @@ describe("actual Home navigation hosts", () => {
       ...(age === undefined ? {} : { lastActivityAt: { seconds: BigInt(now / 1_000 - age) } })
     });
     const owner = create(SnapshotSchema, { ...state.owner!,
-      targets: ["east", "west"].map(targetId => create(TargetSchema, { targetId, displayName: "Twin", state: TargetState.ACTIVE })),
+      targets: ["east", "west"].map(targetId => create(TargetSchema, { targetId, workspaceId: "ws-" + targetId, displayName: "Twin", state: TargetState.ACTIVE })),
       workspaces: ["east", "west"].map(targetId => create(WorkspaceDescriptorSchema, { targetId, workspaceId: "ws-" + targetId,
         kind: WorkspaceKind.USER_PROJECT, serverPathDisplay: "/" + targetId })),
       backends: [create(BackendDescriptorSchema, { backendId: "codex", displayName: "Codex" }),
@@ -2702,6 +2702,7 @@ describe("actual Home navigation hosts", () => {
         task("west", "Needle west", "west", "codex", 10), task("pi", "Needle Pi", "east", "pi", 10),
         task("unused", "Unmatched", "east", "codex", 10)
       ] });
+    owner.workspaces.push(create(WorkspaceDescriptorSchema, { ...owner.workspaces[0]!, workspaceId: "isolated", serverPathDisplay: "/checkouts/east" }));
     const hit = { sessionId: "body", eventId: "original-message" };
     const ordinary = { ...DEFAULT_MOBILE_HOME_DISPLAY, backendId: "pi" };
     const rows = () => Array.from(host.querySelectorAll('[data-testid="home-list"] button[aria-label^="Open task "]'),
@@ -2715,6 +2716,8 @@ describe("actual Home navigation hosts", () => {
     expect(allHits).toHaveLength(6);
     await press(message("home.searchFilters"));
     expect(host.textContent).not.toContain(message("home.display.projectOrder"));
+    expect(host.textContent).not.toContain("/checkouts/east");
+    expect(host.querySelectorAll('[aria-label="Twin · /east"]')).toHaveLength(1);
     await press("Twin · /east");
     await press("Codex");
     await press(message("home.display.activity.1d"));
@@ -2744,7 +2747,7 @@ describe("actual Home navigation hosts", () => {
 
   it("does not resolve missing projects as Dialogue or retain a search sheet across pairings and stale results", async () => {
     const owner = create(SnapshotSchema, { ...state.owner!,
-      targets: [create(TargetSchema, { targetId: "chat", displayName: "Chat", state: TargetState.ACTIVE })],
+      targets: [create(TargetSchema, { targetId: "chat", workspaceId: "chat", displayName: "Chat", state: TargetState.ACTIVE })],
       workspaces: [create(WorkspaceDescriptorSchema, { workspaceId: "chat", targetId: "chat", kind: WorkspaceKind.MANAGED_DIALOGUE })],
       backends: [create(BackendDescriptorSchema, { backendId: "codex", displayName: "Codex" })],
       sessions: [
@@ -2915,7 +2918,7 @@ describe("actual Home navigation hosts", () => {
   it("short-circuits empty explicit queries immediately and routes body-only explicit matches past matching project names", async () => {
     const owner = create(SnapshotSchema, {
       ...state.owner!,
-      targets: [create(TargetSchema, { targetId: "project", backendId: "backend", displayName: "Joko source", state: TargetState.ACTIVE })],
+      targets: [create(TargetSchema, { targetId: "project", workspaceId: "project-workspace", backendId: "backend", displayName: "Joko source", state: TargetState.ACTIVE })],
       workspaces: [create(WorkspaceDescriptorSchema, { workspaceId: "project-workspace", targetId: "project", displayName: "Joko source", kind: WorkspaceKind.USER_PROJECT })],
       sessions: [
         create(SessionSchema, { sessionId: "body", targetId: "project", projectId: "project", backendId: "backend", displayName: "Unrelated title", state: SessionState.IDLE })

@@ -4,6 +4,7 @@ import { matchesPartnerChannelFilters, matchesTaskCreator, taskBackendIds, type 
   matchesTaskListStatus, taskInboxWakeAt, taskSnoozeDeadline, TargetState, WorkspaceKind, type PartnerGlanceRow, type Session, type Snapshot, type TaskInboxSection } from "@joko/contracts";
 import { safeWindowRect, windowDivision, type MobileWindowGeometry } from "./mobile-window-geometry";
 import { mobileAttentionAt, mobileSessionAttention } from "./mobile-session-attention";
+import { registeredProjectWorkspaces } from "./mobile-projects";
 import { timestampMs } from "@bufbuild/protobuf/wkt";
 
 export type MobileHomeStatusFilter = "active" | "archived" | "all";
@@ -179,7 +180,7 @@ export function buildMobileHomeSections(options: BuildMobileHomeSectionsOptions)
   const activity = inboxActivityFromSchedules(snapshot.schedules);
   const keep = mobileContentPredicate(display, snapshot, options.profileScope, now, activity, !!normalizedQuery);
   const targets = new Map(snapshot.targets.map((target) => [target.targetId, target]));
-  const workspaces = new Map(snapshot.workspaces.map((workspace) => [workspace.targetId, workspace]));
+  const workspaces = new Map(registeredProjectWorkspaces(snapshot).map((workspace) => [workspace.targetId, workspace]));
   const titleScores = new Map<string, number>();
   const nested = !normalizedQuery && options.projectId === undefined && inboxLabels === undefined
     ? new Map(options.nestedPartnerTasks?.map(row => [row.sessionId, row])) : undefined;
@@ -353,7 +354,7 @@ export function mobilePartnerTasks(rows: readonly PartnerGlanceRow[], snapshot: 
   const keep = snapshot && display && hasMobileHomeDisplayFilters(display)
     ? mobileContentPredicate(display, snapshot, profileScope, now, activity) : undefined;
   const projectIds = display && display.projectFilter !== "all"
-    ? new Set(snapshot?.workspaces.filter(item => item.kind === WorkspaceKind.USER_PROJECT).map(item => item.targetId)) : undefined;
+    ? new Set(registeredProjectWorkspaces(snapshot).filter(item => item.kind === WorkspaceKind.USER_PROJECT).map(item => item.targetId)) : undefined;
   const awaiting = new Set(rows.length && snapshot ? snapshot.interactions.filter(item => item.state === InteractionState.PENDING)
     .map(item => item.sessionId) : []);
   const policy = mobileInboxPolicies(snapshot);

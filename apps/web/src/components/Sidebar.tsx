@@ -74,7 +74,7 @@ import {
 import type { AppController, AppRoute, RemoteSessionMessageSearchProject } from "../controller.js";
 import { SidebarPartners, useSidebarPartners } from "./SidebarPartners.js";
 import type { AppSnapshot, ConnectionProfile, ExtensionCatalogEntryView, FederatedSessionMessageSearchMatchView, FederatedSessionMessageSearchOutcome, FederatedSessionMessageSearchPage, InboxTaskSource, MachineCacheView, MachinePresenceView, MachineSessionCacheView, ScheduleView, SessionMessageSearchFiltersView, SessionMessageSearchMatchView, SessionTitleSuggestionView, SessionView, TargetView } from "../model.js";
-import { navigationProjectSessionIds, pinnedNavigationSessionIds, remoteMachineProfileKey, selectedRemoteMachineCaches, type MachineSelection } from "../machine-federation.js";
+import { navigationProjectSessionIds, pinnedNavigationSessionIds, projectWorkspacePaths, remoteMachineProfileKey, selectedRemoteMachineCaches, type MachineSelection } from "../machine-federation.js";
 import type { NativeTaskStatusLiveSource } from "../native-task-status-sources.js";
 import type { NavigationMode } from "../navigation-layout.js";
 import {
@@ -705,7 +705,7 @@ function SidebarContent(props: SidebarProps & { readonly recovery: SidebarRecove
   const backendNamesById = useMemo(() => new Map(snapshot.backends.map((backend) => [backend.id, backend.name])), [snapshot.backends]);
   const schedulesBySession = useMemo(() => new Map(snapshot.schedules.flatMap(schedule => schedule.sessionId === undefined
     ? [] : [[schedule.sessionId, schedule.name] as const])), [snapshot.schedules]);
-  const workspacePathsByTargetId = useMemo(() => new Map(snapshot.workspaces.map((workspace) => [workspace.targetId, workspace.serverPath])), [snapshot.workspaces]);
+  const workspacePathsByTargetId = useMemo(() => projectWorkspacePaths(snapshot), [snapshot.targets, snapshot.workspaces]);
   const projectNameFor = useCallback((session: SessionView): string | undefined => {
     const projectId = sidebarNavigationProjectId(session, hiddenProjectIds);
     return projectId === undefined ? undefined : targetNamesById.get(projectId);

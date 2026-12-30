@@ -445,6 +445,18 @@ describe("MobileAutomationsScreen", () => {
     expect(container.textContent).not.toContain("Project check");
   });
 
+  it("searches the registered project directory even while a task has an isolated checkout", () => {
+    const owner = authoringOwner();
+    owner.workspaces.push(create(WorkspaceDescriptorSchema, { ...owner.workspaces[0]!, workspaceId: "isolated",
+      serverPathDisplay: "D:\\checkouts\\task" }));
+    const { container } = mount(mobileState({}, { owner }), mobileClient());
+    const search = input(container, "Search Automations");
+    act(() => changeInput(search, "D:\\project"));
+    expect(button(container, "Open Automation Project check").disabled).toBe(false);
+    act(() => changeInput(search, "checkouts"));
+    expect(container.textContent).toContain("No matching Automations");
+  });
+
   it("searches the original read-only Automations list and replaces it with the live catalog", () => {
     native.platform = "ios";
     native.version = "26.2";

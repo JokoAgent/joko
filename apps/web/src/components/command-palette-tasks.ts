@@ -2,7 +2,7 @@ import type { ControllerState } from "../controller.js";
 import { matchesTaskListStatus } from "@joko/contracts";
 import { currentAppInputTaskRoot } from "../app-input-owners.js";
 import { authenticatedConnectionKey, savedConnectionProfileKey } from "../connection-owner.js";
-import { selectedMachineProfileIds, selectedReachableRemoteProfileIds } from "../machine-federation.js";
+import { projectWorkspacePaths, selectedMachineProfileIds, selectedReachableRemoteProfileIds } from "../machine-federation.js";
 import type { AppSnapshot, ConnectionProfile, SessionView } from "../model.js";
 import { reviewRunForReviewerSession } from "./reviewer-session.js";
 
@@ -101,7 +101,7 @@ export function paletteTasks(state: ControllerState, scope: PaletteTaskScope): r
   const add = (profile: ConnectionProfile, snapshot: AppSnapshot, epoch?: number) => {
     if (snapshot.generation <= 0n) return;
     const projects = new Map(snapshot.targets.filter(target => !target.archived).map(target => [target.id, target]));
-    const paths = new Map(snapshot.workspaces.map(workspace => [workspace.targetId, workspace.serverPath]));
+    const paths = projectWorkspacePaths(snapshot);
     const sourceKey = savedConnectionProfileKey(profile);
     const liveSessions = new Map(snapshot.sessions.map(session => [session.id, session]));
     for (const session of scope(profile, snapshot)) {
@@ -165,7 +165,7 @@ export function paletteProjects(state: ControllerState, scope?: PaletteTaskScope
   const projects: PaletteProject[] = [];
   const add = (profile: ConnectionProfile, snapshot: AppSnapshot, epoch?: number) => {
     if (snapshot.generation <= 0n) return;
-    const workspacesByTarget = new Map(snapshot.workspaces.map(ws => [ws.targetId, ws.serverPath]));
+    const workspacesByTarget = projectWorkspacePaths(snapshot);
     const sourceKey = savedConnectionProfileKey(profile);
     const visible = scope && new Map(scope(profile, snapshot).map(task => [task.id, task.generation]));
     const latestByProject = new Map<string, SessionView>();

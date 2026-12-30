@@ -333,6 +333,7 @@ import { mobileMessageShareable } from "./mobile-conversation-share";
 import { useMobileConversationShare } from "./use-mobile-conversation-share";
 import { measureMobileWindowFrame, readMobileScreenshotVisibleMessages } from "./mobile-screenshot-selection";
 import { useMobileScreenshotSelection } from "./use-mobile-screenshot-selection";
+import { registeredProjectWorkspaces } from "./mobile-projects";
 import {
   buildMobileHomeSections, buildMobileHomeNavigationLayout, createSwipeRowRegistry, mobileTaskFollowsActiveAutomation, mobileTaskInboxWakeAt, mobileTaskSnooze,
   DEFAULT_MOBILE_HOME_DISPLAY, MOBILE_HOME_ACTIVITY_FILTERS, MOBILE_HOME_PROJECT_PREVIEW_LIMIT, MOBILE_HOME_TASK_SORTS,
@@ -1716,7 +1717,8 @@ export function SessionsScreen({ colors, state, locale, onNew, onSelect, onMenu,
   const [requestedProjectView, setRequestedProjectView] = useState<{
     source: string; projectId: string; statusFilter: MobileHomeStatusFilter;
   }>();
-  const projectWorkspace = requestedProjectView?.source === homeScopeKey ? state.owner?.workspaces.find(workspace =>
+  const projectRoots = useMemo(() => registeredProjectWorkspaces(state.owner), [state.owner?.targets, state.owner?.workspaces]);
+  const projectWorkspace = requestedProjectView?.source === homeScopeKey ? projectRoots.find(workspace =>
     workspace.kind === WorkspaceKind.USER_PROJECT && workspace.targetId === requestedProjectView.projectId) : undefined;
   const projectView = projectWorkspace === undefined ? undefined : requestedProjectView;
   const projectProfile = projectWorkspace && client.projectApi?.(projectWorkspace.targetId);
@@ -1856,7 +1858,7 @@ export function SessionsScreen({ colors, state, locale, onNew, onSelect, onMenu,
   })), [filterNow, foldedProjectKeys, pendingProjectInteractions, projectView, sections]);
   const visibleProjectKeys = useMemo(() => sections.filter(section => section.kind === "project").map(section => section.key), [sections]);
   const projectOrder = (next: readonly string[]): readonly string[] => mergeMobileHomeProjectOrder(display.manualProjectOrder,
-    state.owner?.workspaces.filter(workspace => workspace.kind === WorkspaceKind.USER_PROJECT).map(workspace => `project:${workspace.targetId}`) ?? [], next);
+    projectRoots.filter(workspace => workspace.kind === WorkspaceKind.USER_PROJECT).map(workspace => `project:${workspace.targetId}`), next);
   const applyHomeDisplay = (next: MobileHomeDisplayPreferences): void => {
     if (activeDisplay.current !== displayScope || homeScopeKey !== mobileHomeSourceKey(client.state)) return;
     setViewState({ ...currentView, display: withMobileHomeDisplayForMode(storedDisplay, taskInboxShown, next) }, false, true);
@@ -2598,12 +2600,12 @@ function MobileHomeDisplaySheet({ state, colors, locale, display, search, onChan
     plugins.set(original.installationId, pluginNames.get(original.extensionId) || original.extensionId);
   }
   const targets = new Map(state.owner?.targets.map(target => [target.targetId, target] as const));
-  const projects = state.owner?.workspaces.flatMap(workspace => {
+  const projects = registeredProjectWorkspaces(state.owner).flatMap(workspace => {
     const target = targets.get(workspace.targetId);
     if (workspace.kind !== WorkspaceKind.USER_PROJECT || target?.state === TargetState.ARCHIVED || target?.state === TargetState.DELETING
       || search && target?.state !== TargetState.ACTIVE) return [];
     return [{ key: `project:${workspace.targetId}`, label: target?.displayName || workspace.displayName || mobileMessage(locale, "home.section.project"), path: workspace.serverPathDisplay }];
-  }).sort((left, right) => left.label.localeCompare(right.label) || left.key.localeCompare(right.key)) ?? [];
+  }).sort((left, right) => left.label.localeCompare(right.label) || left.key.localeCompare(right.key));
   const projectChoices = [{ key: "dialogue", label: mobileMessage(locale, "home.section.dialogue"), path: "" }, ...projects];
   const updateProject = (key: string): void => {
     const selected = display.projectFilter === "all" ? [] : display.projectFilter;
