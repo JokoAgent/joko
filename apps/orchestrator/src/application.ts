@@ -121,6 +121,7 @@ import { createProviderSharingRuntime, type ProviderSharingRuntime } from "./pro
 import { ExtensionDeviceSync } from "./extension-device-sync.js";
 import { ExtensionProviderUsage } from "./extension-provider-usage.js";
 import { ProviderGroupRuntime } from "./provider-group-runtime.js";
+import { withPiSubscriptionAccess } from "./provider-fast-policy.js";
 import { providerGroupQuota } from "./provider-group-quota.js";
 import { createProviderGroupHostedEndpoint } from "./provider-group-hosted.js";
 import { createHostedNativeTextInference } from "./hosted-native-text-inference.js";
@@ -2231,7 +2232,7 @@ export async function createOrchestratorApplication(
   );
   const claudeCodeOAuthFetch = createOutboundFetch(dependencies.resolveOutboundProxy);
   backendInstances = new BackendInstanceRegistry(store, {
-    projectDescriptor: descriptor => modelCatalogImageInput.project(withSessionReferenceCapability(descriptor)),
+    projectDescriptor: descriptor => modelCatalogImageInput.project(withSessionReferenceCapability(withPiSubscriptionAccess(descriptor, providers))),
     onCandidateCleanupUnknown: ({ instanceId, generation }) => {
       store.appendDiagnostic({
         severity: "warning",

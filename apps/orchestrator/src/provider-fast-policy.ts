@@ -1,8 +1,9 @@
 import { create } from "@bufbuild/protobuf";
 import { Code, ConnectError } from "@connectrpc/connect";
 import { ProviderFastPoliciesSchema, type ProviderFastPolicy } from "@joko/contracts";
-import type { BackendDescriptor, ProviderModel } from "@joko/core";
+import type { BackendDescriptor, BackendProviderDescriptor, ProviderModel } from "@joko/core";
 import type { OperationalStore, ProviderGroupStore } from "@joko/store";
+import type { ProviderCatalogManager } from "./credential-manager.js";
 
 type Choice = Pick<ProviderFastPolicy, "providerId" | "backendId" | "allowFast">;
 type ReadStore = Pick<OperationalStore, "findSetting">;
@@ -15,13 +16,36 @@ export function providerFastPolicyRevision(store: ReadStore) {
 const limit = 4096;
 const identity = (item: Pick<Choice, "providerId" | "backendId">) => JSON.stringify([item.backendId, item.providerId]);
 
+const piSubscriptions = new Set(["openai", "openai-codex", "anthropic"]);
+
+/** Pi's native authentication belongs to the service. Publish only public
+ * metadata for active routes from this Backend's current model generation. */
+export function withPiSubscriptionAccess(backend: BackendDescriptor, catalog: ProviderCatalogManager): BackendDescriptor {
+  if (backend.adapterKind !== "pi" || backend.id !== catalog.nativeAuthenticationBackendId) return backend;
+  const extra: BackendProviderDescriptor[] = [];
+  for (const account of catalog.list(backend.id)) {
+    const providerId = account.provider.id;
+    if (!piSubscriptions.has(providerId) || !account.enabled || account.authenticationState !== "authenticated"
+      || (account.kind !== "subscription" && account.kind !== "oauth") || catalog.hasManagedProvider(backend.id, providerId)
+      || backend.providers?.some(row => row.providerId === providerId)) continue;
+    const model = backend.models.find(row => row.providerId === providerId);
+    if (!model) continue;
+    extra.push({ providerId, displayName: account.displayName, api: model.api,
+      accessKind: account.kind, accessProduct: providerId === "anthropic" ? "Claude" : "ChatGPT",
+      authenticationState: account.authenticationState, loginMethods: account.loginMethods ?? [],
+      supportsLogin: account.supportsLogin, supportsLogout: account.supportsLogout,
+      supportsRefresh: account.supportsRefresh, supportsModelRefresh: account.supportsModelRefresh === true });
+  }
+  return extra.length ? { ...backend, providers: [...(backend.providers ?? []), ...extra] } : backend;
+}
+
 export function supportsSubscriptionFastPolicy(backend: BackendDescriptor, providerId: string): boolean {
   const provider = backend.providers?.find(candidate => candidate.providerId === providerId);
   if (!provider || provider.accessKind !== "subscription" && provider.accessKind !== "oauth") return false;
   return provider.accessProduct === "ChatGPT" || provider.accessProduct === "Claude"
     || backend.adapterKind === "codex" && provider.api === "openai-responses"
     || ["claude-code", "claude-agent-sdk-stdio"].includes(backend.adapterKind) && provider.api === "anthropic-messages"
-    || backend.adapterKind === "pi" && ["openai", "openai-codex", "anthropic"].includes(providerId);
+    || backend.adapterKind === "pi" && piSubscriptions.has(providerId);
 }
 
 function choices(store: ReadStore) {

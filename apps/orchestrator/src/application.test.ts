@@ -28,6 +28,7 @@ import { BackendInstanceRegistry } from "./backend-instance-registry.js";
 import { loadConfig, type OrchestratorConfig } from "./config.js";
 import { MAKER_MEMORY_PROVIDER_ID } from "./maker-memory.js";
 import { ManagedProviderProxy } from "./managed-provider-proxy.js";
+import { portableProviderFastPolicies, writeProviderFastPolicies } from "./provider-fast-policy.js";
 import { createInternalServer, createPublicServer } from "./server.js";
 import { VoiceDictionaryPeerManager } from "./voice-dictionary-peer-manager.js";
 import { VoiceDictionarySyncRepository } from "./voice-dictionary-sync-repository.js";
@@ -39,6 +40,58 @@ afterEach(async () => {
 });
 
 describe("Orchestrator application composition", () => {
+  it("binds the Pi subscription Fast preference to the current native account catalog", async () => {
+    const root = await mkdtemp(join(tmpdir(), "joko-application-pi-speed-"));
+    cleanups.push(() => rm(root, { recursive: true, force: true, maxRetries: 3 }));
+    const workspace = join(root, "workspace"), dataDirectory = join(root, "data");
+    await mkdir(workspace);
+    const app = await createOrchestratorApplication({
+      host: "127.0.0.1", port: 0, internalPort: 4327,
+      publicOrigin: "http://127.0.0.1", internalOrigin: "http://127.0.0.1:4327",
+      dataDirectory, databasePath: join(dataDirectory, "orchestrator.db"),
+      allowInsecureLoopback: true, allowInsecureLan: false, lanDiscoveryEnabled: false, voiceDictionaryLanDiscoveryEnabled: false,
+      codexExecutable: join(root, "missing-codex"), piAgentHome: join(dataDirectory, "pi"),
+      workspace: { id: "workspace-pi-speed", root: workspace, displayName: "Pi Fast", trusted: true },
+      artifactDirectory: join(dataDirectory, "artifacts"), webDirectory: join(root, "no-web-build"), corsOrigins: []
+    });
+    cleanups.push(() => app.close());
+    const key = { backendId: "pi", providerId: "openai-codex" };
+    const descriptor = () => app.store.getBackend(key.backendId).descriptor;
+    const eligible = () => app.providerGroups!.service.supportsFastPolicy(key);
+    const rows = () => portableProviderFastPolicies(app.store, [descriptor()]).entries;
+    const models = () => app.sessionHost.listSelectableTaskModels("pi").filter(model => model.providerId === key.providerId);
+    const providers = app.providers!;
+    const credential = { type: "oauth", access: "fixture-speed-access", refresh: "fixture-speed-refresh",
+      expires: Date.now() + 3_600_000, accountId: "fixture-speed-identity" };
+    const login = async () => {
+      await providers.writeNativeCredential({ providerId: key.providerId, serializedCredential: JSON.stringify(credential),
+        expiresAt: credential.expires, expectedCatalogGeneration: providers.generation });
+      await app.refreshPiGeneration!();
+    };
+    expect(eligible()).toBe(false);
+    await login();
+    expect(providers.get("pi", key.providerId)).toMatchObject({ kind: "subscription", authenticationState: "authenticated" });
+    expect(models().some(model => model.supportsFastMode)).toBe(true);
+    expect(eligible()).toBe(true);
+    expect(rows()).toMatchObject([key]);
+    expect(rows()[0]?.allowFast).toBeUndefined();
+    expect(descriptor().providers?.filter(row => row.providerId === key.providerId)).toMatchObject([{ accessKind: "subscription" }]);
+    expect(JSON.stringify(descriptor())).not.toContain("fixture-speed-");
+    const off = { ...key, allowFast: false };
+    expect(writeProviderFastPolicies(app.store, [off], false).appliedFields).toBe(1);
+    expect(models().length).toBeGreaterThan(0);
+    expect(models().every(model => !model.supportsFastMode && !model.supportsUltrafastMode)).toBe(true);
+    expect(await providers.deleteNativeCredential(key.providerId)).toBe(true);
+    await app.refreshPiGeneration!();
+    expect(eligible()).toBe(false);
+    expect(rows()).toEqual([]);
+    expect(() => writeProviderFastPolicies(app.store, [{ ...key, allowFast: true }], false)).toThrow(/unavailable/);
+    await login();
+    expect(rows()).toMatchObject([off]);
+    expect(models().length).toBeGreaterThan(0);
+    expect(models().every(model => !model.supportsFastMode)).toBe(true);
+  }, 90_000);
+
   it("omits ordinary Maker Memory from a restored Pi runtime after the owner disables Pi memory", async () => {
     const root = await mkdtemp(join(tmpdir(), "joko-application-pi-memory-"));
     cleanups.push(() => rm(root, { recursive: true, force: true, maxRetries: 3 }));
