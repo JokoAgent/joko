@@ -116,6 +116,35 @@ describe("Extension home suggestions", () => {
     expect(promoted.items[0]?.extensionId).toBe("extension_recent");
   });
 
+  it.each([2, 4] as const)("keeps a single unused installation first across shuffles at %i rows until used or withdrawn", count => {
+    const entry = extension({ recommendations: [recommendation("mail", "Mail", "Review email")] });
+    const catalog = buildHomeTaskCatalog([entry], "en", t);
+    const hints = { newlyInstalledId: entry.id };
+    const random = seeded(23);
+    const first = nextHomeTaskBatch(catalog, hints, null, count, random);
+    const next = nextHomeTaskBatch(catalog, hints, first, count, random);
+    expect(first.items[0]?.extensionId).toBe(entry.id);
+    expect(next.items[0]).toEqual(first.items[0]);
+    const shown = first.items.slice(0, count).map(item => item.id);
+    expect(next.items.slice(1).some(item => shown.includes(item.id))).toBe(false);
+    expect(nextHomeTaskBatch(catalog, {}, next, count, random).items.some(item => item.extensionId === entry.id)).toBe(false);
+    const removed = nextHomeTaskBatch(buildHomeTaskCatalog([], "en", t), hints, next, count, random);
+    expect(removed.items.some(item => item.extensionId === entry.id)).toBe(false);
+    expect(removed.seenIds).not.toContain(first.items[0]!.id);
+  });
+
+  it("rotates the unused installation's own examples and never promotes an uninstalled offer", () => {
+    const entry = extension({ recommendations: [recommendation("mail", "Mail", "Review email"), recommendation("file", "File", "Review file")] });
+    const catalog = buildHomeTaskCatalog([entry], "en", t);
+    const hints = { newlyInstalledId: entry.id };
+    const first = nextHomeTaskBatch(catalog, hints, null, 4, seeded(7));
+    const next = nextHomeTaskBatch(catalog, hints, first, 4, seeded(7));
+    expect(next.items[0]?.extensionId).toBe(entry.id);
+    expect(next.items[0]?.id).not.toBe(first.items[0]?.id);
+    const offers = buildHomeTaskCatalog([{ ...entry, installed: false, owner: sourceOwner() }], "en", t);
+    expect(nextHomeTaskBatch(offers, hints, next, 4, seeded(7))).toEqual(nextHomeTaskBatch(offers, {}, next, 4, seeded(7)));
+  });
+
   it("trims withdrawn history, prefers unseen tasks, and excludes the adjacent visible batch", () => {
     const catalog = buildHomeTaskCatalog([
       extension({

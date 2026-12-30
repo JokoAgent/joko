@@ -154,8 +154,8 @@ export function nextHomeTaskBatch(
   const recent = ranked.filter(({ extensionId }) => extensionId !== undefined && recentIds.has(extensionId));
   if (recent.length > 0 && random() < 0.35) ranked.unshift(shuffled(recent, random)[0]!);
 
-  let items = selectHomeSuggestionBatch(ranked, {
-    ...(pinned === undefined ? {} : { pinnedId: pinned.id }),
+  // An unused installation keeps its place even when its only example was just shown.
+  let items = selectHomeSuggestionBatch(pinned ? [pinned, ...ranked] : ranked, {
     fallback: randomCategoryOrder(candidates.filter(({ id }) => previousIds.has(id)), random)
   });
   if (items.length > 1 && items.every(({ extensionId }) => extensionId !== undefined)) {

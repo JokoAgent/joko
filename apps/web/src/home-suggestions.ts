@@ -51,7 +51,6 @@ export interface HomeSuggestionCandidate {
 
 export interface HomeSuggestionBatchOptions<T extends HomeSuggestionCandidate> {
   readonly size?: HomeSuggestionVisibleCount;
-  readonly pinnedId?: string;
   readonly fallback?: readonly T[];
 }
 
@@ -60,7 +59,6 @@ export function selectHomeSuggestionBatch<T extends HomeSuggestionCandidate>(
   candidates: readonly T[],
   {
     size = HOME_SUGGESTION_BATCH_SIZE,
-    pinnedId,
     fallback = []
   }: HomeSuggestionBatchOptions<T> = {}
 ): T[] {
@@ -69,9 +67,7 @@ export function selectHomeSuggestionBatch<T extends HomeSuggestionCandidate>(
   const categories = new Set<string>();
   const extensions = new Set<string>();
   let extensionGuideSelected = false;
-  // A withdrawn candidate cannot be revived merely because its old ID was pinned.
-  const pinned = candidates.find(({ id }) => id === pinnedId);
-  for (const candidate of [...(pinned === undefined ? [] : [pinned]), ...candidates, ...fallback]) {
+  for (const candidate of [...candidates, ...fallback]) {
     if (
       ids.has(candidate.id)
       || categories.has(candidate.category)
