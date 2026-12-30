@@ -5,7 +5,7 @@ import {
   useWindowDimensions, View, type FlatListProps, type NativeScrollEvent
 } from "react-native";
 import { AppState } from "./mobile-app-state";
-import { pairedTaskMessageLabel, taskMessageSourceLabel, readTaskMessageSource } from "@joko/contracts";
+import { resolveSparseProfile, pairedTaskMessageLabel, taskMessageSourceLabel, readTaskMessageSource } from "@joko/contracts";
 import { SafeAreaProvider, SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
 import { MobileAdaptiveWindowProvider, useMobileAdaptiveWindow } from "./MobileAdaptiveWindow";
 import { MobileNavigationFrame } from "./MobileNavigationFrame";
@@ -3196,6 +3196,13 @@ export function NewTaskScreen({ colors, state, locale, onBack, onCreated, onImpo
   const queueOffline = !draft.collaboration && client.canQueueOfflineNewTask?.(draft.targetId) === true;
   const nativeBrowser = targetAvailable ? client.newTaskNativeSessionBrowser?.(draft.targetId) : undefined;
   const [switchingProjectBranch, setSwitchingProjectBranch] = useState(false);
+  const [modeRequest, setModeRequest] = useState<{ profileId: string; targetId: string; failed?: boolean }>();
+  const projectMode = targetAvailable ? client.newTaskWorktreeMode?.(draft.targetId) : undefined;
+  const restoringMode = !!modeRequest && modeRequest.profileId === profileId && modeRequest.targetId === draft.targetId
+    && !retained && !draft.worktree;
+  const requestProjectMode = (targetId: string) => {
+    setModeRequest(profileId && client.newTaskWorktreeMode?.(targetId) ? { profileId, targetId } : undefined);
+  };
   const worktreeOwnerKey = targetAvailable ? client.newTaskWorktreeOwnerKey?.(draft.targetId) : undefined;
   const onDemandBlocked = mobileCheckoutRequiresDirectory(draft.input, !!draft.taskModelGroup);
   useEffect(() => {
@@ -3204,6 +3211,7 @@ export function NewTaskScreen({ colors, state, locale, onBack, onCreated, onImpo
     const targetId = draft.targetId;
     void client.restoreNewTaskModel(targetId).then(restoredTargetId => {
       if (!current || !mountedRef.current || draftRef.current.targetId !== targetId || restoredTargetId === targetId) return;
+      requestProjectMode(restoredTargetId);
       const next = { ...draftRef.current, targetId: restoredTargetId, worktree: undefined };
       draftRef.current = next; setDraft(next);
       if (identity) mobileNewTaskDrafts.save(identity, next);
@@ -3250,6 +3258,7 @@ export function NewTaskScreen({ colors, state, locale, onBack, onCreated, onImpo
   }, []);
   const patchDraft = (patch: Partial<typeof draft>): void => {
     const current = draftRef.current;
+    if (patch.targetId !== undefined && patch.targetId !== current.targetId) requestProjectMode(patch.targetId);
     const next = { ...current, ...patch, ...(patch.targetId !== undefined && patch.targetId !== current.targetId
       ? { collaboration: undefined, worktree: undefined, taskModelGroup: undefined } : {}) };
     draftRef.current = next;
@@ -3402,6 +3411,32 @@ export function NewTaskScreen({ colors, state, locale, onBack, onCreated, onImpo
     closeImageEditor();
   }, [closeImageEditor, draft.targetId, profileId, state.status]);
   const ownerReady = identity !== undefined && loadedProfileId === profileId && draftReady;
+  // Only an explicit switch to a fresh project (or the next blank queued
+  // draft) can take its local mode. Hydrated drafts own their selection.
+  useEffect(() => {
+    if (!restoringMode || !ownerReady || modeRequest.failed || !projectMode) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    const { targetId, profileId: original } = modeRequest;
+    const current = () => !signal.aborted && mountedRef.current && profileIdRef.current === original
+      && draftRef.current.targetId === targetId && !draftRef.current.worktree
+      && !mobileNewTaskDrafts.readSync({ profileId: original })?.submission;
+    void projectMode.read(signal).then(async mode => {
+      if (!current()) return;
+      if (mode === "immediate" || mode === "on-demand") {
+        const proof = worktreeOwnerKey ? await client.loadNewTaskWorktree(targetId, signal) : undefined;
+        if (!current()) return;
+        const sparseProfile = resolveSparseProfile(proof?.sparseProfiles, undefined);
+        const sourceRef = proof?.sourcePreference?.sourceRef;
+        patchDraft({ worktree: { refreshRemote: false, ...(mode === "on-demand" && { onDemand: true }),
+          ...(sourceRef && { sourceRef }), ...(sparseProfile && { sparseProfile }) } });
+      }
+      setModeRequest(undefined);
+    }).catch(() => {
+      if (current()) setModeRequest({ ...modeRequest, failed: true });
+    });
+    return () => controller.abort();
+  }, [restoringMode, ownerReady, modeRequest, projectMode?.ownerKey, worktreeOwnerKey]);
   const favoriteOwner = ownerReady && targetAvailable ? client.newTaskModelFavoriteOwner?.(draft.targetId) : undefined;
   const collaborationForm = client.newTaskCollaborationDraft?.(draft.collaboration);
   const incomingShareBatch = incomingShareState.batch;
@@ -4666,7 +4701,7 @@ export function NewTaskScreen({ colors, state, locale, onBack, onCreated, onImpo
   }, [pairedReady, pairedKey, profileId, draft, newTaskRevision, attachmentControls?.surfaceOwnerKey]);
 
   const submit = (): void => {
-    if (!identity || voice.busy || switchingProjectBranch) return;
+    if (!identity || voice.busy || switchingProjectBranch || restoringMode) return;
     const submission = draftRef.current;
     if (submission.collaboration && !collaborationForm) { setError(mobileMessage(locale, "newTask.returnActive")); return; }
     const clearPaired = pairedReady && pairedKey ? prepareNewComposerClear(async signal => {
@@ -4688,6 +4723,7 @@ export function NewTaskScreen({ colors, state, locale, onBack, onCreated, onImpo
       if (result.definitive && result.sent) void clearPaired?.().catch(() => undefined);
       if (result.queued && mountedRef.current && client.state.activeProfileId === identity.profileId
         && draftRef.current === submission) {
+        requestProjectMode(submission.targetId);
         const next = { targetId: submission.targetId, name: "", input: emptyMobileComposerDraft() };
         draftRef.current = next;
         const selection = { start: 0, end: 0 };
@@ -5039,7 +5075,15 @@ export function NewTaskScreen({ colors, state, locale, onBack, onCreated, onImpo
       onOpened={() => {
         if (mountedRef.current && profileIdRef.current === profileId && draftRef.current.targetId === draft.targetId) onCreated();
       }} />}
-    {ownerReady && targetAvailable && (worktreeOwnerKey || draft.worktree) && <MobileNewTaskWorktree
+    {ownerReady && restoringMode && (modeRequest.failed || !projectMode) && <View style={styles.field}>
+      <Text accessibilityRole="alert" style={{ color: colors.negative }}>{locale === "zh-CN"
+        ? "无法读取此项目的工作树模式。" : "Could not read this project’s Worktree mode."}</Text>
+      {projectMode && <Action compact colors={colors} label={mobileMessage(locale, "automation.editor.worktreeReload")}
+        onPress={() => requestProjectMode(draft.targetId)} />}
+      <Action compact colors={colors} label={locale === "zh-CN" ? "仅本次使用主目录" : "Use the main directory this time"}
+        onPress={() => setModeRequest(undefined)} />
+    </View>}
+    {ownerReady && !restoringMode && targetAvailable && (worktreeOwnerKey || draft.worktree) && <MobileNewTaskWorktree
       key={worktreeOwnerKey ?? `retained-${profileId}-${draft.targetId}`} ownerKey={worktreeOwnerKey}
       value={draft.worktree} colors={colors} locale={locale}
       onDemandBlocked={onDemandBlocked}
@@ -5049,7 +5093,18 @@ export function NewTaskScreen({ colors, state, locale, onBack, onCreated, onImpo
         client.setTargetWorktreeSourcePreference(draft.targetId, revision, sourceRef, signal)}
       branchSync={sourceRef => client.newTaskBranchSync?.(draft.targetId, sourceRef)}
       disabled={!worktreeOwnerKey || state.busy || attachmentBusy || voice.busy || retained !== undefined || pendingCreate}
-      load={signal => client.loadNewTaskWorktree(draft.targetId, signal)} onChange={worktree => patchDraft({ worktree })} />}
+      load={signal => client.loadNewTaskWorktree(draft.targetId, signal)} onChange={worktree => {
+        const previous = draftRef.current;
+        if (previous.targetId !== draft.targetId || profileIdRef.current !== profileId) return;
+        patchDraft({ worktree });
+        if (projectMode && (!!previous.worktree !== !!worktree || !!previous.worktree?.onDemand !== !!worktree?.onDemand)) {
+          void projectMode.save(!worktree ? "main" : worktree.onDemand ? "on-demand" : "immediate").catch(() => {
+            if (mountedRef.current && profileIdRef.current === profileId && draftRef.current.targetId === draft.targetId) {
+              setError(locale === "zh-CN" ? "未能在本机保存此项目的工作树模式。" : "Could not save this project’s Worktree mode on this phone.");
+            }
+          });
+        }
+      }} />}
     <Field label={mobileMessage(locale, "newTask.name")} value={draft.name} onChange={(name) => patchDraft({ name })}
       placeholder={mobileMessage(locale, "newTask.title")} colors={colors}
       editable={ownerReady && !state.busy && !attachmentBusy && !voice.busy && retained === undefined} maxLength={256} />
@@ -5185,14 +5240,14 @@ export function NewTaskScreen({ colors, state, locale, onBack, onCreated, onImpo
         : mobileMessage(locale, "newTask.deliveryRecovery")}</Text>
     </View>}
     <Action testID="newTask.submit" label={mobileMessage(locale, queueOffline ? "newTask.queueOffline" : state.busy ? "newTask.creatingAndSending" : "newTask.createAndSend")}
-      disabled={!ownerReady || !draft.targetId || !targetAvailable || switchingProjectBranch
+      disabled={!ownerReady || !draft.targetId || !targetAvailable || switchingProjectBranch || restoringMode
         || !!draft.worktree?.onDemand && onDemandBlocked
         || (!draft.input.text.trim() && draft.input.attachments.length === 0)
         || state.busy || mentionBusy || attachmentBusy || voice.busy
         || retained !== undefined || (!queueOffline && (state.status !== "connected" || pendingCreate))}
       colors={colors} onPress={submit} />
     <Action label={mobileMessage(locale, "objective.new")} colors={colors}
-      disabled={!ownerReady || !targetAvailable || switchingProjectBranch || !!draft.worktree?.onDemand && onDemandBlocked
+      disabled={!ownerReady || !targetAvailable || switchingProjectBranch || restoringMode || !!draft.worktree?.onDemand && onDemandBlocked
         || state.busy || attachmentBusy || voice.busy || retained !== undefined || pendingCreate}
       onPress={() => setNewObjectiveVisible(true)} />
     <Action label={mobileCollaborationCopy(locale)[collaborationForm ? "confirmed" : "configure"]} colors={colors}

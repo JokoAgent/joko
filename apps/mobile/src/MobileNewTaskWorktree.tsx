@@ -114,6 +114,7 @@ export function MobileNewTaskWorktree({ ownerKey, value, load, onChange, disable
   return <View style={styles.section} testID="newTask.worktree">
     {choice(mobileMessage(locale, "automation.editor.worktree"), value !== undefined,
       () => { setQuery(""); onChange(value ? undefined : { refreshRemote: false,
+        ...(proof?.onDemandAvailable && !onDemandBlocked && { onDemand: true }),
         ...(proof?.sourcePreference?.sourceRef && { sourceRef: proof.sourcePreference.sourceRef }), ...(defaultProfile && { sparseProfile: defaultProfile }) }); },
       !value && proof?.eligibility !== "eligible")}
     {choice(mobileMessage(locale, loading ? "automation.editor.worktreeLoading" : "automation.editor.worktreeReload"),

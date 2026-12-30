@@ -87,6 +87,9 @@ it("keeps the selected on-demand mode through branch edits and capability loss u
   const props = { ownerKey: "node-project", load: async () => ({ ...proof("review"), onDemandAvailable: allowed }) };
   await render(props);
   await press("Isolated Worktree");
+  expect(changed).toHaveBeenLastCalledWith({ refreshRemote: false, onDemand: true });
+  await press("Check out immediately");
+  expect(changed).toHaveBeenLastCalledWith({ refreshRemote: false });
   await press("Check out on demand");
   await press("review");
   await press("Refresh remote before run");

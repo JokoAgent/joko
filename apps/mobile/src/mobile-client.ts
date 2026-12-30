@@ -44,6 +44,7 @@ import { MobileNewTaskModelMemory, type MobileNewTaskSourceSelection } from "./m
 import { mobileTaskModelGroupChoice, type MobileTaskModelGroupChoice, type MobileTaskModelGroupMedia, type MobileTaskModelGroupTransport } from "./mobile-task-model-groups";
 import type { MobileNewTaskGroup } from "./new-task-draft-store";
 import { matchesMobileReservation, mobileCheckoutRequiresDirectory, mobileCheckoutReservation } from "./mobile-checkout-reservation";
+import { projectPathKey } from "@joko/connection-transport";
 import { mobileWorktreeBranch, type MobileBranchSync } from "./mobile-worktree-branch";
 import { NativeSessionCandidateState, type NativeSessionCandidate } from "@joko/contracts";
 import { nativeAttachDigest, nativeAttachMutation, nativeAttachReceiptMatches, nativeReferenceDigest,
@@ -12556,6 +12557,52 @@ export class MobileClient {
       && candidate.targetId === targetId);
     return key && target?.location?.kind.case === "serviceNode" && workspace?.kind === WorkspaceKind.USER_PROJECT
       ? `${key}\u001fnew-task-worktree\u001f${this.#epoch}` : undefined;
+  }
+
+  #modeWrites: Promise<void> = Promise.resolve();
+
+  /** Mode belongs to the paired phone and project, independently of the
+   * service-owned source branch and the exact options in a retained draft. */
+  newTaskWorktreeMode(targetId: string) {
+    const driver = this.newTaskDrafts?.driver;
+    const project = () => {
+      const current = this.#newTaskAuthority(targetId, this.#state.owner, true);
+      if (!current || this.#joinedTask || this.#state.owner?.scope?.kind.case !== "owner"
+        || current.target.location?.kind.case !== "serviceNode" || current.workspace?.kind !== WorkspaceKind.USER_PROJECT
+        || !current.workspace.trusted || !current.workspace.serverPathDisplay) return;
+      return JSON.stringify([mobileCredentialKey(current.credential), projectPathKey(current.workspace.serverPathDisplay)]);
+    };
+    const scope = project();
+    if (!driver || !scope) return;
+    const ownerKey = bytesToHex(sha256(new TextEncoder().encode(scope)));
+    const key = "joko.mobile.worktree-mode." + ownerKey;
+    const epoch = this.#epoch;
+    const current = () => {
+      if (epoch !== this.#epoch || project() !== scope) throw new Error("The project or phone connection changed.");
+    };
+    return {
+      ownerKey,
+      read: async (signal: AbortSignal) => {
+        await this.#modeWrites;
+        signal.throwIfAborted();
+        current();
+        const value = await driver.getItem(key);
+        signal.throwIfAborted();
+        current();
+        if (value === null) return;
+        if (value === "main" || value === "immediate" || value === "on-demand") return value;
+        throw new Error("The phone's saved Worktree mode is invalid.");
+      },
+      save: (mode: "main" | "immediate" | "on-demand") => {
+        const saving = this.#modeWrites.then(async () => {
+          current();
+          await driver.setItem(key, mode);
+          current();
+        });
+        this.#modeWrites = saving.catch(() => undefined);
+        return saving;
+      }
+    };
   }
 
   readonly #branchWrites = new Set<string>();

@@ -224,11 +224,15 @@ const client = new Proxy({
   taskModelGroupTransport,
   refreshNewTaskGroupMedia: async () => {},
   restoreNewTaskModel: async (targetId: string) => targetId,
+  newTaskWorktreeMode: (targetId: string) => ({ ownerKey: targetId, read: () => readWorktreeMode(targetId),
+    save: (mode: string) => saveWorktreeMode(targetId, mode) }),
   newTaskWorktreeOwnerKey: (targetId: string) => `worktree-${targetId}`,
   loadNewTaskWorktree: async (targetId: string) => ({ targetId, eligibility: "eligible", canRefreshRemote: true,
     sources: [{ ref: "refs/heads/review", displayName: "review", commit: "a".repeat(40), remote: false, current: false }] }),
   create: createNewTask, canQueueOfflineNewTask
 }, { get: (object, key) => key in object ? object[key as keyof typeof object] : () => undefined });
+const readWorktreeMode = vi.fn(async (_id: string): Promise<string | undefined> => undefined);
+const saveWorktreeMode = vi.fn(async (_id: string, _mode: string) => {});
 let SessionsScreen: typeof import("./App").SessionsScreen;
 let NewTaskScreen: typeof import("./App").NewTaskScreen;
 type ScreenProps = ComponentProps<typeof import("./App").SessionsScreen>;
@@ -1753,12 +1757,16 @@ it.each([false, true])("restores and submits the Worktree branch with a selected
     await press(message("models.group") + " · " + message("models.exact"));
     await press("Writers");
   }
+  readWorktreeMode.mockClear();
+  saveWorktreeMode.mockClear();
   await press("Isolated Worktree"); await press("review");
+  expect(saveWorktreeMode).toHaveBeenCalledExactlyOnceWith("project", "immediate");
   await newTaskDrafts.flush({ profileId: "profile" });
   await act(async () => root.unmount()); root = createRoot(host);
   await act(async () => root.render(form()));
   expect(button("Isolated Worktree").getAttribute("aria-checked")).toBe("true");
   expect(button("review").getAttribute("aria-checked")).toBe("true");
+  expect(readWorktreeMode).not.toHaveBeenCalled();
   if (withGroup) expect(button(message("models.group") + " · Writers")).toBeDefined();
   await press(message("newTask.createAndSend"));
   await act(async () => { await vi.waitFor(() => expect(createNewTask).toHaveBeenCalledOnce()); });
@@ -1770,6 +1778,25 @@ it.each([false, true])("restores and submits the Worktree branch with a selected
   expect(button("Isolated Worktree").getAttribute("aria-checked")).toBe("false");
   expect(newTaskDrafts.readSync({ profileId: "profile" })).toMatchObject({ targetId: "project-other" });
   expect(newTaskDrafts.readSync({ profileId: "profile" })?.worktree).toBeUndefined();
+  expect(readWorktreeMode).toHaveBeenCalledWith("project-other");
+  readWorktreeMode.mockResolvedValueOnce("on-demand");
+  await press(mobileMessage("en", "newTask.projectAccessibility", { name: state.owner!.targets.find(target => target.targetId === "project")!.displayName }));
+  expect(newTaskDrafts.readSync({ profileId: "profile" })?.worktree).toEqual({ refreshRemote: false, onDemand: true });
+  expect(button("Check out on demand").getAttribute("aria-checked")).toBe("true");
+  expect(host.textContent).toContain("unavailable");
+  await press("Check out immediately");
+  expect(saveWorktreeMode).toHaveBeenLastCalledWith("project", "immediate");
+  await press("Isolated Worktree");
+  expect(saveWorktreeMode).toHaveBeenLastCalledWith("project", "main");
+  let acknowledge!: (value: string) => void;
+  readWorktreeMode.mockImplementationOnce(() => new Promise(resolve => { acknowledge = resolve; }));
+  await press(mobileMessage("en", "newTask.projectAccessibility", { name: "Another project" }));
+  expect(button(message("newTask.createAndSend")).disabled).toBe(true);
+  await press(mobileMessage("en", "newTask.projectAccessibility", { name: state.owner!.targets.find(target => target.targetId === "project")!.displayName }));
+  await act(async () => acknowledge("on-demand"));
+  expect(newTaskDrafts.readSync({ profileId: "profile" })?.targetId).toBe("project");
+  expect(newTaskDrafts.readSync({ profileId: "profile" })?.worktree).toBeUndefined();
+  expect(createNewTask).toHaveBeenCalledOnce();
   expect(newTaskDrafts.readSync({ profileId: "profile" })?.taskModelGroup).toBeUndefined();
   expect(consoleError.mock.calls.some(([message]) => String(message).includes("Cannot update a component"))).toBe(false);
 });

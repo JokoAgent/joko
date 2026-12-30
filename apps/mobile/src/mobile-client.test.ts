@@ -10751,6 +10751,40 @@ describe("native mobile connection and operation ownership", () => {
     app.dispose();
   });
 
+  it("keeps the project Worktree mode on the phone across cold starts without reusing a branch or borrowing another root", async () => {
+    const original = automationAuthoringOwnerSnapshot;
+    const owner = create(SnapshotSchema, { ...original, workspaces: original.workspaces.map(row => create(WorkspaceDescriptorSchema, { ...row })) });
+    const network = projectedNetwork(owner), saved = memoryStorage(credential);
+    const drafts = memoryDraftStores();
+    const make = () => client(network, saved.storage, undefined, undefined, undefined, undefined, drafts);
+    const app = make();
+    await app.start();
+    const signal = new AbortController().signal;
+    const mode = app.newTaskWorktreeMode("target")!;
+    expect(await mode.read(signal)).toBeUndefined();
+    await mode.save("on-demand");
+    expect([...drafts.values.entries()].filter(([key]) => key.startsWith("joko.mobile.worktree-mode."))).toEqual([
+      [expect.stringMatching(/^joko\.mobile\.worktree-mode\.[a-f0-9]{64}$/u), "on-demand"]
+    ]);
+    app.dispose();
+    const other = make();
+    await other.start();
+    const first = other.newTaskWorktreeMode("target")!;
+    expect(await first.read(signal)).toBe("on-demand");
+    owner.workspaces[0]!.serverPathDisplay = "D:\\another";
+    expect(await other.newTaskWorktreeMode("target")!.read(signal)).toBeUndefined();
+    await expect(first.save("main")).rejects.toThrow();
+    owner.workspaces[0]!.serverPathDisplay = "d:/project";
+    const recalled = other.newTaskWorktreeMode("target")!;
+    expect(await recalled.read(signal)).toBe("on-demand");
+    await Promise.all([recalled.save("main"), recalled.save("immediate")]);
+    expect(await recalled.read(signal)).toBe("immediate");
+    other.setForeground(false);
+    await expect(recalled.read(signal)).rejects.toThrow();
+    expect(network.submit).not.toHaveBeenCalled();
+    other.dispose();
+  });
+
   it("binds the shared Worktree source preference to the original trusted phone connection", async () => {
     const network = fakeNetwork(), choice = configureNewTaskWorktree(network);
     const first = { revision: "a".repeat(64), sourceRef: choice.sourceRef };
