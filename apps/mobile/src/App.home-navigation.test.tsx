@@ -3453,7 +3453,8 @@ describe("actual Task Home navigation composition", () => {
     expect(onNavigated).toHaveBeenCalledOnce();
 
     await renderTask();
-    const searchDelivery = taskNavigationPort!({ kind: "search" }, true);
+    let searchDelivery: (() => void) | undefined;
+    await act(async () => { searchDelivery = taskNavigationPort!({ kind: "search" }, true); });
     expect(searchDelivery).toBeTypeOf("function"); expect(drawerProps.visible).toBe(false);
     expect(onSearchFocus).not.toHaveBeenCalled();
     await act(async () => searchDelivery!());
