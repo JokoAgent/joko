@@ -9,6 +9,18 @@ export interface ProjectNavigationSession {
   readonly projectId?: string;
 }
 
+export function sidebarDeletionRedirect(
+  order: readonly string[], viewedId: string, removed: ReadonlySet<string>,
+  live: readonly { readonly id: string; readonly archived: boolean }[]
+): { kind: "session"; sessionId: string } | { kind: "newSession" } | undefined {
+  const anchor = order.indexOf(viewedId);
+  if (anchor < 0 || !removed.has(viewedId)) return;
+  const remaining = new Set(live.filter(row => !row.archived && !removed.has(row.id)).map(row => row.id));
+  const next = order.slice(anchor + 1).find(id => remaining.has(id))
+    ?? order.slice(0, anchor).reverse().find(id => remaining.has(id));
+  return next ? { kind: "session", sessionId: next } : { kind: "newSession" };
+}
+
 export interface ProjectMoveSession extends ProjectNavigationSession {
   readonly archived: boolean;
   readonly state: "idle" | "running" | "waiting" | "retrying" | "error" | "closed";

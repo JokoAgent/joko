@@ -1101,6 +1101,39 @@ describe("session host, durable events, and reconnect semantics", () => {
     expect(store.getSession(outside).descriptor.archived).toBe(false);
   });
 
+  mountedTimelineIt("moves a single deletion to the next visible task, then the previous one and finally a new task", { timeout: 90_000 }, async () => {
+    fixture = await OrchestratorE2eFixture.start({ webDirectory: process.env.JOKO_MOUNTED_WEB_DIR! });
+    const owner = await fixture.pair("Reader owner");
+    const backendId = fixture.adapter().id, targetId = fixture.targetId();
+    const task = async (displayName: string) => sessionIdFrom(await submit(owner.clients.operation, owner.connectionId,
+      createSessionMutation({ backendId, targetId, displayName })));
+    const ids = [await task("Left"), await task("Middle"), await task("Right")];
+    browser = await chromium.launch({ executablePath: process.env.JOKO_BROWSER_EXECUTABLE!, headless: true });
+    const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, locale: "en-US" });
+    await page.goto(fixture.baseUrl);
+    await pairMountedNode(page, fixture, "Reader Web");
+    const { store } = fixture.application;
+    const row = (id: string) => page.locator(`.sidebar .session-row button[data-session-id="${id}"]`).first();
+    for (const id of ids) await row(id).waitFor();
+    const order = await page.locator(".sidebar .session-row button[data-session-id]").evaluateAll(rows =>
+      [...new Set(rows.map(row => row.getAttribute("data-session-id")!))]);
+    expect(new Set(order)).toEqual(new Set(ids));
+    const remove = async (id: string) => {
+      await expect.poll(() => row(id).getAttribute("aria-current")).toBe("page");
+      await row(id).click({ button: "right" });
+      await page.getByRole("menuitem", { name: "Delete task", exact: true }).click();
+      await page.getByRole("dialog", { name: "Delete task", exact: true }).getByRole("button", { name: "Delete", exact: true }).click();
+      await row(id).waitFor({ state: "detached" });
+      expect(store.getSession(id).descriptor.deletedAt).toBeDefined();
+    };
+    await row(order[1]!).click();
+    await remove(order[1]!);
+    await remove(order[2]!);
+    await remove(order[0]!);
+    await page.locator("main.new-task-page").waitFor();
+    expect(store.listOperations({ limit: 50 }).filter(item => item.kind === "deleteSession")).toHaveLength(3);
+  });
+
   mountedTimelineIt("keeps refused deletions selected, reads a lost receipt and continues without resending unresolved deletions", { timeout: 90_000 }, async () => {
     fixture = await OrchestratorE2eFixture.start({ webDirectory: process.env.JOKO_MOUNTED_WEB_DIR! });
     const owner = await fixture.pair("Deletion Owner");

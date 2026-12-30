@@ -176,6 +176,7 @@ import {
   sameSessionProjectPlacement,
   sessionProjectDestinationCollapsePatch,
   sessionProjectMoveBlock,
+  sidebarDeletionRedirect,
   type SessionProjectNavigationPlacement
 } from "./session-project-navigation.js";
 import { isRuntimeProcessMonitorWindow } from "./runtime-process-monitor-window.js";
@@ -272,6 +273,11 @@ interface NavigationDragState {
   readonly startWidth: number;
   readonly visualWidth: number;
   readonly mode: Exclude<NavigationMode, "hidden">;
+}
+
+interface RemovalNavigation {
+  readonly fallbackSessionIds?: readonly string[];
+  readonly deletion?: { readonly order: readonly string[]; readonly viewedId?: string };
 }
 
 interface SessionDeleteDialogRequest {
@@ -481,7 +487,7 @@ function ApplicationWorkspace({ controller, initialInspectorSubagentFocusRequest
   const [selectionFlight, setSelectionFlight] = useState<{
     readonly deleting?: ReadonlySet<string>; readonly owner: string | undefined; readonly navigationRevision: number | undefined;
   }>();
-  const removeCompletedSessions = useRef<((sessions: readonly SessionView[], navigate?: boolean, fallbackSessionIds?: readonly string[]) => void) | undefined>(undefined);
+  const removeCompletedSessions = useRef<((sessions: readonly SessionView[], navigate?: boolean, options?: RemovalNavigation) => void) | undefined>(undefined);
   const [deleteRemoval, setDeleteRemoval] = useState<SessionDeleteDialogRequest>();
   const [actionError, setActionError] = useState<string>();
   const [retryableMessageDeepLinkKey, setRetryableMessageDeepLinkKey] = useState<string>();
@@ -3102,17 +3108,19 @@ function ApplicationWorkspace({ controller, initialInspectorSubagentFocusRequest
   const removeSessionsFromNavigation = (
     sessions: readonly SessionView[],
     navigateAfterRemoval = true,
-    fallbackSessionIds: readonly string[] = []
+    { fallbackSessionIds = [], deletion }: RemovalNavigation = {}
   ): void => {
     const removed = new Set(sessions.map((session) => session.id));
     let nextLayout = sessionSplitLayout;
     for (const sessionId of removed) nextLayout = removeSessionSplit(nextLayout, sessionId);
     if (nextLayout !== sessionSplitLayout) commitSessionSplitLayout(nextLayout);
-    const viewed = activeSession?.id ?? (state.route.kind === "session" || state.route.kind === "files" ? state.route.sessionId : undefined);
+    const viewed = deletion?.viewedId ?? activeSession?.id;
     if (!navigateAfterRemoval || !viewed || !removed.has(viewed)) return;
+    const live = controllerRef.current.state.snapshot.sessions;
     const replacement = sessionSplitPanes(nextLayout.root)[0]?.sessionId ?? fallbackSessionIds.find(sessionId =>
-      !removed.has(sessionId) && controllerRef.current.state.snapshot.sessions.some(session => session.id === sessionId && !session.archived));
-    controller.navigate(replacement === undefined ? { kind: "session" } : { kind: "session", sessionId: replacement });
+      !removed.has(sessionId) && live.some(session => session.id === sessionId && !session.archived));
+    const redirect = deletion && sidebarDeletionRedirect(deletion.order, viewed, removed, live);
+    controller.navigate(replacement ? { kind: "session", sessionId: replacement } : redirect ?? { kind: "session" });
   };
   removeCompletedSessions.current = removeSessionsFromNavigation;
   const checkArchiveSelection = (sessions: readonly SessionView[], archived: boolean): boolean => {
@@ -3164,7 +3172,7 @@ function ApplicationWorkspace({ controller, initialInspectorSubagentFocusRequest
     review.onSettled?.(new Set(completed.map(session => session.id)));
     if (archived && completed.length > 0) {
       const unchangedRoute = controllerRef.current.state.navigationRevision === navigationRevision;
-      removeCompletedSessions.current?.(completed, true, unchangedRoute ? originalPaneIds : []);
+      removeCompletedSessions.current?.(completed, true, { fallbackSessionIds: unchangedRoute ? originalPaneIds : [] });
     }
     const result = t(archived ? "projects.batchArchived" : "projects.batchRestored", { count: completed.length });
     if (firstFailure !== undefined) {
@@ -3359,22 +3367,21 @@ function ApplicationWorkspace({ controller, initialInspectorSubagentFocusRequest
           });
           if (!allowed || !current()) return;
         }
-        const sameRoute = () => controllerRef.current.state.navigationRevision === navigationRevision;
+        const deletion = { order: visibleSidebarSessionIds(document.querySelector<HTMLElement>(".sidebar")), viewedId: activeSession?.id };
+        const finish = (completed: readonly SessionView[]) => {
+          if (current() && completed.length) removeCompletedSessions.current?.(completed,
+            controllerRef.current.state.navigationRevision === navigationRevision, { deletion });
+        };
         if (!onSettled) {
           await remove(sessions[0]!);
-          if (current()) removeCompletedSessions.current?.(sessions, sameRoute());
+          finish(sessions);
           return;
         }
-        const order = visibleSidebarSessionIds(document.querySelector<HTMLElement>(".sidebar"));
-        const anchor = activeSession ? order.indexOf(activeSession.id) : -1;
         const result = await deleteSelectedTasks(sessions, current, remove);
         if (!result || !current()) return;
         const { completed, unconfirmed, failures } = result;
         onSettled(new Set([...completed, ...unconfirmed].map(session => session.id)));
-        if (completed.length) {
-          const alternatives = anchor < 0 ? [] : [...order.slice(anchor + 1), ...order.slice(0, anchor).reverse()];
-          removeCompletedSessions.current?.(completed, sameRoute(), alternatives);
-        }
+        finish(completed);
         let notice = t("session.batchDeleted", { count: completed.length });
         if (unconfirmed.length) notice += t("session.deleteUnconfirmed", { count: unconfirmed.length });
         if (failures.length) throw new Error(t("projects.batchFailed", { result: notice, count: failures.length,
@@ -3382,8 +3389,7 @@ function ApplicationWorkspace({ controller, initialInspectorSubagentFocusRequest
         if (unconfirmed.length) throw new Error(notice);
         setLayoutNotice(notice);
       };
-      if (onSettled) await submitSelection(apply, selected);
-      else await apply();
+      await submitSelection(apply, selected);
     });
   };
   const copyTaskLink = (session: Pick<SessionView, "id">, targetProfileId = state.activeProfile?.id, commandFocus?: TaskCommandFocus): void => {

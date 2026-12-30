@@ -8,6 +8,7 @@ import {
   sessionProjectMoveBlock,
   sessionProjectPlacement,
   sessionsInProject,
+  sidebarDeletionRedirect,
   type ProjectMoveSession,
   type SessionProjectNavigationPlacement
 } from "./session-project-navigation.js";
@@ -21,6 +22,18 @@ const base: ProjectMoveSession = {
 };
 
 describe("Session project navigation", () => {
+  it("uses the original next visible task after deletion, then the previous one, then a new task", () => {
+    const order = ["first", "previous", "viewed", "next", "last"];
+    const removed = new Set(["viewed", "next"]);
+    const live = order.map(id => ({ id, archived: false }));
+    expect(sidebarDeletionRedirect(order, "viewed", removed, live)).toEqual({ kind: "session", sessionId: "last" });
+    expect(sidebarDeletionRedirect(order, "viewed", removed, live.slice(0, 4))).toEqual({ kind: "session", sessionId: "previous" });
+    expect(sidebarDeletionRedirect(order, "viewed", removed, [{ id: "last", archived: true }, { id: "new", archived: false }]))
+      .toEqual({ kind: "newSession" });
+    expect(sidebarDeletionRedirect(order, "previous", removed, live)).toBeUndefined();
+    expect(sidebarDeletionRedirect(["first"], "viewed", removed, live)).toBeUndefined();
+  });
+
   it("groups by navigation project independently from runtime identity", () => {
     const sessions = [
       { id: "a", targetId: "runtime-a", projectId: "project-b" },
