@@ -134,6 +134,35 @@ describe("mobile collaboration contract and local recovery", () => {
     await reopened.remember("profile", target, { ...form, model });
     expect(await storage.defaults("profile", [target], target.id)).toEqual({ ...form, model });
   });
+  it("orders Worker preference changes from separate forms without dropping a Backend or reviving a removed profile", async () => {
+    const values = new Map<string, string>();
+    const started = Promise.withResolvers<void>(), finish = Promise.withResolvers<void>();
+    const driver = { getItem: async (key: string) => values.get(key) ?? null,
+      setItem: async (key: string, value: string) => {
+        if (value.includes("delayed-group")) { started.resolve(); await finish.promise; }
+        values.set(key, value);
+      }, removeItem: async (key: string) => { values.delete(key); } };
+    const first = new MobileWorkerStorage(driver), second = new MobileWorkerStorage(driver);
+    const target: MobileWorkerTarget = { id: "target", name: "Project", backendId: "first", backendName: "First",
+      models: [], permissionModes: [PermissionMode.ASK], canSetEffort: false, canSetFastMode: false,
+      modelGroups: { ownerKey: "profile", list: async () => ({ revision: "5", groups: [] }) } };
+    const other = { ...target, backendId: "second" };
+    await Promise.all([first.remember("profile", target, { ...form, taskModelGroupId: "first-group" }),
+      second.remember("profile", other, { ...form, taskModelGroupId: "second-group" })]);
+    expect.soft((await first.defaults("profile", [target], target.id))?.taskModelGroupId).toBe("first-group");
+    expect((await second.defaults("profile", [other], target.id))?.taskModelGroupId).toBe("second-group");
+    await first.remember("retained", target, { ...form, taskModelGroupId: "retained-group" });
+    const write = first.remember("profile", target, { ...form, taskModelGroupId: "delayed-group" });
+    await started.promise;
+    const removing = second.clearProfile({ profileId: "profile", connectionId: "connection", serverId: "server",
+      deviceId: "phone", origin: "https://node.local", displayName: "Phone", endpointPublicKey: "node-key" });
+    const reopen = first.defaults("profile", [target], target.id);
+    finish.resolve();
+    await Promise.all([write, removing]);
+    expect.soft((await reopen)?.taskModelGroupId).toBeUndefined();
+    expect((await second.defaults("profile", [target], target.id))?.taskModelGroupId).toBeUndefined();
+    expect((await first.defaults("retained", [target], target.id))?.taskModelGroupId).toBe("retained-group");
+  });
   it("remembers route settings without role/task text and converges stale preferences against the current catalog", async () => {
     const values = new Map<string, string>(), storage = new MobileWorkerStorage({ getItem: async key => values.get(key) ?? null, setItem: async (key, value) => { values.set(key, value); }, removeItem: async key => { values.delete(key); } });
     const target: MobileWorkerTarget = { id: "target", name: "Project", backendId: "backend", backendName: "Backend", models: [], permissionModes: [PermissionMode.ASK, PermissionMode.AUTO], canSetEffort: true, canSetFastMode: true };

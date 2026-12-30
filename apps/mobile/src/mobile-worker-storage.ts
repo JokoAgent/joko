@@ -42,14 +42,8 @@ export function workerFormSourceMatches(scope: string | undefined, digest: strin
 export class MobileWorkerStorage {
   constructor(readonly driver: MobilePlainStorageDriver) {}
   async defaults(profileId: string, targets: readonly MobileWorkerTarget[], initialTargetId: string, settings?: CollaborationSettings): Promise<MobileWorkerForm | undefined> {
-    const raw = await this.driver.getItem(preferenceKey(profileId));
-    let preferences: WorkerPreferences | undefined;
-    if (raw !== null) {
-      if (raw.length > 100_000) throw new Error("The worker preferences are invalid.");
-      const parsed = JSON.parse(raw) as WorkerPreferences;
-      if (parsed?.version !== 1 || !parsed.selections || typeof parsed.selections !== "object" || Array.isArray(parsed.selections)) throw new Error("The worker preferences are invalid.");
-      preferences = parsed;
-    }
+    const key = preferenceKey(profileId);
+    const preferences = await this.#serialize(() => this.#preferences(key));
     const target = targets.find(value => value.id === initialTargetId && value.backendId === preferences?.backendId)
       ?? targets.find(value => value.backendId === preferences?.backendId) ?? targets.find(value => value.id === initialTargetId) ?? targets[0];
     if (!target) return undefined;
@@ -70,14 +64,23 @@ export class MobileWorkerStorage {
     return { ...defaults, ...(model === undefined ? {} : { model }) };
   }
   async remember(profileId: string, target: MobileWorkerTarget, input: MobileWorkerForm): Promise<void> {
-    const form = normalizeMobileWorkerForm(input), raw = await this.driver.getItem(preferenceKey(profileId));
-    const old = raw === null ? undefined : JSON.parse(raw) as WorkerPreferences;
-    if (old && (old.version !== 1 || !old.selections || typeof old.selections !== "object" || Array.isArray(old.selections))) throw new Error("The worker preferences are invalid.");
-    await this.driver.setItem(preferenceKey(profileId), JSON.stringify({ version: 1, backendId: target.backendId,
-      selections: { ...old?.selections, [target.backendId]: {
-        ...(!form.followDefault && { permissionMode: form.permissionMode }), ...(form.model && { model: form.model }),
-        ...(form.taskModelGroupId && { taskModelGroupId: form.taskModelGroupId })
-      } } }));
+    const form = normalizeMobileWorkerForm(input), key = preferenceKey(profileId), { backendId } = target;
+    await this.#serialize(async () => {
+      const old = await this.#preferences(key);
+      await this.driver.setItem(key, JSON.stringify({ version: 1, backendId,
+        selections: { ...old?.selections, [backendId]: {
+          ...(!form.followDefault && { permissionMode: form.permissionMode }), ...(form.model && { model: form.model }),
+          ...(form.taskModelGroupId && { taskModelGroupId: form.taskModelGroupId })
+        } } }));
+    });
+  }
+  async #preferences(key: string): Promise<WorkerPreferences | undefined> {
+    const raw = await this.driver.getItem(key);
+    if (raw === null) return;
+    if (raw.length > 100_000) throw new Error("The worker preferences are invalid.");
+    const parsed = JSON.parse(raw) as WorkerPreferences;
+    if (parsed?.version !== 1 || !parsed.selections || typeof parsed.selections !== "object" || Array.isArray(parsed.selections)) throw new Error("The worker preferences are invalid.");
+    return parsed;
   }
   async save(identity: MobileWorkerFormIdentity, input: MobileWorkerForm): Promise<void> {
     const key = formKey(identity);
