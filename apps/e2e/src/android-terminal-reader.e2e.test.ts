@@ -1,44 +1,56 @@
 import { execFile } from "node:child_process";
 import { expect, it, vi } from "vitest";
-import { readTerminalDuringSend } from "./android-terminal-reader.js";
+import { readDeviceTerminal } from "./android-terminal-reader.js";
 
-const attached = "INSTRUMENTATION_STATUS: terminalAttached=true\r\n";
+const open = "INSTRUMENTATION_STATUS: terminalControl=open,11,22\r\n";
+const input = "INSTRUMENTATION_STATUS: terminalControl=input,333,444\r\n";
+const send = "INSTRUMENTATION_STATUS: terminalControl=send,888,1444\r\n";
 
-it("taps once on a live, split terminal reader status and preserves the exact report", async () => {
+it("keeps a single reader through opening, entering and sending once and preserves the exact report", async () => {
   const report = "INSTRUMENTATION_RESULT: row=Original PTY reply abc123def0\nINSTRUMENTATION_CODE: -1\n";
   let release!: () => void;
-  const tap = vi.fn(async () => release());
-  const result = await readTerminalDuringSend(output => new Promise<Buffer>((resolve, reject) => {
+  const tap = vi.fn(async (control: string) => { if (control === "send") release(); });
+  const events = send + open + open + input + send + send;
+  const result = await readDeviceTerminal(output => new Promise<Buffer>((resolve, reject) => {
     // The reader process cannot finish until the driver reacts to its live stdout.
     const child = execFile(process.execPath, ["-e", String.raw`process.stdout.write(process.argv[1]);
-      process.stdin.once("end", () => process.stdout.write(process.argv[2])); process.stdin.resume();`, attached + attached, report],
+      process.stdin.once("end", () => process.stdout.write(process.argv[2])); process.stdin.resume();`, events, report],
     { timeout: 5000, encoding: "buffer", windowsHide: true }, (error, stdout) => error ? reject(error) : resolve(stdout));
     release = () => child.stdin!.end();
     child.stdout!.on("data", (chunk: Buffer) => {
       for (const byte of chunk) output(Buffer.of(byte));
     });
   }), tap);
-  expect(result).toBe(attached + attached + report);
-  expect(tap).toHaveBeenCalledOnce();
+  expect(result).toBe(events + report);
+  expect(tap.mock.calls).toEqual([["open", "11", "22"], ["input", "333", "444"], ["send", "888", "1444"]]);
 });
 
-it.each(["", "INSTRUMENTATION_RESULT: terminalAttached=true\n", "quoted " + attached, attached.trimEnd()])(
-  "never taps on an absent, quoted or truncated attachment status %j", async text => {
+it.each(["", input, send, open.replace("STATUS", "RESULT"), "quoted " + open, open.trimEnd(), open.replace("11", "0")])(
+  "never taps on an absent, out-of-order, malformed or truncated opening status %j", async text => {
     const tap = vi.fn(async () => {});
-    await expect(readTerminalDuringSend(async output => {
+    await expect(readDeviceTerminal(async output => {
       output(Buffer.from(text));
       return Buffer.from(text);
-    }, tap)).rejects.toThrow("before attaching");
+    }, tap)).rejects.toThrow("before locating open");
     expect(tap).not.toHaveBeenCalled();
   }
 );
 
-it("propagates a failed tap without replaying it on repeated reader updates", async () => {
-  const tap = vi.fn(async () => { throw new Error("Tap failed"); });
-  await expect(readTerminalDuringSend(async output => {
-    output(Buffer.from(attached));
-    output(Buffer.from(attached));
-    return Buffer.from(attached);
+it.each([[open + send, "input"], [open + input, "send"]])("requires every control before sending %j", async (text, missing) => {
+  const tap = vi.fn(async () => {});
+  await expect(readDeviceTerminal(async output => {
+    output(Buffer.from(text));
+    return Buffer.from(text);
+  }, tap)).rejects.toThrow("before locating " + missing);
+  expect(tap).toHaveBeenCalledTimes(missing === "input" ? 1 : 2);
+});
+
+it("propagates a failed input without replaying or sending on repeated reader updates", async () => {
+  const tap = vi.fn(async (control: string) => { if (control === "input") throw new Error("Tap failed"); });
+  await expect(readDeviceTerminal(async output => {
+    output(Buffer.from(open + input));
+    output(Buffer.from(input + send));
+    return Buffer.from(open + input + input + send);
   }, tap)).rejects.toThrow("Tap failed");
-  expect(tap).toHaveBeenCalledOnce();
+  expect(tap).toHaveBeenCalledTimes(2);
 });

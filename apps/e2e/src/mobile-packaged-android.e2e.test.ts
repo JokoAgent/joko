@@ -26,7 +26,7 @@ import { nativeWorkspacePdf } from "./native-mobile-pdf-fixture.js";
 import { nativeWallpaperPrompt, nativeWallpaperReply } from "./native-mobile-wallpaper-fixture.js";
 import { assertMobileUsageComparison, diagnosticsPrompt, diagnosticsPurpose, interruptMobileCatalog, provisionMobileComputer } from "./native-mobile-computer-fixture.js";
 import { provisionNativeMobileDeviceTerminal } from "./native-mobile-device-terminal-fixture.js";
-import { readTerminalDuringSend } from "./android-terminal-reader.js";
+import { readDeviceTerminal } from "./android-terminal-reader.js";
 import { createSessionMutation, pauseQueueMutation, queueRunIdFrom, resumeQueueMutation, sendInputMutation, sessionIdFrom, submit } from "./operations.js";
 
 const evidenceSteps = {
@@ -504,18 +504,19 @@ async function runNativeScenario(): Promise<void> {
   await tap("Open menu");
   await tap("Devices", true);
   await tap("Open device " + nativeTerminal.name);
-  await tap("Open terminal");
-  await waitNode(item => item.className === "android.widget.EditText" && item.enabled && shows(item, "Terminal input"), "the native device terminal input");
-  await fill("Terminal input", nativeTerminal.command);
-  await waitNode(item => item.className === "android.widget.EditText" && shows(item, nativeTerminal.command), "the exact native terminal command");
-  if (await androidKeyboardVisible()) await interaction("system-back", () => adb("shell", "input", "keyevent", "KEYCODE_BACK"));
-  // Keep the same accessibility client attached across the command and its
-  // output. A one-shot dump after attaching would displace that client.
   if (readerInstalled) {
-    const send = await waitNode(item => item.enabled && shows(item, "Send"), "the native terminal Send button");
-    const report = await readTerminalDuringSend(onOutput => adbOutput(undefined,
-      ["shell", "am", "instrument", "-w", "-r", readerPackage + "/.TerminalReader"], 2 * 1024 * 1024, onOutput),
-      () => interaction("tap", () => tapNode(send)));
+    // Keep UiAutomation attached before Chromium creates the terminal WebView.
+    // A one-shot hierarchy dump between these actions would displace the reader.
+    const command = nativeTerminal.command;
+    if (!/^cat \/[A-Za-z0-9._/-]+$/u.test(command)) throw new Error("Unexpected terminal fixture command.");
+    const report = await readDeviceTerminal(onOutput => adbOutput(undefined,
+      ["shell", "am", "instrument", "-w", "-r", "-e", "command", "'" + command + "'", readerPackage + "/.TerminalReader"],
+      2 * 1024 * 1024, onOutput, 55_000), async (control, x, y) => {
+      await interaction("tap", () => adb("shell", "input", "tap", x, y));
+      if (control !== "input") return;
+      await interaction("text-entry", () => adb("shell", "input", "text", "'" + command.replace(" ", "%s") + "'"));
+      if (await androidKeyboardVisible()) await interaction("system-back", () => adb("shell", "input", "keyevent", "KEYCODE_BACK"));
+    });
     const rows = [...report.matchAll(/^INSTRUMENTATION_RESULT: row=(Original PTY reply [a-f0-9]{10})\r?$/gmu)];
     if (!/^INSTRUMENTATION_CODE: -1\r?$/mu.test(report) || rows.length !== 1 || rows[0]![1] !== nativeTerminal.output) {
       const count = /^INSTRUMENTATION_RESULT: nodeCount=(\d+)/mu.exec(report)?.[1];
@@ -526,6 +527,11 @@ async function runNativeScenario(): Promise<void> {
     }
     evidence!.terminalReader!.exactRow = true;
   } else {
+    await tap("Open terminal");
+    await waitNode(item => item.className === "android.widget.EditText" && item.enabled && shows(item, "Terminal input"), "the native device terminal input");
+    await fill("Terminal input", nativeTerminal.command);
+    await waitNode(item => item.className === "android.widget.EditText" && shows(item, nativeTerminal.command), "the exact native terminal command");
+    if (await androidKeyboardVisible()) await interaction("system-back", () => adb("shell", "input", "keyevent", "KEYCODE_BACK"));
     await tap("Send");
     await waitFor(async () => {
       const observed = await nodes();

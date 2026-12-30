@@ -16,17 +16,25 @@ import java.util.regex.Pattern;
 public final class TerminalReader extends Instrumentation {
     private static final Pattern REPLY = Pattern.compile("Original PTY reply [a-f0-9]{10}");
     private String mode;
+    private String command;
     private String expectedDraft;
     private boolean coldStart;
 
     @Override public void onCreate(Bundle arguments) {
         super.onCreate(arguments);
         mode = arguments == null ? "terminal" : arguments.getString("mode", "terminal");
+        if ("terminal".equals(mode) && arguments != null) command = arguments.getString("command");
         if ("draft".equals(mode)) {
             expectedDraft = arguments.getString("expected");
             coldStart = "true".equals(arguments.getString("cold"));
         }
         start();
+    }
+
+    private void announce(String control, Rect bounds) {
+        Bundle ready = new Bundle();
+        ready.putString("terminalControl", control + "," + bounds.centerX() + "," + bounds.centerY());
+        sendStatus(1, ready);
     }
 
     private boolean readReply(AccessibilityNodeInfo node, Bundle result) {
@@ -51,12 +59,14 @@ public final class TerminalReader extends Instrumentation {
         boolean draft = "draft".equals(mode);
         if ("terminal".equals(mode) || draft) info.feedbackType |= AccessibilityServiceInfo.FEEDBACK_SPOKEN;
         automation.setServiceInfo(info);
-        boolean attached = false;
+        boolean opened = false, entering = false, sending = false;
+        Rect originalSend = new Rect();
         boolean focused = false;
         long deadline = SystemClock.elapsedRealtime() + (coldStart ? 45000 : 25000);
         Bundle result = new Bundle();
         boolean pdf = "pdf-field".equals(mode) || "pdf-open".equals(mode);
-        if (!pdf && !"terminal".equals(mode) && !(draft && expectedDraft != null)) {
+        if (!pdf && !("terminal".equals(mode) && command != null && command.matches("cat /[A-Za-z0-9._/-]+"))
+                && !(draft && expectedDraft != null)) {
             finish(Activity.RESULT_CANCELED, result);
             return;
         }
@@ -67,6 +77,7 @@ public final class TerminalReader extends Instrumentation {
                 ArrayDeque<AccessibilityNodeInfo> pending = new ArrayDeque<>();
                 pending.add(root);
                 boolean webView = false;
+                boolean liveTree = false;
                 boolean originalTask = false;
                 int matches = 0;
                 int fields = 0, buttons = 0;
@@ -104,8 +115,22 @@ public final class TerminalReader extends Instrumentation {
                                 buttons++;
                                 node.getBoundsInScreen(button);
                             }
-                        } else if (attached && readReply(node, result)) {
+                        } else if (sending && readReply(node, result)) {
                             return;
+                        } else if (!opened && node.isEnabled() && node.isClickable()
+                                && "Open terminal".equals(String.valueOf(node.getContentDescription()))) {
+                            buttons++;
+                            node.getBoundsInScreen(button);
+                        } else if (opened && !node.isPassword() && node.isEnabled()
+                                && "android.widget.EditText".equals(String.valueOf(node.getClassName()))
+                                && "Terminal input".equals(String.valueOf(node.getContentDescription()))) {
+                            fields++;
+                            node.getBoundsInScreen(field);
+                            if (command.equals(String.valueOf(node.getText()))) matches++;
+                        } else if (opened && node.isEnabled() && node.isClickable()
+                                && "Send".equals(String.valueOf(node.getContentDescription()))) {
+                            buttons++;
+                            node.getBoundsInScreen(button);
                         } else if ("android.webkit.WebView".equals(String.valueOf(node.getClassName()))) {
                             // The first focus action may be refused while Chromium
                             // is creating its accessibility provider. A refusal
@@ -115,17 +140,12 @@ public final class TerminalReader extends Instrumentation {
                                         || node.performAction(AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS);
                                 result.putBoolean("focused", focused);
                             }
-                            if (!attached) {
-                                attached = true;
-                                Bundle ready = new Bundle();
-                                ready.putBoolean("terminalAttached", true);
-                                sendStatus(1, ready);
-                            }
+                            liveTree |= node.getChildCount() > 0;
                             // Query the live virtual provider as well as walking
                             // the tree. Never accept a substring or send input.
                             result.putInt("webChildren", node.getChildCount());
                             for (AccessibilityNodeInfo candidate : node.findAccessibilityNodeInfosByText("Original PTY reply")) {
-                                if (readReply(candidate, result)) return;
+                                if (sending && readReply(candidate, result)) return;
                             }
                         }
                     }
@@ -153,6 +173,22 @@ public final class TerminalReader extends Instrumentation {
                         result.putString("center", target.centerX() + "," + target.centerY());
                         finish(Activity.RESULT_OK, result);
                         return;
+                    }
+                } else if (pending.isEmpty() && buttons == 1 && !button.isEmpty()) {
+                    if (!opened && !webView) {
+                        opened = true;
+                        announce("open", button);
+                    } else if (opened && liveTree && fields == 1 && !field.isEmpty()) {
+                        if (!entering) {
+                            entering = true;
+                            originalSend.set(button);
+                            announce("input", field);
+                        } else if (!sending && matches == 1 && originalSend.equals(button)) {
+                            // Do not hand out coordinates while the keyboard has displaced Send.
+                            sending = true;
+                            announce("send", button);
+                            deadline = SystemClock.elapsedRealtime() + 25000;
+                        }
                     }
                 }
             }
