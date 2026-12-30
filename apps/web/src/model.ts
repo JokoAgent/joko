@@ -4265,6 +4265,7 @@ export interface RuntimeCommandView {
   readonly description: string;
   readonly source: "extension" | "prompt" | "skill" | "backend" | "unknown";
   readonly resourceId?: string;
+  readonly extensionResource?: { readonly discoveredRevision: string; readonly resourceVersion: bigint; readonly sessionGeneration: bigint };
   readonly inputMode: "text" | "resource_mention";
   readonly loaded: boolean;
   readonly builtinSkill?: { readonly id: BuiltinSkillIntent; readonly revision: string };

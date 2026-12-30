@@ -1,5 +1,6 @@
 import type {
   ComposerMentionDraft,
+  ExtensionCatalogEntryView,
   RuntimeCommandView,
   SessionView,
   WorkspaceEntryView
@@ -100,6 +101,49 @@ export function composerMentionItems(
       }];
     })
   ]);
+}
+
+/** Attach presentation metadata only to a unique command in this task's loaded Resource snapshot.
+ * Keep the runtime's command resolution, collisions, and non-plugin positions intact. */
+export function taskExtensionCommands(
+  items: readonly ComposerPaletteItem[],
+  commands: readonly RuntimeCommandView[],
+  extensions: readonly ExtensionCatalogEntryView[],
+  session: Pick<SessionView, "id" | "generation">
+) {
+  const owners = new Map<string, ExtensionCatalogEntryView>();
+  if (!extensions.length || !commands.some(command => command.loaded && command.source === "extension")) return { items, owners };
+  const installed = new Map<string, ExtensionCatalogEntryView | undefined>();
+  for (const entry of extensions) {
+    if (!entry.installed || entry.owner.kind !== "resource") continue;
+    const id = entry.owner.resourceId;
+    installed.set(id, installed.has(id) ? undefined : entry);
+  }
+  const names = new Map<string, number>();
+  for (const command of commands) {
+    if (!command.loaded) continue;
+    const name = slashName(command.name).toLocaleLowerCase();
+    names.set(name, (names.get(name) ?? 0) + 1);
+  }
+  const bindings = new Map<string, ExtensionCatalogEntryView>();
+  for (const command of commands) {
+    if (!command.loaded || command.source !== "extension" || command.inputMode !== "text" || !command.resourceId
+      || command.sessionId !== session.id || names.get(slashName(command.name).toLocaleLowerCase()) !== 1) continue;
+    const resource = command.extensionResource, entry = installed.get(command.resourceId);
+    if (!resource || !entry?.enabled || entry.owner.kind !== "resource" || resource.discoveredRevision !== entry.owner.discoveredRevision
+      || resource.sessionGeneration !== session.generation || resource.resourceVersion !== entry.owner.resourceRevision) continue;
+    bindings.set("command:" + command.id, entry);
+  }
+  const ranked = items.flatMap(item => {
+    const entry = bindings.get(item.id);
+    if (!entry) return [];
+    owners.set(item.value, entry);
+    return [{ item, entry }];
+  });
+  const activity = (entry: ExtensionCatalogEntryView) => Math.max(entry.addedAt ?? 0, entry.packageUpdatedAt ?? 0);
+  ranked.sort((a, b) => (a.entry.recentIndex ?? 100) - (b.entry.recentIndex ?? 100) || activity(b.entry) - activity(a.entry));
+  let index = 0;
+  return { items: items.map(item => bindings.has(item.id) ? ranked[index++]!.item : item), owners };
 }
 
 /** Runtime get_commands is the sole native command authority. */

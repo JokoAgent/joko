@@ -14,7 +14,7 @@ import { remapComposerInlineMentionReplacement } from "../composer-mention-range
 import { appendQuoteToComposerDocument, composerDocumentPlainText, composerDocumentQuotes, plainTextToComposerDocument } from "../composer-quote-document.js";
 import { DEFAULT_UI_PREFERENCES } from "../local-state.js";
 import { GAMEPAD_SKILL_EVENT } from "../gamepad-client.js";
-import { emptySnapshot, type BackendView, type ComposerDraft, type ComposerInlineMentionRange, type ModelView, type ObjectiveView, type RuntimeCommandView, type SessionView } from "../model.js";
+import { emptySnapshot, type BackendView, type ComposerDraft, type ComposerInlineMentionRange, type ModelView, type ObjectiveView, type ExtensionCatalogEntryView, type RuntimeCommandView, type SessionView } from "../model.js";
 import { replaceComposerDocumentTextRange } from "./composer-inline-mention.js";
 import { ExtensionHostUiScope } from "./ExtensionHostUi.js";
 import { Composer, type PrepareRewindDraft, type RewindDraftContinuation } from "./Composer.js";
@@ -949,6 +949,60 @@ it("replaces the complete slash run at a moved caret while preserving quote stru
   expect(composerDocumentQuotes(sent?.editorDocument ?? {}).map((item) => item.id)).toEqual([quote.id]);
 });
 
+async function pluginCommandsView(text: string, conflict?: "revision" | "generation" | "alias" | "package") {
+  const view = await mount(draft(text));
+  const names = ["earlier", "upgrade", "recent"];
+  const extensions = names.map((name, index) => ({
+    id: "ext-" + name, revision: 3n, installed: true, enabled: true, addedAt: index + 1,
+    ...(name === "earlier" ? { recentIndex: 0 } : name === "upgrade" ? { packageUpdatedAt: 20 } : {}),
+    owner: { kind: "resource", resourceId: name, resourceRevision: 7n, discoveredRevision: "content-" + name }
+  } as ExtensionCatalogEntryView));
+  if (conflict === "package") extensions.push({ ...extensions[1]!, id: "same-package" });
+  const items = [...names].reverse().map((name): RuntimeCommandView => ({
+    id: name, resourceId: name, sessionId: baseSession.id, name, source: "extension", description: name,
+    extensionResource: { resourceVersion: conflict === "revision" ? 6n : 7n, sessionGeneration: conflict === "generation" ? 9n : 1n,
+      discoveredRevision: "content-" + name }, loaded: true, inputMode: "text"
+  }));
+  items.splice(1, 0, ...commands);
+  if (conflict === "alias") items.push({ ...commands[0]!, id: "skill-overlap", name: "upgrade" });
+  const api = { ...view.api, state: { ...view.api.state, snapshot: { ...view.api.state.snapshot, extensions } } };
+  await view.render(baseSession, api, view.backend, undefined, undefined, false, items);
+  return view;
+}
+
+it("ranks only loaded extension command positions, preserving the original skill slot", async () => {
+  const view = await pluginCommandsView("/");
+  view.editor().focus();
+  editorHarness.caret = 1;
+  await act(async () => document.dispatchEvent(new Event("selectionchange")));
+  expect(optionLabels(typedPalette()!).slice(-4)).toEqual(["/earlier", "/deploy", "/upgrade", "/recent"]);
+  expect(view.api.recordExtensionSuggestionUse).not.toHaveBeenCalled();
+});
+
+it("records an exact leading extension only once after the task accepts the original input", async () => {
+  const view = await pluginCommandsView("/upgrade inspect");
+  let accepted!: () => void;
+  vi.mocked(view.api.send).mockImplementationOnce(() => new Promise<void>(resolve => { accepted = resolve; }));
+  await act(async () => view.send().click());
+  await vi.waitFor(() => expect(accepted).toBeTypeOf("function"));
+  expect(view.api.recordExtensionSuggestionUse).not.toHaveBeenCalled();
+  await act(async () => accepted());
+  await settleActions(view.actions);
+  expect(view.api.send).toHaveBeenCalledExactlyOnceWith(baseSession.id, expect.objectContaining({ text: "/upgrade inspect" }), expect.anything());
+  expect(view.api.recordExtensionSuggestionUse).toHaveBeenCalledExactlyOnceWith("ext-upgrade", 3n);
+});
+
+it.each(["rejected", "revision", "generation", "alias", "package", "middle"] as const)(
+  "does not attribute unaccepted or ambiguous task command usage (%s)", async reason => {
+    const view = await pluginCommandsView(reason === "middle" ? "discuss /upgrade" : "/upgrade inspect",
+      reason === "middle" || reason === "rejected" ? undefined : reason);
+    if (reason === "rejected") vi.mocked(view.api.send).mockRejectedValueOnce(new Error("not accepted"));
+    await act(async () => view.send().click());
+    await settleActions(view.actions);
+    expect(view.api.send).toHaveBeenCalledOnce();
+    expect(view.api.recordExtensionSuggestionUse).not.toHaveBeenCalled();
+  });
+
 it("keeps keyboard ownership in the editor and leaves add-menu command search independent", async () => {
   const view = await mount(draft("/"));
   const editor = view.editor();
@@ -1294,6 +1348,7 @@ async function mount(
     readDraftSnapshot: vi.fn(async (sessionId: string) => ({ revision: 1, draft: drafts.get(sessionId) })),
     saveDraft: vi.fn(async (sessionId: string, draftValue: ComposerDraft) => { drafts.set(sessionId, draftValue); }),
     send: vi.fn(async () => undefined),
+    recordExtensionSuggestionUse: vi.fn(async () => undefined),
     startSkillLearning: vi.fn(async (input: { readonly sourceSessionId?: string }) => ({
       id: "learning-run",
       revision: 1n,
@@ -1354,7 +1409,8 @@ async function mount(
     nextBackend: BackendView = backend,
     nextObjectiveDialogHandoff: ObjectiveDialogHandoffRequest | undefined = activeObjectiveDialogHandoff,
     rewindDraftContinuation?: RewindDraftContinuation,
-    autoFocus = false
+    autoFocus = false,
+    runtimeCommands: readonly RuntimeCommandView[] = commands
   ) => {
     activeController = nextController;
     activeObjectiveDialogHandoff = nextObjectiveDialogHandoff;
@@ -1375,7 +1431,7 @@ async function mount(
         resourceVersion: "1",
         runtimeGeneration: 1
       }]}
-      commands={commands}
+      commands={runtimeCommands}
       objectiveDialogHandoff={activeObjectiveDialogHandoff}
       rewindDraftRef={rewindDraftRef}
       rewindDraftContinuation={rewindDraftContinuation}

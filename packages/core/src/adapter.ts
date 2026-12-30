@@ -494,9 +494,23 @@ export interface RuntimeCommand {
   readonly path?: string;
   /** Exact managed Resource owner resolved inside the live runtime. */
   readonly resourceId?: string;
+  /** A loaded extension command can be attributed without offering its entire package as an input mention. */
+  readonly extensionResource?: {
+    readonly discoveredRevision: string;
+    readonly resourceVersion: string;
+    readonly sessionGeneration: number;
+  };
   readonly loaded: boolean;
   /** Host-attested only after an exact native loader/path observation. */
   readonly builtinSkill?: BuiltinSkillIdentity;
+}
+
+export function validCommandExtensionResource(value: unknown): value is NonNullable<RuntimeCommand["extensionResource"]> {
+  if (!value || typeof value !== "object") return false;
+  const { discoveredRevision, resourceVersion, sessionGeneration } = value as Record<string, unknown>;
+  return typeof discoveredRevision === "string" && /^sha256:[a-f0-9]{64}$/u.test(discoveredRevision)
+    && typeof resourceVersion === "string" && /^[1-9][0-9]{0,19}$/u.test(resourceVersion) && BigInt(resourceVersion) <= 18_446_744_073_709_551_615n
+    && typeof sessionGeneration === "number" && Number.isSafeInteger(sessionGeneration) && sessionGeneration > 0;
 }
 
 export interface NativeMemoryResetResult {

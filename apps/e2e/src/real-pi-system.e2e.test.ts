@@ -2205,6 +2205,20 @@ describe("latest npm Pi through production Orchestrator and binary Connect", () 
     expect(commands.commands).toEqual(expect.arrayContaining([
       expect.objectContaining({ name: "during-compact", source: RuntimeCommandSource.EXTENSION, loaded: true })
     ]));
+    const originalGeneration = BigInt(fixture.application.store.getSession(sessionId).descriptor.binding.generation);
+    const directory = await paired.clients.extension.listExtensions({ sessionId, expectedSessionGeneration: originalGeneration,
+      installed: true, page: { pageSize: 500 } });
+    const owners = directory.extensions.filter(entry => entry.owner?.kind.case === "resource"
+      && entry.owner.kind.value.resourceId === resource.resourceId);
+    expect(owners).toHaveLength(1);
+    const owner = owners[0]!.owner!.kind;
+    if (owner.case !== "resource") throw new Error("Missing installed extension owner.");
+    expect(commands.commands.find(command => command.name === "during-compact")).toMatchObject({
+      sessionId, resourceId: resource.resourceId, extensionResource: {
+        sessionGeneration: originalGeneration, resourceVersion: owner.value.resourceVersion!.value,
+        discoveredRevision: owner.value.discoveredRevision
+      }
+    });
     const send = async (text: string, mode = QueueDeliveryMode.PROMPT) => {
       const generation = BigInt(fixture!.application.store.getSession(sessionId).descriptor.binding.generation);
       const accepted = await submit(paired.clients.operation, paired.connectionId,

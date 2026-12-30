@@ -573,6 +573,8 @@ describe("Backend-neutral runtime commands", () => {
         return response(method, create(ListRuntimeCommandsResponseSchema, {
           commands: [{
             commandId: "runtime-review",
+            resourceId: "bundle",
+            extensionResource: { discoveredRevision: "sha256:" + "a".repeat(64), resourceVersion: 9007199254740993n, sessionGeneration: 2n },
             sessionId: "session-commands",
             name: "review",
             description: "Review this change",
@@ -595,6 +597,8 @@ describe("Backend-neutral runtime commands", () => {
 
     await expect(gateway.listCommands("session-commands")).resolves.toEqual([{
       id: "runtime-review",
+      resourceId: "bundle",
+      extensionResource: { discoveredRevision: "sha256:" + "a".repeat(64), resourceVersion: 9007199254740993n, sessionGeneration: 2n },
       sessionId: "session-commands",
       name: "review",
       description: "Review this change",

@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { modelTokenPricesAt } from "@joko/core";
+import { modelTokenPricesAt, validCommandExtensionResource } from "@joko/core";
 import type { SessionRuntimeProfile } from "./session-runtime-control.js";
 import { protoModelPrice, toProtoModelReferenceTariff } from "./model-pricing-projection.js";
 import { posix } from "node:path";
@@ -3073,6 +3073,10 @@ export function toProtoRuntimeCommand(
   sessionId: string
 ): contract.RuntimeCommand {
   const normalizedSessionId = requireText(sessionId, "runtime_command.session_id");
+  const resource = item.extensionResource;
+  if (resource !== undefined && (!validCommandExtensionResource(resource) || !item.resourceId || item.source !== "extension" || !item.loaded)) {
+    throw new ProtoMappingError("unsupported_mapping", "runtime_command.extension_resource", "Invalid Extension Resource identity.");
+  }
   if (item.builtinSkill && ((item.builtinSkill.id !== "plugin_creator" && item.builtinSkill.id !== "skill_creator") || !/^sha256:[a-f0-9]{64}$/u.test(item.builtinSkill.revision)
     || item.source !== "skill" || !item.loaded || !item.resourceId)) throw new ProtoMappingError("unsupported_mapping", "runtime_command.builtin_skill", "Invalid built-in Skill attestation.");
   const inputMode = item.inputMode === "text" ? contract.RuntimeCommandInputMode.TEXT
@@ -3092,6 +3096,9 @@ export function toProtoRuntimeCommand(
       backend: contract.RuntimeCommandSource.BACKEND
     }[item.source],
     resourceId: item.resourceId ?? "",
+    ...(resource === undefined ? {} : { extensionResource: message<contract.RuntimeCommandExtensionResource>(
+      "joko.v1.RuntimeCommandExtensionResource", { discoveredRevision: resource.discoveredRevision,
+        resourceVersion: BigInt(resource.resourceVersion), sessionGeneration: BigInt(resource.sessionGeneration) }) }),
     ...(item.builtinSkill?.id === "plugin_creator" ? { builtinSkill: message<contract.BuiltinSkillIdentity>("joko.v1.BuiltinSkillIdentity", item.builtinSkill) } : {}),
     ...(item.builtinSkill?.id === "skill_creator" ? { skillCreatorRevision: item.builtinSkill.revision } : {}),
     inputMode,
@@ -3101,6 +3108,15 @@ export function toProtoRuntimeCommand(
 }
 
 export function fromProtoRuntimeCommand(item: contract.RuntimeCommand): CoreRuntimeCommand {
+  const resource = item.extensionResource;
+  const extensionResource = resource === undefined ? undefined : {
+    discoveredRevision: resource.discoveredRevision, resourceVersion: resource.resourceVersion.toString(10),
+    sessionGeneration: positiveSafeNumber(resource.sessionGeneration, "runtime_command.extension_resource.session_generation")
+  };
+  if (extensionResource !== undefined && (!validCommandExtensionResource(extensionResource) || !item.resourceId
+    || item.source !== contract.RuntimeCommandSource.EXTENSION || !item.loaded)) {
+    throw new ProtoMappingError("unsupported_mapping", "runtime_command.extension_resource", "Invalid Extension Resource identity.");
+  }
   const legacy = item.builtinSkill;
   const creatorRevision = item.skillCreatorRevision;
   const revision = creatorRevision ?? legacy?.revision;
@@ -3132,6 +3148,7 @@ export function fromProtoRuntimeCommand(item: contract.RuntimeCommand): CoreRunt
     source,
     inputMode,
     ...(item.resourceId === "" ? {} : { resourceId: requireText(item.resourceId, "runtime_command.resource_id") }),
+    ...(extensionResource === undefined ? {} : { extensionResource }),
     ...(revision === undefined ? {} : { builtinSkill: { id: creatorRevision === undefined ? "plugin_creator" as const : "skill_creator" as const, revision } }),
     loaded: item.loaded
   };

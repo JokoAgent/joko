@@ -1,4 +1,4 @@
-import { redactSecrets, type RuntimeCommand } from "@joko/core";
+import { redactSecrets, validCommandExtensionResource, type RuntimeCommand } from "@joko/core";
 import { builtinSkillResourceId } from "./builtin-skills.js";
 
 export const SESSION_RUNTIME_COMMANDS_SETTING_KEY = "runtime.commands.observation";
@@ -79,6 +79,9 @@ export function sameRuntimeCommands(
       command.inputMode === candidate.inputMode &&
       command.path === candidate.path &&
       command.resourceId === candidate.resourceId &&
+      command.extensionResource?.discoveredRevision === candidate.extensionResource?.discoveredRevision &&
+      command.extensionResource?.resourceVersion === candidate.extensionResource?.resourceVersion &&
+      command.extensionResource?.sessionGeneration === candidate.extensionResource?.sessionGeneration &&
       command.builtinSkill?.id === candidate.builtinSkill?.id &&
       command.builtinSkill?.revision === candidate.builtinSkill?.revision &&
       command.loaded === candidate.loaded;
@@ -108,6 +111,11 @@ function normalizeRuntimeCommand(value: RuntimeCommand, index: number): RuntimeC
   if (inputMode === "resource_mention" && (source !== "skill" || !value["loaded"] || !resourceId)) {
     throw new Error(`Runtime command ${index} has no loaded Skill Resource identity.`);
   }
+  const extensionResource = value["extensionResource"];
+  if (extensionResource !== undefined && (source !== "extension" || !value["loaded"] || !resourceId
+    || !validCommandExtensionResource(extensionResource))) {
+    throw new Error(`Runtime command ${index} has an invalid Extension Resource identity.`);
+  }
   const builtinSkill = value["builtinSkill"];
   if (builtinSkill !== undefined && (!isRecord(builtinSkill) || (builtinSkill.id !== "plugin_creator" && builtinSkill.id !== "skill_creator")
     || typeof builtinSkill.revision !== "string" || !/^sha256:[a-f0-9]{64}$/u.test(builtinSkill.revision) || source !== "skill" || !value["loaded"]
@@ -121,6 +129,10 @@ function normalizeRuntimeCommand(value: RuntimeCommand, index: number): RuntimeC
     inputMode,
     ...(path === undefined || path === "" ? {} : { path }),
     ...(resourceId === undefined || resourceId === "" ? {} : { resourceId }),
+    ...(extensionResource === undefined ? {} : { extensionResource: {
+      discoveredRevision: extensionResource.discoveredRevision, resourceVersion: extensionResource.resourceVersion,
+      sessionGeneration: extensionResource.sessionGeneration
+    } }),
     ...(builtinSkill === undefined ? {} : { builtinSkill: { id: builtinSkill.id, revision: builtinSkill.revision } }),
     loaded: value["loaded"]
   };

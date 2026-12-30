@@ -25,6 +25,28 @@ describe("runtime command state", () => {
     expect(sameRuntimeCommands(commands, normalizeRuntimeCommands([...commands].reverse()))).toBe(true);
   });
 
+  it("preserves the original plugin command version through observation, events and v1 without exporting its path", () => {
+    const extensionResource = { discoveredRevision: "sha256:" + "a".repeat(64), resourceVersion: "9007199254740993", sessionGeneration: 5 };
+    const source = { name: "inspect", description: "", source: "extension" as const, inputMode: "text" as const,
+      resourceId: "bundle", path: "/private/bundle/tool.ts", loaded: true, extensionResource };
+    const observed = runtimeCommandsObservation(5, [source], 15);
+    const restored = materializedRuntimeCommands(JSON.parse(JSON.stringify(observed)))!;
+    expect(restored.commands).toEqual([source]);
+    const wire = toProtoRuntimeCommand(restored.commands[0]!, "task");
+    expect(wire).not.toHaveProperty("path");
+    expect(wire.extensionResource).toMatchObject({ resourceVersion: 9007199254740993n, sessionGeneration: 5n });
+    const { path: _privatePath, ...visible } = source;
+    expect(fromProtoRuntimeCommand(wire)).toEqual(visible);
+    for (const change of [{ resourceVersion: "9" }, { sessionGeneration: 6 }, { discoveredRevision: "sha256:" + "b".repeat(64) }]) {
+      expect(sameRuntimeCommands([source], [{ ...source, extensionResource: { ...extensionResource, ...change } }])).toBe(false);
+    }
+    for (const change of [{ loaded: false }, { source: "skill" as const }, { resourceId: "" },
+      { extensionResource: { ...extensionResource, resourceVersion: "0" } }, { extensionResource: { ...extensionResource, sessionGeneration: 0 } },
+      { extensionResource: { ...extensionResource, discoveredRevision: "/private" } }]) {
+      expect(() => normalizeRuntimeCommands([{ ...source, ...change }])).toThrow();
+    }
+  });
+
   it("fails closed for malformed persisted catalogs", () => {
     expect(() => normalizeRuntimeCommands([
       { name: "/forged", description: "", source: "prompt", inputMode: "text", loaded: true }

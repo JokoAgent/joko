@@ -23565,6 +23565,11 @@ function extensionSetupFieldKind(value: ProtoExtensionSetupFieldKind): Extension
 }
 
 function mapRuntimeCommand(command: RuntimeCommand): RuntimeCommandView {
+  const resource = command.extensionResource;
+  if (resource !== undefined && (runtimeCommandSource(command.source) !== "extension" || !command.loaded || !command.resourceId
+    || !/^sha256:[a-f0-9]{64}$/u.test(resource.discoveredRevision) || resource.resourceVersion < 1n || resource.sessionGeneration < 1n)) {
+    throw new GatewayError("Orchestrator returned an invalid Extension command owner.");
+  }
   const legacy = command.builtinSkill;
   const creatorRevision = command.skillCreatorRevision;
   const revision = creatorRevision ?? legacy?.revision;
@@ -23584,6 +23589,8 @@ function mapRuntimeCommand(command: RuntimeCommand): RuntimeCommandView {
     source: runtimeCommandSource(command.source),
     inputMode,
     ...(command.resourceId.length > 0 ? { resourceId: command.resourceId } : {}),
+    ...(resource === undefined ? {} : { extensionResource: { discoveredRevision: resource.discoveredRevision,
+      resourceVersion: resource.resourceVersion, sessionGeneration: resource.sessionGeneration } }),
     ...(revision === undefined ? {} : { builtinSkill: { id: creatorRevision === undefined ? "plugin_creator" as const : "skill_creator" as const, revision } }),
     loaded: command.loaded
   };

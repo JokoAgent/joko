@@ -1358,6 +1358,14 @@ message RuntimeCommand {
   BuiltinSkillIdentity builtin_skill = 9;
   // A local Skill creator loaded from the service-owned bundle in this task.
   optional string skill_creator_revision = 10;
+  // A command observed in the original extension or package. No Resource mention grant.
+  RuntimeCommandExtensionResource extension_resource = 11;
+}
+
+message RuntimeCommandExtensionResource {
+  string discovered_revision = 1;
+  uint64 resource_version = 2;
+  uint64 session_generation = 3;
 }
 
 message BuiltinSkillIdentity {

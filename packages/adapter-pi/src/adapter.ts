@@ -21,6 +21,7 @@ import {
   redactSecrets,
   snapshotNativeSkills,
   nativeTextInferenceImages,
+  validCommandExtensionResource,
   validNativeTextInferenceTimeout,
   assertHostedExecution,
   type ApprovedSkillResolver,
@@ -7803,8 +7804,7 @@ export class PiBackendAdapter implements
           path: command.sourceInfo?.path,
           ...(command.sourceInfo?.path === undefined
             ? {}
-            : { ...managedResourceForRuntimePath(runtime.resources, command.sourceInfo.path),
-                ...builtinSkillForRuntimePath(runtime.resources, command.sourceInfo.path) }),
+            : commandResource(runtime.resources, command.sourceInfo.path, command.source, context.generation)),
           loaded: true
         })),
       managedInternalNames
@@ -9509,10 +9509,15 @@ function managedResourceForRuntimePath(
   return matches.length === 1 ? { resourceId: matches[0]!.id } : {};
 }
 
-function builtinSkillForRuntimePath(resources: readonly RuntimeResource[], path: string): Pick<RuntimeCommand, "builtinSkill"> {
-  const { resourceId } = managedResourceForRuntimePath(resources, path);
-  const owner = resources.find(resource => resource.id === resourceId && resource.kind === "skill");
-  return owner?.trustedBuiltin ? { builtinSkill: owner.trustedBuiltin } : {};
+function commandResource(resources: readonly RuntimeResource[], path: string, source: PiRpcCommandDescriptor["source"],
+  sessionGeneration: number): Pick<RuntimeCommand, "resourceId" | "builtinSkill" | "extensionResource"> {
+  const match = managedResourceForRuntimePath(resources, path);
+  if (!match.resourceId) return match;
+  const owner = resources.find(resource => resource.id === match.resourceId);
+  if (owner?.kind === "skill" && owner.trustedBuiltin) return { ...match, builtinSkill: owner.trustedBuiltin };
+  if (source !== "extension" || !owner || (owner.kind !== "extension" && owner.kind !== "package")) return match;
+  const extensionResource = { discoveredRevision: owner.revision, resourceVersion: owner.resourceVersion?.toString(10), sessionGeneration };
+  return validCommandExtensionResource(extensionResource) ? { ...match, extensionResource } : match;
 }
 
 async function emitExactRuntimeToolUsage(

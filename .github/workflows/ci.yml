@@ -298,7 +298,7 @@ jobs:
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/session-silent-stop.test.ts
           pnpm --filter @joko/adapter-claude-code exec vitest run --reporter=verbose src/adapter.test.ts -t 'classifies the final Claude reply|fills a native child notification|joins a managed child request|accounts fresh root and native child frames|projects native task lifecycle|publishes buffered native child messages'
           pnpm --filter @joko/adapter-claude-code exec vitest run --reporter=verbose src/native-query-usage.test.ts src/projection.test.ts
-          pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/real-pi-system.e2e.test.ts -t 'retains a truncated native Pi reply|continues an empty published Pi reply|yields an empty published Pi reply'
+          pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/real-pi-system.e2e.test.ts -t 'runs a catalogued installed-Pi extension|retains a truncated native Pi reply|continues an empty published Pi reply|yields an empty published Pi reply'
           pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/shared-model-limit.e2e.test.ts
   portable-collaboration:
     if: ${{ inputs.scope == 'orchestrator-regressions' }}
@@ -371,7 +371,7 @@ jobs:
           pnpm --filter @joko/contracts exec vitest run --reporter=verbose src/session-context-budget.test.ts
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/model-working-context.test.ts src/model-working-context-system.test.ts src/session-context-budget.test.ts src/hosted-agent-projection.test.ts
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/ContextCapacityRing.breakdown.test.tsx src/components/ContextCapacityRing.render.test.tsx src/components/SessionContextBudget.test.tsx
-          pnpm --filter @joko/adapter-pi exec vitest run --reporter=verbose src/adapter.test.ts -t 'uses a process-private working context|hot-applies a new threshold|evaluates a lowered threshold immediately|retires a runtime when model-switch acknowledgement is lost'
+          pnpm --filter @joko/adapter-pi exec vitest run --reporter=verbose src/adapter.test.ts -t 'applies project exclusions|uses a process-private working context|hot-applies a new threshold|evaluates a lowered threshold immediately|retires a runtime when model-switch acknowledgement is lost'
           pnpm --filter @joko/adapter-codex exec vitest run --reporter=verbose src/adapter.test.ts -t 'applies working context only at a safe turn'
           pnpm --filter @joko/adapter-claude-code exec vitest run --reporter=verbose src/adapter.test.ts -t 'applies working context to same UUID Query replacements'
           pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/model-compaction-native.e2e.test.ts
@@ -381,7 +381,8 @@ jobs:
         shell: bash
         run: |
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/extension-form-host.test.ts src/extension-view-lifecycle.test.ts src/extension-main-view-manager.test.ts src/extension-surface-manifest.test.ts src/extension-host-actions.test.ts src/extension-live-screens.test.ts src/extension-task-view-dispatcher.test.ts src/extension-composer.test.ts
-          pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/ExtensionHostUi.test.tsx src/components/ExtensionMessageActions.test.tsx src/components/selection-quote.test.ts src/components/timeline-selection.test.ts src/components/timeline-image-export.test.ts src/composer-extensions.test.ts src/components/composer-auto-focus.test.ts src/components/Composer.command-palette.test.tsx src/components/Composer.artifact-mention.test.tsx src/gateway.extension-settings.test.ts
+          pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/ExtensionHostUi.test.tsx src/components/ExtensionMessageActions.test.tsx src/components/selection-quote.test.ts src/components/timeline-selection.test.ts src/components/timeline-image-export.test.ts src/composer-extensions.test.ts src/components/composer-auto-focus.test.ts src/components/Composer.command-palette.test.tsx src/components/composer-palette.test.ts src/components/Composer.artifact-mention.test.tsx src/gateway.extension-settings.test.ts
+          pnpm --filter @joko/web exec vitest run --reporter=verbose src/gateway.auth-context.test.ts -t 'Backend-neutral runtime commands'
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/DesktopExtensionFormHost.test.tsx src/components/ExtensionMainViewPage.test.tsx src/components/extension-draft.test.ts src/components/extension-visibility.test.ts src/plugin-appearance.test.ts src/components/ExtensionCard.test.tsx src/gateway.extension-catalog.test.ts src/components/NativeFileCopyMenu.test.tsx
           export JOKO_BROWSER_EXECUTABLE="$(command -v google-chrome)" JOKO_MOUNTED_WEB_DIR="$GITHUB_WORKSPACE/apps/web/dist"
           test -x "$JOKO_BROWSER_EXECUTABLE"
@@ -631,7 +632,7 @@ jobs:
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/DesktopLocalAgentSettings.test.tsx
           pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/plugin-market.e2e.test.ts src/partner-import.e2e.test.ts -t 'ordinary Pi task|published Pi|activates the already installed engineer Partner|retries the failed installed skill|pauses the original monitor|keeps omitted Discord credentials|hands over the exact OpenClaw Discord bot'
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/extension-model-relay.test.ts
-          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/connect-services.extension-catalog.test.ts src/extension-package-lifecycle.test.ts src/plugin-authoring-tools.test.ts src/extension-listing.test.ts src/extension-catalog.test.ts src/extension-source-manager.test.ts src/extension-surface-manifest.test.ts src/session-navigation-coordinator.test.ts
+          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/connect-services.extension-catalog.test.ts src/runtime-command-state.test.ts src/extension-package-lifecycle.test.ts src/plugin-authoring-tools.test.ts src/extension-listing.test.ts src/extension-catalog.test.ts src/extension-source-manager.test.ts src/extension-surface-manifest.test.ts src/session-navigation-coordinator.test.ts
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/extension-tasks.test.ts src/extension-message-attachments.test.ts src/extension-targets.test.ts
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/ToolsPage.extensions.test.tsx src/components/ExtensionTasksSection.test.tsx src/extension-home-suggestions.test.ts src/components/NewSessionPage.extension-suggestions.test.tsx
           pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/mobile-extensions.test.ts src/MobileExtensionsScreen.test.tsx src/MobileExtensionLiveScreen.test.tsx src/MobileExtensionTaskPages.test.tsx src/MobileExtensionMainView.test.tsx

@@ -46,7 +46,7 @@ import { promptRecommendationStore } from "../prompt-recommendation-store.js";
 import { ComposerOperationGuard, hasComposerModifier, currentComposerPlatform, getComposerSendShortcutLabel, multilineComposerDocument, preferredComposerDeliveryMode, resolveComposerAttachmentPolicy, resolveComposerEnterIntent, resolveComposerEscapeIntent, resolveComposerHistoryKey, resolveComposerPaletteKey, resolveUserShellDraft, type ComposerOwnershipToken, type ComposerSubmissionKind } from "./composer-behavior.js";
 import { ComposerRunningSendButton } from "./ComposerRunningSendButton.js";
 import { QueueStrip, deliveryLabel, isHiddenSystemQueueItem, type QueueStripActions } from "./QueueStrip.js";
-import { composerBuiltInCommand, composerCommandItems, detectComposerCommandActivation, filterComposerPaletteItems, replaceComposerCommandRun, runtimeCommandOwnsApplicationCommand, type ComposerCommandActivation, type ComposerPaletteItem } from "./composer-palette.js";
+import { composerBuiltInCommand, composerCommandItems, taskExtensionCommands, detectComposerCommandActivation, filterComposerPaletteItems, replaceComposerCommandRun, runtimeCommandOwnsApplicationCommand, type ComposerCommandActivation, type ComposerPaletteItem } from "./composer-palette.js";
 import { ComposerInlineMentionPanel } from "./composer-inline-mention-panel.js";
 import { ComposerAddMenu } from "./ComposerAddMenu.js";
 import { extensionDraftOwner } from "./extension-draft.js";
@@ -432,7 +432,11 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
     sessionResetSupported,
     reviewSupported
   } as const;
-  const availableCommandItems = beforeCheckout ? [] : composerCommandItems(commands, commandOptions);
+  const { items: availableCommandItems, owners: commandOwners } = useMemo(() => taskExtensionCommands(
+    beforeCheckout ? [] : composerCommandItems(commands, commandOptions), commands, controller.state.snapshot.extensions, session
+  ), [beforeCheckout, commands, controller.state.snapshot.extensions, session.id, session.generation, commandOptions.resourceMentionSupported,
+    commandOptions.helpSupported, commandOptions.personalDevelopmentSupported, learnSupported, goalSupported, commandOptions.jumpSessionSupported,
+    bashCapable, sessionResetSupported, reviewSupported]);
   const directoryAccess = extraDirectoryAccessChoices(backend);
   const extraDirectoriesSupported = !beforeCheckout && directoryAccess.length > 0 && workspace !== undefined;
   const selectableExtraDirectories = extraDirectories.filter(directory => directory.workspaceId === workspace?.id
@@ -2293,6 +2297,8 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
     }
     promptRecommendationStore.dismiss(sourceSessionId);
     const sourceText = draftText.trim();
+    const commandOwner = !guest && !runtimeCatalogPending && sourceText.startsWith("/")
+      ? commandOwners.get(sourceText.split(/\s/u, 1)[0]!) : undefined;
     const sourceReplyQuote = partnerConversation?.replyQuote;
     const sourceTodoQuote = partnerConversation?.todoQuote;
     const clearSentTodoQuote = partnerConversation?.clearSentTodoQuote;
@@ -2433,6 +2439,9 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
           || !composerDirectoryReferencesAllowed(sourceEditorDocument, current.mentionPolicy.directories, current.workspaceId)) throw new Error(t("composer.inputUnavailable"));
         if (preparation) await (await preparation).dispatch();
         else await sourceSend(sourceSessionId, sourceInput, admission);
+        if (commandOwner && !sourceBuiltinSkillIntent) {
+          void sourceController.recordExtensionSuggestionUse(commandOwner.id, commandOwner.revision).catch(() => undefined);
+        }
         if (sourceReplyQuote) clearSentReplyQuote?.(sourceReplyQuote);
         if (sourceTodoQuote) clearSentTodoQuote?.(sourceTodoQuote);
         revokeAttachments(sourceAttachments);

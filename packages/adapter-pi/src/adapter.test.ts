@@ -8953,14 +8953,22 @@ describe("managed resource precedence", () => {
       providers: [{ id: "local", baseUrl: "http://127.0.0.1:11434/v1", api: "openai-completions", keyless: true,
         models: [{ id: "test-model", contextWindow: 32_768, maxTokens: 4_096 }] }],
       managedResources: { extensions: [], skills: [], prompts: [], packages: [source],
-        resources: [{ id: "bundle", kind: "package", name: "Bundle", source: "local:bundle", state: "approved", runtimePath: source }] },
+        resources: [{ id: "bundle", kind: "package", name: "Bundle", source: "local:bundle", state: "approved", runtimePath: source,
+          revision: "sha256:" + "7".repeat(64), resourceVersion: 8n }] },
       resolveProjectExtensionExclusions: () => disabled ? [{ resourceId: "bundle", entryPath: "extensions/a.ts" }] : [],
       versionProbe: async () => "pi 99.99.99-latest-test",
-      processFactory: spec => { specs.push(spec); return new ScriptedPiProcess(spec) as unknown as PiProcessHandle; } });
+      processFactory: spec => {
+        specs.push(spec);
+        const commands = valuesForArgument(spec.args, "--extension").filter(path => path.endsWith("b.ts"))
+          .map(path => ({ name: "bundle-action", source: "extension" as const, description: "B", sourceInfo: { path, scope: "temporary" as const } }));
+        return new ScriptedPiProcess(spec, { commands }) as unknown as PiProcessHandle;
+      } });
     const target: TargetDescriptor = { id: "target-policy", backendId: "pi", displayName: "Policy", workspaceRoot: workspace, managed: false, trusted: true };
     try {
       const options = { target, providerId: "local", modelId: "test-model", fastMode: false, permissionMode: "ask" as const };
-      await adapter.createSession(options, makeContext(target, []));
+      const context = makeContext(target, []);
+      const binding = await adapter.createSession(options, context);
+      const bound = { ...context, binding };
       const first = valuesForArgument(specs[0]!.args, "--extension");
       expect(first.some(entry => entry.endsWith("a.ts"))).toBe(true);
       disabled = true;
@@ -8970,6 +8978,9 @@ describe("managed resource precedence", () => {
       expect(second.some(entry => entry.endsWith("a.ts"))).toBe(false);
       expect(second.some(entry => entry.endsWith("b.ts"))).toBe(true);
       expect(valuesForArgument(specs[0]!.args, "--extension")).toEqual(first);
+      expect(await adapter.getCommands(bound)).toEqual([expect.objectContaining({ name: "bundle-action", resourceId: "bundle",
+        extensionResource: { discoveredRevision: "sha256:" + "7".repeat(64), resourceVersion: "8", sessionGeneration: context.generation } })]);
+      expect((await adapter.getResources(bound)).some(resource => resource.id === "bundle" && resource.state === "loaded")).toBe(false);
       const untrusted = { ...target, trusted: false };
       await adapter.createSession({ ...options, target: untrusted }, { ...makeContext(untrusted, []), sessionId: "session-untrusted" });
       expect(valuesForArgument(specs[2]!.args, "--extension").some(entry => entry.endsWith("a.ts"))).toBe(false);
