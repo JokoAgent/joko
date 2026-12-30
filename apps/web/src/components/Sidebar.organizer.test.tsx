@@ -1400,7 +1400,7 @@ describe("Sidebar organizer display controls", () => {
     const onNewTaskInTarget = vi.fn();
     const onRenameTarget = vi.fn();
     const onRemoveTarget = vi.fn();
-    const onSetTargetSessionsArchived = vi.fn();
+    const onTaskBatch = vi.fn();
     const onCopyTargetLink = vi.fn();
     const onNavigate = vi.fn();
     const rendered = await renderSidebar(DEFAULT_UI_PREFERENCES.sidebarDisplayPreferences, vi.fn(), {
@@ -1417,7 +1417,7 @@ describe("Sidebar organizer display controls", () => {
       onNewTaskInTarget,
       onRenameTarget,
       onRemoveTarget,
-      onSetTargetSessionsArchived,
+      onTaskBatch,
       onCopyTargetLink
     });
     const project = required(rendered.container.querySelector<HTMLElement>(".sidebar-main-view .project-group"));
@@ -1461,7 +1461,11 @@ describe("Sidebar organizer display controls", () => {
 
     menu = await openMenu();
     await act(async () => buttonWithText(menu, "projects.archiveAll").click());
-    expect(onSetTargetSessionsArchived).toHaveBeenCalledWith(target, [idle], true);
+    expect(onTaskBatch).toHaveBeenCalledOnce();
+    expect(onTaskBatch.mock.calls[0]?.[0]).toMatchObject({
+      group: { name: target.name, scope: { group: { case: "project", value: { targetId: target.id, targetRevision: { value: 1n } } } } },
+      sessions: [idle], archived: true, skipped: { pinned: 0, running: 1, attached: 0 }
+    });
     expect(document.body.querySelector("[role='alertdialog']")).toBeNull();
 
     menu = await openMenu();
@@ -2034,6 +2038,45 @@ describe("Sidebar organizer display controls", () => {
     expect(legacy.querySelector(".session-row__pin")).toBeNull();
   });
 
+  it("reviews only original local dialogues and generated automation tasks without deleting or toggling the schedule", async () => {
+    const active = { ...session(), projectId: undefined, id: "local" };
+    const linked = { ...active, id: "linked", pinned: true };
+    const archived = { ...active, id: "archived", archived: true };
+    const runs = ["one", "two"].map(id => ({ ...active, id, automationOrigin: { kind: "scheduler" as const, scheduleId: "daily" } }));
+    const original = scheduleSnapshot([active, linked, archived, ...runs, session()]);
+    const daily = { ...original.schedules[0]!, revision: 6n, sessionMode: "bound" as const, sessionId: active.id };
+    const onTaskBatch = vi.fn(), onToggleSchedule = vi.fn(), onDeleteSchedule = vi.fn();
+    const preferences = DEFAULT_UI_PREFERENCES.sidebarDisplayPreferences;
+    const view = await renderSidebar(preferences, vi.fn(), {
+      snapshot: { ...original, schedules: [daily] }, onTaskBatch, onToggleSchedule, onDeleteSchedule
+    });
+    const dialogueAction = async (label: string) => {
+      const more = required(view.container.querySelector<HTMLButtonElement>(".sidebar-main-view .project-group--dialogue [aria-label='common.more']"));
+      await act(async () => more.click());
+      const menu = required(document.body.querySelector<HTMLElement>(".sidebar-project-actions-menu"));
+      await act(async () => buttonWithText(menu, label).click());
+    };
+    await dialogueAction("projects.archiveAll");
+    expect(onTaskBatch.mock.calls.at(-1)?.[0]).toMatchObject({
+      group: { scope: { group: { case: "dialogue", value: true } } }, sessions: [active], archived: true, skipped: { pinned: 1 }
+    });
+    const menu = required(view.container.querySelector<HTMLDetailsElement>(".sidebar-main-view [data-schedule-group-id='daily'] .schedule-session-group__menu"));
+    await act(async () => required(menu.querySelector<HTMLElement>("summary")).click());
+    await act(async () => buttonWithText(menu, "projects.archiveAll").click());
+    expect(onTaskBatch.mock.calls.at(-1)?.[0]).toMatchObject({
+      group: { name: daily.name, scope: { group: { case: "schedule", value: { scheduleId: "daily", scheduleRevision: { value: 6n } } } } },
+      sessions: runs, archived: true
+    });
+    expect(onToggleSchedule).not.toHaveBeenCalled();
+    expect(onDeleteSchedule).not.toHaveBeenCalled();
+    await view.rerender({ ...preferences, status: "archived" });
+    await dialogueAction("projects.unarchiveAll");
+    expect(onTaskBatch).toHaveBeenCalledTimes(3);
+    expect(onTaskBatch.mock.calls.at(-1)?.[0]).toMatchObject({
+      group: { scope: { group: { case: "dialogue", value: true } } }, sessions: [archived], archived: false
+    });
+  });
+
   it("uses the current sidebar status for project batch actions and preserves separately pinned tasks", async () => {
     const target = { id: "target", backendId: "backend", name: "Project", workspaceId: "workspace", revision: 1n,
       workspaceName: "Project", trusted: true, pinned: false, archived: false } as const;
@@ -2042,10 +2085,10 @@ describe("Sidebar organizer display controls", () => {
     const archived = { ...session(), id: "archived", archived: true, pinned: true };
     const snapshot = { ...emptySnapshot(), revision: 1n, targets: [target], sessions: [active, pinned, archived],
       backends: [{ id: "backend", name: "Backend", version: "1", health: "healthy" as const, capabilities: new Map() }] };
-    const onSetTargetSessionsArchived = vi.fn();
+    const onTaskBatch = vi.fn();
     const onArchive = vi.fn();
     const preferences = DEFAULT_UI_PREFERENCES.sidebarDisplayPreferences;
-    const view = await renderSidebar(preferences, vi.fn(), { snapshot, onSetTargetSessionsArchived, onArchive });
+    const view = await renderSidebar(preferences, vi.fn(), { snapshot, onTaskBatch, onArchive });
     const openProjectMenu = async () => {
       const more = required(view.container.querySelector<HTMLButtonElement>(".sidebar-main-view .project-group [aria-label='common.more']"));
       mockRect(more, 220, 120, 28, 28);
@@ -2059,7 +2102,10 @@ describe("Sidebar organizer display controls", () => {
       const button = buttonWithText(menu, restoring ? "projects.unarchiveAll" : "projects.archiveAll");
       expect(button.disabled).toBe(false);
       await act(async () => button.click());
-      expect(onSetTargetSessionsArchived).toHaveBeenLastCalledWith(target, restoring ? [archived] : [active], !restoring);
+      expect(onTaskBatch.mock.calls.at(-1)?.[0]).toMatchObject({
+        group: { name: target.name, scope: { group: { case: "project", value: { targetId: target.id, targetRevision: { value: 1n } } } } },
+        sessions: restoring ? [archived] : [active], archived: !restoring, skipped: { pinned: restoring ? 0 : 1, running: 0, attached: 0 }
+      });
     }
     await view.rerender({ ...preferences, status: "all" });
     await view.rerenderSnapshot({ ...snapshot, sessions: [pinned, archived] });
@@ -3056,7 +3102,7 @@ interface SidebarRenderOptions {
   readonly onPinTarget?: SidebarProps["onPinTarget"];
   readonly onRenameTarget?: SidebarProps["onRenameTarget"];
   readonly onRemoveTarget?: SidebarProps["onRemoveTarget"];
-  readonly onSetTargetSessionsArchived?: SidebarProps["onSetTargetSessionsArchived"];
+  readonly onTaskBatch?: SidebarProps["onTaskBatch"];
   readonly onSearchMessages?: SidebarProps["onSearchMessages"];
   readonly onSearchRemoteMessages?: SidebarProps["onSearchRemoteMessages"];
   readonly onCopyTargetLink?: SidebarProps["onCopyTargetLink"];
@@ -3166,7 +3212,7 @@ async function renderSidebar(
       onPinTarget={options.onPinTarget ?? noop}
       onRenameTarget={options.onRenameTarget}
       onRemoveTarget={options.onRemoveTarget}
-      onSetTargetSessionsArchived={options.onSetTargetSessionsArchived}
+      onTaskBatch={options.onTaskBatch}
       onCopyTargetLink={options.onCopyTargetLink}
       onArchive={options.onArchive ?? noop}
       onSnooze={options.onSnooze}

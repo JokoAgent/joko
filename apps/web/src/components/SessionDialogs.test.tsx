@@ -5,10 +5,10 @@ import type { JSX } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { create } from "@bufbuild/protobuf";
-import { GetProjectArchivePreviewResponseSchema, ProjectArchiveBlocker } from "@joko/contracts";
+import { GetTaskBatchPreviewResponseSchema, ProjectArchiveBlocker } from "@joko/contracts";
 
 import { translate } from "../i18n.js";
-import { reviewProjectTasks } from "../project-task-batch.js";
+import { reviewTaskBatch, selectTaskBatch } from "../task-batch.js";
 import type { SessionTitleSuggestionView, SessionView } from "../model.js";
 import { ArchiveSessionDialog, DeleteSessionDialog, RenameSessionDialog } from "./SessionDialogs.js";
 
@@ -73,21 +73,20 @@ describe("RenameSessionDialog", () => {
 describe("Session removal dialogs", () => {
   const target = { id: "original", name: "Original", revision: 3n };
   const active = { ...session(), projectId: target.id };
-  const preview = create(GetProjectArchivePreviewResponseSchema, {
-    targetId: target.id, targetRevision: { value: 3n }, members: [
-      { sessionId: "new", revision: { value: 1n } },
-      { sessionId: "pinned", blocker: ProjectArchiveBlocker.PINNED },
-      { sessionId: "busy", blocker: ProjectArchiveBlocker.RUNNING },
+  const selection = selectTaskBatch(target.name, { case: "project", value: { targetId: target.id, targetRevision: { value: 3n } } },
+    [active, { ...active, id: "pinned", pinned: true }, { ...active, id: "busy", state: "running" }, { ...active, id: "linked" }], true);
+  const preview = create(GetTaskBatchPreviewResponseSchema, {
+    scope: selection.group.scope, archived: true, members: [
       { sessionId: "linked", revision: { value: 8n }, blocker: ProjectArchiveBlocker.ATTACHED },
       { sessionId: active.id, revision: { value: 5n } }
     ]
   });
 
   it("reviews the original project batch, skips attached tasks and keeps server revisions through cancellation", async () => {
-    const project = reviewProjectTasks(target, [active, { ...active, id: "linked" }], true, preview);
+    const project = reviewTaskBatch(selection, preview);
     expect([...project!.revisions]).toEqual([[active.id, 5n]]);
     const onArchive = vi.fn(), onClose = vi.fn();
-    await mount(<ArchiveSessionDialog sessions={[active]} project={project} preflight={{ clean: 1, dirty: 0, unknown: 0 }}
+    await mount(<ArchiveSessionDialog sessions={[active]} batch={project} preflight={{ clean: 1, dirty: 0, unknown: 0 }}
       t={(key, values) => translate("en", key, values)} onClose={onClose} onArchive={onArchive} />);
     expect(document.body.textContent).toContain("Archive tasks in Original?");
     expect(document.body.textContent).toContain("Tasks to archive: 1");
@@ -99,18 +98,23 @@ describe("Session removal dialogs", () => {
   });
 
   it("rejects replaced, moved, duplicated and missing project batch members", () => {
-    expect(reviewProjectTasks({ ...target, revision: 4n }, [active], true, preview)).toBeUndefined();
-    expect(reviewProjectTasks(target, [{ ...active, projectId: "other" }], true, preview)).toBeUndefined();
-    expect(reviewProjectTasks(target, [{ ...active, id: "gone" }], true, preview)).toBeUndefined();
-    expect(reviewProjectTasks(target, [active], true, { ...preview, members: [...preview.members, preview.members[0]!] })).toBeUndefined();
-    expect(reviewProjectTasks(target, [active], false, preview)).toBeUndefined();
+    const replaced = selectTaskBatch(target.name, { case: "project", value: { targetId: target.id, targetRevision: { value: 4n } } },
+      selection.sessions, true);
+    expect(reviewTaskBatch(replaced, preview)).toBeUndefined();
+    expect(reviewTaskBatch({ ...selection, sessions: [{ ...active, projectId: "other" }, selection.sessions[1]!] }, preview)).toBeUndefined();
+    expect(reviewTaskBatch(selection, { ...preview, members: preview.members.slice(-1) })).toBeUndefined();
+    expect(reviewTaskBatch(selection, { ...preview, members: [...preview.members, preview.members[0]!] })).toBeUndefined();
+    expect(reviewTaskBatch(selection, { ...preview, archived: false })).toBeUndefined();
+    const extra = create(GetTaskBatchPreviewResponseSchema, { members: [{ sessionId: "new", revision: { value: 3n } }] });
+    expect(reviewTaskBatch(selection, { ...preview, members: [...preview.members, ...extra.members] })).toBeUndefined();
   });
 
   it("confirms project batch restoration without destructive archive warnings", async () => {
     const archived = { ...active, archived: true, pinned: true };
-    const project = reviewProjectTasks(target, [archived], false, { ...preview, members: preview.members.slice(-1) });
+    const project = reviewTaskBatch({ ...selection, archived: false, sessions: [archived], skipped: { running: 0, pinned: 0, attached: 0 } },
+      { ...preview, archived: false, members: preview.members.slice(-1) });
     const onArchive = vi.fn();
-    await mount(<ArchiveSessionDialog sessions={[archived]} project={project}
+    await mount(<ArchiveSessionDialog sessions={[archived]} batch={project}
       t={(key, values) => translate("en", key, values)} onClose={vi.fn()} onArchive={onArchive} />);
     expect(document.body.textContent).toContain("Unarchive tasks in Original?");
     expect(document.body.textContent).toContain("Tasks to unarchive: 1");

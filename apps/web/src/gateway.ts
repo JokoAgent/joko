@@ -948,7 +948,7 @@ import type {
   SessionStatisticsView,
   SessionView,
   SessionWorktreeRemovalPreviewView,
-  ProjectTaskBatchGuard,
+  TaskBatchGuard,
   SessionWorktreeView,
   TaskTagColorView,
   TaskTagDeletePreviewView,
@@ -3566,18 +3566,22 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     }], scope.signal);
   }
 
-  async archiveSession(sessionId: string, archived: boolean, archiveConfirmation = "", batch?: ProjectTaskBatchGuard): Promise<void> {
+  async archiveSession(sessionId: string, archived: boolean, archiveConfirmation = "", batch?: TaskBatchGuard): Promise<void> {
     if (batch === undefined) {
       await this.submit({ case: "archiveSession", value: { sessionId, archived, archiveConfirmation } });
       return;
     }
     const scope = this.captureActionScope();
     const session = this.#rawSnapshot?.sessions.find(candidate => candidate.sessionId === sessionId);
-    if (session === undefined || session.projectId !== batch.targetId || session.archived === archived || (archived && session.pinned)) {
-      throw new GatewayError("The task changed since the project action started.");
+    const group = batch.scope.group;
+    if (session === undefined || session.archived === archived || (archived && session.pinned)
+      || (group.case === "project" && session.projectId !== group.value.targetId)
+      || (group.case === "schedule" && session.automationOrigin?.scheduleId !== group.value.scheduleId)) {
+      throw new GatewayError(group.case === "project" ? "The task changed since the project action started."
+        : "The task changed since the group action started.");
     }
     await this.submit({ case: "archiveSession", value: { sessionId, archived, archiveConfirmation,
-      projectBatch: { targetId: batch.targetId, targetRevision: { value: batch.targetRevision } } } }, true, [{
+      taskBatch: batch.scope } }, true, [{
       entity: { kind: EntityKind.SESSION, id: sessionId },
       expectedRevision: { value: batch.sessionRevision }
     }], scope.signal);
@@ -4068,12 +4072,21 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     return readProjectArtwork(targetId, revision, online, reply);
   }
 
-  async getProjectArchivePreview(targetId: string, signal?: AbortSignal, archiveTasks?: boolean): Promise<GetProjectArchivePreviewResponse> {
+  async getTaskBatchPreview(scope: TaskBatchGuard["scope"], archived: boolean, sessionIds: readonly string[]) {
+    const owner = this.captureActionScope();
+    const response = await createClient(SessionService, owner.transport).getTaskBatchPreview(
+      { scope, archived, sessionIds: [...sessionIds] }, { signal: owner.signal }
+    );
+    owner.signal.throwIfAborted();
+    return response;
+  }
+
+  async getProjectArchivePreview(targetId: string, signal?: AbortSignal): Promise<GetProjectArchivePreviewResponse> {
     const scope = this.captureActionScope(signal);
-    const preview = await createClient(TargetService, scope.transport).getProjectArchivePreview({ targetId, archiveTasks }, { signal: scope.signal });
+    const preview = await createClient(TargetService, scope.transport).getProjectArchivePreview({ targetId }, { signal: scope.signal });
     scope.signal.throwIfAborted();
     if (preview.targetId !== targetId || (preview.targetRevision?.value ?? 0n) < 1n) throw new GatewayError("The project archive review is unavailable.");
-    if (archiveTasks === undefined) this.#projectArchiveReviews.set(preview, scope.transport);
+    this.#projectArchiveReviews.set(preview, scope.transport);
     return preview;
   }
 

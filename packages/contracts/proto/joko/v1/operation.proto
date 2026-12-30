@@ -922,7 +922,21 @@ message ArchiveSessionMutation {
   ExtensionCardArchiveGuard after_merge = 5;
   // Archive or restore reviewed tasks without removing the project. Each
   // task keeps ordinary checkout semantics and its own revision precondition.
-  ProjectArchiveSessionGuard project_batch = 6;
+  TaskBatchScope task_batch = 6;
+}
+
+// Navigation-only scopes never rebind the task's execution target.
+message TaskBatchScope {
+  oneof group {
+    ProjectArchiveSessionGuard project = 1;
+    bool dialogue = 2;
+    ScheduleTaskBatchGuard schedule = 3;
+  }
+}
+
+message ScheduleTaskBatchGuard {
+  string schedule_id = 1;
+  Revision schedule_revision = 2;
 }
 
 message ExtensionCardArchiveGuard {

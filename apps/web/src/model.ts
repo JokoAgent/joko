@@ -184,9 +184,8 @@ export interface BackendView {
   };
 }
 
-export interface ProjectTaskBatchGuard {
-  readonly targetId: string;
-  readonly targetRevision: bigint;
+export interface TaskBatchGuard {
+  readonly scope: import("@joko/contracts").TaskBatchScope;
   readonly sessionRevision: bigint;
 }
 
@@ -7284,7 +7283,7 @@ export interface OperationApi extends VoiceDictionaryPeerApi, PersonalDevelopmen
   offlineInboxOperation?(profile: ConnectionProfile, operationId: string, intent: import("@joko/contracts").ApplyOfflineInboxIntentMutation | undefined,
     signal: AbortSignal): Promise<import("@joko/contracts").Operation | undefined>;
   setSessionSnooze(sessionId: string, choice: import("@joko/contracts").TaskSnoozeChoice): Promise<void>;
-  archiveSession(sessionId: string, archived: boolean, archiveConfirmation?: string, batch?: ProjectTaskBatchGuard): Promise<void>;
+  archiveSession(sessionId: string, archived: boolean, archiveConfirmation?: string, batch?: TaskBatchGuard): Promise<void>;
   openSideChat(sessionId: string, expectedGeneration: bigint, options?: {
     readonly operationId?: string; readonly signal?: AbortSignal; readonly beforeDispatch?: (operationId: string) => Promise<void>;
   }): Promise<string>;
@@ -7359,7 +7358,8 @@ export interface OperationApi extends VoiceDictionaryPeerApi, PersonalDevelopmen
   getProjectDirectoryReview?(targetId: string, revision: bigint, signal: AbortSignal): Promise<import("@joko/connection-transport").ProjectDirectoryReview>;
   listReviewedSshProjectDirectories?(review: import("@joko/connection-transport").ProjectDirectoryReview, path: string,
     signal: AbortSignal): Promise<ProjectDirectoryListingView>;
-  getProjectArchivePreview?(targetId: string, signal?: AbortSignal, archiveTasks?: boolean): Promise<import("@joko/contracts").GetProjectArchivePreviewResponse>;
+  getTaskBatchPreview(scope: import("@joko/contracts").TaskBatchScope, archived: boolean, sessionIds: readonly string[]): Promise<import("@joko/contracts").GetTaskBatchPreviewResponse>;
+  getProjectArchivePreview?(targetId: string, signal?: AbortSignal): Promise<import("@joko/contracts").GetProjectArchivePreviewResponse>;
   archiveProjectKeepingFiles?(targetId: string, preview: import("@joko/contracts").GetProjectArchivePreviewResponse): Promise<void>;
   deleteTarget(targetId: string, deleteManagedWorkspace: boolean): Promise<void>;
   setWorkspaceTrust(workspaceId: string, trusted: boolean): Promise<void>;

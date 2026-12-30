@@ -985,7 +985,9 @@ describe("session host, durable events, and reconnect semantics", () => {
     if (first?.case !== "archiveSession") throw new Error("The first project archive was not submitted.");
     expect(first.value.sessionId).toBe(expectedFirst);
     expect(first.value.projectArchive).toBeUndefined();
-    expect(first.value.projectBatch).toMatchObject({ targetId: projectId, targetRevision: { value: store.getTarget(projectId).revision } });
+    expect(first.value.taskBatch?.group).toMatchObject({
+      case: "project", value: { targetId: projectId, targetRevision: { value: store.getTarget(projectId).revision } }
+    });
     expect(archiveRequests[0]?.mutation?.preconditions[0]).toMatchObject({ entity: { kind: EntityKind.SESSION, id: first.value.sessionId } });
     const move = (sessionId: string) => submit(manager.clients.operation, manager.connectionId, create(OperationMutationSchema, {
       payload: { case: "moveSessionProject", value: { sessionId, projectId: destinationId } }
@@ -1049,7 +1051,7 @@ describe("session host, durable events, and reconnect semantics", () => {
       const restored = archiveRequests.slice(2).map(request => request.mutation!.payload);
       expect(restored).toHaveLength(2);
       expect(restored.every(payload => payload.case === "archiveSession" && !payload.value.archived
-        && payload.value.projectBatch?.targetId === projectId && !payload.value.projectArchive)).toBe(true);
+        && payload.value.taskBatch?.group.case === "project" && payload.value.taskBatch.group.value.targetId === projectId && !payload.value.projectArchive)).toBe(true);
       expect(tasks.every(id => !store.getSession(id).descriptor.archived)).toBe(true);
       expect(store.getSession(changed).descriptor.projectId).toBe(destinationId);
     }
@@ -1093,6 +1095,25 @@ describe("session host, durable events, and reconnect semantics", () => {
     await page.getByRole("button", { name: "Search all projects instead of Dialogue", exact: true }).click();
     await results.getByText("Quartz project", { exact: true }).waitFor();
     await waitFor(async () => requests, rows => rows.includes(undefined), "an explicitly unrestricted search");
+    await page.locator("#conversation-search-input").fill("");
+    const archiveDialogues = async (restore: boolean) => {
+      await group.locator(".project-group__heading").hover();
+      await group.getByRole("button", { name: "More", exact: true }).click();
+      await page.getByRole("menuitem", { name: restore ? "Unarchive all tasks" : "Archive all tasks", exact: true }).click();
+      const confirmation = page.getByRole("dialog", { name: restore ? "Unarchive tasks in Dialogue?" : "Archive tasks in Dialogue?", exact: true });
+      await confirmation.getByText("Quartz dialogue", { exact: true }).waitFor();
+      expect(await confirmation.locator(".delete-dialog__sessions li").allTextContents()).toEqual(["Quartz dialogue"]);
+      await confirmation.getByRole("button", { name: restore ? "Unarchive task" : "Archive task", exact: true }).click();
+      await page.getByText(restore ? "Tasks unarchived: 1." : "Tasks archived: 1.", { exact: true }).waitFor();
+    };
+    const { store } = fixture.application;
+    await archiveDialogues(false);
+    expect(store.getSession(original).descriptor.archived).toBe(true);
+    expect(store.getSession(outside).descriptor.archived).toBe(false);
+    await page.locator(".sidebar .archive-toggle").click();
+    await archiveDialogues(true);
+    expect(store.getSession(original).descriptor.archived).toBe(false);
+    expect(store.getSession(outside).descriptor.archived).toBe(false);
   });
 
   mountedTimelineIt("restores sidebar preview and scroll after search and keeps the rail preview reachable", { timeout: 90_000 }, async () => {

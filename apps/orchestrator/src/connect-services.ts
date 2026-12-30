@@ -3379,21 +3379,10 @@ export function createConnectServices(application: OrchestratorApplication, proj
     },
     getProjectArchivePreview: (request, context) => {
       authenticate(context);
-      const { archiveTasks } = request;
-      const target = archiveTasks === undefined
-        ? requireLocalProjectArchiveTarget(dependencies.store, request.targetId)
-        : requireProjectArchiveTarget(dependencies.store, request.targetId);
-      const members = dependencies.store.listSessions({ excludeHidden: true, includeArchived: archiveTasks === false }).flatMap(stored => {
+      const target = requireLocalProjectArchiveTarget(dependencies.store, request.targetId);
+      const members = dependencies.store.listSessions({ excludeHidden: true }).flatMap(stored => {
         const session = stored.descriptor;
-        if (session.projectId !== request.targetId) return [];
-        if (archiveTasks === undefined && !dependencies.sessionHost.isProjectArchiveMember(stored)) return [];
-        if (archiveTasks === false) {
-          if (!session.archived) return [];
-          const blocker = isCollaborationWorkerSession(dependencies.store, session.id)
-            ? contract.ProjectArchiveBlocker.ATTACHED : contract.ProjectArchiveBlocker.UNSPECIFIED;
-          return [{ sessionId: session.id, revision: toProtoRevision(stored.revision), blocker,
-            activeScheduleCount: 0, archiveConfirmation: "", activeScheduleNames: [] }];
-        }
+        if (session.projectId !== request.targetId || !dependencies.sessionHost.isProjectArchiveMember(stored)) return [];
         const blocker = projectArchiveBlocker(dependencies, stored);
         const schedules = blocker === contract.ProjectArchiveBlocker.UNSPECIFIED
           ? dependencies.store.readSessionArchiveSchedules(session.id) : undefined;
@@ -3469,6 +3458,24 @@ export function createConnectServices(application: OrchestratorApplication, proj
         failedModelSwitchToken: control.failedModelSwitchToken,
         handoffState: control.handoffState ?? "", ...dependencies.sessionHost.taskModelGroupSelectionState(request.sessionId, control) },
         handoff: handoff && { ...handoff, metrics: toProtoRuntimeHandoffMetrics(handoff.metrics) } };
+    },
+    getTaskBatchPreview: (request, context) => {
+      authenticate(context);
+      const { scope, archived, sessionIds } = request;
+      if (!scope || !sessionIds.length || new Set(sessionIds).size !== sessionIds.length) {
+        throw invalidArgument("A group and a unique selection of tasks are required.");
+      }
+      const { store } = dependencies;
+      const matches = requireTaskBatchScope(store, scope, archived);
+      const members = sessionIds.map(sessionId => {
+        const stored = store.getSession(sessionId);
+        assertTaskBatchPlacement(stored.descriptor, archived, matches);
+        const blocker = archived ? projectArchiveBlocker(dependencies, stored)
+          : isCollaborationWorkerSession(store, sessionId) ? contract.ProjectArchiveBlocker.ATTACHED
+            : contract.ProjectArchiveBlocker.UNSPECIFIED;
+        return { sessionId, revision: toProtoRevision(stored.revision), blocker };
+      });
+      return { scope, archived, members };
     },
     listSessions: async (request, context) => {
       authenticate(context);
@@ -10911,15 +10918,49 @@ function requireLocalProjectArchiveTarget(store: OperationalStore, targetId: str
   return target;
 }
 
-function assertProjectBatchMember(store: OperationalStore, archive: contract.ArchiveSessionMutation): void {
-  const batch = archive.projectBatch;
-  if (batch === undefined) return;
-  const project = requireProjectArchiveTarget(store, batch.targetId);
+function requireTaskBatchScope(store: OperationalStore, scope: contract.TaskBatchScope, archived: boolean):
+  (session: StoredSession["descriptor"]) => boolean {
+  const { group } = scope;
+  switch (group.case) {
+    case "project": {
+      const { targetId, targetRevision } = group.value;
+      if (!targetId.trim() || !targetRevision || targetRevision.value < 1n) throw invalidArgument("A reviewed project is required.");
+      const project = requireProjectArchiveTarget(store, targetId);
+      if (project.revision !== targetRevision.value) throw new ConnectError("The reviewed project changed.", Code.Aborted);
+      return session => session.projectId === targetId;
+    }
+    case "schedule": {
+      const { scheduleId, scheduleRevision } = group.value;
+      if (!archived || !scheduleId.trim() || !scheduleRevision || scheduleRevision.value < 1n) {
+        throw invalidArgument("Only an archive of tasks from a reviewed automation is supported.");
+      }
+      if (store.findSchedule(scheduleId)?.revision !== scheduleRevision.value) {
+        throw new ConnectError("The reviewed automation changed.", Code.Aborted);
+      }
+      // A bound task is not a generated task, even when both share a project.
+      return session => session.automationOrigin?.scheduleId === scheduleId;
+    }
+    case "dialogue":
+      if (group.value) return session => session.projectId === undefined
+        || asRecord(requireUndeletedTarget(store, session.projectId).metadata)["state"] === "archived";
+      break;
+  }
+  throw invalidArgument("A task group is required.");
+}
+
+function assertTaskBatchPlacement(session: StoredSession["descriptor"], archived: boolean,
+  matches: (session: StoredSession["descriptor"]) => boolean): void {
+  if (session.deletedAt !== undefined || session.hidden || session.archived === archived || !matches(session)) {
+    throw new ConnectError("The task changed since the group action started.", Code.Aborted);
+  }
+}
+
+function assertTaskBatchMember(store: OperationalStore, archive: contract.ArchiveSessionMutation): void {
+  if (!archive.taskBatch) return;
   const session = store.getSession(archive.sessionId).descriptor;
-  if (project.revision !== batch.targetRevision?.value || session.projectId !== project.descriptor.id
-    || session.deletedAt !== undefined || session.archived === archive.archived
-    || (archive.archived && (session.pinned || store.findMessagingConversationBySessionId(session.id) !== undefined))) {
-    throw new ConnectError("The task or project changed since the project action started.", Code.Aborted);
+  assertTaskBatchPlacement(session, archive.archived, requireTaskBatchScope(store, archive.taskBatch, archive.archived));
+  if (archive.archived && (session.pinned || store.findMessagingConversationBySessionId(session.id) !== undefined)) {
+    throw new ConnectError("The task changed since the group action started.", Code.Aborted);
   }
 }
 
@@ -21824,13 +21865,12 @@ async function dispatchMutation(
     case "archiveSession": {
       const existing = dependencies.store.getSession(payload.value.sessionId);
       const afterMerge = payload.value.afterMerge;
-      const projectBatch = payload.value.projectBatch;
-      if (projectBatch !== undefined) {
-        if (afterMerge || payload.value.projectArchive || offline || (!payload.value.archived && payload.value.archiveConfirmation)
-          || !projectBatch.targetId.trim() || !projectBatch.targetRevision || projectBatch.targetRevision.value < 1n) {
-          throw invalidArgument("A standalone project task batch with a reviewed project revision is required.");
+      const taskBatch = payload.value.taskBatch;
+      if (taskBatch !== undefined) {
+        if (afterMerge || payload.value.projectArchive || offline || (!payload.value.archived && payload.value.archiveConfirmation)) {
+          throw invalidArgument("A task batch must be a standalone archive or restore.");
         }
-        requireEntityVersionPrecondition(mutation, contract.EntityKind.SESSION, payload.value.sessionId, "project task batch");
+        requireEntityVersionPrecondition(mutation, contract.EntityKind.SESSION, payload.value.sessionId, "task batch");
       }
       if (afterMerge && (!payload.value.archived || payload.value.projectArchive || payload.value.archiveConfirmation || offline)) {
         throw invalidArgument("A card archive must be a standalone task archive.");
@@ -21848,7 +21888,7 @@ async function dispatchMutation(
         if (!payload.value.archived && personalPurpose.editing === "ended") throw new ConnectError("Create a new personal task or resolve the retained source merge from Settings.", Code.FailedPrecondition);
       }
       if (!payload.value.archived) {
-        assertProjectBatchMember(dependencies.store, payload.value);
+        assertTaskBatchMember(dependencies.store, payload.value);
         assertCanUnarchiveCollaborationWorkerSession(dependencies.store, payload.value.sessionId);
         // A crash after SSH registration but before the Session commit leaves the
         // checkout active while the task is still archived. Recheck that exact lease.
@@ -21871,10 +21911,10 @@ async function dispatchMutation(
                 const sessionId = payload.value.sessionId;
                 const assertCurrent = () => {
                   dependencies.connections.fence(connection);
-                  assertProjectBatchMember(dependencies.store, payload.value);
+                  assertTaskBatchMember(dependencies.store, payload.value);
                   if (dependencies.store.getSession(sessionId).descriptor.deletedAt !== undefined) throw new NotFoundError("Session", sessionId);
                 };
-                if (projectBatch !== undefined) validatePreconditions(dependencies.store, mutation);
+                if (taskBatch !== undefined) validatePreconditions(dependencies.store, mutation);
                 assertCurrent();
                 await dependencies.sessionWorktrees.restore(sessionId, {
                   assertCurrent, ...(interruptedSsh === undefined ? {} : { interruptedSsh })
@@ -21918,9 +21958,9 @@ async function dispatchMutation(
               throw new ConnectError("Review the current active automations before archiving this task.", Code.FailedPrecondition);
             }
             assertSessionArchiveIdle(store, payload.value.sessionId);
-            if (projectBatch !== undefined && store.findSessionLifecycleCleanup(operationId) === undefined) {
+            if (taskBatch !== undefined && store.findSessionLifecycleCleanup(operationId) === undefined) {
               validatePreconditions(store, mutation);
-              assertProjectBatchMember(store, payload.value);
+              assertTaskBatchMember(store, payload.value);
             }
             try {
               dependencies.sessionHost.assertSessionLifecycleIdle(payload.value.sessionId);
@@ -29452,10 +29492,10 @@ async function updateSessionOperation(
     body: mutation,
     commit: (store) => {
       if (patch.archived === false) {
-        if (mutation.payload.case === "archiveSession" && mutation.payload.value.projectBatch !== undefined) {
+        if (mutation.payload.case === "archiveSession" && mutation.payload.value.taskBatch !== undefined) {
           // A worktree restore can itself advance the task revision after admission.
           if (effect === undefined) validatePreconditions(store, mutation);
-          assertProjectBatchMember(store, mutation.payload.value);
+          assertTaskBatchMember(store, mutation.payload.value);
         }
         assertCanUnarchiveCollaborationWorkerSession(store, sessionId);
       }

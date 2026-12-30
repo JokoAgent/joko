@@ -159,6 +159,7 @@ service TargetService {
 }
 
 service SessionService {
+  rpc GetTaskBatchPreview(GetTaskBatchPreviewRequest) returns (GetTaskBatchPreviewResponse);
   rpc ListSessions(ListSessionsRequest) returns (ListSessionsResponse);
   rpc GetSession(GetSessionRequest) returns (GetSessionResponse);
   // Private to the managed Desktop host. Closing the sign-in stream cancels it.
@@ -4496,9 +4497,25 @@ message PrepareTargetWorkspaceResponse {
 
 message GetProjectArchivePreviewRequest {
   string target_id = 1;
-  // Set for a task batch (true archives active tasks, false restores archived
-  // tasks). When absent, review project removal with worktrees kept in place.
-  optional bool archive_tasks = 2;
+}
+
+message GetTaskBatchPreviewRequest {
+  TaskBatchScope scope = 1;
+  bool archived = 2;
+  // Only these original group members may be included in the review.
+  repeated string session_ids = 3;
+}
+
+message GetTaskBatchPreviewResponse {
+  TaskBatchScope scope = 1;
+  bool archived = 2;
+  repeated TaskBatchMember members = 3;
+}
+
+message TaskBatchMember {
+  string session_id = 1;
+  Revision revision = 2;
+  ProjectArchiveBlocker blocker = 3;
 }
 
 enum ProjectArchiveBlocker {

@@ -7,14 +7,14 @@ import { promisify } from "node:util";
 import { create } from "@bufbuild/protobuf";
 import { Code } from "@connectrpc/connect";
 import {
-  EntityKind, OperationMutationSchema, OperationState, ProjectArchiveBlocker, ScheduleSessionMode,
+  EntityKind, OperationMutationSchema, OperationState, ProjectArchiveBlocker, RunState, ScheduleSessionMode,
   TargetState, WorktreeEligibility, WorktreeRecycleReason, WorktreeRecycleState,
-  type GetProjectArchivePreviewResponse, type ProjectArchiveMember
+  type GetProjectArchivePreviewResponse, type GetTaskBatchPreviewResponse, type ProjectArchiveMember
 } from "@joko/contracts";
 import { chromium } from "playwright-core";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { OrchestratorE2eFixture } from "./fixture.js";
+import { OrchestratorE2eFixture, waitFor } from "./fixture.js";
 import {
   archiveMutation,
   createManualScheduleMutation,
@@ -22,9 +22,11 @@ import {
   pauseQueueMutation,
   pinMutation,
   queueRunIdFrom,
+  scheduleIdFrom,
   sendInputMutation,
   sessionIdFrom,
-  submit
+  submit,
+  triggerScheduleMutation
 } from "./operations.js";
 
 const execFile = promisify(execFileCallback);
@@ -192,6 +194,39 @@ describe("managed worktree removal preflight", () => {
     });
   });
 
+  it("archives only generated tasks of the reviewed automation without changing its schedule", async () => {
+    fixture = await OrchestratorE2eFixture.start();
+    const { clients, connectionId } = await fixture.pair("Automation group");
+    const backendId = fixture.adapter().id, targetId = fixture.targetId();
+    const { store } = fixture.application;
+    const other = sessionIdFrom(await submit(clients.operation, connectionId, createSessionMutation({ backendId, targetId })));
+    const scheduleId = scheduleIdFrom(await submit(clients.operation, connectionId, createManualScheduleMutation({
+      backendId, targetId, sessionMode: ScheduleSessionMode.FRESH, text: "Verify a generated task"
+    })));
+    expect((await submit(clients.operation, connectionId, triggerScheduleMutation(scheduleId))).state).toBe(OperationState.SUCCEEDED);
+    const result = await waitFor(() => clients.scheduler.listScheduleRunHistory({ scheduleId }),
+      ({ history }) => history[0]?.state === RunState.SUCCEEDED, "the generated task to finish");
+    const sessionId = result.history[0]!.sessionId;
+    const schedule = store.getSchedule(scheduleId);
+    const scope = (revision = schedule.revision) => ({ group: { case: "schedule" as const,
+      value: { scheduleId, scheduleRevision: { value: revision } } } });
+    const preview = (ids: string[], archived = true) => clients.session.getTaskBatchPreview({ scope: scope(), archived, sessionIds: ids });
+    await expect(preview([sessionId, other])).rejects.toMatchObject({ code: Code.Aborted });
+    await expect(preview([sessionId], false)).rejects.toMatchObject({ code: Code.InvalidArgument });
+    const reviewed = await preview([sessionId]);
+    expect(reviewed.members).toMatchObject([{ sessionId, blocker: ProjectArchiveBlocker.UNSPECIFIED }]);
+    const apply = (id: string, revision: bigint) => submit(clients.operation, connectionId, create(OperationMutationSchema, {
+      preconditions: [{ entity: { kind: EntityKind.SESSION, id }, expectedRevision: { value: store.getSession(id).revision } }],
+      payload: { case: "archiveSession", value: { sessionId: id, archived: true, taskBatch: scope(revision) } }
+    }));
+    await expect(apply(other, schedule.revision)).rejects.toMatchObject({ code: Code.Aborted });
+    await expect(apply(sessionId, schedule.revision + 1n)).rejects.toMatchObject({ code: Code.Aborted });
+    expect((await apply(sessionId, schedule.revision)).state).toBe(OperationState.SUCCEEDED);
+    expect(store.getSession(sessionId).descriptor.archived).toBe(true);
+    expect(store.getSession(other).descriptor.archived).toBe(false);
+    expect(store.getSchedule(scheduleId)).toEqual(schedule);
+  });
+
   it("guards project task batches and restores the original dirty checkout without removing its project", { timeout: 60_000 }, async () => {
     fixture = await OrchestratorE2eFixture.start();
     await initializeRepository(fixture.workspaceDirectory);
@@ -204,18 +239,23 @@ describe("managed worktree removal preflight", () => {
     const original = store.getSession(sessionId).descriptor.worktree!;
     const note = join(original.path, "batch-dirty.txt");
     await writeFile(note, "Keep this change\n", "utf8");
-    const review = (archiveTasks: boolean) => clients.target.getProjectArchivePreview({ targetId, archiveTasks });
-    const apply = (archived: boolean, preview: GetProjectArchivePreviewResponse,
+    const targetRevision = store.getTarget(targetId).revision;
+    const project = { targetId, targetRevision: { value: targetRevision } };
+    const scope = { group: { case: "project" as const, value: project } };
+    const review = (archived: boolean) => clients.session.getTaskBatchPreview({ scope, archived, sessionIds: [sessionId] });
+    const apply = (archived: boolean, preview: GetTaskBatchPreviewResponse,
       options: { stale?: boolean; missing?: boolean; mixed?: boolean; operationId?: string } = {}) => {
-      const guard = { targetId, targetRevision: { value: preview.targetRevision!.value + (options.stale ? 1n : 0n) } };
+      const guard = { targetId, targetRevision: { value: targetRevision + (options.stale ? 1n : 0n) } };
       return submit(clients.operation, connectionId, create(OperationMutationSchema, {
         preconditions: options.missing ? [] : [{ entity: { kind: EntityKind.SESSION, id: sessionId },
           expectedRevision: preview.members.find(member => member.sessionId === sessionId)!.revision }],
-        payload: { case: "archiveSession", value: { sessionId, archived, projectBatch: guard,
+        payload: { case: "archiveSession", value: { sessionId, archived, taskBatch: { group: { case: "project", value: guard } },
           ...(options.mixed ? { projectArchive: guard } : {}) } }
       }), options.operationId);
     };
-    expect((await review(false)).members).toEqual([]);
+    await expect(fixture.anonymous.session.getTaskBatchPreview({ scope, archived: true, sessionIds: [sessionId] }))
+      .rejects.toMatchObject({ code: Code.Unauthenticated });
+    await expect(review(false)).rejects.toMatchObject({ code: Code.Aborted });
     await submit(clients.operation, connectionId, pinMutation(sessionId, true));
     const pinned = await review(true);
     expect(pinned.members[0]?.blocker).toBe(ProjectArchiveBlocker.PINNED);
@@ -231,7 +271,7 @@ describe("managed worktree removal preflight", () => {
     for (let attempt = 0; attempt < 2; attempt++) {
       expect((await apply(true, active, { operationId: archiveId })).state).toBe(OperationState.SUCCEEDED);
     }
-    expect((await review(true)).members).toEqual([]);
+    await expect(review(true)).rejects.toMatchObject({ code: Code.Aborted });
     expect(store.getSession(sessionId).descriptor).toMatchObject({ archived: true, worktree: { state: "preserved" } });
     await expect(access(original.path)).rejects.toMatchObject({ code: "ENOENT" });
     const archived = await review(false);
@@ -281,6 +321,11 @@ describe("managed worktree removal preflight", () => {
     await expect(fixture.anonymous.target.getProjectArchivePreview({ targetId })).rejects.toMatchObject({ code: Code.Unauthenticated });
     await expect(clients.target.getTarget({ targetId })).resolves.toMatchObject({ target: { projectArchivePreservesFiles: true } });
     const review = () => clients.target.getProjectArchivePreview({ targetId });
+    const dialogueScope = { group: { case: "dialogue" as const, value: true } };
+    const checkDialogues = (sessionIds: string[]) => clients.session.getTaskBatchPreview({ scope: dialogueScope, archived: true, sessionIds });
+    await expect(checkDialogues([dialogueId, ordinaryId])).rejects.toMatchObject({ code: Code.Aborted });
+    await expect(checkDialogues([dialogueId, dialogueId])).rejects.toMatchObject({ code: Code.InvalidArgument });
+    expect((await checkDialogues([dialogueId])).members.map(member => member.sessionId)).toEqual([dialogueId]);
     const first = await review();
     expect(first.members).toHaveLength(4);
     expect(first.members).toEqual(expect.arrayContaining([
@@ -300,6 +345,10 @@ describe("managed worktree removal preflight", () => {
     await expect(archiveReviewed(first, first.members.find(member => member.sessionId === ordinaryId)!))
       .rejects.toMatchObject({ code: Code.Aborted });
     await move(ordinaryId, targetId);
+    await expect(submit(clients.operation, connectionId, create(OperationMutationSchema, {
+      preconditions: [{ entity: { kind: EntityKind.SESSION, id: ordinaryId }, expectedRevision: { value: fixture.application.store.getSession(ordinaryId).revision } }],
+      payload: { case: "archiveSession", value: { sessionId: ordinaryId, archived: true, taskBatch: dialogueScope } }
+    }))).rejects.toMatchObject({ code: Code.Aborted });
     const approved = await review();
     for (const member of approved.members.filter(member => member.blocker === ProjectArchiveBlocker.UNSPECIFIED)) {
       expect((await archiveReviewed(approved, member)).state).toBe(OperationState.SUCCEEDED);

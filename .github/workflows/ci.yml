@@ -1096,7 +1096,7 @@ jobs:
           pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/real-pi-system.e2e.test.ts -t 'continues an isolated external Pi transcript'
           pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/history-peer-product.e2e.test.ts
           pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/worktree-on-demand.e2e.test.ts
-          pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/worktree-removal-preflight.e2e.test.ts -t 'archives and restores the exact worktree|guards project task batches|reviews local grouping membership'
+          pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/worktree-removal-preflight.e2e.test.ts -t 'archives and restores the exact worktree|guards project task batches|reviews local grouping membership|archives only generated tasks of the reviewed automation'
           pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/remote-claude-derivation.e2e.test.ts
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/ExternalSessionImportPanel.test.tsx
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/proto-mapper.test.ts -t 'marks only host-written Codex imports'

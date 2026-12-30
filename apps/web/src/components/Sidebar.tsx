@@ -14,12 +14,14 @@ import { matchesPartnerChannelFilters, matchesTaskCreator, taskBackendIds, taskC
 import { matchesTaskListStatus, matchExplicitConversationSearchText, parseConversationSearchQuery, ProjectArchiveBlocker, setConversationSearchAll, taskInboxSections, taskSnoozeDeadline, type GetProjectArchivePreviewResponse, type OfflineInboxEntry, type TaskInboxSection } from "@joko/contracts";
 import { cachedInboxSources, hasPartnerTaskIdentity, inboxSectionForSource, inboxSignalsAt, liveInboxSources, type RemoteInboxChoice } from "../task-inbox-sources.js";
 import { findOfflineInboxEntry, projectOfflineInboxChoice } from "../offline-task-inbox.js";
+import { selectTaskBatch, type TaskBatchSelection } from "../task-batch.js";
 import { useTaskSnoozeClock } from "../use-task-snooze-clock.js";
 import {
   AlignJustify,
   LocateFixed,
   Activity,
   Archive,
+  ArchiveRestore,
   Bot,
   Box,
   Boxes,
@@ -371,10 +373,11 @@ interface SidebarProjectActions {
   readonly onPinTarget: (target: TargetView) => void;
   readonly onSearchTarget: (target: TargetView) => void;
   readonly onSearchDialogues: () => void;
+  readonly dialogueBatch: TaskBatchSelection;
   readonly onCopyTargetLink?: (target: TargetView) => void;
   readonly onRemoveTarget?: (target: TargetView, confirm: HTMLElement, returnFocus: HTMLElement | null, archive?: GetProjectArchivePreviewResponse) => void;
   readonly getProjectArchivePreview?: (targetId: string, signal: AbortSignal) => Promise<GetProjectArchivePreviewResponse>;
-  readonly onSetTargetSessionsArchived?: (target: TargetView, sessions: readonly SessionView[], archived: boolean) => void;
+  readonly onTaskBatch?: (selection: TaskBatchSelection) => void;
 }
 const SIDEBAR_SESSION_IDENTITY_OPTIONS = [
   { value: "project", label: "nav.sessionInfoProject", Icon: FolderOpen },
@@ -445,7 +448,7 @@ export interface SidebarProps {
   readonly onRemoveTarget?: (target: TargetView, archive?: GetProjectArchivePreviewResponse) => void;
   readonly getProjectArchivePreview?: SidebarProjectActions["getProjectArchivePreview"];
   readonly projectArtwork?: ProjectArtworkSource;
-  readonly onSetTargetSessionsArchived?: (target: TargetView, sessions: readonly SessionView[], archived: boolean) => void;
+  readonly onTaskBatch?: (selection: TaskBatchSelection) => void;
   readonly onCopyTargetLink?: (target: TargetView) => void;
   readonly onArchive: (session: SessionView) => void;
   readonly onMarkUnread?: (session: SessionView) => void;
@@ -2325,7 +2328,8 @@ function SidebarContent(props: SidebarProps & { readonly recovery: SidebarRecove
       }
       props.onRemoveTarget?.(target, archive);
     },
-    onSetTargetSessionsArchived: props.onSetTargetSessionsArchived
+    onTaskBatch: props.onTaskBatch,
+    dialogueBatch: selectTaskBatch(t("nav.dialogue"), { case: "dialogue", value: true }, dialogueActions, !showArchived)
   };
 
   const localMainContent = <div className={cx("sidebar-main-view", `sidebar-view--${sidebarLayout.mainViewMode}`)}>
@@ -3020,6 +3024,13 @@ function SidebarContent(props: SidebarProps & { readonly recovery: SidebarRecove
           : railDialogueSessions.length + railRemoteDialogueEntries.length}</small>
         {railPanel.section === "dialogues" && railDialogueSessions.length > 0 && <IconButton
           label={t("nav.searchDialogues")} onClick={projectActions.onSearchDialogues}><Search aria-hidden="true" /></IconButton>}
+        {railPanel.section === "dialogues" && props.onTaskBatch && railDialogueSessions.length > 0 && <IconButton
+          label={t(showArchived ? "projects.unarchiveAll" : "projects.archiveAll")}
+          disabled={railRemoteDialogueEntries.length > 0 || !projectActions.dialogueBatch.sessions.length}
+          disabledReason={t(railRemoteDialogueEntries.length ? "nav.remoteDialogueBatch" : "projects.batchSkipped", projectActions.dialogueBatch.skipped)}
+          onClick={() => { closeRailPanels(); props.onTaskBatch?.(projectActions.dialogueBatch); }}>
+          {showArchived ? <ArchiveRestore aria-hidden="true" /> : <Archive aria-hidden="true" />}
+        </IconButton>}
         {railPanel.section === "dialogues" && railDialogueBackend !== undefined && props.onNewDialogue !== undefined && <IconButton
           label={t("newTask.dialogue")}
           onClick={() => {
@@ -4848,6 +4859,13 @@ function sessionCallbacks(
     onManageTaskTags: props.onManageTaskTags ?? (() => undefined),
     onPin: props.onPin,
     onArchive: props.onArchive,
+    onArchiveSchedule: props.onTaskBatch === undefined ? undefined : schedule => {
+      if (!schedule.revision) return;
+      const generated = sessionsForSidebarStatus(props.snapshot.sessions, "all", "list")
+        .filter(session => session.automationOrigin?.scheduleId === schedule.id);
+      props.onTaskBatch?.(selectTaskBatch(schedule.name, { case: "schedule",
+        value: { scheduleId: schedule.id, scheduleRevision: { value: schedule.revision } } }, generated, true));
+    },
     onMarkUnread: props.onMarkUnread,
     onSnooze: props.onSnooze,
     onPrefetchRemoval: props.onPrefetchRemoval ?? (() => undefined),
@@ -4869,6 +4887,7 @@ function sessionCallbacks(
 }
 
 interface SessionSectionCallbacks {
+  readonly onArchiveSchedule?: (schedule: ScheduleView) => void;
   readonly onSelect: (session: SessionView, modifiers?: SessionSelectionModifiers) => void;
   readonly onBrowseFiles: (session: SessionView) => void;
   readonly onRename: (session: SessionView, name: string) => void;
@@ -6155,6 +6174,8 @@ function ScheduleSessionGroupRow({ group, ownerId, activeSessionId, locale, targ
         t={t}
         onEdit={() => onOpenSchedule(group.schedule)}
         onToggle={onToggleSchedule === undefined || status === "expired" ? undefined : () => onToggleSchedule(group.schedule)}
+        onArchive={group.schedule.revision && callbacks.onArchiveSchedule && group.sessions.some(session => !session.archived)
+          ? () => callbacks.onArchiveSchedule?.(group.schedule) : undefined}
         onDelete={() => onDeleteSchedule(group.schedule)}
       />
     </div>
@@ -6185,7 +6206,8 @@ function SidebarPlainSessionList({ sessions, activeSessionId, locale, targetName
   return <ul>{sessions.map((session) => renderSession(session))}</ul>;
 }
 
-function ScheduleSessionGroupMenu({ schedule, t, onEdit, onToggle, onDelete }: {
+function ScheduleSessionGroupMenu({ schedule, t, onEdit, onToggle, onArchive, onDelete }: {
+  readonly onArchive?: () => void;
   readonly schedule: ScheduleView;
   readonly t: Translator;
   readonly onEdit: () => void;
@@ -6225,6 +6247,7 @@ function ScheduleSessionGroupMenu({ schedule, t, onEdit, onToggle, onDelete }: {
     <div ref={menuRef} role="menu" onKeyDown={onKeyDown}>
       <button type="button" role="menuitem" onClick={() => run(onEdit)}>{t("scheduler.edit")}</button>
       {onToggle !== undefined && <button type="button" role="menuitem" onClick={() => run(onToggle)}>{schedule.enabled ? t("common.disable") : t("common.enable")}</button>}
+      {onArchive && <button type="button" role="menuitem" onClick={() => run(onArchive)}>{t("projects.archiveAll")}</button>}
       <button type="button" role="menuitem" className="danger-text" onClick={() => run(onDelete)}>{t("common.delete")}</button>
     </div>
   </details>;
@@ -6348,6 +6371,11 @@ function DialogueGroupHeading({ t, actions, children }: {
       <button type="button" role="menuitem" onClick={() => runMenuAction(actions.onSearchDialogues)}>
         <span>{t("nav.searchDialogues")}</span>
       </button>
+      <button type="button" role="menuitem" disabled={!actions.onTaskBatch || !actions.dialogueBatch.sessions.length}
+        title={actions.dialogueBatch.sessions.length ? undefined : t("projects.batchSkipped", actions.dialogueBatch.skipped)}
+        onClick={() => runMenuAction(() => actions.onTaskBatch?.(actions.dialogueBatch))}>
+        <span>{t(actions.showArchived ? "projects.unarchiveAll" : "projects.archiveAll")}</span>
+      </button>
     </>)}
   </>;
 }
@@ -6395,19 +6423,11 @@ function ProjectGroupHeading({ target, sessions, displayedSessionCount, collapse
   const removalSchedules = removalCandidates.reduce((count, member) => count + member.activeScheduleCount, 0);
   const removalScheduleNames = removalCandidates.flatMap(member => member.activeScheduleNames).slice(0, 20);
   const archiveRemoval = archiveOnRemoval && removalCandidates.length > 0 ? removalReview : undefined;
-  const skipped = { pinned: 0, running: 0, attached: 0 };
-  const archiveCandidates = sessions.filter(session => {
-    if (actions.showArchived) return session.archived;
-    if (session.archived) return false;
-    if (session.pinned) { skipped.pinned++; return false; }
-    if (session.activeRunId || session.compacting || session.state === "running" || session.state === "waiting" || session.state === "retrying") {
-      skipped.running++;
-      return false;
-    }
-    return true;
-  });
-  const skipReason = !archiveCandidates.length && skipped.pinned + skipped.running > 0 ? t("projects.batchSkipped", skipped) : undefined;
-  const canSetArchived = actions.onSetTargetSessionsArchived !== undefined && archiveCandidates.length > 0;
+  const archiveBatch = selectTaskBatch(target.name, { case: "project",
+    value: { targetId: target.id, targetRevision: { value: target.revision } } }, sessions, !actions.showArchived);
+  const { skipped } = archiveBatch;
+  const skipReason = !archiveBatch.sessions.length && skipped.pinned + skipped.running > 0 ? t("projects.batchSkipped", skipped) : undefined;
+  const canSetArchived = actions.onTaskBatch !== undefined && archiveBatch.sessions.length > 0;
   const activeSessionCount = sessions.filter((session) => session.state === "running" || session.state === "waiting" || session.state === "retrying").length;
 
   useLayoutEffect(() => {
@@ -6561,7 +6581,7 @@ function ProjectGroupHeading({ target, sessions, displayedSessionCount, collapse
       <hr />
       {actions.onRemoveTarget !== undefined && <button type="button" role="menuitem" onClick={() => runMenuAction(() => setRemoveConfirmation(true))}><span>{t("projects.removeFromSidebar")}</span></button>}
       <button type="button" role="menuitem" disabled={!canSetArchived} title={skipReason} aria-description={skipReason}
-        onClick={() => runMenuAction(() => actions.onSetTargetSessionsArchived?.(target, archiveCandidates, !actions.showArchived))}>
+        onClick={() => runMenuAction(() => actions.onTaskBatch?.(archiveBatch))}>
         <span>{t(actions.showArchived ? "projects.unarchiveAll" : "projects.archiveAll")}</span>
       </button>
     </>)}
