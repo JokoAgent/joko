@@ -288,7 +288,8 @@ function FileDiagramReader({ preview, colors, locale, client, owner, mermaid, th
   }} />;
   if (!lifecycle.rendererMounted) return <View style={styles.fill} />;
   // All URLs must reach our deny-by-default check instead of the native Linking fallback.
-  return <WebView ref={viewer} key={token} source={source} originWhitelist={["*"]} style={[styles.fill, { backgroundColor: colors.surface }]}
+  return <WebView ref={viewer} key={token} testID="files.diagram.viewer" source={source} originWhitelist={["*"]}
+    style={[styles.fill, { backgroundColor: colors.surface }]}
     javaScriptEnabled scrollEnabled nestedScrollEnabled incognito cacheEnabled={false} domStorageEnabled={false}
     mixedContentMode="never" allowFileAccess={false} allowFileAccessFromFileURLs={false} allowUniversalAccessFromFileURLs={false}
     sharedCookiesEnabled={false} thirdPartyCookiesEnabled={false} javaScriptCanOpenWindowsAutomatically={false} setSupportMultipleWindows={false}

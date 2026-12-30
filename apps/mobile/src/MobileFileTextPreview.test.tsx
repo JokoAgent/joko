@@ -23,7 +23,7 @@ const native = vi.hoisted(() => ({
   scrollToIndex: vi.fn(), scrollToOffset: vi.fn(), inject: vi.fn(), openURL: vi.fn(async (_url: string) => undefined), canOpenURL: vi.fn(async () => true),
   platform: "android", currentState: "active", appListeners: new Set<(value: string) => void>(), pressureListeners: new Set<() => void>(),
   layout: undefined as ((event: { nativeEvent: { lines: { text: string; y: number }[] } }) => void) | undefined,
-  web: undefined as { source: { html: string; uri?: string }; originWhitelist: readonly string[]; onLoad?(event?: { nativeEvent: { url: string } }): void; onLoadEnd?(event?: { nativeEvent: { url: string } }): void; onHttpError?(): void;
+  web: undefined as { testID?: string; source: { html: string; uri?: string }; originWhitelist: readonly string[]; onLoad?(event?: { nativeEvent: { url: string } }): void; onLoadEnd?(event?: { nativeEvent: { url: string } }): void; onHttpError?(): void;
     menuItems?: readonly { key: string; label: string }[];
     onNavigationStateChange?(state: { url: string; canGoBack: boolean; canGoForward: boolean }): void;
     onMessage?(event: { nativeEvent: { data: string } }): void;
@@ -114,6 +114,7 @@ describe("native file reading", () => {
       await act(async () => { root.render(createElement(MobileFileTextPreview, props)); });
       expect(container.querySelector('[aria-label="Rendered"]')?.getAttribute("aria-pressed")).toBe("true");
       const reader = native.web!;
+      expect(reader.testID).toBe("files.diagram.viewer");
       const dom = new JSDOM(reader.source.html, { runScripts: "dangerously", beforeParse(window: Window) {
         Object.assign(window, { jokoMermaid: { render, initialize }, ReactNativeWebView: { postMessage: (data: string) => receipts.push(data) } });
       } });

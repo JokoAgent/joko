@@ -90,8 +90,8 @@ final class JokoConnectionUITests: XCTestCase {
         add(tree)
     }
 
-    private func screenshot(_ name: String, reportProgress: Bool = true) {
-        let attachment = XCTAttachment(screenshot: app.screenshot())
+    private func screenshot(_ name: String, reportProgress: Bool = true, capture: XCUIScreenshot? = nil) {
+        let attachment = XCTAttachment(screenshot: capture ?? app.screenshot())
         attachment.name = name
         attachment.lifetime = .keepAlways
         add(attachment)
@@ -2118,42 +2118,55 @@ final class JokoConnectionUITests: XCTestCase {
     }
 
     private func diagramNode(_ phase: String, in owner: XCUIElement, matching: (DiagramNode) -> Bool) throws -> DiagramNode {
-        // The task composer is another WebView. Locate the viewer by the painted
-        // center node in the original file, never by its accessibility order.
+        // The task composer is another WebView. Sample the visible reader in
+        // the original Files window from exactly the frame exported as proof.
+        let viewers = owner.descendants(matching: .any).matching(identifier: "files.diagram.viewer")
         let deadline = Date().addingTimeInterval(15)
-        var last: DiagramNode?
+        var last = "no viewer"
         repeat {
-            for reader in owner.webViews.allElementsBoundByIndex {
-                guard reader.exists, reader.frame.width > app.frame.width * 0.7,
-                      reader.frame.height > app.frame.height * 0.25, reader.isHittable,
-                      let image = reader.screenshot().image.cgImage,
-                      let (width, height, rgba) = sampledPixels(in: image, width: 390) else { continue }
-                var left = width, right = -1, top = height, bottom = -1, total = 0
-                for index in 0..<(width * height) {
-                    let offset = index * 4
-                    guard abs(Int(rgba[offset]) - 23) <= 15, abs(Int(rgba[offset + 1]) - 107) <= 15,
-                          abs(Int(rgba[offset + 2]) - 204) <= 15 else { continue }
-                    let x = index % width, y = index / width
-                    left = min(left, x)
-                    right = max(right, x)
-                    top = min(top, y)
-                    bottom = max(bottom, y)
-                    total += 1
-                }
-                let across = right - left + 1, down = bottom - top + 1
-                guard across >= 39, down >= 24, left < width / 2, right > width / 2,
-                      top < height / 2, bottom > height / 2, total * 10 >= across * down * 7 else { continue }
-                let node = DiagramNode(reader: reader, width: across, height: down, pixels: total)
-                last = node
-                guard matching(node) else { continue }
-                print("Workspace diagram \(phase): width=\(across) height=\(down) pixels=\(total)")
-                screenshot(phase)
-                return node
+            defer { Thread.sleep(forTimeInterval: 0.2) }
+            let count = viewers.count
+            last = "viewers=\(count)"
+            guard count == 1 else { continue }
+            let reader = viewers.firstMatch, screen = app.frame
+            guard let frame = try? reader.snapshot().frame, screen.width > 0, screen.height > 0,
+                  frame.width > screen.width * 0.7, frame.height > screen.height * 0.25,
+                  screen.contains(frame), reader.isHittable else { last += " (bounds or hit test)"; continue }
+            let capture = app.screenshot()
+            guard let pixels = capture.image.cgImage, (try? reader.snapshot().frame) == frame else {
+                last += " (frame changed)"
+                continue
             }
-            Thread.sleep(forTimeInterval: 0.2)
+            let sx = CGFloat(pixels.width) / screen.width, sy = CGFloat(pixels.height) / screen.height
+            let crop = CGRect(x: (frame.minX - screen.minX) * sx, y: (frame.minY - screen.minY) * sy,
+                              width: frame.width * sx, height: frame.height * sy).integral
+            last += " crop=\(crop)"
+            guard let image = pixels.cropping(to: crop),
+                  let (width, height, rgba) = sampledPixels(in: image, width: 390) else { continue }
+            var left = width, right = -1, top = height, bottom = -1, total = 0
+            for index in 0..<(width * height) {
+                let offset = index * 4
+                guard abs(Int(rgba[offset]) - 23) <= 15, abs(Int(rgba[offset + 1]) - 107) <= 15,
+                      abs(Int(rgba[offset + 2]) - 204) <= 15 else { continue }
+                let x = index % width, y = index / width
+                left = min(left, x)
+                right = max(right, x)
+                top = min(top, y)
+                bottom = max(bottom, y)
+                total += 1
+            }
+            let across = right - left + 1, down = bottom - top + 1
+            last += " size=\(across)x\(down) center=\(left),\(top)..\(right),\(bottom) pixels=\(total)"
+            guard across >= 39, down >= 24, left < width / 2, right > width / 2,
+                  top < height / 2, bottom > height / 2, total * 10 >= across * down * 7 else { continue }
+            let node = DiagramNode(reader: reader, width: across, height: down, pixels: total)
+            guard matching(node) else { continue }
+            print("Workspace diagram \(phase): width=\(across) height=\(down) pixels=\(total)")
+            screenshot(phase, capture: capture)
+            return node
         } while Date() < deadline
         throw NSError(domain: "JokoCI", code: 14, userInfo: [NSLocalizedDescriptionKey:
-            "Missing painted Mermaid node for \(phase). Last size \(last?.width ?? 0) by \(last?.height ?? 0)."])
+            "Missing painted Mermaid node for \(phase). Last observation \(last)."])
     }
 
     private func checkWorkspaceDiagram(returningTo title: String) throws {
@@ -2191,6 +2204,7 @@ final class JokoConnectionUITests: XCTestCase {
         let source = owner.buttons["Source"].firstMatch
         tapPresentedButton(source, in: owner)
         wait(source, "selected == true")
+        wait(initial.reader, "exists == false")
         let line = owner.descendants(matching: .any).matching(NSPredicate(
             format: "label == %@ OR value == %@", "flowchart LR", "flowchart LR")).firstMatch
         wait(line, "exists == true")
