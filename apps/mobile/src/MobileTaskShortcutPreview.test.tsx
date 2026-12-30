@@ -7,7 +7,7 @@ import { create } from "@bufbuild/protobuf";
 import { ExtensionCardPreviewResourceSchema, ExtensionCardServicePollShortcutPreviewResponseSchema,
   ExtensionCardServiceReadShortcutResourceResponseSchema, shortcutPreviewLimits, ExtensionCardTaskShortcutSchema, shortcutPreviewIndex } from "@joko/contracts";
 import { afterEach, expect, it, vi } from "vitest";
-import { MobileTaskShortcutPreview } from "./MobileTaskShortcutPreview";
+import { MobileMinimizedShortcutBar, MobileTaskShortcutPreview } from "./MobileTaskShortcutPreview";
 import * as snapshots from "./mobile-file-html-snapshot";
 import { useMobileTaskShortcuts } from "./use-mobile-task-shortcuts";
 
@@ -21,7 +21,9 @@ vi.mock("react-native", () => {
   return { View: box, Text: box, ScrollView: box, Image: box, ActivityIndicator: box, Keyboard: { dismiss: vi.fn() },
     StyleSheet: { create: (rules: object) => rules, hairlineWidth: 1, absoluteFill: {} },
     BackHandler: { addEventListener: (_: string, handler: () => void) => { native.back = vi.fn(handler); return { remove: native.remove }; } },
-    Pressable: ({ children, onPress }: { children?: ReactNode; onPress?: () => void }) => createElement("button", { onClick: onPress }, children),
+    Pressable: ({ children, onPress, disabled, accessibilityLabel }: {
+      children?: ReactNode; onPress?: () => void; disabled?: boolean; accessibilityLabel?: string
+    }) => createElement("button", { onClick: onPress, "aria-label": accessibilityLabel, disabled }, children),
     AppState: { get currentState() { return native.state; }, addEventListener: (_: string, listener: (state: string) => void) => {
       native.listeners.add(listener); return { remove: () => native.listeners.delete(listener) };
     } } };
@@ -50,9 +52,9 @@ afterEach(() => {
   vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks();
 });
 
-async function mount() {
+async function mount(entry = hint) {
   vi.useFakeTimers(); vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
-  let live = "original";
+  let live = "original", focused = true;
   const element = document.body.appendChild(document.createElement("main")), root = createRoot(element);
   dispose = () => { act(() => root.unmount()); element.remove(); };
   const poll = vi.fn(async (known: string, _signal: AbortSignal) => known
@@ -62,20 +64,23 @@ async function mount() {
     preview: { poll, resource, current: () => live === "original", sessionId: "task", clickId: "click", close } }));
   const client = {
     taskHeaderSourceKey: () => live,
-    taskShortcuts: (sessionId: string) => ({ sessionId, list: async () => [hint], dispatch, owner: owner.signal })
+    taskShortcuts: (sessionId: string) => ({ sessionId, list: async () => [entry], dispatch, owner: owner.signal })
   };
   function Host() {
-    const shortcuts = useMobileTaskShortcuts({ client, sessionId: "task", sourceKey: live, events: [],
+    const shortcuts = useMobileTaskShortcuts({ client, sessionId: "task", sourceKey: focused ? live : undefined, events: [],
       locale: "en", disabled: false, onError: failed, retainMinimized: true });
     return <>
       <button onClick={shortcuts.actions[0]?.onPress}>Header</button>
       <button onClick={() => shortcuts.launch(hint)}>Card</button>
       <button onClick={() => shortcuts.launch({ ...hint, revision: "old" })}>Stale</button>
+      {shortcuts.minimized && <MobileMinimizedShortcutBar {...shortcuts.minimized} colors={colors} locale="en" />}
       {shortcuts.preview && <MobileTaskShortcutPreview preview={shortcuts.preview} colors={colors} locale="en"
         onClose={shortcuts.close} onMinimize={shortcuts.minimize} onError={failed}/>}
     </>;
   }
-  const render = async (source: string) => act(async () => { live = source; root.render(<StrictMode><Host /></StrictMode>); });
+  const render = async (source: string, focus = true) => act(async () => {
+    live = source; focused = focus; root.render(<StrictMode><Host /></StrictMode>);
+  });
   await render("original");
   const click = async (title: string) => act(async () => {
     const button = Array.from(element.querySelectorAll("button")).find(node => node.textContent === title);
@@ -84,6 +89,44 @@ async function mount() {
   const state = async (value: string) => act(async () => { native.state = value; for (const listener of native.listeners) listener(value); });
   return { element, render, click, dispatch, failed, poll, close, state, resource };
 }
+
+it("resumes the original click by its card title and can end it without reopening or a live shortcut list", async () => {
+  const f = await mount({ ...hint, title: "Night · Map", label: "Play · Night · Map" });
+  await f.click("Card");
+  const page = f.element.querySelector("[data-preview]");
+  expect(page).toBeTruthy();
+  await f.click("Minimize");
+  const resume = () => f.element.querySelector<HTMLButtonElement>('[aria-label="Resume Night · Map"]');
+  expect(resume()?.disabled).toBe(false);
+  await f.state("background");
+  await f.click("Resume Night · Map");
+  expect(resume()).toBeTruthy();
+  await f.state("active");
+  await f.click("Resume Night · Map");
+  expect(resume()).toBeNull();
+  expect(f.element.querySelector("[data-preview]")).toBe(page);
+  await f.click("Minimize");
+  await f.render("original", false);
+  expect(resume()?.disabled).toBe(true);
+  await f.click("End preview");
+  expect(resume()).toBeNull();
+  expect(f.element.querySelector("[data-preview]")).toBeNull();
+  expect(f.close).toHaveBeenCalledOnce();
+  expect(f.dispatch).toHaveBeenCalledOnce();
+  expect(f.failed).not.toHaveBeenCalled();
+});
+
+it("uses the full button label without a title and retires the minimized row with its original connection", async () => {
+  const f = await mount({ ...hint, label: "Play · Now" });
+  await f.click("Header");
+  await f.click("Minimize");
+  expect(f.element.textContent).toContain("Resume Play · Now");
+  await f.render("other");
+  expect(f.element.textContent).not.toContain("Resume Play · Now");
+  expect(f.element.textContent).not.toContain("End preview");
+  expect(f.close).toHaveBeenCalledOnce();
+  expect(f.dispatch).toHaveBeenCalledOnce();
+});
 
 it("runs an isolated interactive document and restores the original minimized page without repeating the click", async () => {
   const f = await mount();

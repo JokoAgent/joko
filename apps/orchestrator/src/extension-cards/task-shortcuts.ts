@@ -26,6 +26,7 @@ export interface TaskShortcut {
   readonly cardId: string;
   readonly actionId: string;
   readonly label: string;
+  readonly title?: string;
   readonly icon: ExtensionCardShortcutIcon;
   readonly revision: string;
   readonly pending: boolean;
@@ -33,7 +34,7 @@ export interface TaskShortcut {
 
 // Project from the persisted, sanitized card only. Scan every declaration
 // before choosing one so a later duplicate cannot change the button's meaning.
-export function readTaskShortcut(html: string): Pick<TaskShortcut, "actionId" | "label" | "icon"> | undefined {
+export function readTaskShortcut(html: string): Pick<TaskShortcut, "actionId" | "label" | "icon" | "title"> | undefined {
   if (!html.includes('data-joko-task-shortcut="')) return;
   const seen = new Set<string>(), repeated = new Set<string>();
   const entries = [];
@@ -53,7 +54,8 @@ export function readTaskShortcut(html: string): Pick<TaskShortcut, "actionId" | 
     if (!hint) continue;
     const label = extensionCardShortcutText(attrs["aria-label"]) ?? extensionCardShortcutText(buttonText(node))
       ?? extensionCardShortcutText(actionId)!;
-    entries.push({ actionId, icon: hint.icon, label: hint.title && hint.title !== label ? label + " · " + hint.title : label });
+    entries.push({ actionId, icon: hint.icon, ...(hint.title && { title: hint.title }),
+      label: hint.title && hint.title !== label ? label + " · " + hint.title : label });
   }
   return entries.find(entry => !repeated.has(entry.actionId));
 }

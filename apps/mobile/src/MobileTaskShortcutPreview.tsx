@@ -20,6 +20,21 @@ interface Props {
   onError(message: string): void;
 }
 
+export function MobileMinimizedShortcutBar({ title, disabled, onResume, onClose, locale, colors }:
+  Pick<Props, "locale" | "colors" | "onClose"> & { title: string; disabled: boolean; onResume(): void }) {
+  const resume = locale === "zh-CN" ? "继续 " + title : "Resume " + title;
+  const end = locale === "zh-CN" ? "结束预览" : "End preview";
+  return <View testID="task.shortcut.minimized" style={[styles.minimized, { backgroundColor: colors.background, borderColor: colors.border }]}>
+    <Pressable accessibilityRole="button" accessibilityLabel={resume} accessibilityState={{ disabled }} disabled={disabled}
+      onPress={onResume} style={[styles.fill, styles.barAction]}>
+      <Text style={{ color: disabled ? colors.muted : colors.ink }} numberOfLines={1}>{resume}</Text>
+    </Pressable>
+    <Pressable accessibilityRole="button" accessibilityLabel={end} onPress={onClose} style={styles.barAction}>
+      <Text style={{ color: colors.ink }}>{end}</Text>
+    </Pressable>
+  </View>;
+}
+
 // Keep the same document while covered. Pause animation frames and playing
 // media, and let the page suspend any other work through its visibility event.
 const visibility = '<meta name="viewport" content="width=device-width, initial-scale=1"><script>(() => {' +
@@ -239,6 +254,9 @@ const styles = StyleSheet.create({
   root: { zIndex: 30 },
   fill: { flex: 1, minWidth: 0 },
   hidden: { opacity: 0 },
+  minimized: { flexDirection: "row", marginHorizontal: 12, marginBottom: 4, borderRadius: mobileRadius.control,
+    borderWidth: StyleSheet.hairlineWidth },
+  barAction: { paddingHorizontal: 10, minHeight: 44, justifyContent: "center" },
   header: { flexDirection: "row", alignItems: "center", gap: 6, paddingHorizontal: 10, paddingVertical: 6, borderBottomWidth: StyleSheet.hairlineWidth },
   title: { fontSize: 15, fontWeight: "600" },
   caption: { fontSize: 12 },

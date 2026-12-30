@@ -144,7 +144,7 @@ type EvidenceScreenshot = "header" | "device-terminal" | "actions" | "timeline" 
   | "group-html-inline" | "group-html-pasted" | "group-html-paged" | "group-html-source" | "group-html-rendered" | "group-html-reopened" | "read-group-html-error"
   | "diagnostics-recording" | "diagnostics-shared" | "account-invitations" | "account-withdrawn" | "account-member-note" | "read-account-member-note-error"
   | "plugin-screen-preview" | "plugin-screen-key" | "plugin-screen-delta" | "plugin-screen-rotated" | "view-plugin-screen-error"
-  | "shortcut-guide" | "shortcut-blue" | "shortcut-gold" | "shortcut-minimized" | "shortcut-restored" | "play-plugin-shortcut-error"
+  | "shortcut-guide" | "shortcut-blue" | "shortcut-gold" | "shortcut-minimized" | "shortcut-restored" | "shortcut-row-restored" | "play-plugin-shortcut-error"
   | "group-favorite-menu" | "group-favorite-saved" | "group-favorite-removed" | "toggle-group-favorite-error"
   | "worker-configured" | "worker-remembered" | "restore-worker-choices-error"
   | "automation-original" | "automation-returned" | "switch-automation-computers-error"
@@ -1659,12 +1659,20 @@ async function playAndroidShortcut(title: string): Promise<void> {
   await assertAndroidWebViewText("Gold lantern", "shortcut-gold", "Blue lantern");
   await tap("Minimize");
   await showTask();
+  await waitFor(nodes, items => ["Resume Play", "End preview"].every(label =>
+    items.some(item => item.enabled && item.clickable && shows(item, label))), "both minimized shortcut controls");
   await screenshot("shortcut-minimized");
   await open();
   await waitFor(nodes, items => items.some(item => shows(item, "Glow 1"))
     && items.some(item => item.enabled && shows(item, "Guide")) && !items.some(item => shows(item, "Opening plugin preview…")),
     "the first click resumed without a second dispatch");
   await assertAndroidWebViewText("Gold lantern", "shortcut-restored", "Blue lantern");
+  await tap("Minimize");
+  await showTask();
+  await tap("Resume Play");
+  await waitFor(nodes, items => items.some(item => shows(item, "Glow 1")) && items.some(item => item.enabled && shows(item, "Guide"))
+    && !items.some(item => shows(item, "Resume Play") || shows(item, "Opening plugin preview…")), "the same click via the minimized row");
+  await assertAndroidWebViewText("Gold lantern", "shortcut-row-restored", "Blue lantern");
   await tap("Guide");
   await tap("Resume");
   const close = await waitFor(async () => {

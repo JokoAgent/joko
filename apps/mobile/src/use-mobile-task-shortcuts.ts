@@ -92,8 +92,19 @@ export function useMobileTaskShortcuts({ client, sessionId, sourceKey, events, d
       });
     }
   }));
+  const close = () => setOpened(previous => previous === preview ? undefined : previous);
   return {
-    actions, preview,
+    actions, preview, close,
+    minimized: preview?.minimized ? {
+      title: preview.item.title ?? preview.item.label,
+      disabled: !sourceKey || disabled,
+      onResume() {
+        if (!active() || current.current.disabled || !preview.access.current()) return;
+        Keyboard.dismiss();
+        setOpened(previous => previous === preview ? { ...preview, minimized: false } : previous);
+      },
+      onClose: close
+    } : undefined,
     launch(hint: ExtensionCardTaskShortcut) {
       const index = items.findIndex(item => hint.cardId === item.cardId && hint.actionId === item.actionId && hint.revision === item.revision);
       const action = actions[index];
@@ -101,7 +112,6 @@ export function useMobileTaskShortcuts({ client, sessionId, sourceKey, events, d
       action.onPress();
       return true;
     },
-    minimize() { setOpened(previous => previous && previous === preview ? { ...previous, minimized: true } : previous); },
-    close() { setOpened(previous => previous === preview ? undefined : previous); }
+    minimize() { setOpened(previous => previous && previous === preview ? { ...previous, minimized: true } : previous); }
   };
 }

@@ -16,7 +16,7 @@ import { MobileInboxClear } from "./mobile-inbox-clear";
 import { MobileReorderHandle } from "./MobileReorderHandle";
 import { MobileTaskActivityProvider, MobileTaskActivityBanner, useMobileActiveCollaborationLeads, useMobileTaskActivityView } from "./MobileTaskActivity";
 import { useMobileTaskShortcuts } from "./use-mobile-task-shortcuts";
-import { MobileTaskShortcutPreview } from "./MobileTaskShortcutPreview";
+import { MobileMinimizedShortcutBar, MobileTaskShortcutPreview } from "./MobileTaskShortcutPreview";
 import { mobileLiveScreenKey, useMobileExtensionLiveScreens } from "./mobile-extension-live-screens";
 import { MobileExtensionLiveScreen } from "./MobileExtensionLiveScreen";
 import { useMobileTaskHeaderRole } from "./use-mobile-task-header-role";
@@ -9680,6 +9680,7 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
     {state.taskSource?.kind !== "joined" && <MobileTaskActivityBanner sessionId={state.selectedId} />}
     {!conversationShare.active && interactions.length === 0 && <MobileTaskPullRequestStrip pullRequests={session?.codeHostPullRequests}
       colors={colors} locale={locale} onOpenError={failure => setLocalError(errorText(failure))} />}
+    {taskShortcuts.minimized && <MobileMinimizedShortcutBar {...taskShortcuts.minimized} colors={colors} locale={locale} />}
     {conversationShare.active ? <MobileConversationShareBar count={conversationShare.selectedIds.length}
       allSelected={conversationShare.allSelected} busy={conversationShare.busy} locale={locale} colors={colors}
       screenshotTriggered={conversationShare.screenshotTriggered}

@@ -136,7 +136,7 @@ it("projects one unambiguous plain shortcut per approved task card and rechecks 
   expect(await f.publish(other, shortcutButton)).toEqual({ accepted: true });
   const list = () => f.manager.listTaskShortcuts("task", "owner");
   const items = list();
-  expect(items).toEqual([{ actionId: "open", cardId: id, icon: "globe", label: "Show map · Travel dates",
+  expect(items).toEqual([{ actionId: "open", cardId: id, icon: "globe", label: "Show map · Travel dates", title: "Travel dates",
     revision: expect.stringMatching(/^[a-f0-9]{64}$/u), pending: false }]);
   const input = { ...items[0]!, sessionId: "task" };
   const invoke = () => f.manager.dispatchTaskShortcut(input, () => {}, "owner");

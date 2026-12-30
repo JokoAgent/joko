@@ -67,6 +67,8 @@ message ExtensionCardTaskShortcut {
   bool pending = 6;
   // Only surface an acknowledgement matching the local click in shortcut UI.
   ExtensionCardPendingState action_state = 7;
+  // Display only. The optional card title can itself contain the label separator.
+  optional string title = 8;
 }
 message ExtensionCardServiceListTaskShortcutsRequest {
   string session_id = 1;

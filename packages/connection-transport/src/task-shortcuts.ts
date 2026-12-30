@@ -1,5 +1,6 @@
 import { Code, ConnectError, type Client } from "@connectrpc/connect";
-import { extensionCardPendingFromProto, extensionCardShortcutIcon, type ExtensionCardService, type ExtensionCardShortcutIcon, type ExtensionCardTaskShortcut } from "@joko/contracts";
+import { extensionCardPendingFromProto, extensionCardShortcutIcon, extensionCardShortcutText,
+  type ExtensionCardService, type ExtensionCardShortcutIcon, type ExtensionCardTaskShortcut } from "@joko/contracts";
 
 type Rpc = Pick<Client<typeof ExtensionCardService>, "listTaskShortcuts" | "dispatchTaskShortcut" | "pollShortcutPreview" | "readShortcutResource">;
 export interface TaskShortcutPreview {
@@ -16,6 +17,7 @@ export interface TaskShortcutItem {
   readonly revision: string;
   readonly icon: ExtensionCardShortcutIcon;
   readonly label: string;
+  readonly title?: string;
   readonly pending: boolean;
 }
 
@@ -111,7 +113,7 @@ function cooling(owner: AbortSignal): boolean {
 function readItems(rows: readonly ExtensionCardTaskShortcut[]): TaskShortcutItem[] {
   const items: TaskShortcutItem[] = [];
   const cards = new Set<string>();
-  for (const { cardId, actionId, icon, label, revision, pending } of rows.slice(0, 16)) {
+  for (const { cardId, actionId, icon, label, title, revision, pending } of rows.slice(0, 16)) {
     const known = extensionCardShortcutIcon(icon);
     if (!known || cards.has(cardId) || !/^[A-Za-z0-9][A-Za-z0-9:_-]{0,127}$/u.test(cardId)
       || !/^[A-Za-z0-9_:-]{1,128}$/u.test(actionId) || !/^[a-f0-9]{64}$/u.test(revision)
@@ -119,7 +121,8 @@ function readItems(rows: readonly ExtensionCardTaskShortcut[]): TaskShortcutItem
     const clean = label.replace(/\s+/gu, " ").trim();
     if (Array.from(clean).some(c => c.charCodeAt(0) < 32 || c.charCodeAt(0) === 127)) continue;
     cards.add(cardId);
-    items.push({ cardId, actionId, icon: known, label: clean, revision, pending });
+    const displayTitle = extensionCardShortcutText(title);
+    items.push({ cardId, actionId, icon: known, label: clean, ...(displayTitle && { title: displayTitle }), revision, pending });
   }
   return items;
 }

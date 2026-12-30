@@ -55,6 +55,18 @@ it("delivers a private preview only to an opted-in owner and retires a late or r
   expect(pollShortcutPreview).toHaveBeenCalledTimes(2);
 });
 
+it("keeps the approved shortcut title separate from the header label even when both contain separators", async () => {
+  vi.useFakeTimers();
+  const f = mount();
+  f.list.mockResolvedValueOnce([{ ...hint, title: "Night · Map", label: "Open · Here · Night · Map" },
+    { ...hint, cardId: "other", label: "Open · Here" }]);
+  f.feed.start();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(f.get().items).toEqual([{ ...item, title: "Night · Map", label: "Open · Here · Night · Map" },
+    { ...item, cardId: "other", label: "Open · Here" }]);
+  f.feed.dispose();
+});
+
 it("merges event bursts, retires old reads and ignores malformed or duplicate shortcuts", async () => {
   vi.useFakeTimers();
   const f = mount(), delayed = deferred<[typeof hint]>();

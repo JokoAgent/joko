@@ -84,6 +84,17 @@ test("Runtime command input modes preserve explicit text and selected Resource s
   assert.deepEqual(roundTrip(contract.RuntimeCommandSchema, command), command);
 });
 
+test("the optional shortcut title is display-only and travels separately from the combined label", () => {
+  const shortcut = contract.ExtensionCardTaskShortcutSchema;
+  assert.equal(field(shortcut, "title").number, 8);
+  assert.equal(field(shortcut, "title").scalar, ScalarType.STRING);
+  assert.equal(roundTrip(shortcut, {}).title, undefined);
+  const item = create(shortcut, { label: "Play · Night · Map", title: "Night · Map" });
+  assert.deepEqual(roundTrip(shortcut, item), item);
+  assert.deepEqual([...fieldNames(contract.ExtensionCardServiceDispatchTaskShortcutRequestSchema)],
+    ["session_id", "card_id", "action_id", "revision", "supports_preview"]);
+});
+
 test("extension catalogs preserve the requested session generation, display dates and first recent position", () => {
   const generation = field(contract.ListExtensionsRequestSchema, "expected_session_generation");
   assert.equal(generation.number, 8);
