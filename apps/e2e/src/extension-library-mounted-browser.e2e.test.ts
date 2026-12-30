@@ -103,14 +103,20 @@ describe("mounted Extension Library main-view bridge", () => {
       const review = page.getByRole("button", { name: "Enable controls", exact: true });
       const confirmation = page.getByRole("alertdialog", { name: first.name + " · Enable controls", exact: true });
       const control = page.locator(".composer").getByRole("button", { name: "Inspect this task", exact: true });
-      await review.click();
-      await confirmation.waitFor();
+      const openReview = async () => {
+        await page.locator(".session-header").getByRole("button", { name: "Original plugin task", exact: true }).waitFor();
+        await page.locator(".composer .composer-rich-editor__content[contenteditable=true]").waitFor();
+        expect(page.url()).toBe(fixture!.baseUrl + "/" + route);
+        await review.click();
+        await confirmation.waitFor();
+      };
+      await openReview();
       expect(await confirmation.getByRole("button", { name: "Cancel" }).evaluate(element => document.activeElement === element)).toBe(true);
       await page.goto(fixture.baseUrl + "/#/settings/tools");
       await confirmation.waitFor({ state: "detached" });
       expect((await getExtension()).revision).toEqual(first.revision);
       await page.goto(fixture.baseUrl + "/" + route);
-      await review.click();
+      await openReview();
       await confirmation.getByRole("button", { name: "Confirm", exact: true }).click();
       await control.waitFor();
       const approved = await getExtension();
