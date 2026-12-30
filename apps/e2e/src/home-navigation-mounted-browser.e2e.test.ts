@@ -9,6 +9,77 @@ const executablePath = process.env.JOKO_BROWSER_EXECUTABLE?.trim();
 const webDirectory = process.env.JOKO_MOUNTED_WEB_DIR?.trim();
 const mountedIt = executablePath && webDirectory ? it : it.skip;
 
+mountedIt("previews a task suggestion without mutating the draft and sends only the user's edited choice", { timeout: 90_000 }, async () => {
+  const node = await OrchestratorE2eFixture.start({ webDirectory, profiles: [PI_LIKE_PROFILE] });
+  const browser = await chromium.launch({ executablePath, headless: true });
+  try {
+    const page = await browser.newPage({ viewport: { width: 1280, height: 900 }, locale: "en-US", reducedMotion: "reduce" });
+    const errors: string[] = [];
+    page.on("pageerror", error => errors.push(error.message));
+    const evidence = process.env.RUNNER_TEMP && join(process.env.RUNNER_TEMP, "joko-web-evidence", "home-navigation");
+    if (evidence) await mkdir(evidence, { recursive: true });
+    await page.goto(node.baseUrl + "/#/tasks/new?target=" + encodeURIComponent(node.targetId()), { waitUntil: "domcontentloaded" });
+    await pairMountedNode(page, node, "Home suggestions Web");
+    const pane = page.locator(".new-task-page");
+    await pane.waitFor();
+    await selectSystemTheme(page);
+    const editor = pane.locator(".composer-rich-editor__content[contenteditable=true]");
+    const preview = pane.locator(".new-task-editor__preview");
+    const suggestions = pane.locator("button[data-home-suggestion-id]");
+    const calls = () => node.adapter(PI_LIKE_PROFILE.id).sendCalls.map(row => row.text);
+    const sessions = () => node.application.store.listSessions({ includeArchived: true }).map(row => row.descriptor.id);
+    const original = "Keep this draft until I choose";
+    await editor.fill(original);
+    const before = sessions();
+    for (const [width, theme] of [[1280, "light"], [390, "dark"]] as const) {
+      await page.setViewportSize({ width, height: 900 });
+      if (width === 390) await closeCompactNavigationDrawer(page);
+      await setBrowserColorScheme(page, theme);
+      await expect.poll(() => suggestions.count()).toBe(width === 390 ? 2 : 4);
+      const row = suggestions.last();
+      const description = await row.evaluate(button => button.ownerDocument.getElementById(button.getAttribute("aria-describedby")!)?.textContent);
+      expect(description?.trim().length).toBeGreaterThan(0);
+      await editor.focus();
+      await row.hover();
+      await expect.poll(() => preview.textContent()).toBe(description);
+      expect(await preview.getAttribute("aria-hidden")).toBe("true");
+      expect(await editor.innerText()).toBe(original);
+      expect(await editor.evaluate(el => el === document.activeElement && getComputedStyle(el).opacity === "0")).toBe(true);
+      expect(await preview.evaluate(el => {
+        const area = el.getBoundingClientRect(), parent = el.parentElement!.getBoundingClientRect();
+        const content = el.firstElementChild!;
+        const height = content.getBoundingClientRect().height;
+        const style = getComputedStyle(content);
+        const line = Number.parseFloat(style.lineHeight), lines = Number.parseInt(style.webkitLineClamp, 10);
+        return area.width > 0 && area.height > 0 && parent.left <= area.left && parent.right >= area.right
+          && lines === Math.max(1, Math.floor(area.height / line)) && height > 0 && height <= lines * line + 0.5
+          && parent.bottom >= area.bottom && parent.top <= area.top && getComputedStyle(el).pointerEvents === "none";
+      })).toBe(true);
+      if (evidence) await page.screenshot({ path: join(evidence, `suggestion-${width}-${theme}.png`) });
+      await page.keyboard.press("Shift");
+      expect(await preview.isVisible()).toBe(true);
+      await page.keyboard.press("Enter");
+      await preview.waitFor({ state: "detached" });
+      expect(await editor.innerText()).toBe(original);
+      expect(calls()).toEqual([]);
+      expect(sessions()).toEqual(before);
+    }
+    const choice = pane.locator("button[data-home-suggestion-id]:not([data-home-extension-id])").first();
+    const prompt = await choice.evaluate(button => button.ownerDocument.getElementById(button.getAttribute("aria-describedby")!)!.textContent!);
+    await choice.click();
+    await expect.poll(() => editor.innerText()).toBe(prompt);
+    expect(await preview.count()).toBe(0);
+    expect(calls()).toEqual([]);
+    expect(sessions()).toEqual(before);
+    const revised = prompt + " Show the plan first.";
+    await editor.fill(revised);
+    await pane.locator(".send-button").click();
+    await expect.poll(calls, { timeout: 20_000 }).toEqual([revised]);
+    expect(sessions()).toHaveLength(before.length + 1);
+    expect(errors).toEqual([]);
+  } finally { await Promise.all([browser.close(), node.close()]); }
+});
+
 mountedIt("keeps a multiline draft editable with smart sending and delivers single lines from the active task", { timeout: 90_000 }, async () => {
   const node = await OrchestratorE2eFixture.start({ webDirectory, profiles: [PI_LIKE_PROFILE] });
   const browser = await chromium.launch({ executablePath, headless: true });

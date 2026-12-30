@@ -243,10 +243,13 @@ describe("Extension suggestion handoff", () => {
       kind: "catalogMutation",
       previous: { ...previous, revision: 6n }
     }, { backendId: "backend-1", targetId: "target-1", resources: [resource()] })).toBeUndefined();
-    expect(extensionSuggestionPrompt(next, recommendation, "Review now.")).toBe(
+    expect(extensionSuggestionPrompt(next, recommendation, "Review now.", "en")).toBe(
       `Review now.\n\nUse the "Mail tools" Extension (${next.id}) to complete this task.`
     );
-    expect(extensionSuggestionPrompt(next, { command: "review" }, "Review now.")).toBe("/review Review now.");
+    expect(extensionSuggestionPrompt(next, recommendation, "检查邮件。", "zh-CN")).toBe(
+      `检查邮件。\n\n请使用“Mail tools”扩展（${next.id}）完成此任务。`
+    );
+    expect(extensionSuggestionPrompt(next, { command: "review" }, "Review now.", "en")).toBe("/review Review now.");
 
     const commandRecommendation = { ...recommendation, command: "review" };
     const commandPrevious = extension({ enabled: false, recommendations: [commandRecommendation] });

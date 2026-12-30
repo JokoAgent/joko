@@ -385,6 +385,7 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
   const [queuedCreations, setQueuedCreations] = useState<readonly QueuedTaskCreationView[]>([]);
   const [recommendationReturn, setRecommendationReturn] = useState<{ pending: PendingExtensionSuggestionView; document: JSONContent }>();
   const [recommendationBusy, setRecommendationBusy] = useState(false);
+  const [suggestionPreview, setSuggestionPreview] = useState<string>();
   const [recommendationRetry, setRecommendationRetry] = useState(false);
   const [recommendationRetryRevision, setRecommendationRetryRevision] = useState(0);
   const [recommendationHydrationRetryRevision, setRecommendationHydrationRetryRevision] = useState(0);
@@ -758,6 +759,7 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
   useLayoutEffect(() => {
     recommendationFlightRef.current = undefined;
     setRecommendationBusy(false);
+    setSuggestionPreview(undefined);
   }, [suggestionContextKey]);
   const workspace = selected === undefined ? undefined : snapshot.workspaces.find((candidate) => candidate.id === selected.workspaceId);
   const targetStaticReady = selection?.kind === "target"
@@ -2548,10 +2550,18 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
     const files = attachmentPicker.consume(input, input.files, attachmentPickerAdmission());
     if (files.length > 0) addFiles(files);
   };
+  const suggestionDisabled = !hydrated || hydratedProfileScope !== profileScope || submitting || voice.active || recommendationBusy;
+  const preview = suggestionDisabled ? undefined : suggestionPreview;
+  const dismissPreview = (): boolean => {
+    if (!preview) return false;
+    setSuggestionPreview(undefined);
+    return true;
+  };
   useGamepadActions(voiceRoot, submissionScope, "composer", {
-    "add-photos": () => openAttachmentPicker("images", true),
-    "add-files": () => openAttachmentPicker("files", true),
+    "add-photos": () => { if (!dismissPreview()) openAttachmentPicker("images", true); },
+    "add-files": () => { if (!dismissPreview()) openAttachmentPicker("files", true); },
     "open-model-picker": () => {
+      if (dismissPreview()) return;
       pageRef.current?.querySelector<HTMLButtonElement>(".model-picker-trigger")?.click();
     }
   });
@@ -3185,7 +3195,7 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
   };
 
   const fillExtensionSuggestion = (pending: PendingExtensionSuggestionView, extension: ExtensionCatalogEntryView): void => {
-    replaceSuggestionPrompt(extensionSuggestionPrompt(extension, pending.recommendation, pending.selectedPrompt), pending);
+    replaceSuggestionPrompt(extensionSuggestionPrompt(extension, pending.recommendation, pending.selectedPrompt, controller.state.effectiveLocale), pending);
     void controller.recordExtensionSuggestionUse(extension.id, extension.revision,
       extension.pendingRecommendation ? extension.addedAt : undefined).catch(() => undefined);
   };
@@ -3774,23 +3784,32 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
                 <button type="button" onClick={() => pairedNotice.resolve("pull")}>{pairedLabels.pull}</button>
               </>}
             </div>}
-            <ComposerRichTextEditor
-              ref={richEditorRef}
-              document={editorDocument}
-              editable={hydrated && hydratedProfileScope === profileScope && !submitting && !voice.active}
-              disabled={false}
-              vim={{ scope: profileScope, suspended: palette !== undefined, label: mode => t(`vim.${mode}`) }}
-              placeholder={t("composer.placeholder")}
-              onDocumentChange={updateDocument}
-              onKeyDown={handleEditorKeyDown}
-              onClipboardFiles={addFiles}
-              pastedTextLabel={(lines) => t("composer.pastedTextChip", { lines })}
-              onPastedTextOpen={setPastedTextTarget}
-              workingDirectory={usableWorkspace?.serverPath}
-              knownWorkspacePaths={knownWorkspacePaths}
-              directoryPaste={directoryPaste}
-              resolveRouteReference={(target) => resolveComposerRouteReferenceFromRuntime(controller, target, t("session.unnamed"))}
-            />
+            <div className="new-task-editor" data-prompt-preview-active={preview ? "true" : undefined}
+              onKeyDownCapture={event => {
+                if (!preview || ["Shift", "Meta", "Control", "Alt", "CapsLock"].includes(event.key)) return;
+                event.preventDefault();
+                event.stopPropagation();
+                dismissPreview();
+              }}>
+              <ComposerRichTextEditor
+                ref={richEditorRef}
+                document={editorDocument}
+                editable={hydrated && hydratedProfileScope === profileScope && !submitting && !voice.active}
+                disabled={false}
+                vim={{ scope: profileScope, suspended: palette !== undefined, label: mode => t(`vim.${mode}`) }}
+                placeholder={t("composer.placeholder")}
+                onDocumentChange={updateDocument}
+                onKeyDown={handleEditorKeyDown}
+                onClipboardFiles={addFiles}
+                pastedTextLabel={(lines) => t("composer.pastedTextChip", { lines })}
+                onPastedTextOpen={setPastedTextTarget}
+                workingDirectory={usableWorkspace?.serverPath}
+                knownWorkspacePaths={knownWorkspacePaths}
+                directoryPaste={directoryPaste}
+                resolveRouteReference={(target) => resolveComposerRouteReferenceFromRuntime(controller, target, t("session.unnamed"))}
+              />
+              {preview && <NewTaskPromptPreview text={preview} />}
+            </div>
             {voice.draftError !== undefined && <p className="composer__error" role="alert">{voice.draftError}</p>}
             {voice.update?.state === "done" && voice.speakerNotice && <small role="status">{voice.speakerNotice}</small>}
             <ModelSourceNotice key={JSON.stringify([profileScope, selectionKey, modelKey])} controller={controller} backend={backend} selection={modelSelection} model={selectedModel} t={t} />
@@ -4060,7 +4079,8 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
           extensionEntries={applicableExtensionSuggestions}
           locale={controller.state.effectiveLocale}
           hints={extensionSuggestions.hints}
-          disabled={!hydrated || hydratedProfileScope !== profileScope || submitting || voice.active || recommendationBusy}
+          disabled={suggestionDisabled}
+          onPreviewChange={setSuggestionPreview}
           onSelect={selectHomeSuggestion}
           onExtensionSelect={selectExtensionSuggestion}
         />
@@ -4137,6 +4157,24 @@ function newTaskMentionsAllowed(
 ): boolean {
   return composerMentionsAllowed(mentions, policy, []) && mentions.every((mention) =>
     mention.kind !== "workspace" || workspaceId !== undefined && mention.workspaceId === workspaceId);
+}
+
+function NewTaskPromptPreview({ text }: { readonly text: string }): JSX.Element {
+  const box = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const element = box.current;
+    if (!element) return;
+    const measure = () => {
+      const line = Number.parseFloat(getComputedStyle(element).lineHeight);
+      if (line > 0) element.style.setProperty("--preview-lines", String(Math.max(1, Math.floor(element.getBoundingClientRect().height / line))));
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, []);
+  return <div ref={box} className="new-task-editor__preview" aria-hidden="true"><span>{text}</span></div>;
 }
 
 function NewTaskPalette({ title, items, empty, loading = false, error, truncated = false, typedQuery, controlledActiveIndex, onControlledActiveIndexChange, t, onSelect, onClose, onRetry, embedded = false }: {

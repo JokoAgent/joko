@@ -66,6 +66,51 @@ describe("HomeSuggestionList", () => {
     expect(media.matchMedia).toHaveBeenCalledWith("(max-width: 820px)");
   });
 
+  it("describes every prompt and retires a hover when a wide row disappears, on shuffle, and on dismissal", async () => {
+    const media = installMatchMedia(false);
+    const onPreviewChange = vi.fn();
+    const onSelect = vi.fn();
+    const { container } = await renderList({ onPreviewChange, onSelect });
+    const rows = suggestionButtons(container);
+    const prompts = rows.map(row => document.getElementById(row.getAttribute("aria-describedby")!)?.textContent);
+    expect(prompts).toEqual(rows.map(row => `newTask.homeSuggestions.${row.dataset.homeSuggestionId}.prompt`));
+    await hover(rows[3]!);
+    expect(onPreviewChange).toHaveBeenLastCalledWith(prompts[3]);
+    await act(async () => media.set(true));
+    expect(onPreviewChange).toHaveBeenLastCalledWith(undefined);
+    for (const id of ["home-suggestions-shuffle", "home-suggestions-dismiss"]) {
+      await hover(suggestionButtons(container)[0]!);
+      expect(onPreviewChange.mock.lastCall?.[0]).toContain(".prompt");
+      await act(async () => action(container, id).click());
+      expect(onPreviewChange).toHaveBeenLastCalledWith(undefined);
+    }
+    expect(onSelect).not.toHaveBeenCalled();
+  });
+
+  it("previews the localized command without activating it and clears it on leave, click and unmount", async () => {
+    installMatchMedia(false);
+    const entry = extensionEntry();
+    const onExtensionSelect = vi.fn(), onPreviewChange = vi.fn();
+    const { container, root } = await renderList({ extensionEntries: [entry], onExtensionSelect, onPreviewChange,
+      locale: "zh-CN", hints: { newlyInstalledId: entry.id } });
+    const row = suggestionButtons(container)[0]!;
+    const prompt = "/mail-review 整理需要回复的邮件。";
+    expect(document.getElementById(row.getAttribute("aria-describedby")!)?.textContent).toBe(prompt);
+    await hover(row);
+    expect(onPreviewChange).toHaveBeenLastCalledWith(prompt);
+    expect(onExtensionSelect).not.toHaveBeenCalled();
+    await act(async () => { row.dispatchEvent(new MouseEvent("mouseout", { bubbles: true })); });
+    expect(onPreviewChange).toHaveBeenLastCalledWith(undefined);
+    await hover(row);
+    await act(async () => row.click());
+    expect(onPreviewChange).toHaveBeenLastCalledWith(undefined);
+    expect(onExtensionSelect).toHaveBeenCalledOnce();
+    await hover(row);
+    expect(onPreviewChange).toHaveBeenLastCalledWith(prompt);
+    await act(async () => root.render(null));
+    expect(onPreviewChange).toHaveBeenLastCalledWith(undefined);
+  });
+
   it("draws a fresh batch and never repeats a click in the same activation turn", async () => {
     installMatchMedia(false);
     vi.spyOn(Math, "random").mockReturnValue(0);
@@ -171,6 +216,7 @@ async function renderList({
   extensionEntries = [],
   locale = "en",
   hints,
+  onPreviewChange,
   onExtensionSelect
 }: {
   readonly disabled?: boolean;
@@ -178,6 +224,7 @@ async function renderList({
   readonly extensionEntries?: readonly ExtensionCatalogEntryWithRecommendations[];
   readonly locale?: string;
   readonly hints?: HomeTaskHints;
+  readonly onPreviewChange?: (preview: string | undefined) => void;
   readonly onExtensionSelect?: (suggestion: HomeTaskSuggestion) => void;
 } = {}) {
   const container = document.createElement("div");
@@ -191,6 +238,7 @@ async function renderList({
     extensionEntries={extensionEntries}
     locale={locale}
     hints={hints}
+    onPreviewChange={onPreviewChange}
     onExtensionSelect={onExtensionSelect}
   />));
   return { container, root };
@@ -242,7 +290,7 @@ function installMatchMedia(initialMatches: boolean) {
     removeListener: (listener: (event: MediaQueryListEvent) => void) => { listeners.delete(listener); },
     dispatchEvent: () => true
   } as unknown as MediaQueryList;
-  const matchMedia = vi.fn(() => query);
+  const matchMedia = vi.fn((name: string) => name === "(any-hover: hover)" ? { matches: true } : query);
   vi.stubGlobal("matchMedia", matchMedia);
   return {
     matchMedia,
@@ -252,6 +300,10 @@ function installMatchMedia(initialMatches: boolean) {
       listeners.forEach((listener) => listener(event));
     }
   };
+}
+
+async function hover(row: HTMLButtonElement) {
+  await act(async () => { row.dispatchEvent(new MouseEvent("mouseover", { bubbles: true })); });
 }
 
 function suggestionButtons(container: HTMLElement): HTMLButtonElement[] {

@@ -192,11 +192,13 @@ export function extensionCommandInDraft(
 export function extensionSuggestionPrompt(
   extension: Pick<ExtensionCatalogEntryView, "id" | "name">,
   recommendation: Pick<ExtensionRecommendationView, "command">,
-  prompt: string
+  prompt: string,
+  locale: string
 ): string {
-  return recommendation.command === undefined
-    ? `${prompt}\n\nUse the "${extension.name}" Extension (${extension.id}) to complete this task.`
-    : `/${recommendation.command}${prompt.length === 0 ? "" : ` ${prompt}`}`;
+  if (recommendation.command !== undefined) return `/${recommendation.command}${prompt.length === 0 ? "" : ` ${prompt}`}`;
+  return locale === "zh-CN"
+    ? `${prompt}\n\n请使用“${extension.name}”扩展（${extension.id}）完成此任务。`
+    : `${prompt}\n\nUse the "${extension.name}" Extension (${extension.id}) to complete this task.`;
 }
 
 /** Advance only after the caller's successful, explicitly fenced mutation.

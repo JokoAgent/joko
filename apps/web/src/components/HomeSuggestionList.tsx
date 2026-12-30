@@ -1,4 +1,5 @@
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { extensionSuggestionPrompt } from "../extension-suggestion-handoff.js";
 import {
   AppWindow,
   BookOpen,
@@ -85,6 +86,7 @@ export interface HomeSuggestionListProps {
   readonly locale?: string;
   readonly hints?: HomeTaskHints;
   readonly onExtensionSelect?: (suggestion: HomeTaskSuggestion) => void;
+  readonly onPreviewChange?: (preview: string | undefined) => void;
 }
 
 /** Task starters remain presentation-only; submission is owned by NewSessionPage. */
@@ -95,7 +97,8 @@ export function HomeSuggestionList({
   extensionEntries = EMPTY_EXTENSION_ENTRIES,
   locale = "en",
   hints = EMPTY_HINTS,
-  onExtensionSelect
+  onExtensionSelect,
+  onPreviewChange
 }: HomeSuggestionListProps) {
   const titleId = useId();
   const [narrow, setNarrow] = useState(readNarrowViewport);
@@ -113,6 +116,18 @@ export function HomeSuggestionList({
   const [interactionPending, setInteractionPending] = useState(false);
   const activationPending = useRef(false);
   const mounted = useRef(true);
+  const hovered = useRef<HomeTaskSuggestion | undefined>(undefined);
+  const previewChange = useRef(onPreviewChange);
+  previewChange.current = onPreviewChange;
+  const clearPreview = (): void => {
+    if (!hovered.current) return;
+    hovered.current = undefined;
+    previewChange.current?.(undefined);
+  };
+  useLayoutEffect(() => () => clearPreview(), [catalogIdentity]);
+  useLayoutEffect(() => {
+    if (disabled || hidden || !batch.items.slice(0, visibleCount).some(item => item === hovered.current)) clearPreview();
+  }, [batch, disabled, hidden, visibleCount]);
 
   useEffect(() => {
     mounted.current = true;
@@ -144,6 +159,7 @@ export function HomeSuggestionList({
   const activateOnce = (action: () => void): void => {
     if (disabled || activationPending.current) return;
     activationPending.current = true;
+    clearPreview();
     setInteractionPending(true);
     try {
       action();
@@ -195,16 +211,28 @@ export function HomeSuggestionList({
       </div>
     </header>
     <ul className="home-suggestion-list__grid">
-      {suggestions.map((suggestion) => {
+      {suggestions.map((suggestion, index) => {
         const Icon = suggestion.builtinId === undefined ? Puzzle : ICONS[suggestion.builtinId];
+        const descriptionId = `${titleId}-description-${index}`;
+        const entry = suggestion.guide === undefined && suggestion.extensionId
+          ? extensionEntries.find(candidate => candidate.id === suggestion.extensionId) : undefined;
+        const description = entry
+          ? extensionSuggestionPrompt(entry, suggestion, suggestion.prompt, locale) : suggestion.prompt;
         return <li key={suggestion.id}>
           <button
             className="home-suggestion-list__suggestion"
             type="button"
             data-testid={`home-suggestion-${suggestion.id}`}
             data-home-suggestion-id={suggestion.id}
+            aria-describedby={descriptionId}
             {...(suggestion.extensionId === undefined ? {} : { "data-home-extension-id": suggestion.extensionId })}
             disabled={unavailable}
+            onMouseEnter={() => {
+              if (unavailable || !window.matchMedia?.("(any-hover: hover)").matches) return;
+              hovered.current = suggestion;
+              onPreviewChange?.(description);
+            }}
+            onMouseLeave={clearPreview}
             onClick={() => activateOnce(() => {
               if (suggestion.builtinId !== undefined) onSelect(suggestion.builtinId);
               else onExtensionSelect?.(suggestion);
@@ -213,6 +241,7 @@ export function HomeSuggestionList({
             <span className="home-suggestion-list__icon"><Icon aria-hidden="true" /></span>
             <span>{suggestion.label}</span>
           </button>
+          <span id={descriptionId} className="sr-only">{description}</span>
         </li>;
       })}
     </ul>
