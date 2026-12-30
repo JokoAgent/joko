@@ -4767,6 +4767,7 @@ export interface ExtensionProjectStateView {
 export interface ExtensionCatalogEntryView {
   readonly addedAt?: number;
   readonly recentIndex?: number;
+  readonly packageUpdatedAt?: number;
   readonly marketCategory?: string;
   readonly iconUrl?: string;
   readonly id: string;

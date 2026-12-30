@@ -62,6 +62,7 @@ export interface ExtensionSetupDescriptor {
 
 export interface ExtensionCatalogDescriptor {
   readonly addedAt?: number;
+  readonly packageUpdatedAt?: number;
   readonly recentIndex?: number;
   readonly id: string;
   readonly revision: bigint;
@@ -230,8 +231,22 @@ interface StoredAuthorization {
   readonly completedAt: number;
 }
 
+interface InstallationActivity {
+  readonly addedAt: number;
+  readonly contentIdentity: string;
+  readonly packageUpdatedAt?: number;
+}
+
+function installationActivity(definition: ExtensionDefinition, now: number, previous?: InstallationActivity | null): InstallationActivity | null {
+  if (!definition.installed) return null;
+  // Resource versions also advance on approvals and enable changes. Only adopted content counts here.
+  const contentIdentity = digest(definition.binding.kind === "resource" ? definition.binding.discoveredRevision : definition.bindingKey);
+  if (!previous) return { addedAt: now, contentIdentity };
+  return previous.contentIdentity === contentIdentity ? previous : { addedAt: previous.addedAt, contentIdentity, packageUpdatedAt: now };
+}
+
 interface StoredExtensionRecord {
-  readonly addedAt: number | null;
+  readonly installation: InstallationActivity | null;
   readonly id: string;
   readonly bindingKey: string;
   readonly authorityIdentity: string;
@@ -309,7 +324,7 @@ export class ExtensionCatalogManager {
           if (this.#records.has(record.id)) throw new Error("Extension catalog contains duplicate IDs.");
           this.#records.set(record.id, record);
         }
-        if (catalog.recentIds.some(id => this.#records.get(id)?.addedAt == null)) throw new Error("Missing recent installation.");
+        if (catalog.recentIds.some(id => this.#records.get(id)?.installation == null)) throw new Error("Missing recent installation.");
         this.#recentIds = catalog.recentIds;
       } catch {
         // Catalog state contains no executable bytes or secrets. Reset it and
@@ -356,7 +371,7 @@ export class ExtensionCatalogManager {
           const now = this.#now();
           this.#records.set(definition.id, {
             id: definition.id,
-            addedAt: definition.installed ? now : null,
+            installation: installationActivity(definition, now),
             bindingKey: definition.bindingKey,
             authorityIdentity: definition.authorityIdentity,
             projectionIdentity: definition.projectionIdentity,
@@ -370,14 +385,15 @@ export class ExtensionCatalogManager {
         }
         const authorityChanged = current.authorityIdentity !== definition.authorityIdentity;
         const projectionChanged = current.projectionIdentity !== definition.projectionIdentity;
-        if (!authorityChanged && !projectionChanged && definition.installed === (current.addedAt !== null)) continue;
+        if (!authorityChanged && !projectionChanged && definition.installed === (current.installation !== null)) continue;
+        const now = this.#now();
         this.#records.set(definition.id, {
           ...current,
-          addedAt: definition.installed ? current.addedAt ?? this.#now() : null,
+          installation: installationActivity(definition, now, current.installation),
           authorityIdentity: definition.authorityIdentity,
           projectionIdentity: definition.projectionIdentity,
           revision: increment(current.revision),
-          updatedAt: this.#now(),
+          updatedAt: now,
           ...(authorityChanged ? { authorization: undefined, attempt: undefined } : {})
         });
         changedExtensionIds.add(definition.id);
@@ -900,7 +916,8 @@ export class ExtensionCatalogManager {
       owner: definition.binding,
       source: definition.source,
       installed: definition.installed,
-      ...(record.addedAt === null ? {} : { addedAt: record.addedAt }),
+      ...(record.installation === null ? {} : { addedAt: record.installation.addedAt }),
+      ...(record.installation?.packageUpdatedAt === undefined ? {} : { packageUpdatedAt: record.installation.packageUpdatedAt }),
       ...(recentIndex < 0 ? {} : { recentIndex }),
       installState: definition.installState,
       name: definition.name,
@@ -1784,18 +1801,27 @@ function validateStoredCatalog(value: unknown): StoredExtensionCatalog {
   return value as unknown as StoredExtensionCatalog;
 }
 
+function validateInstallation(value: unknown): InstallationActivity | null {
+  if (value === null) return null;
+  if (!plainObject(value) || !sha256(value.contentIdentity) || !Number.isSafeInteger(value.addedAt) || (value.addedAt as number) < 0
+    || value.packageUpdatedAt !== undefined && (!Number.isSafeInteger(value.packageUpdatedAt) || (value.packageUpdatedAt as number) < 0)) {
+    throw new Error("Stored Extension installation is malformed.");
+  }
+  return { addedAt: value.addedAt as number, contentIdentity: value.contentIdentity,
+    ...(value.packageUpdatedAt === undefined ? {} : { packageUpdatedAt: value.packageUpdatedAt as number }) };
+}
+
 function validateStoredRecord(value: unknown): StoredExtensionRecord {
   if (!plainObject(value) || typeof value.id !== "string" || !EXTENSION_ID.test(value.id)
     || typeof value.bindingKey !== "string" || value.bindingKey.length === 0 || value.bindingKey.length > 1_024
     || !sha256(value.authorityIdentity) || !sha256(value.projectionIdentity)
     || typeof value.sidebarVisible !== "boolean" || !DECIMAL_REVISION.test(value.revision as string)
-    || value.addedAt !== null && (!Number.isSafeInteger(value.addedAt) || (value.addedAt as number) < 0)
     || !Number.isSafeInteger(value.updatedAt)) throw new Error("Stored Extension record is malformed.");
   const authorization = value.setupGrant == null ? undefined : validateAuthorization(value.setupGrant);
   const attempt = value.attempt == null ? undefined : validateAttempt(value.attempt);
   return {
     id: value.id,
-    addedAt: value.addedAt as number | null,
+    installation: validateInstallation(value.installation),
     bindingKey: value.bindingKey,
     authorityIdentity: value.authorityIdentity,
     projectionIdentity: value.projectionIdentity,

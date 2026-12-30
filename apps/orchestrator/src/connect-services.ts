@@ -14775,6 +14775,7 @@ function mapExtensionCatalogEntry(item: NativeExtensionCatalogDescriptor): contr
   return create(contract.ExtensionCatalogEntrySchema, {
     extensionId: item.id,
     ...(item.addedAt === undefined ? {} : { addedAt: toProtoTimestamp(item.addedAt) }),
+    ...(item.packageUpdatedAt === undefined ? {} : { packageUpdatedAt: toProtoTimestamp(item.packageUpdatedAt) }),
     ...(item.recentIndex === undefined ? {} : { recentIndex: item.recentIndex }),
     revision: toProtoRevision(item.revision),
     owner: create(contract.ExtensionOwnerSchema, {

@@ -134,7 +134,7 @@ describe("Connect Extension catalog boundary", () => {
     const root = await mkdtemp(join(tmpdir(), "joko-extension-order-"));
     const store = new OperationalStore(join(root, "store.db"));
     const host = new SessionHost(store, {} as never, []);
-    const entry = extensionEntry({ addedAt: 1_800_000_000_111 });
+    const entry = extensionEntry({ addedAt: 1_800_000_000_111, packageUpdatedAt: 1_800_000_001_222 });
     const record = vi.fn(() => { entryOrder = 0; });
     let entryOrder: number | undefined;
     const current = () => ({ ...entry, recentIndex: entryOrder });
@@ -160,7 +160,7 @@ describe("Connect Extension catalog boundary", () => {
       const list = await invoke<contract.ListExtensionsResponse>(services.extension.listExtensions, { query: "", installed: true },
         context({ authorization: "Bearer mobile-test" }));
       expect(list.extensions[0]).toMatchObject({ extensionId: entry.id, revision: { value: entry.revision }, recentIndex: 0,
-        addedAt: { seconds: 1_800_000_000n, nanos: 111_000_000 } });
+        addedAt: { seconds: 1_800_000_000n, nanos: 111_000_000 }, packageUpdatedAt: { seconds: 1_800_000_001n, nanos: 222_000_000 } });
       expect(store.readExtensionUsage({ extensionId: entry.id, packageName: "@sample/order" })).toEqual({ callsLast7Days: 0n, historyGeneration: 0n });
     } finally {
       await host.dispose();

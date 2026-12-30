@@ -1313,7 +1313,15 @@ function ExtensionTools({ controller, snapshot, runtimeSessionId, selectedId, re
   };
   const categories = [...new Set(entries.flatMap(item => item.marketCategory ? [item.marketCategory] : []))].sort();
   const activeCategory = categories.includes(category) ? category : "";
-  const visibleEntries = activeCategory ? entries.filter(item => item.marketCategory === activeCategory) : entries;
+  const visibleEntries = useMemo(() => {
+    const filtered = activeCategory ? entries.filter(item => item.marketCategory === activeCategory) : entries;
+    if (facet !== "installed") return filtered;
+    const collator = new Intl.Collator(locale, { sensitivity: "base", numeric: true });
+    const activity = (item: ExtensionCatalogEntryView) => Math.max(item.addedAt ?? 0, item.packageUpdatedAt ?? 0);
+    return [...filtered].sort((a, b) => activity(b) - activity(a)
+      || collator.compare(a.name.trim() || a.id, b.name.trim() || b.id)
+      || Number(a.source !== "local") - Number(b.source !== "local"));
+  }, [activeCategory, entries, facet, locale]);
   const suggestions = (facet === "catalog" || facet === "market") && !query.trim() && !listLoading
     ? visibleEntries.filter(item => item.owner.kind === "source" && !item.installed && item.installState === "available"
       && item.recommendations?.length) : [];

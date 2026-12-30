@@ -45,6 +45,23 @@ afterEach(async () => {
 });
 
 describe("Extension catalog interactions", () => {
+  it("orders the installed directory by package activity, natural name and origin independently of suggestion use", async () => {
+    const extension = readyExtension();
+    const entries = [
+      { ...extension, name: "First added", addedAt: 1, recentIndex: 0 },
+      { ...extension, id: "extension_" + "b".repeat(32), name: "Tools 10", addedAt: 100 },
+      { ...extension, id: "extension_" + "c".repeat(32), name: "Tools 2", addedAt: 100, source: "market" as const },
+      { ...extension, id: "extension_" + "d".repeat(32), name: "tools 2", addedAt: 100 },
+      { ...extension, id: "extension_" + "e".repeat(32), name: "Updated", addedAt: 2, packageUpdatedAt: 101 }
+    ];
+    const { container } = await renderExtensions({ extension, controller: {
+      listExtensions: async () => ({ ...catalog(extension), extensions: entries }),
+      getExtension: async () => catalog(extension)
+    } });
+    expect(Array.from(container.querySelectorAll(".extension-card strong"), item => item.textContent))
+      .toEqual(["Updated", "tools 2", "Tools 2", "Tools 10", "First added"]);
+  });
+
   it("refreshes local usage after a failed detail read and clears only the confirmed history", async () => {
     const extension = readyExtension();
     const lastUsedAt = Date.UTC(2026, 0, 1);

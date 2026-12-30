@@ -22579,6 +22579,7 @@ function mapExtensionCatalogEntry(extension: ProtoExtensionCatalogEntry): Extens
         : (() => { throw new GatewayError("Orchestrator returned an invalid Extension source."); })(),
     installed: extension.installed,
     ...(extension.installed && extension.addedAt ? { addedAt: timestampMs(extension.addedAt) } : {}),
+    ...(extension.installed && extension.packageUpdatedAt ? { packageUpdatedAt: timestampMs(extension.packageUpdatedAt) } : {}),
     ...(extension.installed && extension.recentIndex !== undefined && extension.recentIndex < 100
       ? { recentIndex: extension.recentIndex } : {}),
     installState: extensionInstallState(extension.installState),

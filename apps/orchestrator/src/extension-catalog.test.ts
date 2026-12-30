@@ -820,6 +820,39 @@ function source(overrides: Partial<ExtensionSourceDescriptor> = {}): ExtensionSo
 }
 
 describe("ExtensionCatalogManager", () => {
+  it("advances installed activity only for adopted package content and remembers it across restart", async () => {
+    const { store, credentials } = await fixture();
+    let now = NOW;
+    const start = () => {
+      const owner = new ExtensionCatalogManager({ store, credentials, now: () => now });
+      owner.initialize();
+      return owner;
+    };
+    try {
+      const owner = start();
+      const original = resource();
+      const entry = owner.reconcile([original], []).entries[0]!;
+      expect(entry.addedAt).toBe(NOW);
+      expect(entry.packageUpdatedAt).toBeUndefined();
+      now += 1_000;
+      owner.recordSuggestionUse(entry.id, entry.revision);
+      const disabled = { ...original, enabled: false, state: "disabled" as const, updatedAt: now, versionNumber: 2n };
+      expect(owner.reconcile([disabled], []).entries[0]!.packageUpdatedAt).toBeUndefined();
+      now += 1_000;
+      const updated = { ...disabled, discoveredRevision: "sha256:" + "d".repeat(64), versionNumber: 3n, updatedAt: now };
+      const installed = owner.reconcile([updated], []).entries[0]!;
+      expect(installed).toMatchObject({ addedAt: NOW, packageUpdatedAt: now, recentIndex: 0 });
+      now += 1_000;
+      const restarted = start();
+      const enabled = { ...updated, state: "loaded" as const, enabled: true, versionNumber: 4n, updatedAt: now };
+      expect(restarted.reconcile([enabled], []).entries[0]).toMatchObject({ addedAt: NOW, packageUpdatedAt: NOW + 2_000, recentIndex: 0 });
+      restarted.reconcile([], []);
+      const newInstallation = restarted.reconcile([enabled], []).entries[0]!;
+      expect(newInstallation.packageUpdatedAt).toBeUndefined();
+      expect(newInstallation.addedAt).toBe(now);
+    } finally { store.close(); }
+  });
+
   it("keeps the original addition time and a bounded host order without invalidating plugin grants through restart", async () => {
     const { store, credentials } = await fixture();
     let now = NOW;

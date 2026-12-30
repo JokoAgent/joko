@@ -849,9 +849,11 @@ message ExtensionCatalogEntry {
   // Present only when this specific completed setup supports independent controls review.
   // This is a prompt preference, never a permission grant.
   optional bool host_ui_prompt_deferred = 29;
-  // Host directory presentation only. Neither ordering field changes an installation grant.
+  // Directory presentation only. These fields do not change an installation grant.
   google.protobuf.Timestamp added_at = 30;
   optional uint32 recent_index = 31;
+  // Content changes only. Excludes toggles, approvals and available updates.
+  google.protobuf.Timestamp package_updated_at = 32;
 }
 
 message ExtensionHostUiDescriptor {
