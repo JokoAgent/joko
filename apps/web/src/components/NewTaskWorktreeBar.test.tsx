@@ -231,6 +231,44 @@ describe("NewTaskWorktreeBar & NewTaskBranchPopover", () => {
     expect(onSelect).toHaveBeenLastCalledWith("refs/heads/main");
   });
 
+  it.each(["current", "advanced", "undo", "external"] as const)(
+    "refreshes the live project branch on opening and after a lost reply (%s)", async mode => {
+      const host = document.body.appendChild(document.createElement("div"));
+      const root = createRoot(host);
+      roots.push(root);
+      const controller = makeController();
+      const api = controller.projectCheckout("target-1");
+      vi.mocked(controller.projectCheckout).mockReturnValue(api);
+      const initial = await api.review("", new AbortController().signal);
+      const completed = { ...initial, revision: "c".repeat(64), status: { ...initial.status, branch: "feature/free" } };
+      if (mode !== "external") vi.mocked(api.resume).mockResolvedValueOnce({ state: "pending", operationId: "lost" })
+        .mockResolvedValueOnce({ state: "complete", review: completed, operationId: "lost", ok: true, conflictCode: "",
+          previousBranch: mode === "undo" ? "" : "main", stashCommit: "", fetchedCommits: 0, undoApplied: mode === "undo" });
+      vi.mocked(api.review).mockResolvedValueOnce(mode === "external" ? completed : initial).mockResolvedValueOnce(mode === "advanced"
+        ? { ...completed, revision: "d".repeat(64), status: { ...completed.status, branch: "other" } } : completed);
+      const select = vi.fn(), refresh = vi.fn();
+      await act(async () => root.render(<NewTaskWorktreeBar controller={controller} targetId="target-1" ownerKey="owner"
+        probe={probe} sources={sources} summary={summary} loading={false} probeNeedsRetry={false} projectWorktreeEnabled={false}
+        wtOneOff={false} wtUseMainOnce={false} worktreeSourceRef="refs/heads/main" refreshWorktreeRemote={false}
+        clutterSnoozed={false} disabled={false} t={t} onRetryProbe={vi.fn()} onSetProjectWorktreeEnabled={vi.fn()}
+        onSelectExistingWorktree={vi.fn()} onSetOneOff={vi.fn()} onSetUseMainOnce={vi.fn()} onSelectSourceRef={select}
+        onSetRefreshRemote={vi.fn()} onRefreshWorkspaceSummary={vi.fn()} onBranchUpdated={refresh} onSnoozeClutter={vi.fn()} />));
+      await act(async () => host.querySelector<HTMLButtonElement>(".new-task-worktree-capsule__trigger")!.click());
+      expect(select).not.toHaveBeenCalled();
+      expect(refresh).toHaveBeenCalledExactlyOnceWith(expect.any(AbortSignal));
+      if (mode === "external") {
+        expect(api.apply).not.toHaveBeenCalled();
+        return;
+      }
+      refresh.mockClear();
+      const retry = [...host.querySelectorAll("button")].find(node => node.textContent === "common.refresh")!;
+      await act(async () => retry.click());
+      expect(refresh).toHaveBeenCalledExactlyOnceWith(expect.any(AbortSignal));
+      expect(select).toHaveBeenCalledExactlyOnceWith(mode === "advanced" ? "refs/heads/other" : "refs/heads/feature/free");
+      expect(host.textContent?.includes("worktreeBar.undoSwitch")).toBe(mode === "current");
+      expect(api.apply).not.toHaveBeenCalled();
+    });
+
   it("limits cleanup to the selected rows, reconfirms unpublished work and displays the actual outcomes", async () => {
     const f = await openCleanup([cleanupCandidate("safe"), cleanupCandidate("keep"),
       cleanupCandidate("local", { category: "caution", merged: false, unpushedCommits: 2 }),

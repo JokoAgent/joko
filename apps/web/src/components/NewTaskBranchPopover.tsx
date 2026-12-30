@@ -265,6 +265,12 @@ export function NewTaskBranchPopover({
     if (code === "FETCH_FAILED") return t("worktreeBar.fetchFailed");
     return t("worktreeBar.checkoutFailed");
   };
+  const adoptCheckout = (review: CheckoutReview) => {
+    onSelectExistingWorktree(undefined);
+    onSetOneOff(false);
+    const branch = review.status.branch;
+    onSelectSourceRef(branch ? "refs/heads/" + branch : undefined);
+  };
   const recover = () => perform(async (api, signal) => {
     const result = await api.resume(signal);
     if (signal.aborted) return;
@@ -275,7 +281,16 @@ export function NewTaskBranchPopover({
     setCurrentReview(fresh);
     setCheckoutReceipt(result?.state === "complete" && result.ok && result.previousBranch && fresh.revision === result.review.revision
       ? result : undefined);
-    if (result?.state === "complete" && !result.ok) setCheckoutError(failureMessage(result.conflictCode));
+    if (result?.state === "complete") {
+      if (!result.ok) setCheckoutError(failureMessage(result.conflictCode));
+      // A receipt persists across visits. Reconcile a lost reply or stale
+      // branch with the live checkout, never replay the recorded change.
+      if ((result.ok || result.undoApplied) &&
+          (unconfirmed || fresh.status.branch !== (summary?.mainCheckout?.branch ?? probe?.currentBranch))) {
+        adoptCheckout(fresh);
+      }
+    }
+    await onBranchUpdated(signal);
   });
   useEffect(() => {
     const abort = new AbortController();
@@ -299,12 +314,9 @@ export function NewTaskBranchPopover({
     setUnconfirmed(result.state !== "complete" ? result : undefined);
     if (result.state !== "complete") return;
     setCurrentReview(result.review);
-    const branch = result.review.status.branch;
     if (!result.ok) setCheckoutError(choice.kind === "undo" ? t("worktreeBar.undoCheckoutFailed") : failureMessage(result.conflictCode));
     if (result.ok || result.undoApplied) {
-      onSelectExistingWorktree(undefined);
-      onSetOneOff(false);
-      onSelectSourceRef(branch ? "refs/heads/" + branch : undefined);
+      adoptCheckout(result.review);
       if (result.previousBranch) setCheckoutReceipt(result);
     }
     onRefreshWorkspaceSummary();
