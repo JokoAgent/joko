@@ -256,6 +256,80 @@ describe("MobileRuntimeControlsSheet model favorites", () => {
     await click("Work");
     expect(select).toHaveBeenCalledExactlyOnceWith({ groupId: "work", revision: "4" });
   });
+  it.each(["new task", "existing task"])("searches available model groups and filters group-only favorites on %s", async surface => {
+    const select = vi.fn(async () => true), save = vi.fn(async () => true);
+    const models = [controls.models[0]!, { ...controls.models[0]!, key: "studio", backendId: "studio",
+      source: create(ModelSourceDescriptorSchema, { kind: ModelSourceKind.DEVICE, nodeId: "two", nodeName: "Studio", displayName: "Gateway" }) }];
+    const transport = {
+      ownerKey: "computer-a", favorites: { ids: ["work", "removed"], revision: 3n, save },
+      list: vi.fn(async () => ({ revision: "7", groups: [{ id: "study", name: "Study team" }, { id: "work", name: "Work team" }] }))
+    };
+    if (surface === "new task") {
+      await act(async () => root.render(createElement(MobileNewTaskModelSelector, {
+        models, favorites: undefined, colors, locale: "en", disabled: false, onSelect: async () => {},
+        group: { transport, onSelect: select }
+      })));
+      await click("Model");
+    } else {
+      await act(async () => root.render(createElement(MobileRuntimeControlsSheet, {
+        visible: true, controls: { ...controls, models, unifiedSources: true, favorites: [] }, busy: false, colors, locale: "en", modelGroups: transport,
+        onSetModelGroup: select, onClose: close, onSetModel: setModel, onMutateFavorite: mutateFavorite,
+        newFavoriteId: () => "unused", onSetPermission: async () => true, onSetPlanMode: async () => true, onError: vi.fn()
+      })));
+    }
+    const search = host.querySelector("input")!;
+    const type = async (value: string) => act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(search, value);
+      search.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    const rows = () => Array.from(host.querySelectorAll("button")).map(item => item.getAttribute("aria-label"))
+      .filter(label => label?.endsWith(" team") && !label.includes("favorite"));
+    expect(rows()).toEqual(["Work team"]);
+    await click("Show models: Studio · Gateway");
+    expect(rows()).toEqual([]);
+    await click("Show models: Favorites");
+    expect(rows()).toEqual(["Work team"]);
+    expect(host.querySelector('[aria-label="Alpha Model, Alpha Provider"]')).toBeNull();
+    await type("  StUDY ");
+    expect(rows()).toEqual(["Study team"]);
+    expect(host.textContent).not.toContain("No current models match");
+    await click("Add favorite · Study team");
+    expect(save).toHaveBeenCalledExactlyOnceWith({ groupId: "study", revision: "7" }, true);
+    expect(select).not.toHaveBeenCalled();
+    await type("gone");
+    expect(rows()).toEqual([]);
+    expect(host.textContent).toContain("No current models match");
+    await type("");
+    expect(rows()).toEqual(["Work team"]);
+    await click("Work team");
+    expect(select.mock.calls).toEqual([surface === "new task"
+      ? [{ groupId: "work", revision: "7" }] : [controls.authorityKey, { groupId: "work", revision: "7" }]]);
+    expect(transport.list).toHaveBeenCalledOnce();
+    expect(setModel).not.toHaveBeenCalled();
+  });
+
+  it("drops a removed group and its open favorite menu immediately on an owner change", async () => {
+    const save = vi.fn(async () => true);
+    const show = async (ownerKey: string, groups: { id: string; name: string }[]) => {
+      const transport = { ownerKey, list: async () => ({ revision: "4", groups }),
+        favorites: { ids: ["work"], revision: 2n, save } };
+      await act(async () => root.render(createElement(MobileNewTaskModelSelector, {
+        models: controls.models, favorites: undefined, colors, locale: "en", disabled: false, onSelect: async () => {},
+        group: { transport, onSelect: vi.fn() }
+      })));
+    };
+    await show("one", [{ id: "work", name: "Original team" }]);
+    await click("Model");
+    await click("Show models: Favorites");
+    await act(async () => { button("Original team").dispatchEvent(new MouseEvent("contextmenu", { bubbles: true })); });
+    const stale = modelAlert.mock.lastCall![2][1]!;
+    await show("two", [{ id: "other", name: "Other group" }]);
+    expect(host.textContent).not.toContain("Original team");
+    expect(host.querySelector('[aria-label="Show models: Favorites"]')).toBeNull();
+    await act(async () => { stale.onPress(); });
+    expect(save).not.toHaveBeenCalled();
+  });
+
   it.each(["new task", "existing task"])("edits a group favorite without changing the route on %s and retires the original menu", async surface => {
     const select = vi.fn(async () => true), save = vi.fn(async () => true);
     const catalog = { revision: "4", groups: [{ id: "study", name: "Study" }, { id: "work", name: "Work" }] };

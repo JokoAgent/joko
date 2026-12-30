@@ -39,7 +39,7 @@ import {
   type MobileRuntimeControls
 } from "./mobile-runtime-controls";
 
-import { MobileTaskModelGroupPicker } from "./MobileTaskModelGroupPicker";
+import { useMobileTaskGroupPicker, type MobileTaskGroupSelection } from "./MobileTaskModelGroupPicker";
 import type { MobileGroupCatalogTransport, MobileTaskModelGroupChoice } from "./mobile-task-model-groups";
 import { mobileAccentInk, mobileRadius } from "./mobile-surface-style";
 import { MobileCautionStrip } from "./MobileCautionStrip";
@@ -223,6 +223,18 @@ export function MobileRuntimeControlsSheet({
     void settle((authorityKey) => onSetPermission(authorityKey, mode));
   };
 
+  const group: MobileTaskGroupSelection | undefined = visible && controls.canSwitchModel && modelGroups && onSetModelGroup ? {
+    transport: modelGroups,
+    value: controls.taskModelGroupId,
+    onSelect(choice) {
+      if (choice) void settle(key => onSetModelGroup(key, choice));
+      else {
+        const current = controls.models.find(route => route.backendId === controls.backend.backendId
+          && route.providerId === controls.currentModel?.providerId && route.modelId === controls.currentModel?.modelId);
+        if (current) openModel(current);
+      }
+    }
+  } : undefined;
   const title = mobileMessage(locale, view.kind === "root" ? "controls.title"
     : view.kind === "model" ? "controls.modelOptions"
       : view.kind === "permission" ? "controls.permissionMode" : "controls.fullAccessQuestion");
@@ -256,16 +268,7 @@ export function MobileRuntimeControlsSheet({
             <SheetButton label={mobileMessage(locale, "controls.keepCurrentModel")} disabled={disabled} colors={colors}
               onPress={() => void settle(key => onWithdrawFailedModelSwitch(key, failed.generation, failed.token))} />
           </View>}
-          {visible && view.kind === "root" && controls.canSwitchModel && modelGroups && onSetModelGroup && <MobileTaskModelGroupPicker
-            transport={modelGroups} value={controls.taskModelGroupId} colors={colors} locale={locale} disabled={disabled}
-            onSelect={choice => {
-              if (choice) void settle(key => onSetModelGroup(key, choice));
-              else {
-                const current = controls.models.find(route => route.backendId === controls.backend.backendId && route.providerId === controls.currentModel?.providerId && route.modelId === controls.currentModel?.modelId);
-                if (current) openModel(current);
-              }
-            }} />}
-          {view.kind === "root" && <RootControls controls={controls} routes={routes} query={query}
+          {view.kind === "root" && <RootControls controls={controls} routes={routes} query={query} group={group}
             source={source} onSource={selection => { setSource(selection); setQuery(""); }}
             providerUsageTransport={providerUsageTransport} accountUsage={accountUsage}
             newFavoriteId={newFavoriteId} onFavorite={mutateFavorite}
@@ -299,12 +302,13 @@ export function MobileRuntimeControlsSheet({
   </Modal>;
 }
 
-function RootControls({ controls, routes, query, source, onSource, disabled, colors, locale, onQuery, onOpenModel, onOpenPermission, onSetPlanMode,
+function RootControls({ controls, routes, group, query, source, onSource, disabled, colors, locale, onQuery, onOpenModel, onOpenPermission, onSetPlanMode,
   providerUsageTransport, accountUsage, newFavoriteId, onFavorite }: {
   readonly newFavoriteId: () => string;
   readonly onFavorite: (change: MobileModelFavoriteMutation) => void;
   readonly controls: MobileRuntimeControls;
   readonly routes: readonly MobileModelRoute[];
+  readonly group?: MobileTaskGroupSelection;
   readonly query: string;
   readonly source: MobileModelSourceSelection;
   readonly onSource: (selection: MobileModelSourceSelection) => void;
@@ -328,7 +332,9 @@ function RootControls({ controls, routes, query, source, onSource, disabled, col
       && candidate.modelId === favorite.modelId);
     return route ? [{ favorite, route }] : [];
   });
-  const filter = useMobileModelSourceFilter(controls.models, source, query, availableFavorites.length > 0, locale);
+  const groups = useMobileTaskGroupPicker(group, { colors, locale, disabled });
+  const filter = useMobileModelSourceFilter(controls.models, source, query, availableFavorites.length > 0 || groups.hasFavorites, locale);
+  const groupResults = groups.results(query, filter.selected);
   const filteredRoutes = routes.filter(filter.includes);
   const favoriteRows = availableFavorites.filter(({ route }) => filter.includes(route) && mobileModelRouteMatchesQuery(route, query));
   const menu = (route: MobileModelRoute, saved?: MobileModelFavoriteConfiguration) => {
@@ -342,6 +348,7 @@ function RootControls({ controls, routes, query, source, onSource, disabled, col
   };
   let previousProvider = "";
   return <View style={styles.stack}>
+    {groups.control}
     <SectionTitle label={mobileMessage(locale, "common.model")} colors={colors} />
     {controls.pendingModel && <View style={[styles.currentCard, { borderColor: colors.accent, backgroundColor: colors.background }]}>
       <Text style={[styles.rowLabel, { color: colors.ink }]}>{mobileMessage(locale, "controls.pendingModel")}: {controls.pendingModel.displayName}</Text>
@@ -367,9 +374,11 @@ function RootControls({ controls, routes, query, source, onSource, disabled, col
 
     {controls.canSwitchModel && <>
       <TextInput accessibilityLabel={mobileMessage(locale, "controls.searchModelsLabel")} value={query} editable={!disabled}
-        onChangeText={onQuery} placeholder={mobileMessage(locale, "controls.searchModels")} placeholderTextColor={colors.muted}
+        onChangeText={text => { groups.collapse(); onQuery(text); }} placeholder={mobileMessage(locale, "controls.searchModels")} placeholderTextColor={colors.muted}
         style={[styles.search, { color: colors.ink, borderColor: colors.border, backgroundColor: colors.background }]} />
-      <MobileModelSourceFilters filter={filter} colors={colors} locale={locale} disabled={disabled} onSelect={onSource} />
+      <MobileModelSourceFilters filter={filter} colors={colors} locale={locale} disabled={disabled}
+        onSelect={source => { groups.collapse(); onSource(source); }} />
+      {groupResults}
       {favoriteRows.length > 0 && <>
         <Text style={[styles.providerHeading, { color: colors.muted }]}>{mobileMessage(locale, "controls.favorites")}</Text>
         {favoriteRows.map(({ favorite, route }) => {
@@ -419,7 +428,7 @@ function RootControls({ controls, routes, query, source, onSource, disabled, col
           </MobileFavoriteModelRow>
         </View>;
       })}
-      {filteredRoutes.length === 0 && favoriteRows.length === 0 && <Text style={[styles.body, { color: colors.muted }]}>
+      {!groupResults && (filter.favoritesOnly || filteredRoutes.length === 0) && favoriteRows.length === 0 && <Text style={[styles.body, { color: colors.muted }]}>
         {mobileMessage(locale, query.trim() ? "controls.noModelMatch" : "controls.noTextModel")}
       </Text>}
     </>}

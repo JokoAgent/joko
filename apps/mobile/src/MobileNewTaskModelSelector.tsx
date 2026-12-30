@@ -4,6 +4,7 @@ import { ModelSourceKind, decodeModelSpeed, foldDuplicateSubscriptionModels, typ
 import { defaultMobileModelEffort, resolveMobileModelSpeed } from "./mobile-runtime-controls";
 import { MobileModelSpeedControl } from "./MobileModelSpeedControl";
 import { MobileFavoriteModelRow } from "./MobileFavoriteModelRow";
+import { useMobileTaskGroupPicker, type MobileTaskGroupSelection } from "./MobileTaskModelGroupPicker";
 import { MobileModelSourceFilters, mobileModelFavoriteLabel, useMobileModelSourceFilter, type MobileModelSourceSelection } from "./MobileModelSourceFilters";
 import type { MobileInteractionSheetColors } from "./MobileInteractionSheet";
 import type { MobileSupportedLocale } from "./mobile-locale-preference";
@@ -17,8 +18,9 @@ import { mobileRadius } from "./mobile-surface-style";
 
 /** The new-task entry consumes the same authoritative source routes as the
  * task picker, while its selected configuration stays a draft until send. */
-export function MobileNewTaskModelSelector({ models, value, favorites, colors, locale, disabled, onSelect, onFavorite, providerUsageTransport }: {
+export function MobileNewTaskModelSelector({ models, value, favorites, group, colors, locale, disabled, onSelect, onFavorite, providerUsageTransport }: {
   readonly models: readonly MobileModelRoute[];
+  readonly group?: MobileTaskGroupSelection;
   readonly value?: MobileNewTaskSourceSelection;
   readonly favorites: NonNullable<Snapshot["settings"]>["modelFavorites"];
   readonly colors: MobileInteractionSheetColors;
@@ -73,7 +75,14 @@ export function MobileNewTaskModelSelector({ models, value, favorites, colors, l
     return entry && model && entry.source?.kind !== ModelSourceKind.SHARE ? [{ entry, favorite, selection: { backendId: favorite.backendId, providerId: model.providerId, modelId: model.modelId,
       ...(favorite.selection?.effortId ? { effortId: favorite.selection.effortId } : {}), fastMode: decodeModelSpeed(favorite.selection ?? {}) } }] : [];
   }) ?? [];
-  const filter = useMobileModelSourceFilter(models, source, query, availableFavorites.length > 0, locale);
+  const groups = useMobileTaskGroupPicker(group && { ...group, onSelect: choice => {
+    group.onSelect(choice);
+    setOpen(false);
+    setQuery("");
+    setChoice(undefined);
+  } }, { colors, locale, disabled: busy || disabled });
+  const filter = useMobileModelSourceFilter(models, source, query, availableFavorites.length > 0 || groups.hasFavorites, locale);
+  const groupResults = groups.results(query, filter.selected);
   const matching = models.filter(model => filter.includes(model) && (!needle
     || [model.displayName, model.modelId, label(model)].some(part => part.toLocaleLowerCase().includes(needle))));
   const saved = availableFavorites.filter(({ entry }) => matching.includes(entry));
@@ -87,23 +96,26 @@ export function MobileNewTaskModelSelector({ models, value, favorites, colors, l
   };
   const activeFavorite = route && choice && menu(route, choice);
   return <View style={styles.stack}>
+    {groups.control}
     <Pressable accessibilityRole="button" accessibilityLabel={mobileMessage(locale, "common.model")} accessibilityState={{ expanded: open, disabled }}
-      disabled={disabled || busy} onPress={() => setOpen(current => !current)} style={[styles.row, { borderColor: colors.border }]}>
+      disabled={disabled || busy} onPress={() => { groups.collapse(); setOpen(current => !current); }} style={[styles.row, { borderColor: colors.border }]}>
       <View><Text style={{ color: colors.ink }}>{selected?.displayName ?? mobileMessage(locale, "common.model")}</Text>
         {selected && <Text style={{ color: colors.muted }}>{label(selected)}</Text>}</View><Text style={{ color: colors.accent }}>{open ? "⌃" : "⌄"}</Text>
     </Pressable>
     {open && <View style={[styles.stack, styles.panel, { borderColor: colors.border, backgroundColor: colors.surface }]}>
       <TextInput accessibilityLabel={mobileMessage(locale, "controls.searchModelsLabel")} placeholder={mobileMessage(locale, "controls.searchModels")}
-        value={query} onChangeText={setQuery} editable={!busy && !disabled} placeholderTextColor={colors.muted}
+        value={query} onChangeText={text => { groups.collapse(); setQuery(text); }} editable={!busy && !disabled} placeholderTextColor={colors.muted}
         style={[styles.input, { color: colors.ink, borderColor: colors.border }]} />
       <MobileModelSourceFilters filter={filter} disabled={busy || disabled} colors={colors} locale={locale}
         onSelect={selection => {
+          groups.collapse();
           setSource(selection);
           setQuery("");
           setChoice(undefined);
           setError("");
         }} />
       <ScrollView key={JSON.stringify([filter.selected, filter.brand])} testID="new-task-model-results" style={styles.list} nestedScrollEnabled keyboardShouldPersistTaps="handled">
+        {groupResults}
         {!!saved.length && <Text style={{ color: colors.muted }}>{mobileMessage(locale, "controls.favorites")}</Text>}
         {saved.map(({ entry, favorite, selection }) => {
           const quota = quotaFor(entry);
@@ -129,7 +141,7 @@ export function MobileNewTaskModelSelector({ models, value, favorites, colors, l
             <MobileModelAccountQuota quota={quota} colors={colors} showLabel={quota?.weekly === true} />
           </MobileFavoriteModelRow>;
         })}
-        {!matching.length && <Text style={{ color: colors.muted }}>{mobileMessage(locale, "controls.noModelMatch")}</Text>}
+        {!groupResults && !(filter.favoritesOnly ? saved : matching).length && <Text style={{ color: colors.muted }}>{mobileMessage(locale, "controls.noModelMatch")}</Text>}
       </ScrollView>
       {route && choice && <>
         <Text style={{ color: colors.ink }}>{route.displayName}</Text>

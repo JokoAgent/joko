@@ -7,23 +7,39 @@ import type { MobileGroupCatalogTransport, MobileTaskModelGroupCatalog, MobileTa
 import { mobileRadius } from "./mobile-surface-style";
 import { MobileFavoriteModelRow } from "./MobileFavoriteModelRow";
 
-export function MobileTaskModelGroupPicker({ catalog, transport, value, onSelect, colors, locale, disabled }: {
-  catalog?: MobileTaskModelGroupCatalog; transport?: MobileGroupCatalogTransport; value?: string;
-  onSelect(choice: MobileTaskModelGroupChoice | undefined): void; disabled: boolean;
-  colors: { ink: string; border: string; surface: string; brandBackground: string }; locale: MobileSupportedLocale;
-}) {
+export interface MobileTaskGroupSelection {
+  catalog?: MobileTaskModelGroupCatalog;
+  transport?: MobileGroupCatalogTransport;
+  value?: string;
+  onSelect(choice: MobileTaskModelGroupChoice | undefined): void;
+}
+
+interface PickerProps {
+  disabled: boolean;
+  colors: { ink: string; border: string; surface: string; brandBackground: string };
+  locale: MobileSupportedLocale;
+}
+
+export function MobileTaskModelGroupPicker(props: MobileTaskGroupSelection & PickerProps) {
+  return useMobileTaskGroupPicker(props, props).control;
+}
+
+/** One owner and one catalog for the group chooser, model search and favorites. */
+export function useMobileTaskGroupPicker(selection: MobileTaskGroupSelection | undefined, { colors, locale, disabled }: PickerProps) {
+  const { catalog, transport, value } = selection ?? {};
   const [open, setOpen] = useState(false);
   const [loaded, setLoaded] = useState<{ key: string; catalog?: MobileTaskModelGroupCatalog }>();
   const key = transport?.ownerKey;
   const [saving, setSaving] = useState(false), [failed, setFailed] = useState(false);
   const request = useRef<symbol | undefined>(undefined);
   useLayoutEffect(() => {
+    setOpen(false);
+    setLoaded(undefined);
     setSaving(false);
     setFailed(false);
     return () => { request.current = undefined; };
   }, [key]);
   useEffect(() => {
-    setOpen(false);
     if (!transport) return;
     const controller = new AbortController();
     void transport.list(controller.signal).then(result => {
@@ -39,7 +55,6 @@ export function MobileTaskModelGroupPicker({ catalog, transport, value, onSelect
     const turn = setTimeout(() => refresh(value => value + 1), Math.max(0, expires - Date.now()));
     return () => clearTimeout(turn);
   }, [expires]);
-  if (!value && !current?.groups.length) return null;
   const favorites = transport?.favorites;
   const saved = new Set(favorites?.ids);
   const inactive = disabled || saving;
@@ -68,34 +83,55 @@ export function MobileTaskModelGroupPicker({ catalog, transport, value, onSelect
     style={[styles.choice, { borderColor: colors.border, backgroundColor: selected ? colors.brandBackground : colors.surface }]}>
     <Text style={{ color: colors.ink }}>{label}</Text>
   </Pressable>;
-  return <View style={styles.group}>
-    {press(title + " · " + (current?.groups.find(group => group.id === value)?.name ?? value ?? exact), () => setOpen(!open))}
+  const ordered = [...groups.filter(group => saved.has(group.id)), ...groups.filter(group => !saved.has(group.id))];
+  const rows = (items: typeof groups) => current && items.map(group => {
+    const choice = { groupId: group.id, revision: current.revision };
+    const quota = quotaLabels.get(group.id);
+    const selected = group.id === value, favorite = saved.has(group.id);
+    const menu = favorites && { saved: favorite, identity: JSON.stringify([key, group.id, current.revision, String(favorites.revision)]),
+      toggle: () => { void toggle(choice); } };
+    return <View style={styles.row} key={group.id}>
+      <MobileFavoriteModelRow menu={menu} locale={locale} accessibilityRole="button" accessibilityLabel={[group.name, quota].filter(Boolean).join(" · ")}
+        accessibilityState={{ selected, disabled: inactive }} disabled={inactive}
+        style={[styles.choice, styles.flex, { borderColor: colors.border, backgroundColor: selected ? colors.brandBackground : colors.surface }]}
+        onPress={() => { setOpen(false); selection?.onSelect(choice); }}>
+        <Text style={{ color: colors.ink }}>{group.name}</Text>
+        {quota && <Text style={{ color: colors.ink }}>{quota}</Text>}
+      </MobileFavoriteModelRow>
+      {menu && <Pressable accessibilityRole="button" accessibilityState={{ disabled: inactive, selected: favorite }} disabled={inactive}
+        accessibilityLabel={mobileMessage(locale, favorite ? "controls.removeFavorite" : "controls.addFavorite") + " · " + group.name}
+        onPress={menu.toggle} style={[styles.choice, styles.star, { borderColor: colors.border, backgroundColor: favorite ? colors.brandBackground : colors.surface }]}>
+        <Text style={{ color: colors.ink }}>{favorite ? "★" : "☆"}</Text>
+      </Pressable>}
+    </View>;
+  });
+  const failure = failed && <Text accessibilityRole="alert" style={{ color: colors.ink }}>{mobileMessage(locale, "controls.changeError")}</Text>;
+  const control = !value && !groups.length ? null : <View style={styles.group}>
+    {press(title + " · " + (groups.find(group => group.id === value)?.name ?? value ?? exact), () => setOpen(!open))}
     {open && <View style={styles.group}>
-      {press(exact, () => { setOpen(false); onSelect(undefined); }, !value)}
-      {failed && <Text accessibilityRole="alert" style={{ color: colors.ink }}>{mobileMessage(locale, "controls.changeError")}</Text>}
-      {current && [...groups.filter(group => saved.has(group.id)), ...groups.filter(group => !saved.has(group.id))].map(group => {
-        const choice = { groupId: group.id, revision: current.revision };
-        const quota = quotaLabels.get(group.id);
-        const selected = group.id === value, favorite = saved.has(group.id);
-        const menu = favorites && { saved: favorite, identity: JSON.stringify([key, group.id, current.revision, String(favorites.revision)]),
-          toggle: () => { void toggle(choice); } };
-        return <View style={styles.row} key={group.id}>
-          <MobileFavoriteModelRow menu={menu} locale={locale} accessibilityRole="button" accessibilityLabel={[group.name, quota].filter(Boolean).join(" · ")}
-            accessibilityState={{ selected, disabled: inactive }} disabled={inactive}
-            style={[styles.choice, styles.flex, { borderColor: colors.border, backgroundColor: selected ? colors.brandBackground : colors.surface }]}
-            onPress={() => { setOpen(false); onSelect(choice); }}>
-            <Text style={{ color: colors.ink }}>{group.name}</Text>
-            {quota && <Text style={{ color: colors.ink }}>{quota}</Text>}
-          </MobileFavoriteModelRow>
-          {menu && <Pressable accessibilityRole="button" accessibilityState={{ disabled: inactive, selected: favorite }} disabled={inactive}
-            accessibilityLabel={mobileMessage(locale, favorite ? "controls.removeFavorite" : "controls.addFavorite") + " · " + group.name}
-            onPress={menu.toggle} style={[styles.choice, styles.star, { borderColor: colors.border, backgroundColor: favorite ? colors.brandBackground : colors.surface }]}>
-            <Text style={{ color: colors.ink }}>{favorite ? "★" : "☆"}</Text>
-          </Pressable>}
-        </View>;
-      })}
+      {press(exact, () => { setOpen(false); selection?.onSelect(undefined); }, !value)}
+      {failure}
+      {rows(ordered)}
     </View>}
   </View>;
+  return {
+    control,
+    collapse: () => setOpen(false),
+    hasFavorites: groups.some(group => saved.has(group.id)),
+    results(query: string, source: string) {
+      if (open || (source !== "all" && source !== "favorites")) return null;
+      const needle = query.trim().toLocaleLowerCase();
+      const matches = ordered.filter(group => needle
+        ? [group.name, quotaLabels.get(group.id)].filter(Boolean).join(" ").toLocaleLowerCase().includes(needle)
+        : saved.has(group.id));
+      if (!matches.length) return null;
+      return <View style={styles.group}>
+        <Text style={{ color: colors.ink }}>{title}</Text>
+        {failure}
+        {rows(matches)}
+      </View>;
+    }
+  };
 }
 
 const styles = StyleSheet.create({ group: { gap: 5 }, row: { flexDirection: "row", gap: 6 }, flex: { flex: 1 },

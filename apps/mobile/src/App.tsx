@@ -297,7 +297,6 @@ import { MobilePhoneDiagnosticsCard } from "./MobilePhoneDiagnosticsCard";
 import { MobileInputHandoffTasks } from "./MobileInputHandoffTasks";
 import { MobileRuntimeControlsSheet } from "./MobileRuntimeControlsSheet";
 import { MobileNewTaskModelSelector } from "./MobileNewTaskModelSelector";
-import { MobileTaskModelGroupPicker } from "./MobileTaskModelGroupPicker";
 import { MobilePluginGroupContinuation } from "./MobilePluginGroupContinuation";
 import { MobileNewTaskWorktree } from "./MobileNewTaskWorktree";
 import type { MobileNativeSessionBrowser } from "./mobile-native-attach";
@@ -5151,12 +5150,10 @@ export function NewTaskScreen({ colors, state, locale, onBack, onCreated, onImpo
           setComposerSelection(nextSelection);
         }} />
     </View>
-    {ownerReady && targetAvailable && <MobileTaskModelGroupPicker transport={groupCatalog}
-      value={draft.taskModelGroup?.groupId} colors={colors} locale={locale}
-      disabled={state.busy || attachmentBusy || voice.busy || retained !== undefined || pendingCreate}
-      onSelect={choice => { if (state.node?.serverId) patchDraft({ taskModelGroup: choice && { ...choice, targetId: draft.targetId, serverId: state.node.serverId } }); }} />}
     {ownerReady && targetAvailable && client.newTaskModels && <MobileNewTaskModelSelector key={favoriteOwner ?? draft.targetId}
       models={client.newTaskModels(draft.targetId)}
+      group={{ transport: groupCatalog, value: draft.taskModelGroup?.groupId,
+        onSelect: choice => { if (state.node?.serverId) patchDraft({ taskModelGroup: choice && { ...choice, targetId: draft.targetId, serverId: state.node.serverId } }); } }}
       providerUsageTransport={client.newTaskProviderUsageTransport?.(draft.targetId)}
       value={client.newTaskModelSelection(draft.targetId)} favorites={state.owner?.settings?.modelFavorites}
       colors={colors} locale={locale} disabled={state.busy || attachmentBusy || voice.busy || retained !== undefined || pendingCreate}
