@@ -1224,7 +1224,7 @@ describe("public computer automation surface", () => {
       runner: {
         run: async (request) => {
           requests.push(request);
-          const processSnapshot = request.arguments?.some((argument) => argument.includes("Get-CimInstance")) === true;
+          const processSnapshot = request.systemPowerShellOnly === true;
           return {
             stdout: processSnapshot
               ? JSON.stringify({

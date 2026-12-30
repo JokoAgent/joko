@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { describe, expect, it, vi } from "vitest";
-import { BoundedCommandRunner } from "./process-runner.js";
+import { BoundedCommandRunner, ComputerProcessError } from "./process-runner.js";
 
 import type {
   ComputerCommandRequest,
@@ -106,7 +106,20 @@ describe("ComputerProcessSnapshotReader", () => {
       const pid = target.pid;
       expect(pid).toBeGreaterThan(0);
       const runner = new BoundedCommandRunner({ environment: { ...process.env, PATH: "" } });
-      const reader = new ComputerProcessSnapshotReader({ platform: "win32", runner });
+      const reader = new ComputerProcessSnapshotReader({ platform: "win32", runner: {
+        async run(request) {
+          expect(request.timeoutMs).toBe(4_000);
+          try {
+            const result = await runner.run(request);
+            console.info("System process query", { exit: result.exitCode, truncated: result.stdoutTruncated,
+              output: !!result.stdout.trim(), error: !!result.stderr.trim() });
+            return result;
+          } catch (error) {
+            console.info("System process query", error instanceof ComputerProcessError ? error.kind : "failed");
+            throw error;
+          }
+        }
+      } });
       const result = await reader.enrichAndFilter({ windows: [{ pid }] }, { pid, process_name: "node", query: marker });
       expect(result).toMatchObject({ windows: [{ pid, process: { pid, name: "node.exe", command: expect.stringContaining(marker) } }] });
     } finally { target.kill(); }
@@ -121,12 +134,13 @@ describe("ComputerProcessSnapshotReader", () => {
     const data = { data: { windows: [{ pid: 7, title: "Same" }, { pid: 8, title: "Same" }] } };
     expect(await reader.enrichAndFilter(data, { pid: 7, workspace_root: "C:\\My Project", process_name: "chrome", query: "Same" }))
       .toMatchObject({ data: { windows: [{ pid: 7, identity: { kind: "browser", workspace_root: "C:\\My Project" } }] } });
-    expect(runner.run.mock.calls[0]![0].arguments.at(-1)).toContain('Get-CimInstance Win32_Process -Filter "ProcessId=7"');
+    const projection = "SELECT ProcessId,ParentProcessId,Name,ExecutablePath,CommandLine FROM Win32_Process";
+    expect(runner.run.mock.calls[0]![0].arguments.at(-1)).toContain("'" + projection + " WHERE ProcessId=7'");
     expect(await reader.enrichAndFilter(data, {})).toMatchObject({ data: { windows: [
       { pid: 7, process: { name: "chrome.exe" } }, { pid: 8, process: { name: "chrome.exe" } }
     ] } });
     expect(runner.run).toHaveBeenCalledTimes(2);
-    expect(runner.run.mock.calls[1]![0].arguments.at(-1)).not.toContain("-Filter");
+    expect(runner.run.mock.calls[1]![0].arguments.at(-1)).toContain("'" + projection + "'");
     expect(await reader.enrichAndFilter(data, { pid: 9 })).toMatchObject({ data: { windows: [] } });
     expect(runner.run).toHaveBeenCalledTimes(2);
   });

@@ -162,10 +162,15 @@ export class ComputerProcessSnapshotReader {
               "-Command",
               // Node decodes the captured byte stream as UTF-8. Never let the
               // host console code page change a workspace path or command.
+              // Select only the required fields in WMI. This also keeps the
+              // initial query independent of loading the CIM cmdlet module.
               "$ErrorActionPreference='Stop'; [Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); "
-                + "ConvertTo-Json -Compress -InputObject @(Get-CimInstance Win32_Process"
-                + (pid === undefined ? "" : ` -Filter "ProcessId=${pid}"`)
-                + " | Select-Object ProcessId,ParentProcessId,Name,ExecutablePath,CommandLine)"
+                + "$query=[System.Management.ManagementObjectSearcher]::new('"
+                + "SELECT ProcessId,ParentProcessId,Name,ExecutablePath,CommandLine FROM Win32_Process"
+                + (pid === undefined ? "" : ` WHERE ProcessId=${pid}`)
+                + "'); try { $rows=$query.Get(); try { ConvertTo-Json -Compress -InputObject @("
+                + "$rows | Select-Object ProcessId,ParentProcessId,Name,ExecutablePath,CommandLine)"
+                + " } finally { $rows.Dispose() } } finally { $query.Dispose() }"
             ],
             timeoutMs: 4_000,
             signal,
