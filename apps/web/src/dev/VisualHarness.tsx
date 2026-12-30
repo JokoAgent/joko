@@ -171,6 +171,7 @@ export function VisualHarness({ archiveSessions }: { readonly archiveSessions?: 
   }, []);
   const pendingExtensionSuggestion = useRef<PendingExtensionSuggestionView | undefined>(undefined);
   const recentExtensionSuggestions = useRef<readonly string[]>([]);
+  const usedInstallations = useRef<Record<string, number>>({});
   const draftActions = useMemo(() => ({
     readDraft: async (sessionId: string): Promise<ComposerDraft | undefined> => drafts.current.get(sessionId),
     saveDraft: async (sessionId: string, draft: ComposerDraft): Promise<void> => {
@@ -1097,8 +1098,9 @@ export function VisualHarness({ archiveSessions }: { readonly archiveSessions?: 
         record(`extension-recommendation:${consumed === undefined ? "discard" : "consume"}:${nonce}`);
         return consumed;
       },
-      readRecentExtensionSuggestions: async (): Promise<readonly string[]> => recentExtensionSuggestions.current,
-      recordExtensionSuggestionUse: async (extensionId): Promise<void> => {
+      readExtensionSuggestionHistory: async () => ({ recentIds: recentExtensionSuggestions.current, usedInstallations: usedInstallations.current }),
+      recordExtensionSuggestionUse: async (extensionId, _revision, pendingAddedAt): Promise<void> => {
+        if (pendingAddedAt !== undefined) usedInstallations.current[extensionId] = pendingAddedAt;
         recentExtensionSuggestions.current = [
           extensionId,
           ...recentExtensionSuggestions.current.filter((candidate) => candidate !== extensionId)

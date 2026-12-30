@@ -820,6 +820,49 @@ function source(overrides: Partial<ExtensionSourceDescriptor> = {}): ExtensionSo
 }
 
 describe("ExtensionCatalogManager", () => {
+  it("keeps recommendation priority for each unused managed installation until an accepted use or removal", async () => {
+    const { store, credentials } = await fixture();
+    let now = NOW;
+    const start = () => {
+      const owner = new ExtensionCatalogManager({ store, credentials, now: () => now });
+      owner.initialize();
+      return owner;
+    };
+    try {
+      const owner = start();
+      const pkg = resource({ kind: "package", sourceKind: "extension_source" });
+      const discovered = resource({ id: "discovered", scope: "project" });
+      const offered = owner.reconcile([discovered], [], [source()]);
+      expect(offered.entries.some(item => item.pendingRecommendation)).toBe(false);
+      const installed = owner.reconcile([pkg, discovered], []).entries.find(item => item.name === pkg.resourceDetails[0]!.name && item.owner.kind === "resource" && item.owner.resourceId === pkg.id)!;
+      expect(installed.pendingRecommendation).toBe(true);
+      now += 1_000;
+      const other = { ...pkg, id: "sibling" };
+      const items = owner.reconcile([pkg, other, discovered], []).entries;
+      expect(items.filter(item => item.pendingRecommendation)).toHaveLength(2);
+      const current = items.find(item => item.addedAt === now)!;
+      const restarted = start();
+      restarted.reconcile([pkg, other, discovered], []);
+      expect(restarted.get(current.id)?.pendingRecommendation).toBe(true);
+      expect(() => restarted.recordSuggestionUse(current.id, current.revision + 1n)).toThrow(/changed/u);
+      const write = vi.spyOn(store, "recordExtensionCatalogChange").mockImplementationOnce(() => { throw new Error("write failed"); });
+      try { expect(() => restarted.recordSuggestionUse(current.id, current.revision)).toThrow("write failed"); }
+      finally { write.mockRestore(); }
+      expect(restarted.get(current.id)?.pendingRecommendation).toBe(true);
+      restarted.recordSuggestionUse(current.id, current.revision);
+      expect(restarted.get(current.id)).toMatchObject({ recentIndex: 0, revision: current.revision });
+      expect(restarted.get(current.id)?.pendingRecommendation).toBeUndefined();
+      now += 1_000;
+      const updated = { ...other, versionNumber: 2n, discoveredRevision: "sha256:" + "d".repeat(64) };
+      const again = start();
+      const remaining = again.reconcile([updated, pkg, discovered], []).entries.filter(item => item.pendingRecommendation);
+      expect(remaining.map(item => item.id)).toEqual([installed.id]);
+      again.reconcile([pkg, discovered], []);
+      again.reconcile([updated, pkg, discovered], []);
+      expect(again.get(current.id)).toMatchObject({ pendingRecommendation: true, addedAt: now });
+    } finally { store.close(); }
+  });
+
   it("advances installed activity only for adopted package content and remembers it across restart", async () => {
     const { store, credentials } = await fixture();
     let now = NOW;

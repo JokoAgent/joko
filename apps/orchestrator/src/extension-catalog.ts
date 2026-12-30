@@ -64,6 +64,7 @@ export interface ExtensionCatalogDescriptor {
   readonly addedAt?: number;
   readonly packageUpdatedAt?: number;
   readonly recentIndex?: number;
+  readonly pendingRecommendation?: true;
   readonly id: string;
   readonly revision: bigint;
   readonly owner:
@@ -171,6 +172,7 @@ interface SetupRequirement {
 interface ExtensionDefinition {
   readonly id: string;
   readonly bindingKey: string;
+  readonly managedPackage?: boolean;
   readonly runtimeEntryPath?: string;
   readonly binding: ExtensionOwnerBinding;
   readonly source: ExtensionCatalogSource;
@@ -234,6 +236,7 @@ interface StoredAuthorization {
 interface InstallationActivity {
   readonly addedAt: number;
   readonly contentIdentity: string;
+  readonly pendingRecommendation: boolean;
   readonly packageUpdatedAt?: number;
 }
 
@@ -241,8 +244,8 @@ function installationActivity(definition: ExtensionDefinition, now: number, prev
   if (!definition.installed) return null;
   // Resource versions also advance on approvals and enable changes. Only adopted content counts here.
   const contentIdentity = digest(definition.binding.kind === "resource" ? definition.binding.discoveredRevision : definition.bindingKey);
-  if (!previous) return { addedAt: now, contentIdentity };
-  return previous.contentIdentity === contentIdentity ? previous : { addedAt: previous.addedAt, contentIdentity, packageUpdatedAt: now };
+  if (!previous) return { addedAt: now, contentIdentity, pendingRecommendation: definition.managedPackage === true };
+  return previous.contentIdentity === contentIdentity ? previous : { ...previous, contentIdentity, packageUpdatedAt: now };
 }
 
 interface StoredExtensionRecord {
@@ -432,10 +435,13 @@ export class ExtensionCatalogManager {
   recordSuggestionUse(extensionId: string, expectedRevision: bigint): void {
     this.#assertInitialized();
     const definition = this.#requireDefinition(extensionId);
-    this.#requireRecord(extensionId, expectedRevision);
-    if (!definition.installed) throw new Error("Select an installed Extension.");
+    const record = this.#requireRecord(extensionId, expectedRevision);
+    if (!definition.installed || !record.installation) throw new Error("Select an installed Extension.");
     const previous = this.#recentIds;
-    if (previous[0] === extensionId) return;
+    if (previous[0] === extensionId && !record.installation.pendingRecommendation) return;
+    if (record.installation.pendingRecommendation) {
+      this.#records.set(extensionId, { ...record, installation: { ...record.installation, pendingRecommendation: false } });
+    }
     this.#recentIds = [extensionId, ...previous.filter(id => id !== extensionId)].slice(0, 100);
     // Refresh directory ordering without retiring the plugin's grants or open views.
     this.#catalogRevision++;
@@ -443,6 +449,7 @@ export class ExtensionCatalogManager {
     catch (error) {
       this.#catalogRevision--;
       this.#recentIds = previous;
+      this.#records.set(extensionId, record);
       throw error;
     }
   }
@@ -917,6 +924,7 @@ export class ExtensionCatalogManager {
       source: definition.source,
       installed: definition.installed,
       ...(record.installation === null ? {} : { addedAt: record.installation.addedAt }),
+      ...(record.installation?.pendingRecommendation && { pendingRecommendation: true as const }),
       ...(record.installation?.packageUpdatedAt === undefined ? {} : { packageUpdatedAt: record.installation.packageUpdatedAt }),
       ...(recentIndex < 0 ? {} : { recentIndex }),
       installState: definition.installState,
@@ -1439,6 +1447,7 @@ function projectDefinitions(
         },
         source: resource.sourceKind === "local" ? "local" : "market",
         ...(detail.entryPath === undefined ? {} : { runtimeEntryPath: detail.entryPath }),
+        managedPackage: resource.scope === "managed" && resource.kind === "package",
         installed,
         installState,
         name: detail.name || resource.name,
@@ -1804,10 +1813,11 @@ function validateStoredCatalog(value: unknown): StoredExtensionCatalog {
 function validateInstallation(value: unknown): InstallationActivity | null {
   if (value === null) return null;
   if (!plainObject(value) || !sha256(value.contentIdentity) || !Number.isSafeInteger(value.addedAt) || (value.addedAt as number) < 0
+    || typeof value.pendingRecommendation !== "boolean"
     || value.packageUpdatedAt !== undefined && (!Number.isSafeInteger(value.packageUpdatedAt) || (value.packageUpdatedAt as number) < 0)) {
     throw new Error("Stored Extension installation is malformed.");
   }
-  return { addedAt: value.addedAt as number, contentIdentity: value.contentIdentity,
+  return { addedAt: value.addedAt as number, contentIdentity: value.contentIdentity, pendingRecommendation: value.pendingRecommendation,
     ...(value.packageUpdatedAt === undefined ? {} : { packageUpdatedAt: value.packageUpdatedAt as number }) };
 }
 

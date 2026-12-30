@@ -137,7 +137,7 @@ describe("Connect Extension catalog boundary", () => {
     const entry = extensionEntry({ addedAt: 1_800_000_000_111, packageUpdatedAt: 1_800_000_001_222 });
     const record = vi.fn(() => { entryOrder = 0; });
     let entryOrder: number | undefined;
-    const current = () => ({ ...entry, recentIndex: entryOrder });
+    const current = () => ({ ...entry, recentIndex: entryOrder, ...(entryOrder === undefined && { pendingRecommendation: true as const }) });
     const services = createConnectServices(stubApplication({ store, sessionHost: host, connections: new ConnectionManager(store),
       extensionCatalog: { get: current, reconcile: () => catalog(current()), recordSuggestionUse: record } }));
     const submit = (kind: "desktop" | "web" | "mobile", revision: bigint, operationId: string) => invoke<contract.SubmitOperationResponse>(
@@ -153,13 +153,16 @@ describe("Connect Extension catalog boundary", () => {
       }
       await expect(submit("desktop", entry.revision - 1n, "stale-order")).rejects.toMatchObject({ code: Code.Aborted });
       expect(record).not.toHaveBeenCalled();
+      const before = await invoke<contract.ListExtensionsResponse>(services.extension.listExtensions, { query: "", installed: true },
+        context({ authorization: "Bearer desktop-test" }));
+      expect(before.extensions[0]).toMatchObject({ extensionId: entry.id, pendingRecommendation: true });
       for (let attempt = 0; attempt < 2; attempt++) {
         expect((await submit("desktop", entry.revision, "host-order")).operation?.state).toBe(contract.OperationState.SUCCEEDED);
       }
       expect(record).toHaveBeenCalledExactlyOnceWith(entry.id, entry.revision);
       const list = await invoke<contract.ListExtensionsResponse>(services.extension.listExtensions, { query: "", installed: true },
         context({ authorization: "Bearer mobile-test" }));
-      expect(list.extensions[0]).toMatchObject({ extensionId: entry.id, revision: { value: entry.revision }, recentIndex: 0,
+      expect(list.extensions[0]).toMatchObject({ extensionId: entry.id, revision: { value: entry.revision }, recentIndex: 0, pendingRecommendation: false,
         addedAt: { seconds: 1_800_000_000n, nanos: 111_000_000 }, packageUpdatedAt: { seconds: 1_800_000_001n, nanos: 222_000_000 } });
       expect(store.readExtensionUsage({ extensionId: entry.id, packageName: "@sample/order" })).toEqual({ callsLast7Days: 0n, historyGeneration: 0n });
     } finally {

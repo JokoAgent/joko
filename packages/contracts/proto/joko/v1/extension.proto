@@ -854,6 +854,9 @@ message ExtensionCatalogEntry {
   optional uint32 recent_index = 31;
   // Content changes only. Excludes toggles, approvals and available updates.
   google.protobuf.Timestamp package_updated_at = 32;
+  // Home recommendation hint for this managed installation until first use.
+  // Display only. Never substitutes for setup, approval or command ownership.
+  bool pending_recommendation = 33;
 }
 
 message ExtensionHostUiDescriptor {

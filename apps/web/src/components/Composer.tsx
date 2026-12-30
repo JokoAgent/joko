@@ -2440,7 +2440,8 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
         if (preparation) await (await preparation).dispatch();
         else await sourceSend(sourceSessionId, sourceInput, admission);
         if (commandOwner && !sourceBuiltinSkillIntent) {
-          void sourceController.recordExtensionSuggestionUse(commandOwner.id, commandOwner.revision).catch(() => undefined);
+          void sourceController.recordExtensionSuggestionUse(commandOwner.id, commandOwner.revision,
+            commandOwner.pendingRecommendation ? commandOwner.addedAt : undefined).catch(() => undefined);
         }
         if (sourceReplyQuote) clearSentReplyQuote?.(sourceReplyQuote);
         if (sourceTodoQuote) clearSentTodoQuote?.(sourceTodoQuote);

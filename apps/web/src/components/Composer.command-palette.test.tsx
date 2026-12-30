@@ -954,7 +954,7 @@ async function pluginCommandsView(text: string, conflict?: "revision" | "generat
   const names = ["earlier", "upgrade", "recent"];
   const extensions = names.map((name, index) => ({
     id: "ext-" + name, revision: 3n, installed: true, enabled: true, addedAt: index + 1,
-    ...(name === "earlier" ? { recentIndex: 0 } : name === "upgrade" ? { packageUpdatedAt: 20 } : {}),
+    ...(name === "earlier" ? { recentIndex: 0 } : name === "upgrade" ? { packageUpdatedAt: 20, pendingRecommendation: true } : {}),
     owner: { kind: "resource", resourceId: name, resourceRevision: 7n, discoveredRevision: "content-" + name }
   } as ExtensionCatalogEntryView));
   if (conflict === "package") extensions.push({ ...extensions[1]!, id: "same-package" });
@@ -989,7 +989,7 @@ it("records an exact leading extension only once after the task accepts the orig
   await act(async () => accepted());
   await settleActions(view.actions);
   expect(view.api.send).toHaveBeenCalledExactlyOnceWith(baseSession.id, expect.objectContaining({ text: "/upgrade inspect" }), expect.anything());
-  expect(view.api.recordExtensionSuggestionUse).toHaveBeenCalledExactlyOnceWith("ext-upgrade", 3n);
+  expect(view.api.recordExtensionSuggestionUse).toHaveBeenCalledExactlyOnceWith("ext-upgrade", 3n, 2);
 });
 
 it.each(["rejected", "revision", "generation", "alias", "package", "middle"] as const)(

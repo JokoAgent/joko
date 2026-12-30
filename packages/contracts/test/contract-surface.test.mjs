@@ -110,7 +110,11 @@ test("extension catalogs preserve the requested session generation, display date
   assert.equal(field(catalog, "recent_index").number, 31);
   assert.equal(field(catalog, "recent_index").scalar, ScalarType.UINT32);
   assert.equal(roundTrip(catalog, {}).recentIndex, undefined);
-  const entry = create(catalog, { recentIndex: 0, addedAt: { seconds: 100n }, packageUpdatedAt: { seconds: 200n } });
+  assert.equal(field(catalog, "pending_recommendation").number, 33);
+  assert.equal(field(catalog, "pending_recommendation").scalar, ScalarType.BOOL);
+  assert.equal(roundTrip(catalog, {}).pendingRecommendation, false);
+  const entry = create(catalog, { recentIndex: 0, addedAt: { seconds: 100n }, packageUpdatedAt: { seconds: 200n },
+    pendingRecommendation: true });
   assert.deepEqual(roundTrip(catalog, entry), entry);
 
   const use = field(contract.OperationMutationSchema, "record_extension_suggestion_use");

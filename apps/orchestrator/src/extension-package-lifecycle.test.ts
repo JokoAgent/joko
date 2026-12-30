@@ -6,6 +6,9 @@ import { OperationalStore } from "@joko/store";
 import sharp from "sharp";
 import { afterEach, describe, expect, it } from "vitest";
 
+import { CredentialManager } from "./credential-manager.js";
+import { CredentialVault } from "./credential-vault.js";
+import { ExtensionCatalogManager } from "./extension-catalog.js";
 import {
   ExtensionSourceManager,
   type ExtensionSourceDescriptor,
@@ -147,16 +150,22 @@ async function commit(
 }
 
 describe("Extension Source package Resource lifecycle", () => {
-  it("preserves normalized source and installed artwork and category across a cold store restart", async () => {
+  it("preserves normalized source, artwork, category and unused installation priority across a cold store restart", async () => {
     const { root, store, sources, resources } = await fixture("listing");
     let active = store;
     try {
+      const credentials = new CredentialManager({ vault: await CredentialVault.open(join(root, "vault.key")),
+        storagePath: join(root, "credentials.json") });
+      await credentials.initialize();
+      const extensions = new ExtensionCatalogManager({ store, credentials });
+      extensions.initialize();
       const directory = join(root, "catalog");
       const pkg = await writeCatalog(directory, "artwork", "1.0.0", "original");
       const json = join(pkg, "package.json");
       const base = JSON.parse(await readFile(json, "utf8"));
+      const recommendations = [{ id: "review", label: "Review changes", prompt: "Review the current changes." }];
       await writeFile(json, JSON.stringify({ ...base, joko: { extensionSurfaces: { schemaVersion: 1,
-        extensions: [{ entry: "extensions/index.ts", marketCategory: "Review", icon: "icon.webp" }] } } }));
+        extensions: [{ entry: "extensions/index.ts", marketCategory: "Review", icon: "icon.webp", recommendations }] } } }));
       await sharp({ create: { width: 900, height: 300, channels: 4, background: "#657177ff" } })
         .withMetadata().webp().toFile(join(pkg, "icon.webp"));
       const source = await sources.add({ kind: "local", path: directory }, 0n);
@@ -166,8 +175,12 @@ describe("Extension Source package Resource lifecycle", () => {
       const metadata = await sharp(png).metadata();
       expect(metadata).toMatchObject({ format: "png", width: 512, height: 171 });
       expect(metadata.exif).toBeUndefined();
+      const available = extensions.reconcile(resources.list(), [], [source]).entries[0]!;
+      expect(available.pendingRecommendation).toBeUndefined();
       const installed = await commit(store, resources, await prepare(sources, resources, source, { expectedAction: "install" }));
       expect(installed.resourceDetails[0]).toMatchObject(listing);
+      const promoted = extensions.reconcile(resources.list(), [], [source]).entries[0]!;
+      expect(promoted).toMatchObject({ id: available.id, installed: true, enabled: false, pendingRecommendation: true, recommendations });
       store.close();
       active = new OperationalStore(join(root, "orchestrator.db"));
       const catalog = new ExtensionSourceManager({ store: active, cacheRoot: join(root, "source-cache"), homeDirectory: root });
@@ -176,6 +189,10 @@ describe("Extension Source package Resource lifecycle", () => {
       await packages.initialize();
       expect(catalog.get(source.id).entries[0]).toMatchObject(listing);
       expect(packages.get(installed.id).resourceDetails[0]).toMatchObject(listing);
+      const restored = new ExtensionCatalogManager({ store: active, credentials });
+      restored.initialize();
+      expect(restored.reconcile(packages.list(), [], [catalog.get(source.id)]).entries[0])
+        .toMatchObject({ id: promoted.id, addedAt: promoted.addedAt, recommendations, pendingRecommendation: true });
     } finally { active.close(); }
   });
 

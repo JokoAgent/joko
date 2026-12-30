@@ -22580,6 +22580,7 @@ function mapExtensionCatalogEntry(extension: ProtoExtensionCatalogEntry): Extens
     installed: extension.installed,
     ...(extension.installed && extension.addedAt ? { addedAt: timestampMs(extension.addedAt) } : {}),
     ...(extension.installed && extension.packageUpdatedAt ? { packageUpdatedAt: timestampMs(extension.packageUpdatedAt) } : {}),
+    ...(extension.installed && extension.addedAt && extension.pendingRecommendation ? { pendingRecommendation: true } : {}),
     ...(extension.installed && extension.recentIndex !== undefined && extension.recentIndex < 100
       ? { recentIndex: extension.recentIndex } : {}),
     installState: extensionInstallState(extension.installState),

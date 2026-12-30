@@ -214,7 +214,8 @@ export function useNewSessionSubmission(
               || current.activeProfile?.id !== sourceProfile.id || current.activeProfile.serverId !== sourceProfile.serverId) return;
             const entry = taskExtensionCommands(composerCommandItems(commands), commands, original.state.snapshot.extensions,
               { id: sessionId, generation }).owners.get(command);
-            if (entry) return original.recordExtensionSuggestionUse(entry.id, entry.revision);
+            if (entry) return original.recordExtensionSuggestionUse(entry.id, entry.revision,
+              entry.pendingRecommendation ? entry.addedAt : undefined);
           }).catch(() => undefined);
         }
       });

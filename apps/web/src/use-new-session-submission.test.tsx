@@ -74,7 +74,7 @@ it.each(["sent", "rejected", "retired", "new generation", "authored", "missing"]
   "records a direct first plugin command from the accepted runtime only (%s)", async mode => {
     const source = api(), seen = deferred<readonly RuntimeCommandView[]>();
     const resource = { discoveredRevision: "sha256:" + "a".repeat(64), resourceVersion: 5n, sessionGeneration: 4n };
-    const installed = { id: "installed", revision: 3n, enabled: true, installed: true, owner: { kind: "resource",
+    const installed = { id: "installed", revision: 3n, enabled: true, installed: true, pendingRecommendation: true, addedAt: 100, owner: { kind: "resource",
       resourceId: "bundle", resourceRevision: 5n, discoveredRevision: resource.discoveredRevision } } as ExtensionCatalogEntryView;
     const original = { ...source, recordExtensionSuggestionUse: vi.fn(async () => undefined), listCommands: vi.fn(() => seen.promise),
       state: { ...source.state, snapshot: { ...source.state.snapshot, extensions: [installed] } } };
@@ -100,7 +100,7 @@ it.each(["sent", "rejected", "retired", "new generation", "authored", "missing"]
       description: "", source: "extension", loaded: true, resourceId: "bundle",
       extensionResource: { ...resource, sessionGeneration: mode === "new generation" ? 5n : 4n } }]);
     await seen.promise;
-    if (mode === "sent") expect(original.recordExtensionSuggestionUse).toHaveBeenCalledExactlyOnceWith(installed.id, 3n);
+    if (mode === "sent") expect(original.recordExtensionSuggestionUse).toHaveBeenCalledExactlyOnceWith(installed.id, 3n, 100);
     else expect(original.recordExtensionSuggestionUse).not.toHaveBeenCalled();
   });
 

@@ -555,7 +555,7 @@ export interface AppController extends OperationApi {
   savePendingExtensionSuggestion(value: PendingExtensionSuggestionView): Promise<void>;
   compareAndSetPendingExtensionSuggestion(expected: PendingExtensionSuggestionView, next?: PendingExtensionSuggestionView): Promise<boolean>;
   consumePendingExtensionSuggestion(nonce: string, contextKey: string): Promise<PendingExtensionSuggestionView | undefined>;
-  readRecentExtensionSuggestions(): Promise<readonly string[]>;
+  readExtensionSuggestionHistory(): Promise<import("./local-state.js").ExtensionSuggestionHistory>;
 }
 
 export interface ConnectionSelectionOptions {
@@ -4732,12 +4732,12 @@ export function useAppController(): AppController {
         contextKey: string
       ): Promise<PendingExtensionSuggestionView | undefined> =>
         requireLocal(draftStore).consumePendingExtensionSuggestion(scope(), nonce, contextKey),
-      readRecentExtensionSuggestions: (): Promise<readonly string[]> =>
-        requireLocal(draftStore).readRecentExtensionSuggestions(scope()).catch(() => []),
-      recordExtensionSuggestionUse: async (extensionId: string, expectedRevision: bigint): Promise<void> => {
+      readExtensionSuggestionHistory: () =>
+        requireLocal(draftStore).readExtensionSuggestionHistory(scope()).catch(() => ({ recentIds: [], usedInstallations: {} })),
+      recordExtensionSuggestionUse: async (extensionId: string, expectedRevision: bigint, pendingAddedAt?: number): Promise<void> => {
         try {
           if (window.jokoDesktop) await catalogGateway().recordExtensionSuggestionUse(extensionId, expectedRevision);
-          else await requireLocal(draftStore).recordExtensionSuggestionUse(scope(), extensionId);
+          else await requireLocal(draftStore).recordExtensionSuggestionUse(scope(), extensionId, pendingAddedAt);
         } catch {
           // Usage hints are optional ordering metadata; submission already succeeded.
         }

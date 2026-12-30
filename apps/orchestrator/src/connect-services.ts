@@ -14777,6 +14777,7 @@ function mapExtensionCatalogEntry(item: NativeExtensionCatalogDescriptor): contr
     ...(item.addedAt === undefined ? {} : { addedAt: toProtoTimestamp(item.addedAt) }),
     ...(item.packageUpdatedAt === undefined ? {} : { packageUpdatedAt: toProtoTimestamp(item.packageUpdatedAt) }),
     ...(item.recentIndex === undefined ? {} : { recentIndex: item.recentIndex }),
+    pendingRecommendation: item.pendingRecommendation === true,
     revision: toProtoRevision(item.revision),
     owner: create(contract.ExtensionOwnerSchema, {
       kind: item.owner.kind === "resource"

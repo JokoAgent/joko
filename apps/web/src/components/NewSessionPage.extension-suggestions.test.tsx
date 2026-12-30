@@ -39,11 +39,45 @@ afterEach(async () => {
   document.body.replaceChildren(); vi.restoreAllMocks(); vi.unstubAllGlobals();
 });
 
+it.each([true, false])("promotes the newest unused installation across opening a new page and consumes it on its own platform, desktop=%s", async desktop => {
+  if (desktop) vi.stubGlobal("jokoDesktop", { capabilities: [] });
+  const first = { id: "first", installed: true, addedAt: 10, pendingRecommendation: true };
+  const second = { id: "second", installed: true, addedAt: 20, pendingRecommendation: true };
+  const consumed = { id: "used", installed: true, addedAt: 30, packageUpdatedAt: 50 };
+  const available = { id: "available", installed: false, pendingRecommendation: true, addedAt: 40 };
+  let extensions = [first, second, consumed, available];
+  const usedInstallations: Record<string, number> = {};
+  const controller = {
+    readExtensionSuggestionHistory: async () => ({ recentIds: [], usedInstallations }),
+    listExtensions: async () => ({ extensions })
+  } as unknown as AppController;
+  let priority: string | null | undefined;
+  function Probe() {
+    priority = useNewSessionExtensionSuggestions(controller, "current").hints.newlyInstalledId;
+    return null;
+  }
+  const root = createRoot(document.body.appendChild(document.createElement("div")));
+  roots.push(root);
+  const open = async (id: number) => act(async () => root.render(<Probe key={id} />));
+  await open(1);
+  expect(priority).toBe("second");
+  if (desktop) second.pendingRecommendation = false;
+  else usedInstallations.second = 20;
+  await open(2);
+  expect(priority).toBe("first");
+  extensions = [second, available, consumed];
+  await open(3);
+  expect(priority).toBeUndefined();
+  extensions = [first, { ...second, pendingRecommendation: true, addedAt: 60 }];
+  await open(4);
+  expect(priority).toBe("second");
+});
+
 it.each([true, false])("reads recent suggestions from only the current platform, desktop=%s", async desktop => {
   if (desktop) vi.stubGlobal("jokoDesktop", { capabilities: [] });
-  const readRecentExtensionSuggestions = vi.fn(async () => ["browser"]);
+  const readExtensionSuggestionHistory = vi.fn(async () => ({ recentIds: ["browser"], usedInstallations: {} }));
   const controller = {
-    readRecentExtensionSuggestions,
+    readExtensionSuggestionHistory,
     listExtensions: async () => ({ extensions: [{ id: "unused" }, { id: "second", recentIndex: 1 }, { id: "first", recentIndex: 0 }] })
   } as unknown as AppController;
   let ids: readonly string[] | undefined;
@@ -55,7 +89,7 @@ it.each([true, false])("reads recent suggestions from only the current platform,
   roots.push(root);
   await act(async () => root.render(<Probe />));
   expect(ids).toEqual(desktop ? ["first", "second"] : ["browser"]);
-  expect(readRecentExtensionSuggestions).toHaveBeenCalledTimes(desktop ? 0 : 1);
+  expect(readExtensionSuggestionHistory).toHaveBeenCalledTimes(desktop ? 0 : 1);
 });
 
 it("revalidates an installed commandless recommendation and submits through the existing owner exactly once", async () => {
@@ -69,7 +103,7 @@ it("revalidates an installed commandless recommendation and submits through the 
   expect(input.mentions).toEqual([]);
   expect(input.inlineMentionRanges).toEqual([]);
   expect(view.onSubmit.mock.calls[0]![0]).toMatchObject({ selection: { kind: "target", targetId: "project" }, expectedTargetRevision: 3n, permissionMode: "ask" });
-  expect(view.recordExtensionSuggestionUse).toHaveBeenCalledExactlyOnceWith(view.extension.id, view.extension.revision);
+  expect(view.recordExtensionSuggestionUse).toHaveBeenCalledExactlyOnceWith(view.extension.id, view.extension.revision, 123);
   expect(view.navigate).not.toHaveBeenCalled();
 });
 
@@ -80,7 +114,7 @@ it.each([true, false])("binds an authored command to the actual first runtime ra
   expect(view.getExtension).toHaveBeenCalledTimes(2);
   expect(view.getExtension.mock.calls[1]?.slice(0, 2)).toEqual([view.extension.id, "created-runtime"]);
   expect(view.onSubmit.mock.calls[0]![1].text).toBe("/sort-docs Sort the project documents.");
-  if (advertised) expect(view.recordExtensionSuggestionUse).toHaveBeenCalledExactlyOnceWith(view.extension.id, view.extension.revision);
+  if (advertised) expect(view.recordExtensionSuggestionUse).toHaveBeenCalledExactlyOnceWith(view.extension.id, view.extension.revision, 123);
   else {
     expect(view.recordExtensionSuggestionUse).not.toHaveBeenCalled();
     expect(editor()).toBe("/sort-docs Sort the project documents.");
@@ -159,6 +193,7 @@ async function mount(options: { unavailable?: boolean; pending?: boolean; sendFa
     workspaces: [{ id: "workspace", targetId: "project", name: "Project", kind: "userProject", serverPath: "/project", trusted: true, dirty: false, revision: "1", entries: [] }]
   };
   const extension: ExtensionCatalogEntryView = { id: "extension_0123456789abcdef0123456789abcdef", revision: 7n,
+    pendingRecommendation: true, addedAt: 123,
     owner: { kind: "resource", resourceId: "extension-resource", discoveredRevision: "sha256:content", resourceRevision: 4n },
     source: "local", installed: true, installState: "installed", enabled: !options.unavailable,
     name: "Document organizer", description: "Organize documents", sidebarSupported: false, sidebarVisible: false,
@@ -189,7 +224,7 @@ async function mount(options: { unavailable?: boolean; pending?: boolean; sendFa
   const controller = { state, readNewSessionDraft: vi.fn(async () => draft), saveNewSessionDraft,
     readPendingExtensionUse: vi.fn(async () => undefined),
     listExtensions: vi.fn(async () => ({ revision: 7n, extensions: [extension], recoveredFromCorruption: false })), getExtension,
-    readRecentExtensionSuggestions: vi.fn(async () => []), recordExtensionSuggestionUse, savePendingExtensionSuggestion,
+    readExtensionSuggestionHistory: vi.fn(async () => ({ recentIds: [], usedInstallations: {} })), recordExtensionSuggestionUse, savePendingExtensionSuggestion,
     readPendingExtensionSuggestion: vi.fn(async () => stored), compareAndSetPendingExtensionSuggestion, consumePendingExtensionSuggestion,
     prepareTargetWorkspace: vi.fn(async () => undefined), navigate,
     probeTargetWorktree: vi.fn(async (targetId: string) => ({ targetId, eligibility: "unavailable", canRefreshRemote: false })),

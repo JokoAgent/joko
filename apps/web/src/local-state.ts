@@ -2434,17 +2434,21 @@ export class LocalState {
       : undefined;
   }
 
-  async readRecentExtensionSuggestions(scope: string): Promise<readonly string[]> {
-    return normalizeRecentExtensionSuggestions(await this.get<unknown>(DRAFT_STORE, recentExtensionSuggestionsKey(scope)));
+  async readExtensionSuggestionHistory(scope: string): Promise<ExtensionSuggestionHistory> {
+    return extensionSuggestionHistory(await this.get<unknown>(DRAFT_STORE, recentExtensionSuggestionsKey(scope)));
   }
 
-  async recordExtensionSuggestionUse(scope: string, extensionId: string): Promise<void> {
+  async recordExtensionSuggestionUse(scope: string, extensionId: string, pendingAddedAt?: number): Promise<void> {
     if (!validExtensionId(extensionId)) throw new Error("A valid Extension identity is required.");
     const transaction = this.#database.transaction(DRAFT_STORE, "readwrite");
     const store = transaction.objectStore(DRAFT_STORE);
     const key = recentExtensionSuggestionsKey(scope);
-    const current = normalizeRecentExtensionSuggestions(await requestResult<unknown>(store.get(key)));
-    store.put([extensionId, ...current.filter((candidate) => candidate !== extensionId)].slice(0, 5), key);
+    const current = extensionSuggestionHistory(await requestResult<unknown>(store.get(key)));
+    const usedInstallations = { ...current.usedInstallations };
+    if (pendingAddedAt !== undefined && Number.isSafeInteger(pendingAddedAt) && pendingAddedAt >= 0) {
+      usedInstallations[extensionId] = Math.max(pendingAddedAt, usedInstallations[extensionId] ?? 0);
+    }
+    store.put({ recentIds: [extensionId, ...current.recentIds.filter(id => id !== extensionId)].slice(0, 5), usedInstallations }, key);
     await transactionDone(transaction);
   }
 
@@ -3148,6 +3152,25 @@ export function normalizePendingExtensionSuggestion(value: unknown): PendingExte
     backendId: record["backendId"],
     ...(record["targetId"] === undefined ? {} : { targetId: record["targetId"] })
   };
+}
+
+export interface ExtensionSuggestionHistory {
+  readonly recentIds: readonly string[];
+  readonly usedInstallations: Readonly<Record<string, number>>;
+}
+
+function extensionSuggestionHistory(value: unknown): ExtensionSuggestionHistory {
+  const record = value && typeof value === "object" ? value as Record<string, unknown> : {};
+  const uses = record.usedInstallations;
+  const usedInstallations: Record<string, number> = {};
+  if (uses && typeof uses === "object" && !Array.isArray(uses)) {
+    for (const [id, addedAt] of Object.entries(uses)) {
+      if (validExtensionId(id) && typeof addedAt === "number" && Number.isSafeInteger(addedAt) && addedAt >= 0) {
+        usedInstallations[id] = addedAt;
+      }
+    }
+  }
+  return { recentIds: normalizeRecentExtensionSuggestions(record.recentIds), usedInstallations };
 }
 
 export function normalizeRecentExtensionSuggestions(value: unknown): readonly string[] {

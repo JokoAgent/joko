@@ -256,11 +256,16 @@ describe("owner-scoped delayed-create drafts", () => {
     const memory = memoryDatabase();
     const state = Reflect.construct(LocalState as unknown as Function, [memory.database]) as LocalState;
     const ids = Array.from({ length: 6 }, (_, index) => `extension_${index.toString(16).padStart(32, "0")}`);
+    await state.recordExtensionSuggestionUse("owner", ids[0]!, 12);
     for (const id of ids) await state.recordExtensionSuggestionUse("owner", id);
     await state.recordExtensionSuggestionUse("owner", ids[2]!);
-    expect(await state.readRecentExtensionSuggestions("owner")).toEqual([
-      ids[2], ids[5], ids[4], ids[3], ids[1]
-    ]);
+    expect(await state.readExtensionSuggestionHistory("owner")).toEqual({
+      recentIds: [ids[2], ids[5], ids[4], ids[3], ids[1]], usedInstallations: { [ids[0]!]: 12 }
+    });
+    expect(await state.readExtensionSuggestionHistory("other")).toEqual({ recentIds: [], usedInstallations: {} });
+    await state.recordExtensionSuggestionUse("owner", ids[0]!, 32);
+    await state.recordExtensionSuggestionUse("owner", ids[0]!, 12);
+    expect((await state.readExtensionSuggestionHistory("owner")).usedInstallations).toEqual({ [ids[0]!]: 32 });
   });
 
   it("restores bounded attachment bytes and opaque approved-directory IDs without paths", () => {

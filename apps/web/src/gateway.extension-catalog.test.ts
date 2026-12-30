@@ -33,7 +33,7 @@ afterEach(() => {
 
 describe("Extension catalog gateway", () => {
   it("projects the host addition date and exact recent rank and binds a Desktop use to its revision", async () => {
-    const entry = { ...protoExtension(1), recentIndex: 0, addedAt: { seconds: 1_800_000_000n, nanos: 123_000_000 },
+    const entry = { ...protoExtension(1), recentIndex: 0, pendingRecommendation: true, addedAt: { seconds: 1_800_000_000n, nanos: 123_000_000 },
       packageUpdatedAt: { seconds: 1_800_000_001n, nanos: 456_000_000 } };
     const accepted = vi.fn();
     const gateway = await mount(async (method, input) => {
@@ -48,7 +48,7 @@ describe("Extension catalog gateway", () => {
     });
     try {
       const original = (await gateway.listExtensions()).extensions[0]!;
-      expect(original).toMatchObject({ addedAt: 1_800_000_000_123, packageUpdatedAt: 1_800_000_001_456, recentIndex: 0 });
+      expect(original).toMatchObject({ addedAt: 1_800_000_000_123, packageUpdatedAt: 1_800_000_001_456, recentIndex: 0, pendingRecommendation: true });
       await gateway.recordExtensionSuggestionUse(original.id, original.revision);
       expect(accepted).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ case: "recordExtensionSuggestionUse",
         value: expect.objectContaining({ extensionId: original.id, expectedRevision: expect.objectContaining({ value: original.revision }) }) }));

@@ -387,7 +387,6 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
   const [recommendationRetryRevision, setRecommendationRetryRevision] = useState(0);
   const [recommendationHydrationRetryRevision, setRecommendationHydrationRetryRevision] = useState(0);
   const [recommendationRestored, setRecommendationRestored] = useState(false);
-  const [newlyInstalledExtensionId, setNewlyInstalledExtensionId] = useState<string>();
   const recommendationFlightRef = useRef<object | undefined>(undefined);
   const [workspacePreparationOwnerScope, setWorkspacePreparationOwnerScope] = useState<object>();
   const [workspacePreparationState, setWorkspacePreparationState] = useState<"idle" | "loading" | "ready" | "error">("idle");
@@ -749,7 +748,7 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
     && (selection?.kind === "target" ? item.targetId === selection.targetId : item.projectId === undefined))?.id;
   const suggestionContextKey = selection === undefined ? undefined : newSessionSuggestionContext(controller, snapshot, selection, recommendationReturn?.runtimeSessionId);
   const suggestionContextRef = useRef(suggestionContextKey); suggestionContextRef.current = suggestionContextKey;
-  const extensionSuggestions = useNewSessionExtensionSuggestions(controller, suggestionContextKey, suggestionCatalogRuntimeSessionId, newlyInstalledExtensionId, snapshot.extensionCatalogRevision, selected?.id);
+  const extensionSuggestions = useNewSessionExtensionSuggestions(controller, suggestionContextKey, suggestionCatalogRuntimeSessionId, snapshot.extensionCatalogRevision, selected?.id);
   const applicableExtensionSuggestions = useMemo(() => backend === undefined ? [] : extensionSuggestions.extensions.filter((entry) =>
     extensionSuggestionApplicable(entry, { backendId: backend.id, ...(selected === undefined ? {} : { targetId: selected.id }), resources: snapshot.resources })
   ), [extensionSuggestions.extensions, backend?.id, selected?.id, snapshot.resources]);
@@ -3217,7 +3216,10 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
       }
       if (ready !== undefined) {
         const nextDocument = replaceSuggestionPrompt(extensionSuggestionPrompt(extension, recommendation, item.prompt));
-        await submit(nextDocument, () => { void sourceController.recordExtensionSuggestionUse(extension.id, extension.revision).catch(() => undefined); }, suggestionFirstInputGuard(pending, sourceController));
+        await submit(nextDocument, () => {
+          void sourceController.recordExtensionSuggestionUse(extension.id, extension.revision,
+            extension.pendingRecommendation ? extension.addedAt : undefined).catch(() => undefined);
+        }, suggestionFirstInputGuard(pending, sourceController));
         return;
       }
       await enqueueNewSessionDraftSave(draftSaveChainRef, { current: sourceController }, frozenDraft);
@@ -3267,9 +3269,11 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
       if (!isCurrent()) return;
       setRecommendationReturn(undefined);
       if (consumed === undefined) { setDraftError(t("extensions.recommendationExpired")); return; }
-      setNewlyInstalledExtensionId(extension.id);
       const nextDocument = replaceSuggestionPrompt(extensionSuggestionPrompt(extension, pending.recommendation, pending.selectedPrompt));
-      await submitRef.current(nextDocument, () => { void sourceController.recordExtensionSuggestionUse(extension.id, extension.revision).catch(() => undefined); }, suggestionFirstInputGuard(pending, sourceController));
+      await submitRef.current(nextDocument, () => {
+        void sourceController.recordExtensionSuggestionUse(extension.id, extension.revision,
+          extension.pendingRecommendation ? extension.addedAt : undefined).catch(() => undefined);
+      }, suggestionFirstInputGuard(pending, sourceController));
     })().catch((error: unknown) => {
       if (isCurrent()) { setDraftError(messageOf(error)); setRecommendationRetry(true); }
     }).finally(() => {
