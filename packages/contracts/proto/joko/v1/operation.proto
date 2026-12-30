@@ -929,6 +929,14 @@ message SetSessionSnoozeMutation {
 }
 
 // A controller's cached host-clock anchors. Only the original task incarnation may apply the intent.
+// A manual read is independent of task disposition. Name only attention
+// and terminal schedule runs actually observed on this task.
+message TaskInboxRead {
+  EventCursor through_cursor = 1;
+  SessionAttentionAcknowledgementIntent intent = 2;
+  repeated MarkScheduleRunReadMutation runs = 3;
+}
+
 message ApplyOfflineInboxIntentMutation {
   string session_id = 1;
   string backend_id = 2;
@@ -943,6 +951,7 @@ message ApplyOfflineInboxIntentMutation {
     bool complete = 10;
     // The exact handled_at from the owner projection, never the client clock.
     google.protobuf.Timestamp reopen = 11;
+    TaskInboxRead read = 13;
   }
   optional string retention_key = 12;
 }

@@ -1,7 +1,7 @@
 import { create } from "@bufbuild/protobuf";
 import { timestampFromMs } from "@bufbuild/protobuf/wkt";
 import { expect, it, vi } from "vitest";
-import { OperationSchema, OperationState } from "./gen/joko/v1/operation_pb.js";
+import { OperationSchema, OperationState, SessionAttentionAcknowledgementIntent } from "./gen/joko/v1/operation_pb.js";
 import { EntityKind } from "./gen/joko/v1/common_pb.js";
 import { ScheduleSchema, ScheduleState, SessionSchema } from "./gen/joko/v1/runtime_pb.js";
 import { classifyTaskInbox, inboxCompletionView, retainedInboxCompletion } from "./task-inbox.js";
@@ -37,9 +37,42 @@ function storage() {
 }
 function receipt(row: OfflineInboxEntry, connectionId = "connection") {
   return create(OperationSchema, { operationId: row.operationId, connectionId, state: OperationState.SUCCEEDED,
-    mutation: { payload: { case: "applyOfflineInboxIntent", value: offlineInboxMutation(row) } } });
+    mutation: { payload: { case: "applyOfflineInboxIntent", value: offlineInboxMutation(row) } },
+    result: { payload: { case: "acknowledgement", value: {} } } });
 }
 const signal = () => new AbortController().signal;
+
+it("keeps an offline inbox read separate from snooze and replays only the observed cursor and schedule results", async () => {
+  const driver = storage(), journal = new OfflineInboxJournal(driver, owner);
+  const cursor = { generation: "0", sequence: "9007199254740993", opaqueToken: "observed", error: true };
+  const runs = [{ scheduleId: "schedule", triggerId: "9007199254740995" }];
+  const read = { ...entry, operationId: "explicit-read", retentionKey: "binding", choice: { cursor, runs } };
+  await journal.queue(entry, false);
+  await journal.queue(read, false);
+  const fresh = new OfflineInboxJournal(driver, owner);
+  expect(await fresh.list()).toEqual([entry, read]);
+  const intent = offlineInboxMutation(read);
+  expect(intent.choice).toMatchObject({ case: "read", value: { throughCursor: { generation: 0n, sequence: 9007199254740993n, opaqueToken: "observed" },
+    intent: SessionAttentionAcknowledgementIntent.EXPLICIT, runs: [{ ...runs[0], dismissFailure: true }] } });
+  expect(offlineInboxDecision(intent, { ...anchor, retentionKey: "binding" }, 500)).toBe("apply");
+  expect(offlineInboxDecision(intent, { ...anchor, retentionKey: "changed" }, 500)).toBe("superseded");
+  expect(offlineInboxDecision(intent, { ...anchor, retentionKey: "binding", activityAt: 101 }, 500)).toBe("superseded");
+  for (const choice of [{ runs: [] }, { cursor: { ...cursor, sequence: "0" }, runs }, { runs: [...runs, ...runs] }]) {
+    await expect(journal.queue({ ...read, choice }, false)).rejects.toThrow("identity");
+  }
+  await fresh.cancel(entry.operationId);
+  const submit = vi.fn(async () => receipt({ ...read, choice: { runs } }));
+  await fresh.replay("connection", signal(), { read: vi.fn(), submit, definitive: () => false });
+  expect(submit).toHaveBeenCalledExactlyOnceWith(read.operationId, intent);
+  expect(await fresh.list()).toEqual([{ ...read, sent: true }]);
+  const unconfirmed = receipt(read);
+  unconfirmed.result = undefined;
+  await fresh.replay("connection", signal(), { read: async () => unconfirmed, submit, definitive: () => false });
+  expect(await fresh.list()).toEqual([{ ...read, sent: true }]);
+  await fresh.replay("connection", signal(), { read: async () => receipt(read), submit, definitive: () => false });
+  expect(submit).toHaveBeenCalledTimes(1);
+  expect(await fresh.list()).toEqual([]);
+});
 
 it("keeps a retained inbox completion bound to the task generation and the pin or followed schedule revision", () => {
   const task = create(SessionSchema, { sessionId: "task", backendId: "backend", targetId: "target", nativeBinding: { runtimeGeneration: 3n },

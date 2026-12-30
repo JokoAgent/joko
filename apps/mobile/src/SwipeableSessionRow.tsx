@@ -47,7 +47,7 @@ export function SwipeableSessionRow({
   const reducedMotion = useReducedMotion();
   const translateX = useRef(new Animated.Value(0)).current;
   const rowKey = useId() + ":" + session.sessionId;
-  const leftDisabled = disabled || inbox?.offline === true;
+  const leftDisabled = disabled || inbox?.offline === true && !onMarkRead;
   const primary = inbox?.primary;
   const hasPrimary = !inbox || session.archived || !!primary;
   const hasSecondary = !inbox || !session.archived && primary?.label !== "taskInbox.reopen";
@@ -137,7 +137,7 @@ export function SwipeableSessionRow({
           submitPrimary();
           break;
         case "reveal-pin":
-          animateTo(onMarkRead === undefined ? PIN_OFFSET : READ_AND_PIN_OFFSET);
+          animateTo(onMarkRead === undefined || inbox?.offline ? PIN_OFFSET : READ_AND_PIN_OFFSET);
           break;
         case "reveal-options":
           animateTo(hasPrimary && hasSecondary ? OPTIONS_OFFSET : -PIN_OFFSET);
@@ -147,7 +147,7 @@ export function SwipeableSessionRow({
       }
     },
     onPanResponderTerminate: close
-  }), [owner, disabled, leftDisabled, primary, primaryDisabled, hasPrimary, hasSecondary, onArchive, onMarkRead,
+  }), [owner, disabled, leftDisabled, inbox?.offline, primary, primaryDisabled, hasPrimary, hasSecondary, onArchive, onMarkRead,
     reducedMotion, registry, rowKey, session, translateX]);
 
   return <View style={styles.shell} onLayout={({ nativeEvent: { layout } }) => {
@@ -159,21 +159,21 @@ export function SwipeableSessionRow({
     translateX.setValue(0);
     registry.onRowClose(rowKey);
   }}>
-    {!inbox?.offline && <View style={styles.leftActions}>
+    {(!inbox?.offline || onMarkRead) && <View style={styles.leftActions}>
       {onMarkRead !== undefined && <Pressable accessibilityRole="button" accessibilityLabel={mobileMessage(locale, "home.markTaskRead")}
         accessibilityState={{ disabled }} disabled={disabled}
         onPress={() => commit(() => onMarkRead(session))}
         style={({ pressed }) => [styles.actionButton, { backgroundColor: colors.surface }, pressed && styles.pressed]}>
         <Text style={[styles.actionText, { color: colors.ink }]}>{mobileMessage(locale, "home.markTaskRead")}</Text>
       </Pressable>}
-      <Pressable accessibilityRole="button" accessibilityLabel={mobileMessage(locale,
+      {!inbox?.offline && <Pressable accessibilityRole="button" accessibilityLabel={mobileMessage(locale,
         session.pinned ? "home.swipe.unpinTask" : "home.swipe.pinTask")}
         accessibilityState={{ disabled }} disabled={disabled}
         onPress={() => commit(() => onTogglePin(session))}
         style={({ pressed }) => [styles.actionButton, { backgroundColor: colors.accent }, pressed && styles.pressed]}>
         <Text style={[styles.actionText, styles.darkText]}>{mobileMessage(locale,
           session.pinned ? "common.unpin" : "common.pin")}</Text>
-      </Pressable>
+      </Pressable>}
     </View>}
     <View style={styles.rightActions}>
       {hasSecondary && <Pressable accessibilityRole="button" accessibilityLabel={mobileMessage(locale, secondaryLabel)}

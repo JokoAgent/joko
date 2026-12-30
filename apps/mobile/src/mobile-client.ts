@@ -27,7 +27,7 @@ import { clipBareHttpAutolinkText } from "./mobile-markdown-url-boundary";
 import { clone, create, equals, fromJsonString, toBinary } from "@bufbuild/protobuf";
 import { timestampFromDate, timestampFromMs, timestampMs } from "@bufbuild/protobuf/wkt";
 import { inboxCompletionView, sameInboxCompletion, type InboxCompletionView, inboxCompletionTime, retainedInboxCompletion, inboxActivityFromSchedules, OfflineInboxJournal, offlineInboxOwner, SessionSnoozeSchema,
-  type OfflineInboxChoice, type OfflineInboxEntry } from "@joko/contracts";
+  offlineInboxMutation, type OfflineInboxChoice, type OfflineInboxEntry } from "@joko/contracts";
 import { SetSessionSnoozeMutationSchema, type TaskSnoozeChoice } from "@joko/contracts";
 import { MobileTaskOutboxStore, mobileTaskOutboxHistoryDeleted, mobileTaskOutboxHistoryMatches, mobileTaskOutboxModel,
   mobileTaskOutboxOwnerMatches, mobileTaskOutboxQueueMatches, mobileTaskOutboxSessionMatches,
@@ -109,7 +109,7 @@ import { mobileVoiceCredentialBindingChanged, type MobileVoiceSettingsTransport 
 import { McpAppNativeOperation, McpAppOperation, McpAppNativeServiceOperateRequestSchema, McpAppServiceOperateRequestSchema } from "@joko/contracts";
 import { mobileDeviceNameSource, validMobileDeviceName, type MobileDeviceNameSourceProvider } from "./mobile-device-name";
 import { mobileAttentionKey, mobileSessionAttention, mobileViewedSessionAttention, mobileViewedTaskProjection,
-  mobileViewedTaskReplay, type MobileSessionAttention } from "./mobile-session-attention";
+  mobileInboxRead, mobileInboxReadProjection, sameMobileInboxRead, mobileViewedTaskReplay, type MobileInboxRead, type MobileSessionAttention } from "./mobile-session-attention";
 import { resolveMobileMessageForkSource, type MobileMessageForkSource } from "./mobile-message-fork";
 import {
   assertMobileWorkspaceRewindPreview, mobileMessageChangeSet, mobileMessageRewindIdle, mobileRewindCapability,
@@ -18959,8 +18959,9 @@ export class MobileClient {
   offlineInboxProjection(): Snapshot | undefined {
     const owner = this.#state.owner, entries = this.offlineInboxEntries();
     if (!owner || !entries.length || !this.canQueueOfflineInbox()) return owner;
-    return { ...owner, sessions: owner.sessions.map(session => {
-      const row = entries.find(item => item.sessionId === session.sessionId && item.generation === session.nativeBinding?.runtimeGeneration.toString()
+    const projected = mobileInboxReadProjection(this.viewedTaskAttentionProjection(owner)!, entries, this.now());
+    return { ...projected, sessions: projected.sessions.map(session => {
+      const row = entries.find(item => typeof item.choice !== "object" && item.sessionId === session.sessionId && item.generation === session.nativeBinding?.runtimeGeneration.toString()
         && item.backendId === session.backendId && item.targetId === session.targetId);
       if (!row) return session;
       if (row.choice === "reopen" || row.choice === "complete" && session.inboxCompletion?.keepOpen) return session;
@@ -18968,6 +18969,42 @@ export class MobileClient {
       return { ...session, snooze: row.choice === "wake" ? undefined : create(SessionSnoozeSchema, {
         setAt: timestampFromMs(row.createdAt), until: typeof row.choice === "number" ? timestampFromMs(row.choice) : undefined }) };
     }) };
+  }
+
+  inboxReadSourceKey(): string | undefined {
+    const ctx = this.#offlineInboxContext(), owner = this.#state.owner;
+    if (!ctx || !this.#foreground || owner?.scope?.kind.case !== "owner" || owner.server?.serverId !== ctx.profile.serverId
+      || (!this.canQueueOfflineInbox() && !this.sessionAttentionOwnerKey())) return;
+    return JSON.stringify([pairedOwnerDigest(ctx.profile), this.#epoch, owner.generation.toString(), this.#state.status]);
+  }
+
+  async markInboxRead(source: string, observed: MobileInboxRead): Promise<boolean> {
+    const ctx = this.#offlineInboxContext(), owner = this.viewedTaskAttentionProjection(this.offlineInboxProjection());
+    const task = owner?.sessions.find(item => item.sessionId === observed.sessionId);
+    if (!ctx || this.inboxReadSourceKey() !== source || !task
+      || !sameMobileInboxRead(mobileInboxRead(owner, task, this.now()), observed)) return false;
+    const flight = JSON.stringify([source, observed.sessionId, observed.choice]);
+    if (this.#sessionAttentionFlights.has(flight)) return false;
+    this.#sessionAttentionFlights.add(flight);
+    try {
+      const entry = { ...observed, createdAt: this.now(), operationId: this.newId(), sent: false };
+      if (this.canQueueOfflineInbox()) {
+        await ctx.journal.queue(entry, false);
+        await this.#loadOfflineInbox();
+        if (this.#offlineInboxContext()?.owner !== ctx.owner) return false;
+        if (this.#state.status === "connected" && this.#credential) await this.#replayOfflineInbox(this.#credential, this.#epoch);
+        return true;
+      }
+      const credential = this.#ready(), signal = this.#abort!.signal;
+      const mutation = create(OperationMutationSchema, { payload: { case: "applyOfflineInboxIntent", value: offlineInboxMutation(entry) } });
+      const result = await this.network.submit(credential, entry.operationId, mutation, signal);
+      if (this.inboxReadSourceKey() !== source || signal.aborted) return false;
+      if (result.connectionId !== credential.connectionId || result.operationId !== entry.operationId
+        || result.state !== OperationState.SUCCEEDED || !result.mutation || !equals(OperationMutationSchema, mutation, result.mutation)
+        || result.result?.payload.case !== "acknowledgement") throw new Error(result.error?.message || "The task read receipt could not be confirmed.");
+      this.#scheduleProjection(this.#epoch, credential);
+      return true;
+    } finally { this.#sessionAttentionFlights.delete(flight); }
   }
 
   async #loadOfflineInbox(): Promise<void> {

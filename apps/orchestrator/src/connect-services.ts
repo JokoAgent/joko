@@ -20320,19 +20320,18 @@ async function releaseRevokedBrowserTakeover(
 function evaluateOfflineInbox(dependencies: ConnectServiceDependencies, intent: contract.ApplyOfflineInboxIntentMutation) {
   const stored = dependencies.store.getSession(intent.sessionId), session = stored.descriptor;
   const ordinary = dependencies.sessionHost.canSnoozeSession(stored);
-  const completion = intent.choice.case === "complete" || intent.choice.case === "reopen";
-  const state = completion ? ownerInboxStatus(dependencies.store, session, ordinary) : undefined;
-  // Old clients have no proof of the particular live checkout, attached
-  // conversation or earlier completion that they are about to handle.
+  const needsRetention = intent.choice.case === "complete" || intent.choice.case === "reopen" || intent.choice.case === "read";
+  const state = needsRetention ? ownerInboxStatus(dependencies.store, session, ordinary) : undefined;
+  // Require proof of the original checkout, binding or earlier disposition.
   if (state && !intent.retentionKey && (session.worktree || state.messagingBinding
     || dependencies.store.inboxHandlingRecord(session.id))) return "superseded";
   return contract.offlineInboxDecision(intent, {
     retentionKey: state?.retentionKey, handledAt: state?.handledAt,
     sessionId: session.id, backendId: session.backendId, targetId: session.targetId,
-    generation: session.binding.generation.toString(), activityAt: completion && session.attention?.unread
+    generation: session.binding.generation.toString(), activityAt: needsRetention && session.attention?.unread
       ? Math.max(session.updatedAt, session.attention.updatedAt) : session.updatedAt,
     userInputAt: dependencies.store.findLatestVisibleUserMessageAt(session.id), snooze: session.snooze,
-    archived: session.archived || session.deletedAt !== undefined, allowed: completion ? state !== undefined : ordinary
+    archived: session.archived || session.deletedAt !== undefined, allowed: needsRetention ? state !== undefined : ordinary
   }, (dependencies.now ?? Date.now)());
 }
 
@@ -20365,6 +20364,46 @@ async function dispatchMutation(
     const intent = payload.value;
     if (!intent.sessionId || !intent.backendId || !intent.targetId || !intent.runtimeGeneration || !intent.basedOnActivityAt
       || !intent.choice.case || intent.choice.case !== "until" && !intent.choice.value) throw invalidArgument("The original inbox task and choice are required.");
+    if (intent.choice.case === "read") {
+      const read = intent.choice.value, disposition = contract.SessionAttentionAcknowledgementIntent;
+      const through = read.throughCursor && fromProtoEventCursor(read.throughCursor);
+      const at = fromProtoTimestamp(intent.basedOnActivityAt, "offline_inbox.based_on_activity_at")!;
+      if (!intent.retentionKey || (!through && !read.runs.length)
+        || (through ? through.sequence <= 0n || through.generation > BigInt(Number.MAX_SAFE_INTEGER)
+          || (read.intent !== disposition.VIEWED && read.intent !== disposition.EXPLICIT) : read.intent !== disposition.UNSPECIFIED)
+        || read.runs.some(run => !run.scheduleId || !run.dismissFailure)
+        || new Set(read.runs.map(run => run.triggerId)).size !== read.runs.length) {
+        throw invalidArgument("Mark as read requires the original task and its observed reminders.");
+      }
+      return presented(await host.mutate({ operationId, connection, kind: "applyOfflineInboxIntent", body: mutation,
+        commit: store => {
+          if (evaluateOfflineInbox(dependencies, intent) !== "apply") {
+            throw new ConnectError("The original task or its unread activity changed.", Code.FailedPrecondition);
+          }
+          // Validate the entire selection before acknowledging any part. A later
+          // trigger on the same task is never included by a time range.
+          const runs = read.runs.map(run => {
+            requirePublicSchedule(store, run.scheduleId);
+            const record = store.getScheduleRun(scheduleHistoryTriggerId(run.triggerId));
+            assertScheduleHistoryOwnership(record.scheduleId, run.scheduleId);
+            if (record.sessionId !== intent.sessionId || record.finishedAt === undefined || record.finishedAt > at
+              || !unreadScheduleHistoryStatus(record.status)) {
+              throw new ConnectError("The schedule result does not belong to this task view.", Code.FailedPrecondition);
+            }
+            return record;
+          });
+          if (through) {
+            if (store.getBackend(intent.backendId).descriptor.capabilities.get("session.attention")?.supported !== true) {
+              throw new ConnectError("Backend does not support session.attention.", Code.FailedPrecondition);
+            }
+            store.acknowledgeSessionAttention({ sessionId: intent.sessionId, generation: Number(through.generation),
+              throughCursor: through.sequence, intent: read.intent === disposition.EXPLICIT ? "explicit" : "viewed",
+              traceId: `attention-ack:${operationId}`, operationId });
+          }
+          for (const run of runs) store.markScheduleRunRead(run.scheduleId, run.id, undefined, "explicit");
+          return { accepted: true, resultCase: "acknowledgement" } satisfies OperationOutcome;
+        } }));
+    }
     if (intent.choice.case === "complete" || intent.choice.case === "reopen") {
       const session = dependencies.store.getSession(intent.sessionId).descriptor;
       const reopen = intent.choice.case === "reopen" ? fromProtoTimestamp(intent.choice.value, "offline_inbox.reopen") : undefined;

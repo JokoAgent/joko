@@ -85,6 +85,7 @@ const setSessionPinned = vi.fn<MobileClient["setSessionPinned"]>(async () => tru
 const playTaskFeedback = vi.fn(async (_kind: string) => true);
 const markSessionUnread = vi.fn<MobileClient["markSessionUnread"]>(async () => true);
 const acknowledgeSessionAttention = vi.fn<MobileClient["acknowledgeSessionAttention"]>(async () => true);
+const markInboxRead = vi.fn<MobileClient["markInboxRead"]>(async () => true);
 const completeRetainedInboxTask = vi.fn<MobileClient["completeRetainedInboxTask"]>(async () => true);
 const setSessionSnooze = vi.fn<MobileClient["setSessionSnooze"]>(async () => true);
 const canQueueOfflineInbox = vi.fn(() => false);
@@ -207,6 +208,7 @@ const client = new Proxy({
   partnerProfileTransport: () => learningPartner ? { ownerKey: "original-partner-owner" } : undefined,
   taskDraftProfileId: () => state.activeProfileId,
   sessionAttentionOwnerKey: () => state.status === "connected" ? `${state.activeProfileId}/${state.owner?.generation}` : undefined,
+  inboxReadSourceKey: () => `${state.activeProfileId}/${state.owner?.generation}/${state.status}`, markInboxRead,
   markSessionUnread,
   acknowledgeSessionAttention,
   taskHeaderSourceKey: () => state.status === "connected" && state.selectedId ? `${state.activeProfileId}/${state.selectedId}/${headerSourceEpoch}` : undefined,
@@ -486,6 +488,7 @@ beforeEach(async () => {
   projectPresentationKey.mockReset();
   projectPhoto.mockReset();
   acknowledgeSessionAttention.mockClear();
+  markInboxRead.mockClear();
   completeRetainedInboxTask.mockClear();
   setSessionSnooze.mockClear();
   canQueueOfflineInbox.mockReturnValue(false);
@@ -915,6 +918,31 @@ it("shows unread task attention and sends the menu action for its original curso
   expect(acknowledgeSessionAttention).toHaveBeenCalledExactlyOnceWith("profile/1", "current", expect.objectContaining({
     kind: SessionAttentionKind.DONE, cursor: expect.objectContaining(attentionCursor)
   }), { kind: "manual" });
+});
+
+it("offers the same original cursor for offline inbox swipes and manual reads without archiving or pinning", async () => {
+  const { owner } = unreadTaskProjection();
+  const session = create(SessionSchema, { ...owner.sessions.find(task => task.sessionId === "current")!, backendId: "backend", targetId: "target",
+    nativeBinding: create(NativeSessionBindingSchema, { runtimeGeneration: 7n }), lastActivityAt: create(TimestampSchema, { seconds: 1n }),
+    inboxCompletion: create(SessionInboxCompletionSchema, { retentionKey: "binding" }) });
+  owner.sessions = [session];
+  canQueueOfflineInbox.mockReturnValue(true);
+  await render({ state: { ...state, status: "offline", owner } });
+  const section = homeListProps.sections.find(row => row.data.length)!;
+  const element = homeListProps.renderItem({ section, item: section.data[0], index: 0 }) as {
+    props: import("./SwipeableSessionRow").SwipeableSessionRowProps };
+  expect(element.props.disabled).toBe(false);
+  expect(element.props.inbox?.offline).toBe(true);
+  await act(async () => element.props.onMarkRead!(session));
+  await option("Mark as read");
+  expect(markInboxRead).toHaveBeenCalledTimes(2);
+  expect(markInboxRead.mock.calls[0]).toEqual(markInboxRead.mock.calls[1]);
+  expect(markInboxRead.mock.calls[0]).toMatchObject(["profile/1/offline", { sessionId: "current", retentionKey: "binding",
+    generation: "7", choice: { cursor: { sequence: "6", opaqueToken: "task-attention-6", error: false }, runs: [] } }]);
+  expect(acknowledgeSessionAttention).not.toHaveBeenCalled();
+  expect(setSessionArchived).not.toHaveBeenCalled();
+  expect(setSessionPinned).not.toHaveBeenCalled();
+  expect(queueOfflineInbox).not.toHaveBeenCalled();
 });
 
 it("wakes a Partner conversation online without offering ordinary completion or an offline change", async () => {

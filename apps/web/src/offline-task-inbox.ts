@@ -35,12 +35,12 @@ async function queueOfflineInboxChoice(journal: OfflineInboxJournal, source: Inb
 }
 
 export function findOfflineInboxEntry(session: InboxTaskView, entries: readonly OfflineInboxEntry[]): OfflineInboxEntry | undefined {
-  return entries.find(item => item.sessionId === session.id && item.generation === session.generation.toString()
+  return entries.find(item => typeof item.choice !== "object" && item.sessionId === session.id && item.generation === session.generation.toString()
     && item.targetId === session.targetId && item.backendId === session.backendId);
 }
 
 export function projectOfflineInboxChoice<T extends InboxTaskView>(session: T, row: OfflineInboxEntry | undefined): T {
-  if (!row) return session;
+  if (!row || typeof row.choice === "object") return session;
   if (row.choice === "reopen" || row.choice === "complete" && session.inboxCompletion?.keepOpen) return session;
   if (row.choice === "complete") return { ...session, archived: true, pinned: false, snooze: undefined };
   return { ...session, snooze: row.choice === "wake" ? undefined : { setAt: row.createdAt, until: typeof row.choice === "number" ? row.choice : undefined } };

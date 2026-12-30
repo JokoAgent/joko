@@ -204,7 +204,7 @@ import {
 import { MobileKeyboardAvoidingView, useMobileKeyboardState } from "./MobileKeyboardAvoidingView";
 import { usesBottomMobileSearch } from "./keyboard-layout";
 import { mobileCodexReconnect, timelineRows, type TimelineRow } from "./timeline";
-import { mobileAttentionKey, mobileSessionAttention, mobileViewedSessionAttention, type MobileSessionAttention } from "./mobile-session-attention";
+import { mobileAttentionKey, mobileInboxRead, mobileSessionAttention, mobileViewedSessionAttention, type MobileSessionAttention } from "./mobile-session-attention";
 import { MobileThinkingCard } from "./MobileThinkingCard";
 import { MobileWorkGroupCard } from "./MobileWorkGroupCard";
 import { MobilePlanCard } from "./MobilePlanCard";
@@ -1996,7 +1996,20 @@ export function SessionsScreen({ colors, state, locale, onNew, onSelect, onMenu,
     && homeScopeRef.current === homeScopeKey && mobileHomeSourceKey(client.state) === homeScopeKey;
   const togglePin = (session: Session): void => runMutation(() => client.setSessionPinned(session.sessionId, !session.pinned,
     taskActionFeedback("selection", taskActionCurrent).confirm));
+  const inboxReadSource = offlineInboxAvailable || listSnapshot?.schedules.length ? client.inboxReadSourceKey() : undefined;
+  const inboxRead = (session: Session | undefined) => {
+    if (!session || !inboxReadSource) return;
+    const observed = mobileInboxRead(listSnapshot, session);
+    if (observed && (offlineInboxAvailable || observed.choice.runs.length)) return observed;
+  };
   const markSessionRead = (session: Session): void => {
+    const observed = inboxRead(session);
+    if (observed && inboxReadSource) {
+      if (!taskActionCurrent() || client.inboxReadSourceKey() !== inboxReadSource) return;
+      const feedback = taskActionFeedback("read", () => taskActionCurrent() && client.inboxReadSourceKey() === inboxReadSource);
+      runMutation(() => client.markInboxRead(inboxReadSource, observed).then(feedback.afterSave), true);
+      return;
+    }
     const expected = mobileSessionAttention(state.owner, session);
     if (!expected || !attentionOwnerKey || !foreground || !mountedRef.current || AppState.currentState !== "active"
       || homeScopeRef.current !== homeScopeKey || client.sessionAttentionOwnerKey() !== attentionOwnerKey) return;
@@ -2058,7 +2071,7 @@ export function SessionsScreen({ colors, state, locale, onNew, onSelect, onMenu,
   const applyOption = (session: Session, action: SessionOption): void => {
     if (action === "copy-link") {
       void copySessionLink(session);
-    } else if (state.status !== "connected" && !(offlineInboxAvailable && (action === "snooze" || action === "archive"))) {
+    } else if (state.status !== "connected" && !(offlineInboxAvailable && (action === "snooze" || action === "archive" || action === "mark-read"))) {
       return;
     } else if (action === "rename") {
       setRenameDraft(session.displayName);
@@ -2092,7 +2105,7 @@ export function SessionsScreen({ colors, state, locale, onNew, onSelect, onMenu,
   };
   const scheduleOption = (action: SessionOption): void => {
     if (state.status !== "connected" && (state.status !== "offline" || action !== "copy-link"
-      && !(offlineInboxAvailable && (action === "snooze" || action === "archive")))) {
+      && !(offlineInboxAvailable && (action === "snooze" || action === "archive" || action === "mark-read")))) {
       closeOptions();
       return;
     }
@@ -2306,13 +2319,14 @@ export function SessionsScreen({ colors, state, locale, onNew, onSelect, onMenu,
           : listStatusFilter === "archived" ? "home.empty.archived" : "home.empty.default")} colors={colors} />}
       renderItem={({ item, section }) => {
         const attention = mobileSessionAttention(state.owner, item.session);
+        const canMarkRead = attention !== undefined && attentionOwnerKey !== undefined || !!inboxRead(item.session);
         const workerSource = mobileWorkerSourceLabel(item.session, locale);
         const snooze = taskSnoozeDeadline(mobileTaskSnooze(item.session));
         const hasPairedDraft = item.session.sessionId !== currentSessionId && !item.session.archived
           && pairedDraftSessionIds?.has(item.session.sessionId) === true;
         const keepActive = item.session.inboxCompletion?.keepOpen === true || item.session.pinned || section.kind === "taskInbox" && mobileTaskFollowsActiveAutomation(state.owner, item.session);
         const inbox = section.kind === "taskInbox";
-        const pending = pendingInbox.some(row => row.sessionId === item.session.sessionId
+        const pending = pendingInbox.some(row => typeof row.choice !== "object" && row.sessionId === item.session.sessionId
           && row.generation === item.session.nativeBinding?.runtimeGeneration.toString());
         const primary = inbox && section.key !== "working" && !item.workerRunning && !item.session.archived
           && (item.session.inboxSnoozeAllowed || item.session.inboxCompletion?.keepOpen) ? {
@@ -2328,10 +2342,10 @@ export function SessionsScreen({ colors, state, locale, onNew, onSelect, onMenu,
             press: () => { if (taskActionCurrent()) applyOption(item.session, "snooze"); }
           } : undefined;
         return <SwipeableSessionRow session={item.session} registry={swipeRegistry} colors={colors} locale={locale}
-          inbox={inbox ? { scope: homeScopeKey, offline: offlineInboxAvailable, primary, snooze: snoozeAction } : undefined}
+          inbox={inbox || offlineInboxAvailable ? { scope: homeScopeKey, offline: offlineInboxAvailable, primary, snooze: snoozeAction } : undefined}
           onTogglePin={togglePin} onArchive={toggleArchive} onShowOptions={openOptions}
-          onMarkRead={attention !== undefined && attentionOwnerKey !== undefined ? markSessionRead : undefined}
-          disabled={state.status !== "connected" && !(offlineInboxAvailable && (primary || snoozeAction))}>
+          onMarkRead={canMarkRead ? markSessionRead : undefined}
+          disabled={state.status !== "connected" && !(offlineInboxAvailable && (primary || snoozeAction || canMarkRead))}>
           <View style={[styles.row, { backgroundColor: colors.surface,
             borderColor: item.session.sessionId === currentSessionId ? colors.accent : colors.border }]}>
             <Pressable disabled={state.busy && client.canOpenCachedTaskWhileConnecting?.(item.session.sessionId) !== true}
@@ -2362,8 +2376,9 @@ export function SessionsScreen({ colors, state, locale, onNew, onSelect, onMenu,
                     : sessionState(item.workerRunning && item.session.state === SessionState.IDLE ? SessionState.RUNNING : item.session.state, locale)}</Text></View>
             </Pressable>
             {pendingInbox.filter(row => row.sessionId === item.session.sessionId && row.generation === item.session.nativeBinding?.runtimeGeneration.toString()).map(row =>
-              <View key={row.operationId}><Text style={[styles.caption, { color: colors.muted }]}>{mobileMessage(locale, "taskInbox.pending")}</Text>
-                {!row.sent && <Action colors={colors} compact label={mobileMessage(locale, "common.cancel")}
+              <View key={row.operationId}><Text style={[styles.caption, { color: colors.muted }]}>{typeof row.choice === "object" && mobileMessage(locale, "home.markTaskRead") + " · "}{mobileMessage(locale, "taskInbox.pending")}</Text>
+                {!row.sent && <Action colors={colors} compact label={typeof row.choice === "object"
+                  ? mobileMessage(locale, "common.cancel") + " · " + mobileMessage(locale, "home.markTaskRead") : mobileMessage(locale, "common.cancel")}
                   onPress={() => runMutation(() => client.cancelOfflineInbox(row.operationId), true)} />}</View>)}
             {primary && <Action colors={colors} compact label={mobileMessage(locale, primary.label)}
               disabled={primary.disabled} onPress={primary.press} />}
@@ -2417,9 +2432,9 @@ export function SessionsScreen({ colors, state, locale, onNew, onSelect, onMenu,
             || mobileMessage(locale, "home.taskOptions")}</Text>
           <MenuRow label={mobileMessage(locale, "common.rename")} onPress={() => scheduleOption("rename")} colors={colors}
             disabled={state.status !== "connected"} />
-          {mobileSessionAttention(state.owner, optionsSession) !== undefined && <MenuRow
+          {(mobileSessionAttention(state.owner, optionsSession) !== undefined || inboxRead(optionsSession)) && <MenuRow
             label={mobileMessage(locale, "home.markTaskRead")} onPress={() => scheduleOption("mark-read")} colors={colors}
-            disabled={attentionOwnerKey === undefined} />}
+            disabled={!attentionOwnerKey && !inboxRead(optionsSession)} />}
           {optionsSession?.manualUnreadSupported && attentionOwnerKey && !optionsSession.archived && !optionsSession.attention?.unread
             && (optionsSession.state === SessionState.IDLE || optionsSession.state === SessionState.ERROR)
             && (optionsSession.attention || optionsSession.lastUserInputAt) && <MenuRow colors={colors}

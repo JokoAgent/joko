@@ -104,6 +104,39 @@ describe("swipe actions", () => {
     } finally { act(() => root.unmount()); controls.platform = "android"; vi.unstubAllGlobals(); }
   });
 
+  it.each(["ios", "android"])("only offers offline inbox read on the original device on %s", platform => {
+    const host = document.createElement("div"), root = createRoot(host);
+    const session = create(SessionSchema, { sessionId: "offline" });
+    const archive = vi.fn(), pin = vi.fn(), read = vi.fn(), registry = createSwipeRowRegistry();
+    controls.platform = platform;
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    const render = (scope: string) => act(() => root.render(<SwipeableSessionRow session={session} registry={registry} locale="en"
+      colors={{ surface: "white", ink: "black", negative: "red", accent: "orange" }} inbox={{ scope, offline: true }}
+      onArchive={archive} onShowOptions={vi.fn()} onTogglePin={pin} onMarkRead={read}>Task</SwipeableSessionRow>));
+    try {
+      render("original");
+      measure(320);
+      const buttons = Array.from(host.querySelectorAll("button"));
+      expect(buttons.map(b => b.textContent)).toEqual(["Mark as read", "More"]);
+      const drag = controls.gesture!;
+      drag.onPanResponderGrant();
+      drag.onPanResponderRelease({}, { dx: 96 });
+      expect(read).not.toHaveBeenCalled();
+      buttons[0]!.click();
+      expect(read).toHaveBeenCalledExactlyOnceWith(session);
+      drag.onPanResponderGrant();
+      drag.onPanResponderRelease({}, { dx: 200 });
+      expect(read).toHaveBeenCalledTimes(2);
+      drag.onPanResponderGrant();
+      drag.onPanResponderMove({}, { dx: 200 });
+      render("another device");
+      drag.onPanResponderRelease({}, { dx: 200 });
+      expect(read).toHaveBeenCalledTimes(2);
+      expect(pin).not.toHaveBeenCalled();
+      expect(archive).not.toHaveBeenCalled();
+    } finally { act(() => root.unmount()); controls.platform = "android"; vi.unstubAllGlobals(); }
+  });
+
   it.each([false, true])("uses inbox completion or reopen instead of archiving, on press and full swipe (%s)", reopened => {
     const host = document.createElement("div"), root = createRoot(host);
     const primary = vi.fn(), snooze = vi.fn(), archive = vi.fn(), options = vi.fn();

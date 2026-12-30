@@ -5,7 +5,7 @@ import { promisify } from "node:util";
 import { create } from "@bufbuild/protobuf";
 import { timestampFromDate, timestampFromMs, timestampMs } from "@bufbuild/protobuf/wkt";
 import { Code, ConnectError } from "@connectrpc/connect";
-import { inboxCompletionView, inboxCompletionTime, OperationMutationSchema, OperationState, retainedInboxCompletion, ScheduleSessionMode, SnapshotScopeSchema } from "@joko/contracts";
+import { inboxCompletionView, inboxCompletionTime, OperationMutationSchema, OperationState, retainedInboxCompletion, ScheduleSessionMode, SessionAttentionAcknowledgementIntent, SnapshotScopeSchema } from "@joko/contracts";
 import { TaskShareStore } from "@joko/store";
 import { PI_LIKE_PROFILE } from "@joko/testkit";
 import { chromium } from "playwright-core";
@@ -106,6 +106,66 @@ it("applies an offline inbox intent only to its original task and recovers the s
     expect((await read()).archived).toBe(true);
     expect((await phone.clients.operation.getOperation({ operationId: "offline-complete" })).operation?.mutation).toEqual(complete);
     await rejected(submit(phone.clients.operation, phone.connectionId, await intent("complete", true)));
+  } finally { await fixture.close(); }
+});
+
+it("marks only the observed offline inbox cursor and named schedule runs read without completing the task", async () => {
+  const profile = { ...PI_LIKE_PROFILE, capabilities: [...PI_LIKE_PROFILE.capabilities, { key: "session.attention", supported: true as const }] };
+  const fixture = await OrchestratorE2eFixture.start({ profiles: [profile] });
+  try {
+    const phone = await fixture.pair("Inbox phone"), { store } = fixture.application;
+    const apply = (mutation: Parameters<typeof submit>[2], id?: string) => submit(phone.clients.operation, phone.connectionId, mutation, id);
+    const backendId = fixture.adapter().id, targetId = fixture.targetId();
+    const createTask = async () => sessionIdFrom(await apply(createSessionMutation({ backendId, targetId })));
+    const sessionId = await createTask(), other = await createTask();
+    const scheduleId = scheduleIdFrom(await apply(createManualScheduleMutation({ backendId, targetId, sessionId,
+      sessionMode: ScheduleSessionMode.BOUND, text: "Report on this task." })));
+    const scope = create(SnapshotScopeSchema, { kind: { case: "owner", value: {} } });
+    const read = async () => (await phone.clients.event.getSnapshot({ scope })).snapshot!.sessions.find(task => task.sessionId === sessionId)!;
+    const runtimeGeneration = (await read()).nativeBinding!.runtimeGeneration;
+    const reminder = (traceId: string) => store.appendEvent({ sessionId, backendId, targetId, generation: Number(runtimeGeneration),
+      traceId, payload: { type: "done", outcome: "completed" } });
+    reminder("first-reminder");
+    const original = await read(), at = inboxCompletionTime(original);
+    const run = (id: string, runId: string) => store.recordScheduleOccurrence({ scheduleId, sessionId: id,
+      runId, firedAt: at - 1, finishedAt: at, status: "failed" }).id;
+    const seen = run(sessionId, "observed"), foreign = run(other, "another-task"), later = run(sessionId, "unseen-same-time");
+    const mark = (ids: bigint[], retentionKey = original.inboxCompletion!.retentionKey, expected = original,
+      intent = SessionAttentionAcknowledgementIntent.VIEWED) => create(OperationMutationSchema, {
+      payload: { case: "applyOfflineInboxIntent", value: { sessionId, backendId, targetId, runtimeGeneration, retentionKey,
+        basedOnActivityAt: timestampFromMs(inboxCompletionTime(expected)), basedOnUserInputAt: expected.lastUserInputAt,
+        choice: { case: "read", value: { throughCursor: expected.attention!.attentionCursor, intent,
+          runs: ids.map(id => ({ scheduleId, triggerId: String(id), dismissFailure: true })) } } } }
+    });
+    await expect(apply(mark([seen, foreign]))).rejects.toMatchObject({ code: Code.FailedPrecondition });
+    await expect(apply(mark([seen], "another-binding"))).rejects.toMatchObject({ code: Code.FailedPrecondition });
+    expect(store.getScheduleRun(seen).readAt).toBeUndefined();
+    expect(store.getSessionAttention(sessionId).unread).toBe(true);
+    const intent = mark([seen]), operationId = "read-task-reminder";
+    expect((await apply(intent, operationId)).state).toBe(OperationState.SUCCEEDED);
+    expect((await phone.clients.operation.getOperation({ operationId })).operation?.mutation).toEqual(intent);
+    expect(store.getScheduleRun(seen)).toMatchObject({ readAt: expect.any(Number), failureDismissedAt: expect.any(Number) });
+    expect((await read()).attention?.unread).toBe(false);
+    expect((await read()).archived).toBe(false);
+    expect((await read()).inboxCompletion?.handledAt).toBeUndefined();
+    await waitFor(async () => Date.now(), now => now > at, "the next reminder");
+    reminder("second-reminder");
+    expect((await apply(intent, operationId)).state).toBe(OperationState.SUCCEEDED);
+    await expect(apply(mark([later]))).rejects.toMatchObject({ code: Code.FailedPrecondition });
+    expect((await read()).attention?.unread).toBe(true);
+    for (const id of [foreign, later]) expect(store.getScheduleRun(id).readAt).toBeUndefined();
+    store.appendEvent({ sessionId, backendId, targetId, generation: Number(runtimeGeneration),
+      traceId: "explicit-error", payload: { type: "done", outcome: "failed" } });
+    const error = await read();
+    expect(store.getSessionAttention(sessionId)).toMatchObject({ kind: "error", unread: true });
+    await expect(apply(mark([later], undefined, error))).rejects.toMatchObject({ code: Code.FailedPrecondition });
+    expect(store.getScheduleRun(later).readAt).toBeUndefined();
+    expect((await read()).attention?.unread).toBe(true);
+    const explicit = await apply(mark([later], undefined, error, SessionAttentionAcknowledgementIntent.EXPLICIT));
+    expect(explicit.result?.payload.case).toBe("acknowledgement");
+    expect(store.getScheduleRun(later).readAt).toEqual(expect.any(Number));
+    expect(store.getScheduleRun(foreign).readAt).toBeUndefined();
+    expect((await read()).attention?.unread).toBe(false);
   } finally { await fixture.close(); }
 });
 

@@ -5,7 +5,7 @@ import { connectionEntryCandidates, initialConnectionEntries, resolvePreparedCon
 import { EndpointTrustError } from "@joko/connection-transport/trust";
 import {
   BlobDisposition, BlobRefSchema, CapabilitySupport, ConnectionSchema, ConnectionState, DeviceKind, DeviceSchema,
-  ComposerDraftStateSchema, pairedDraftBytes, SessionInboxCompletionSchema,
+  CapabilitySchema, ComposerDraftStateSchema, pairedDraftBytes, SessionInboxCompletionSchema, SessionAttentionAcknowledgementIntent,
   EntityKind, EntityVersionSchema, EventCursorSchema, EventSchema, InputContentSchema, JOKO_API_VERSION, MessageRole, OperationMutationSchema, OperationSchema, OperationState, PermissionMode,
   RunSchema, RunState, ScheduleRunOutcome, ScheduleSchema, ScheduleState, SharedTaskAuthorSchema,
   QueueDeliveryMode, QueueItemSchema, QueueItemState, QueueSourceKind, SessionAttentionKind, SessionAttentionSchema, SessionState, SnapshotSchema, SnapshotScopeSchema, TargetState, WorkspaceKind, capabilityNames,
@@ -14,6 +14,7 @@ import {
 } from "@joko/contracts";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { MobileClient } from "./mobile-client";
+import { mobileInboxRead } from "./mobile-session-attention";
 import { MobileComposerDraftStore } from "./composer-draft-store";
 import { createMobileStorage, profileFromCredential, type MobilePlainStorageDriver } from "./connection-storage";
 import { MobileAttachmentFiles, type MobileAttachmentFileDriver } from "./mobile-attachment-files";
@@ -508,6 +509,86 @@ describe("durable ordinary mobile task inputs", () => {
     expect(f.network.submit).not.toHaveBeenCalled();
     expect((await new MobileNewTaskDraftStore(f.plain).queuedCreations(credential.profileId))[0]!.draft)
       .toMatchObject({ submission: { createOperationId: operationId, phase: "creating" }, input: { text: "Keep on original device" } });
+  });
+
+  it("uses the same offline inbox operation online for a schedule-only read and verifies the returned task", async () => {
+    const f = await fixture(), { client } = f.makeClient();
+    const task = f.owner.sessions[0]!;
+    task.inboxCompletion = create(SessionInboxCompletionSchema, { retentionKey: "binding" });
+    const schedule = create(ScheduleSchema, { scheduleId: "bound", sessionId: task.sessionId, recentRuns: [
+      { sessionId: task.sessionId, triggerId: "11", outcome: ScheduleRunOutcome.FAILED, finishedAt: { seconds: 1n } },
+      { sessionId: task.sessionId, triggerId: "12", outcome: ScheduleRunOutcome.SKIPPED, finishedAt: { seconds: 1n } },
+      { sessionId: task.sessionId, triggerId: "13", outcome: ScheduleRunOutcome.RUNNING }
+    ] });
+    f.owner.schedules.push(schedule);
+    f.online();
+    await client.start();
+    const seen = mobileInboxRead(f.owner, task)!;
+    expect(seen.choice.runs).toEqual([{ scheduleId: "bound", triggerId: "11" }]);
+    const source = client.inboxReadSourceKey()!;
+    expect(source).toBeTruthy();
+    f.network.submit.mockImplementationOnce(async (cred, operationId) => create(OperationSchema, {
+      operationId, connectionId: cred.connectionId, state: OperationState.SUCCEEDED, result: { payload: { case: "acknowledgement", value: {} } } }));
+    await expect(client.markInboxRead(source, seen)).rejects.toThrow("receipt");
+    f.network.submit.mockImplementationOnce(async (cred, operationId, mutation) => create(OperationSchema, {
+      operationId, connectionId: cred.connectionId, mutation, state: OperationState.SUCCEEDED, result: { payload: { case: "acknowledgement", value: {} } } }));
+    expect(await client.markInboxRead(source, seen)).toBe(true);
+    expect(f.network.submit.mock.calls[1]![2]).toMatchObject({ payload: { case: "applyOfflineInboxIntent", value: { choice: {
+      case: "read", value: { intent: SessionAttentionAcknowledgementIntent.UNSPECIFIED, runs: [{ triggerId: "11" }] } } } } });
+    expect(client.offlineInboxEntries()).toEqual([]);
+    task.inboxCompletion.retentionKey = "rebound";
+    expect(await client.markInboxRead(source, seen)).toBe(false);
+    expect(f.network.submit).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([SessionAttentionKind.ERROR, SessionAttentionKind.DONE])("preserves an offline inbox read through cold launch with its exact cursor and schedule occurrence (%s)", async kind => {
+    const f = await fixture(), first = f.makeClient();
+    const task = f.owner.sessions[0]!;
+    task.inboxCompletion = create(SessionInboxCompletionSchema, { retentionKey: "original-binding" });
+    f.owner.backends[0]!.capabilities!.capabilities.push(create(CapabilitySchema, { name: "session.attention", support: CapabilitySupport.SUPPORTED }));
+    const cursor = { generation: serviceEpoch, sequence: 10n, opaqueToken: "original-cursor" };
+    task.attention = create(SessionAttentionSchema, { kind, unread: true, attentionCursor: cursor, updatedAt: { seconds: 1n, nanos: 250_000_000 } });
+    f.owner.schedules.push(create(ScheduleSchema, { scheduleId: "bound", sessionId: "session", state: ScheduleState.ENABLED, recentRuns: [
+      { sessionId: "session", triggerId: "101", outcome: ScheduleRunOutcome.INTERRUPTED, finishedAt: { seconds: 1n, nanos: 500_000_000 } },
+      { sessionId: "other", triggerId: "102", outcome: ScheduleRunOutcome.FAILED, finishedAt: { seconds: 2n } }] }));
+    await f.cache.save(profileFromCredential(credential), node, f.owner, f.detail);
+    await first.client.start();
+    const observed = mobileInboxRead(f.owner, task)!;
+    const source = first.client.inboxReadSourceKey()!;
+    expect(source).toBeTruthy();
+    expect(await first.client.markInboxRead("another connection", observed)).toBe(false);
+    expect(await first.client.markInboxRead(source, { ...observed, generation: "100" })).toBe(false);
+    expect(await first.client.markInboxRead(source, observed)).toBe(true);
+    expect(f.network.submit).not.toHaveBeenCalled();
+    const projected = first.client.offlineInboxProjection()!;
+    expect(projected.sessions[0]).toMatchObject({ archived: false, attention: { unread: false } });
+    expect(projected.sessions[0]!.snooze).toBeUndefined();
+    expect(projected.schedules[0]!.recentRuns.map(run => !!run.readAt)).toEqual([true, false]);
+    expect(first.client.state.owner!.sessions[0]!.attention!.unread).toBe(true);
+    expect(await first.client.markInboxRead(source, observed)).toBe(false);
+    const active = first.client.state.owner!.sessions[0]!.attention!.attentionCursor!;
+    active.sequence++;
+    expect(first.client.offlineInboxProjection()!.sessions[0]!.attention!.unread).toBe(true);
+    active.sequence--;
+    const [queued] = first.client.offlineInboxEntries();
+    expect(await first.client.cancelOfflineInbox(queued!.operationId)).toBe(true);
+    expect(first.client.offlineInboxProjection()!.sessions[0]!.attention!.unread).toBe(true);
+    expect(await first.client.markInboxRead(source, observed)).toBe(true);
+    const operationId = first.client.offlineInboxEntries()[0]!.operationId;
+    first.client.dispose();
+    f.network.submit.mockImplementationOnce(async (cred, operationId, mutation) => create(OperationSchema, {
+      operationId, connectionId: cred.connectionId, mutation, state: OperationState.SUCCEEDED, result: { payload: { case: "acknowledgement", value: {} } } }));
+    f.online();
+    const second = f.makeClient(); await second.client.start();
+    await vi.waitFor(() => expect(f.network.submit).toHaveBeenCalledTimes(1));
+    expect(f.network.submit.mock.calls[0]?.slice(0, 3)).toMatchObject([credential, operationId, {
+      payload: { case: "applyOfflineInboxIntent", value: { sessionId: "session", runtimeGeneration: nativeGeneration,
+        retentionKey: "original-binding", choice: { case: "read", value: { throughCursor: cursor, runs: [
+          { scheduleId: "bound", triggerId: "101", dismissFailure: true }],
+          intent: kind === SessionAttentionKind.ERROR ? SessionAttentionAcknowledgementIntent.EXPLICIT : SessionAttentionAcknowledgementIntent.VIEWED } } } }
+    }]);
+    await vi.waitFor(() => expect(second.client.offlineInboxEntries()).toEqual([]));
+    expect(await second.client.markInboxRead(source, observed)).toBe(false);
   });
 
   it("restores a pending offline inbox reopen from cold storage and sends its exact handled time on the original connection", async () => {

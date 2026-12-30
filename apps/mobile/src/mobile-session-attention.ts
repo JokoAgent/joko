@@ -1,5 +1,6 @@
-import { timestampMs } from "@bufbuild/protobuf/wkt";
-import { CapabilitySupport, SessionAttentionKind, type EventCursor, type Session, type Snapshot, type ViewedTaskAttention } from "@joko/contracts";
+import { timestampFromMs, timestampMs } from "@bufbuild/protobuf/wkt";
+import { CapabilitySupport, inboxCompletionTime, scheduleRunHistoryState, SessionAttentionKind, type EventCursor, type InboxReadChoice,
+  type InboxTaskAnchor, type OfflineInboxEntry, type Session, type Snapshot, type ViewedTaskAttention } from "@joko/contracts";
 
 export interface MobileSessionAttention {
   readonly kind: SessionAttentionKind.DONE | SessionAttentionKind.AWAITING | SessionAttentionKind.ERROR;
@@ -27,6 +28,68 @@ export function mobileSessionAttention(owner: Snapshot | undefined, session: Ses
 
 export function mobileAttentionKey(attention: MobileSessionAttention): string {
   return JSON.stringify([attention.kind, attention.cursor.generation.toString(), attention.cursor.sequence.toString(), attention.cursor.opaqueToken]);
+}
+
+export interface MobileInboxRead extends InboxTaskAnchor {
+  readonly choice: InboxReadChoice;
+  readonly retentionKey: string;
+}
+
+/** Freeze the owner's actual activity, including individual schedule occurrences.
+ * A deliberate Mark as read must never expand to a later run on reconnect. */
+export function mobileInboxRead(owner: Snapshot | undefined, session: Session | undefined, now = Date.now()): MobileInboxRead | undefined {
+  const retentionKey = session?.inboxCompletion?.retentionKey;
+  if (!owner || !session || !retentionKey || !session.nativeBinding?.runtimeGeneration || !session.lastActivityAt
+    || session.archived || session.hidden || session.provisionalDraftId || session.derivationOrigin?.sideChat) return;
+  const attention = mobileSessionAttention(owner, session, now);
+  const cursor = attention && { sequence: String(attention.cursor.sequence), generation: String(attention.cursor.generation),
+    opaqueToken: attention.cursor.opaqueToken, error: attention.kind === SessionAttentionKind.ERROR };
+  const runs: InboxReadChoice["runs"][number][] = [];
+  let activityAt = inboxCompletionTime(session);
+  for (const schedule of owner.schedules) {
+    if (schedule.sessionId && schedule.sessionId !== session.sessionId) continue;
+    for (const run of schedule.recentRuns) {
+      if (run.sessionId !== session.sessionId || run.readAt || !run.finishedAt) continue;
+      const state = scheduleRunHistoryState(run.outcome);
+      if (state === "running" || state === "skipped") continue;
+      runs.push({ scheduleId: schedule.scheduleId, triggerId: run.triggerId });
+      activityAt = Math.max(activityAt, timestampMs(run.finishedAt));
+    }
+  }
+  if (!cursor && !runs.length) return;
+  return { sessionId: session.sessionId, backendId: session.backendId, targetId: session.targetId,
+    generation: String(session.nativeBinding.runtimeGeneration), retentionKey, activityAt,
+    userInputAt: session.lastUserInputAt && timestampMs(session.lastUserInputAt), choice: { cursor, runs } };
+}
+
+export function sameMobileInboxRead(current: MobileInboxRead | undefined,
+  observed: InboxTaskAnchor & { readonly choice: OfflineInboxEntry["choice"] }): boolean {
+  if (!current || typeof observed.choice !== "object" || current.sessionId !== observed.sessionId
+    || current.generation !== observed.generation || current.targetId !== observed.targetId || current.backendId !== observed.backendId
+    || current.retentionKey !== observed.retentionKey || current.activityAt !== observed.activityAt || current.userInputAt !== observed.userInputAt) return false;
+  const { cursor, runs } = observed.choice, expected = current.choice.cursor;
+  return cursor?.generation === expected?.generation && cursor?.sequence === expected?.sequence
+    && cursor?.opaqueToken === expected?.opaqueToken && cursor?.error === expected?.error
+    && runs.length === current.choice.runs.length && runs.every((run, i) => run.scheduleId === current.choice.runs[i]?.scheduleId
+      && run.triggerId === current.choice.runs[i]?.triggerId);
+}
+
+export function mobileInboxReadProjection(owner: Snapshot, entries: readonly OfflineInboxEntry[], now: number): Snapshot {
+  const reads = new Map(entries.filter(item => typeof item.choice === "object").map(item => [item.sessionId, item]));
+  if (!reads.size) return owner;
+  const seen = new Map<string, number>();
+  const sessions = owner.sessions.map(session => {
+    const row = reads.get(session.sessionId);
+    if (!row || typeof row.choice !== "object") return session;
+    if (!sameMobileInboxRead(mobileInboxRead(owner, session, now), row)) return session;
+    for (const run of row.choice.runs) seen.set(JSON.stringify([row.sessionId, run.scheduleId, run.triggerId]), row.createdAt);
+    return row.choice.cursor && session.attention
+      ? { ...session, attention: { ...session.attention, unread: false } } : session;
+  });
+  return { ...owner, sessions, schedules: seen.size ? owner.schedules.map(schedule => ({ ...schedule, recentRuns: schedule.recentRuns.map(run => {
+    const readAt = seen.get(JSON.stringify([run.sessionId, schedule.scheduleId, run.triggerId]));
+    return readAt && !run.readAt ? { ...run, readAt: timestampFromMs(readAt) } : run;
+  }) })) : owner.schedules };
 }
 
 export function mobileViewedSessionAttention(owner: Snapshot | undefined, detail: Snapshot | undefined,
