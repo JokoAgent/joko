@@ -12,6 +12,7 @@ import { assertNoNativeModuleError, collectHostResources, collectRuntimeFailureD
   computerPhases, computerScreenshots, computerVerified,
   partnerWallpaperScreenshots, partnerWallpaperVerified,
   groupPhotoPhases, groupPhotoScreenshots, groupPhotoVerified, locateInstalledSimulatorApplication, locateSimulatorApplicationProcess,
+  groupHtmlPhases, groupHtmlScreenshots, groupHtmlVerified,
   pairedDraftPhases, pairedDraftScreenshots, pairedDraftVerified,
   privateInputPhases, privateInputScreenshots, privateInputVerified,
   readUiTestSummary, recoverSimulatorApplicationLaunch, terminalScreenshots, terminalVerified,
@@ -508,7 +509,7 @@ function startWorkspacePdfFixture() {
   const pairedDraftRequests = new Set(), pairedDraftReceipts = new Map();
   const privateInputRequests = new Set(), privateInputReceipts = new Map();
   let wallpaperSampleRequested = false, wallpaperSampleVerified;
-  const groupPhotoRequests = new Set(), groupPhotoReceipts = new Map();
+  const groupRequests = new Set(), groupReceipts = new Map();
   const protectedPdfRunRequests = new Set(), protectedPdfRunReceipts = new Map();
   const computerRequests = new Set(), computerReceipts = new Map();
   let runtimeHandoffRequested = false, runtimeHandoffReceipt;
@@ -568,10 +569,12 @@ function startWorkspacePdfFixture() {
     } else if (message.kind === "runtime-handoff-receipt" && runtimeHandoffRequested) {
       runtimeHandoffReceipt = { verified: String(message.verified === true), sessionId: message.sessionId, eventId: message.eventId,
         metrics: message.metrics, preview: message.preview };
-    } else if (message.kind === "group-photo-receipt" && groupPhotoRequests.has(message.phase)) {
-      groupPhotoReceipts.set(message.phase, { verified: String(message.verified === true),
+    } else if (message.kind === "group-receipt" && groupRequests.has(message.phase)) {
+      groupReceipts.set(message.phase, { verified: String(message.verified === true),
         ...(message.phase === "prepare" ? { local: message.local, network: message.network, localId: message.localId, networkId: message.networkId,
           asterId: message.asterId, berylId: message.berylId }
+          : groupHtmlPhases.includes(message.phase) ? { groupId: message.groupId, inline: message.inline, paged: message.paged,
+            inlineBytes: message.inlineBytes, pagedBytes: message.pagedBytes, pixelRequests: message.pixelRequests }
           : message.phase.endsWith("-set") ? { digest: message.digest } : {}) });
     } else if (message.kind === "protected-pdf-receipt" && protectedPdfRunRequests.has(message.phase)) {
       const needsDigest = message.phase === "revise" || message.phase === "diagram";
@@ -662,17 +665,17 @@ function startWorkspacePdfFixture() {
       wallpaperSampleRequested = true;
       child.send({ kind: "wallpaper-sample-read" }, error => { if (error) childError = error; });
     },
-    groupPhotoReceipt(phase) {
+    groupReceipt(phase) {
       if (!paired || exit || childError) return undefined;
-      const observed = groupPhotoReceipts.get(phase);
+      const observed = groupReceipts.get(phase);
       if (observed) return observed;
-      if (!groupPhotoRequests.has(phase)) {
-        groupPhotoRequests.add(phase);
-        child.send({ kind: "group-photo-read", phase }, error => { if (error) childError = error; });
+      if (!groupRequests.has(phase)) {
+        groupRequests.add(phase);
+        child.send({ kind: "group-read", phase }, error => { if (error) childError = error; });
       }
       return undefined;
     },
-    groupPhotoObservations: () => Object.fromEntries(groupPhotoReceipts),
+    groupObservations: () => Object.fromEntries(groupReceipts),
     protectedPdfRunReceipt(phase) {
       if (!paired || exit || childError) return undefined;
       const observed = protectedPdfRunReceipts.get(phase);
@@ -780,7 +783,7 @@ async function runConnectionUiTests(app, metroLocation, expectedSha, expectedHas
       runtimeHandoffScreenshot, runtimeHandoffClosedScreenshot, ...protectedPdfScreenshots] : []),
     ...(verifyNarrowPartnerDirectory ? ["11-partner-directory-390"] : []), ...wallpaperScreenshots,
     ...(verifyWorkspacePdf ? ["ios-app-icon-choices", "ios-app-icon-portrait", "ios-app-icon-default", "ios-builtin-scenes",
-      ...partnerWallpaperScreenshots, ...groupPhotoScreenshots, "ios-automation-keep", "ios-automation-discard"] : []),
+      ...partnerWallpaperScreenshots, ...groupPhotoScreenshots, ...groupHtmlScreenshots, "ios-automation-keep", "ios-automation-discard"] : []),
     ...(verifyWorkspacePdf ? computerScreenshots : [])];
   const homeSearchScreenshot = "11-home-search-above-keyboard";
   const progressNames = new Set([...names, homeSearchScreenshot, "01-saved-nodes-retapped", "04-https-selected", "04-address-tapped", "04-address-quickpath-dismissed",
@@ -893,10 +896,10 @@ async function runConnectionUiTests(app, metroLocation, expectedSha, expectedHas
       response.end(JSON.stringify(receipt));
       return;
     }
-    const groupPhotoPhase = request.url?.startsWith("/ci-group-photo/") ? request.url.slice("/ci-group-photo/".length) : undefined;
-    if (request.method === "POST" && groupPhotoPhases.includes(groupPhotoPhase)) {
+    const groupPhase = request.url?.startsWith("/ci-group/") ? request.url.slice("/ci-group/".length) : undefined;
+    if (request.method === "POST" && (groupPhotoPhases.includes(groupPhase) || groupHtmlPhases.includes(groupPhase))) {
       request.resume();
-      const receipt = workspacePdf?.groupPhotoReceipt(groupPhotoPhase);
+      const receipt = workspacePdf?.groupReceipt(groupPhase);
       if (!receipt) { response.writeHead(workspacePdf === undefined ? 204 : 202); response.end(); return; }
       response.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" });
       response.end(JSON.stringify(receipt));
@@ -1084,9 +1087,13 @@ async function runConnectionUiTests(app, metroLocation, expectedSha, expectedHas
       passed: privateInputVerified(privateObservations, steps) };
     const pairedDraft = pairedDraftObservations === undefined ? undefined : { observations: pairedDraftObservations,
       passed: pairedDraftVerified(pairedDraftObservations, steps) };
-    const groupPhotoObservations = workspacePdf?.groupPhotoObservations();
-    const groupPhoto = groupPhotoObservations === undefined ? undefined : { observations: groupPhotoObservations,
-      passed: groupPhotoVerified(groupPhotoObservations, steps) };
+    const groupObservations = workspacePdf?.groupObservations();
+    const groupPhoto = groupObservations === undefined ? undefined : {
+      observations: Object.fromEntries(groupPhotoPhases.map(key => [key, groupObservations[key]])),
+      passed: groupPhotoVerified(groupObservations, steps) };
+    const groupHtml = groupObservations === undefined ? undefined : {
+      observations: Object.fromEntries(groupHtmlPhases.map(key => [key, groupObservations[key]])),
+      passed: groupHtmlVerified(groupObservations, steps) };
     const computerObservations = workspacePdf?.computerObservations();
     const computers = computerObservations && { ...computerObservations, widgetUsage,
       passed: computerVerified(computerObservations, widgetUsage, steps) };
@@ -1094,7 +1101,7 @@ async function runConnectionUiTests(app, metroLocation, expectedSha, expectedHas
       passed: protectedPdfRunPhases.every(phase => protectedPdfRuns[phase]?.verified === "true") && protectedPdfShare?.verified === true
         && protectedPdfScreenshots.every(name => steps.some(step => step.name === name && step.screenshotExported)) };
     const wallpaper = verifyWorkspacePdf ? { photoImport, sampleVerified: workspacePdf?.wallpaperSampleVerified === true,
-      partnerVerified: partnerWallpaperVerified(groupPhotoObservations?.prepare, steps),
+      partnerVerified: partnerWallpaperVerified(groupObservations?.prepare, steps),
       observations: await Promise.all(wallpaperScreenshots.map(async name => {
       const step = steps.find(item => item.name === name);
       if (!step?.screenshotExported) return { name, passed: false };
@@ -1115,13 +1122,13 @@ async function runConnectionUiTests(app, metroLocation, expectedSha, expectedHas
       passed: handoffReceipt?.verified === "true" && handoffFrame !== undefined && handoffClosedFrame !== undefined } : undefined;
     save("gui-steps.json", { sourceCommit: expectedSha, executableSha256: expectedHash, simulatorUdid: udid, bundleId, sdkRuntime,
       steps, screenshotCount, localIdentityRequests: requests, unexpectedRequests, pdfTask, modelPicker, externalImport, pairedDraft, wallpaper, runtimeHandoff,
-      terminal, groupPhoto, protectedPdf, diagram, computers, privateInput,
+      terminal, groupPhoto, groupHtml, protectedPdf, diagram, computers, privateInput,
       testExitSucceeded: !executionError, passed: !executionError && summary.result === "Passed" && summary.passedTests === 1
         && summary.failedTests === 0 && summary.skippedTests === 0 && steps.every(step => step.screenshotExported)
         && (!verifyWorkspacePdf || pdfTask?.passed === true && modelPicker?.passed === true && externalImport?.passed === true
           && pairedDraft?.passed === true && wallpaper?.passed === true && runtimeHandoff?.passed === true && groupPhoto?.passed === true
           && protectedPdf?.passed === true && diagram?.passed === true && computers?.passed === true && terminal?.passed === true
-          && privateInput?.passed === true) });
+          && privateInput?.passed === true && groupHtml?.passed === true) });
     if (executionError || summary.result !== "Passed") {
       try {
         exportFirstAddressFailure(screenshots, attachments, { requests, unexpectedRequests, steps, progress });
@@ -1136,7 +1143,7 @@ async function runConnectionUiTests(app, metroLocation, expectedSha, expectedHas
       || (verifyWorkspacePdf && (pdfTask?.passed !== true || modelPicker?.passed !== true || externalImport?.passed !== true
         || pairedDraft?.passed !== true || wallpaper?.passed !== true || runtimeHandoff?.passed !== true || groupPhoto?.passed !== true
         || protectedPdf?.passed !== true || diagram?.passed !== true || computers?.passed !== true || terminal?.passed !== true
-        || privateInput?.passed !== true))) {
+        || privateInput?.passed !== true || groupHtml?.passed !== true))) {
       throw new Error("The actual UI test or its complete screenshot/transport receipts did not pass; see gui-summary.json and gui-steps.json.");
     }
     // XCTest activates the already observed reopened occurrence. A replacement
@@ -1145,8 +1152,8 @@ async function runConnectionUiTests(app, metroLocation, expectedSha, expectedHas
     const pid = await assertIdentity("post-ui-test");
     return { passed: true, test: "JokoConnectionUITests/testConnectionPageInteractions", sourceCommit: expectedSha, sdkRuntime,
       executableSha256: expectedHash, simulatorUdid: udid, bundleId, pid, screenshotCount, pdfTask, modelPicker, externalImport, pairedDraft, wallpaper, runtimeHandoff,
-      terminal, groupPhoto, protectedPdf, diagram, computers, privateInput,
-      scope: pdfTask ? "Connection-page checks, native terminal output and closure, PDF copy and protected sharing, native diagram pinch and source return, private account verification, paired draft revisions, model favorites, cross-project history import, wallpaper reading appearance, group photos, the original runtime handoff, two paired computers and phone diagnostic consent."
+      terminal, groupPhoto, groupHtml, protectedPdf, diagram, computers, privateInput,
+      scope: pdfTask ? "Connection-page checks, native terminal output and closure, PDF copy and protected sharing, native diagram pinch and source return, private account verification, paired draft revisions, model favorites, cross-project history import, wallpaper reading appearance, group photos and isolated HTML attachments, the original runtime handoff, two paired computers and phone diagnostic consent."
         : "Connection-page modes, address typing and validation, the local error and cancellation, retained draft, theme changes and selected CONNECT invitation configuration." };
   } catch (error) {
     uiFailed = true;

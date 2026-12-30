@@ -22,6 +22,22 @@ export function computerVerified(observations, widgetUsage, steps) {
 
 export const groupPhotoPhases = ["prepare", "local-set", "local-reset", "network-set", "network-reset"];
 export const groupPhotoScreenshots = ["local-group-photo", "network-group-photo"];
+export const groupHtmlPhases = ["html-prepare", "html-closed"];
+export const groupHtmlScreenshots = ["group-html-inline", "group-html-paged", "group-html-source", "group-html-rendered", "group-html-reopened"];
+
+export function groupHtmlVerified(observations, steps) {
+  const source = observations["html-prepare"], closed = observations["html-closed"];
+  const id = observations.prepare?.localId;
+  return observations.prepare?.verified === "true" && typeof id === "string" && !!id.trim()
+    && groupHtmlPhases.every(phase => {
+      const read = observations[phase];
+      return read?.verified === "true" && read.groupId === id && read.pixelRequests === "0";
+    })
+    && ["inline", "paged"].every(key => /^[a-f0-9]{64}$/u.test(source[key] ?? "") && source[key] === closed[key]
+      && /^[1-9]\d*$/u.test(source[key + "Bytes"] ?? "") && source[key + "Bytes"] === closed[key + "Bytes"])
+    && source.inline !== source.paged && Number(source.inlineBytes) < 1024 * 1024 && Number(source.pagedBytes) > 2 * 1024 * 1024
+    && groupHtmlScreenshots.every(name => steps.some(step => step.name === name && step.screenshotExported));
+}
 
 export const partnerWallpaperScreenshots = ["partner-wallpaper-dynamic", "partner-wallpaper-independent",
   "partner-wallpaper-reopened", "partner-wallpaper-follow"];

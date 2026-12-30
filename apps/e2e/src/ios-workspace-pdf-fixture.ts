@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { once } from "node:events";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { createServer } from "node:http";
 import { join } from "node:path";
 
 import { equals } from "@bufbuild/protobuf";
@@ -10,6 +11,7 @@ import { capabilityNames, decodeModelSpeed, DeviceKind, ModelSelectionSchema, Ru
 import { InstrumentedFakeAdapter, OrchestratorE2eFixture, waitFor } from "./fixture.js";
 import { firstNativePairedDraft, nativeMobileDraftFixture, secondNativePairedDraft } from "./native-mobile-draft-fixture.js";
 import { nativeHandoffProfiles, nativeHandoffReceiverId, provisionNativeHandoff } from "./native-mobile-handoff-fixture.js";
+import { provisionNativeGroupHtml } from "./native-mobile-group-html-fixture.js";
 import { nativeLocalGroupName, nativeNetworkGroupName, observeNativeGroupPhoto, provisionNativeGroupPhotos } from "./native-mobile-group-photo-fixture.js";
 import { nativeMobileImportFixture } from "./native-mobile-import-fixture.js";
 import { provisionMobileVerification } from "./native-mobile-input-handoff-fixture.js";
@@ -51,7 +53,9 @@ async function observePdfTask(): Promise<void> {
   const verificationScope = new AbortController();
   let observeWallpaper: ((message: unknown) => void) | undefined;
   let observeRuntimeHandoff: ((message: unknown) => void) | undefined;
-  let observeGroupPhoto: ((message: unknown) => void) | undefined;
+  let observeGroup: ((message: unknown) => void) | undefined;
+  let pixelRequests = 0;
+  const pixels = createServer((_request, response) => { ++pixelRequests; response.writeHead(204).end(); });
   let observeProtectedPdf: ((message: unknown) => void) | undefined;
   let checkOriginalUsage: (() => Promise<void>) | undefined;
   let computer: ReturnType<typeof provisionMobileComputer> | undefined;
@@ -150,12 +154,13 @@ async function observePdfTask(): Promise<void> {
       });
     };
     let photoGroups: ReturnType<typeof provisionNativeGroupPhotos> | undefined;
+    let html: Awaited<ReturnType<typeof provisionNativeGroupHtml>> | undefined;
     let runsBeforePhotos: readonly string[] | undefined;
     const savedPhotos = new Map<string, string>();
     const runIds = () => application.store.listRuns({}).map(run => run.descriptor.id).sort();
-    observeGroupPhoto = message => {
+    observeGroup = message => {
       if (!openedForSimulator || !process.connected || !message || typeof message !== "object"
-        || !("kind" in message) || message.kind !== "group-photo-read" || !("phase" in message)) return;
+        || !("kind" in message) || message.kind !== "group-read" || !("phase" in message)) return;
       const { phase } = message;
       if (typeof phase !== "string") return;
       const verify = async () => {
@@ -166,6 +171,25 @@ async function observePdfTask(): Promise<void> {
           if (!asterId || !berylId || asterId === berylId) throw new Error("Expected two distinct wallpaper owners.");
           runsBeforePhotos ??= runIds();
           return { local: nativeLocalGroupName, network: nativeNetworkGroupName, localId: local.id, networkId: network.id, asterId, berylId };
+        }
+        if (phase === "html-prepare" || phase === "html-closed") {
+          if (!photoGroups || !runsBeforePhotos) throw new Error("Missing the original paired group.");
+          const { local } = await photoGroups;
+          if (phase === "html-prepare") {
+            pixels.listen(0, "127.0.0.1");
+            await once(pixels, "listening");
+            const address = pixels.address();
+            if (!address || typeof address === "string") throw new Error("Missing the group image observer.");
+            html = await provisionNativeGroupHtml(fixture.baseUrl, manager, local, address.port);
+          } else {
+            if (!html || !pixels.listening) throw new Error("Missing the original group attachments.");
+            await html.verify();
+            await new Promise<void>((resolve, reject) => pixels.close(error => error ? reject(error) : resolve()));
+          }
+          if (html.inline.size >= 1024 * 1024 || html.paged.size <= 2 * 1024 * 1024 || pixelRequests !== 0
+            || JSON.stringify(runIds()) !== JSON.stringify(runsBeforePhotos)) throw new Error("The group HTML read was not isolated.");
+          return { groupId: local.id, inline: html.inline.sha256Hex, paged: html.paged.sha256Hex,
+            inlineBytes: String(html.inline.size), pagedBytes: String(html.paged.size), pixelRequests: String(pixelRequests) };
         }
         const [kind, action] = phase.split("-");
         if (!photoGroups || (kind !== "local" && kind !== "network") || (action !== "set" && action !== "reset")) throw new Error("Unexpected group photo phase.");
@@ -188,10 +212,10 @@ async function observePdfTask(): Promise<void> {
         throw new Error("The reset avatar is still readable.");
       };
       void verify().then(result => {
-        if (process.connected) process.send?.({ kind: "group-photo-receipt", phase, verified: true, ...result });
+        if (process.connected) process.send?.({ kind: "group-receipt", phase, verified: true, ...result });
       }, error => {
         console.error(error);
-        if (process.connected) process.send?.({ kind: "group-photo-receipt", phase, verified: false });
+        if (process.connected) process.send?.({ kind: "group-receipt", phase, verified: false });
       });
     };
     setupStep("manager-paired");
@@ -420,7 +444,7 @@ async function observePdfTask(): Promise<void> {
     process.on("message", observePrivateInput);
     process.on("message", observeWallpaper);
     process.on("message", observeRuntimeHandoff);
-    process.on("message", observeGroupPhoto);
+    process.on("message", observeGroup);
     process.on("message", observeProtectedPdf);
     process.on("message", observeComputer);
     process.send({ kind: "ready", origin: fixture.baseUrl, publicKey, pdfSha256: createHash("sha256").update(bytes).digest("hex"),
@@ -437,7 +461,8 @@ async function observePdfTask(): Promise<void> {
     if (observePrivateInput) process.off("message", observePrivateInput);
     if (observeWallpaper) process.off("message", observeWallpaper);
     if (observeRuntimeHandoff) process.off("message", observeRuntimeHandoff);
-    if (observeGroupPhoto) process.off("message", observeGroupPhoto);
+    if (observeGroup) process.off("message", observeGroup);
+    if (pixels.listening) pixels.close();
     if (observeProtectedPdf) process.off("message", observeProtectedPdf);
     process.off("message", observeComputer);
     removePairingListener?.();

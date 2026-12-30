@@ -847,7 +847,7 @@ final class JokoConnectionUITests: XCTestCase {
         try checkPairedExternalImport()
         try checkOriginalRuntimeHandoff()
         try checkImportedWallpaper()
-        try checkOriginalGroupPhotos()
+        try checkOriginalGroups()
         try checkPairedComputers()
     }
 
@@ -958,11 +958,6 @@ final class JokoConnectionUITests: XCTestCase {
         func press(_ label: String) {
             tapModelControl(app.buttons[label].firstMatch, label)
         }
-        press("Back to group")
-        wait(app.buttons["Group settings"].firstMatch, "exists == true AND hittable == true")
-        press("Back to Group conversations")
-        wait(app.buttons["Show archived and past groups"].firstMatch, "exists == true AND hittable == true")
-        press("Back to Partners")
         let directoryBack = app.buttons.matching(identifier: "partnerDirectory.back").firstMatch
         wait(directoryBack, "exists == true AND hittable == true")
         tapModelControl(directoryBack, "the Partner directory's Back action")
@@ -2253,12 +2248,80 @@ final class JokoConnectionUITests: XCTestCase {
         close("Aster")
     }
 
-    private func checkOriginalGroupPhotos() throws {
+    private func localGroupRows(id: String, name: String) -> XCUIElementQuery {
+        app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND identifier ENDSWITH %@ AND label == %@",
+            "home.partners.group.", "." + id, name))
+    }
+
+    private func checkGroupHtml(id: String, name: String) throws {
+        let rows = localGroupRows(id: id, name: name)
+        wait(rows.firstMatch, "exists == true AND enabled == true AND hittable == true")
+        let files = try XCTUnwrap(pdfFixtureInput("ci-group/html-prepare", method: "POST", timeout: 45))
+        XCTAssertEqual(files["verified"], "true")
+        XCTAssertEqual(files["groupId"], id)
+        XCTAssertEqual(rows.count, 1)
+        tapPresentedButton(rows.firstMatch)
+
+        let title = app.descendants(matching: .any).matching(NSPredicate(
+            format: "identifier == %@ AND label == %@", "partnerGroups.title." + id, name)).firstMatch
+        let source = app.buttons["Source"].firstMatch
+        let rendered = app.buttons["Rendered"].firstMatch
+        func open(_ name: String) {
+            wait(title, "exists == true AND hittable == true", timeout: 25)
+            let attachments = app.buttons.matching(NSPredicate(format: "label == %@", name))
+            wait(attachments.firstMatch, "exists == true AND enabled == true AND hittable == true", timeout: 25)
+            XCTAssertEqual(attachments.count, 1)
+            tapPresentedButton(attachments.firstMatch)
+            wait(source, "exists == true AND enabled == true AND hittable == true", timeout: 25)
+            wait(app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", name)).firstMatch, "exists == true")
+        }
+        func inspect(_ heading: String, _ frame: String) {
+            wait(rendered, "exists == true AND selected == true")
+            let text = app.webViews.descendants(matching: .any).matching(NSPredicate(format: "label == %@", heading)).firstMatch
+            wait(text, "exists == true AND hittable == true", timeout: 35)
+            XCTAssertFalse(app.webViews.staticTexts["Scripts ran"].firstMatch.exists)
+            screenshot(frame)
+        }
+        open("garden.html")
+        inspect("Quiet garden", "group-html-inline")
+        tapPresentedButton(app.buttons["Close"].firstMatch)
+        wait(source, "exists == false")
+        open("mountain.html")
+        inspect("Silver peak", "group-html-paged")
+        tapPresentedButton(source)
+        wait(source, "exists == true AND selected == true")
+        wait(app.buttons["Wrap"].firstMatch, "exists == true AND enabled == true")
+        wait(app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "Archive source")).firstMatch,
+             "exists == true AND hittable == true", timeout: 20)
+        screenshot("group-html-source")
+        tapPresentedButton(rendered)
+        inspect("Silver peak", "group-html-rendered")
+
+        XCUIDevice.shared.press(.home)
+        let background = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            self.app.state == .runningBackground || self.app.state == .runningBackgroundSuspended
+        }, object: nil)
+        XCTAssertEqual(XCTWaiter.wait(for: [background], timeout: 15), .completed)
+        app.activate()
+        XCTAssertTrue(app.wait(for: .runningForeground, timeout: 15))
+        wait(source, "exists == false")
+        open("mountain.html")
+        inspect("Silver peak", "group-html-reopened")
+        tapPresentedButton(app.buttons["Close"].firstMatch)
+        wait(source, "exists == false")
+        wait(title, "exists == true AND hittable == true")
+        wait(app.buttons["mountain.html"].firstMatch, "exists == true AND enabled == true AND hittable == true")
+        let closed = try XCTUnwrap(pdfFixtureInput("ci-group/html-closed", method: "POST"))
+        XCTAssertEqual(closed, files, "The original idle group, both file digests and zero pixel requests must survive reopening.")
+        tapPresentedButton(app.buttons["Back"].firstMatch)
+    }
+
+    private func checkOriginalGroups() throws {
         // Creating the two groups publishes a new Partner directory. Finish the
         // original task's single Back gesture before changing that directory.
         returnToPairedHome(from: "Original workspace PDF task")
         reportCheckpoint("group-photo-home-restored")
-        let groups = try XCTUnwrap(pdfFixtureInput("ci-group-photo/prepare", method: "POST", timeout: 45))
+        let groups = try XCTUnwrap(pdfFixtureInput("ci-group/prepare", method: "POST", timeout: 45))
         XCTAssertEqual(groups["verified"], "true")
         wait(app.buttons["Open menu"].firstMatch, "exists == true AND enabled == true AND hittable == true")
         XCTAssertFalse(app.descendants(matching: .any).matching(identifier: "task.header.title").firstMatch.exists)
@@ -2277,8 +2340,7 @@ final class JokoConnectionUITests: XCTestCase {
             // The network row also speaks its members and unread state. Select
             // the hosted room by identity and verify its exact title on entry.
             let rows = kind == "local"
-                ? app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND identifier ENDSWITH %@ AND label == %@",
-                    "home.partners.group.", "." + id, name))
+                ? localGroupRows(id: id, name: name)
                 : app.buttons.matching(identifier: "partnerNetwork.hosted." + id)
             let row = rows.firstMatch
             wait(row, "exists == true AND enabled == true AND hittable == true", timeout: 35)
@@ -2297,7 +2359,7 @@ final class JokoConnectionUITests: XCTestCase {
             tapModelControl(app.buttons["Choose photo"].firstMatch, "the system picker for the original \(kind) group")
             try selectFixturePhoto()
             tapModelControl(app.buttons["Choose"].firstMatch, "confirm the native crop for the original \(kind) group")
-            let saved = try XCTUnwrap(pdfFixtureInput("ci-group-photo/\(kind)-set", method: "POST", timeout: 40))
+            let saved = try XCTUnwrap(pdfFixtureInput("ci-group/\(kind)-set", method: "POST", timeout: 40))
             XCTAssertEqual(saved["verified"], "true")
             XCTAssertEqual(saved["digest"]?.count, 64)
             let reset = app.buttons["Reset avatar"].firstMatch
@@ -2320,9 +2382,15 @@ final class JokoConnectionUITests: XCTestCase {
                 press("Confirm")
                 wait(app.staticTexts["Invitation revoked"].firstMatch, "exists == true AND hittable == true")
             }
-            let cleared = try XCTUnwrap(pdfFixtureInput("ci-group-photo/\(kind)-reset", method: "POST"))
+            let cleared = try XCTUnwrap(pdfFixtureInput("ci-group/\(kind)-reset", method: "POST"))
             XCTAssertEqual(cleared["verified"], "true")
         }
+        tapPresentedButton(app.buttons["Back to group"].firstMatch)
+        wait(app.buttons["Group settings"].firstMatch, "exists == true AND hittable == true")
+        tapPresentedButton(app.buttons["Back to Group conversations"].firstMatch)
+        wait(app.buttons["Show archived and past groups"].firstMatch, "exists == true AND hittable == true")
+        tapPresentedButton(app.buttons["Back to Partners"].firstMatch)
+        try checkGroupHtml(id: XCTUnwrap(groups["localId"]), name: XCTUnwrap(groups["local"]))
     }
 
     // A native transition can leave an outgoing list in the accessibility tree.

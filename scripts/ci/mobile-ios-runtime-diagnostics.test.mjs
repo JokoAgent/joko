@@ -7,6 +7,7 @@ import { assertNoNativeModuleError, isSimulatorStartupTimeout, isUiRunnerAccessi
   privateInputPhases, privateInputScreenshots, privateInputVerified,
   partnerWallpaperScreenshots, partnerWallpaperVerified,
   groupPhotoScreenshots, groupPhotoVerified, pairedDraftScreenshots, pairedDraftVerified, terminalScreenshots, terminalVerified,
+  groupHtmlScreenshots, groupHtmlVerified,
   parseVirtualMemory, prepareSimulatorService, projectOwnedCrash, projectOwnedStartupLogs, readUiTestSummary,
   recoverSimulatorApplicationLaunch, requireSimulatorApplicationContainer, stopOwnedMetroGroup, stopOwnedPdfFixtureProcess, summarizeProcesses } from "./mobile-ios-runtime-diagnostics.mjs";
 
@@ -76,6 +77,28 @@ test("requires both original iOS groups, avatar digests, screenshots and verifie
   for (const kind of ["local", "network"]) {
     assert.equal(groupPhotoVerified({ ...receipts, prepare: { ...receipts.prepare, [kind + "Id"]: "" } }, steps), false);
     assert.equal(groupPhotoVerified({ ...receipts, [kind + "-set"]: { verified: "true", digest: "abc" } }, steps), false);
+  }
+});
+
+test("requires both unmodified iOS group HTML attachments, isolated rendering and all five viewer frames", () => {
+  const steps = ["group-html-inline", "group-html-paged", "group-html-source", "group-html-rendered", "group-html-reopened"]
+    .map(name => ({ name, screenshotExported: true }));
+  assert.deepEqual(groupHtmlScreenshots, steps.map(item => item.name));
+  const files = { verified: "true", groupId: "room", inline: "b".repeat(64), paged: "a".repeat(64),
+    inlineBytes: "300", pagedBytes: "2100300", pixelRequests: "0" };
+  const observations = { prepare: { verified: "true", localId: "room" }, "html-prepare": files, "html-closed": { ...files } };
+  assert.equal(groupHtmlVerified(observations, steps), true);
+  for (const phase of Object.keys(observations)) assert.equal(groupHtmlVerified({ ...observations, [phase]: undefined }, steps), false);
+  for (const change of [{ verified: "false" }, { groupId: "other" }, { inline: files.paged }, { paged: "short" },
+    { inlineBytes: "1048576" }, { pagedBytes: "2097152" }, { pixelRequests: "1" }]) {
+    const changed = { ...files, ...change };
+    assert.equal(groupHtmlVerified({ ...observations, "html-prepare": changed, "html-closed": changed }, steps), false);
+  }
+  for (const change of [{ inline: "c".repeat(64) }, { paged: "d".repeat(64) }, { pagedBytes: "2100301" }, { pixelRequests: "1" }]) {
+    assert.equal(groupHtmlVerified({ ...observations, "html-closed": { ...files, ...change } }, steps), false);
+  }
+  for (const missing of steps) {
+    assert.equal(groupHtmlVerified(observations, steps.map(step => ({ ...step, screenshotExported: step !== missing }))), false);
   }
 });
 
