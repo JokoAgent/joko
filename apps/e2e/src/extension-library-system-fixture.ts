@@ -313,7 +313,8 @@ export async function writeLibraryPackageCatalog(catalogDirectory: string, optio
     await mkdir(directory, { recursive: true });
     await writeFile(join(directory, "package.json"), JSON.stringify({
       name: "@joko-e2e/catalog-only", version: "1.0.0", description: "Available only on this computer",
-      pi: { extensions: ["entry.js"] }
+      pi: { extensions: ["entry.js"] },
+      joko: { extensionSurfaces: { schemaVersion: 1, extensions: [{ entry: "entry.js", marketCategory: "Productivity" }] } }
     }), "utf8");
     await writeFile(join(directory, "entry.js"), "export default function catalogOnly() {}\n", "utf8");
   }

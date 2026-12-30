@@ -160,7 +160,8 @@ export async function provisionMobileComputer(platform: "android" | "ios") {
       const catalog = await owner.clients.extension.listExtensions({ query: availablePackage, page: { pageSize: 10 } });
       const entries = catalog.extensions.filter(entry => entry.name === availablePackage);
       const entry = entries[0];
-      if (!entry || entries.length !== 1 || entry.installed || entry.owner?.kind.case !== "source" || !entry.revision) {
+      if (!entry || entries.length !== 1 || entry.installed || entry.owner?.kind.case !== "source" || !entry.revision
+        || entry.marketCategory !== "Productivity") {
         throw new Error("Missing the additional computer's uninstalled market package.");
       }
       return { id: entry.extensionId, revision: entry.revision.value };

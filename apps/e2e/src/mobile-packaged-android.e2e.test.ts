@@ -1381,6 +1381,9 @@ async function verifyAndroidComputers(first: OrchestratorE2eFixture, manager: Pa
     await waitFor(nodes, items => items.some(item => item.enabled && shows(item, "Refresh Extensions"))
       && items.some(marketTarget(origin)) && items.some(offered) && !items.some(installed) && !items.some(unavailableMarket),
       "the second computer's uninstalled market package", 30_000);
+    await tap("Category Productivity");
+    await waitFor(nodes, items => items.some(item => shows(item, "Category Productivity") && item.selected === true)
+      && items.some(offered) && !items.some(installed), "the selected available package category");
     await screenshot("extensions-market");
     await tap("Show installed Extensions");
     await waitNode(item => shows(item, "All computers"), "the installed computer filters after browsing");

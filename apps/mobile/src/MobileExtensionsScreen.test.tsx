@@ -438,12 +438,12 @@ describe("MobileExtensionsScreen", () => {
     await changeInput("Search Extensions", "");
     await press("Browse available Extensions");
     expect(container.querySelector('button[aria-label="View Calendar on Office"]')).toBeTruthy();
-    expect(container.querySelector('button[aria-label="View Mail on Office"]')?.textContent).toContain("Update available");
+    expect(container.querySelector('button[aria-label="View Mail on Office"]')).toBeNull();
     expect(container.querySelector('button[aria-label="View Notes on Office"]')).toBeNull();
     expect(active.browse).not.toHaveBeenCalled();
     await press("Show installed Extensions");
     expect(container.querySelector('button[aria-label="View Notes on Office"]')).toBeTruthy();
-    expect(container.querySelector('button[aria-label="View Mail on Office"]')).toBeTruthy();
+    expect(container.querySelector('button[aria-label="View Mail on Office"]')?.textContent).toContain("Update available");
     expect(container.querySelector('button[aria-label="View Calendar on Office"]')).toBeNull();
   });
 
@@ -466,6 +466,53 @@ describe("MobileExtensionsScreen", () => {
     expect(read.mock.calls.filter(([, , scope]) => scope === "all").map(([source]) => source.key)).toEqual([office.key]);
     expect(active.browse).not.toHaveBeenCalled();
     expect(computers.open).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])("filters available categories without hiding installed search results on paired computers: %s", async paired => {
+    const home = { key: "home-key", profileId: "home", name: "Home" };
+    const office = { key: "office-key", profileId: "office", name: "Office" };
+    const available = { ...calendar, installed: false, installState: "available" as const, updateAvailable: false, marketCategory: "Planning" };
+    const art = { ...available, name: "Maps", extensionId: "extension_" + "3".repeat(32), marketCategory: "Travel" };
+    const installed = { ...mail, marketCategory: "Personal" };
+    const active = transport("home", catalog([installed]));
+    active.browse = vi.fn(async () => catalog([installed, available, art]));
+    const read = vi.fn<MobileExtensionComputers["read"]>(async (source, _signal, scope) => ({
+      isCurrent: () => true,
+      catalog: scope === "installed" ? catalog([installed]) : catalog(source === home ? [installed, available, art] : [installed, art])
+    }));
+    const computers = { revision: "online", sources: [home, office], activeProfileId: home.profileId,
+      selectMarket: vi.fn(), read, open: vi.fn() };
+    await render(active, paired ? computers : undefined);
+    const row = (name: string, computer = "Home") =>
+      container.querySelector(`button[aria-label="View ${name}${paired ? " on " + computer : ""}"]`);
+    await press("Browse available Extensions");
+    expect(row("Mail")).toBeNull();
+    expect(container.textContent).not.toContain("Personal");
+    expect(row("Maps")).toBeTruthy();
+    await press("Category Planning");
+    expect(row("Calendar")).toBeTruthy();
+    expect(row("Maps")).toBeNull();
+    await changeInput("Search Extensions", "a");
+    expect(row("Mail")).toBeTruthy();
+    expect(row("Calendar")).toBeTruthy();
+    expect(row("Maps")).toBeNull();
+    await press("All categories");
+    expect(row("Maps")).toBeTruthy();
+    await press("Category Planning");
+    if (paired) {
+      await press("Available extensions on Home");
+      await press("Browse on Office");
+      expect(row("Maps", "Office")).toBeTruthy();
+      expect(row("Calendar")).toBeNull();
+      expect(row("Mail")).toBeTruthy();
+      expect(container.textContent).not.toContain("Planning");
+      expect(computers.open).not.toHaveBeenCalled();
+    }
+    await changeInput("Search Extensions", "");
+    await press("Show installed Extensions");
+    expect(container.querySelector('button[aria-label="All categories"]')).toBeNull();
+    expect(row("Mail")).toBeTruthy();
+    expect(row("Maps")).toBeNull();
   });
 
   it("searches installed and available Extensions together on a single computer", async () => {
@@ -530,6 +577,11 @@ describe("MobileExtensionsScreen", () => {
     await render(active);
     if (browse) await press("Browse available Extensions");
     expect(container.textContent?.includes(available.name)).toBe(browse);
+    if (browse) {
+      expect(container.querySelector('button[aria-label="View Mail"]')).toBeNull();
+      await changeInput("Search Extensions", "a");
+      expect(container.querySelector('button[aria-label="View Calendar"]')).toBeTruthy();
+    }
     await press("View Mail");
     await press("Remove package");
     const buttons = native.alert.mock.calls[0]![2] as Array<{ onPress?: () => void }>;

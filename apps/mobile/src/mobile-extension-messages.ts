@@ -37,6 +37,8 @@ const rows = [
   ["extension.package.installsDisabled", "Installs disabled; enable after reviewing permissions.", "安装后保持停用，核对权限后可启用。", "安裝後保持停用，核對權限後可啟用。", "無効でインストールされます。権限確認後に有効化してください。", "비활성화 상태로 설치됩니다. 권한 확인 후 활성화하세요."],
   ["extension.package.scriptsDisabled", "Installation scripts are disabled: {scripts}", "已禁用安装脚本：{scripts}", "已停用安裝指令碼：{scripts}", "インストールスクリプトは無効です: {scripts}", "설치 스크립트 비활성화: {scripts}"],
   ["extension.title", "Extensions", "扩展", "擴充功能", "拡張機能", "확장"],
+  ["extension.categories.all", "All categories", "全部分类", "全部分類", "すべてのカテゴリ", "모든 카테고리"],
+  ["extension.categories.choose", "Category {name}", "分类 {name}", "分類 {name}", "カテゴリ {name}", "카테고리 {name}"],
   ["extension.computers.market", "Available extensions on {name}", "{name} 的可用扩展", "{name} 的可用擴充功能", "{name} の利用可能な拡張機能", "{name}의 사용 가능한 확장"],
   ["extension.computers.browse", "Browse on {name}", "浏览 {name} 的可用扩展", "瀏覽 {name} 的可用擴充功能", "{name} で探す", "{name}에서 찾아보기"],
   ["extension.computers.all", "All computers", "所有电脑", "所有電腦", "すべてのコンピューター", "모든 컴퓨터"],

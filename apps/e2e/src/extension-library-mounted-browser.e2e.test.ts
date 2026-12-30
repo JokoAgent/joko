@@ -592,7 +592,7 @@ describe("mounted Extension Library main-view bridge", () => {
       const { clients, connectionId } = await computer.pairTestPhone();
       const offered = computer.inputs.availablePackage;
       const available = (await clients.extension.listExtensions({ query: offered })).extensions;
-      expect(available).toMatchObject([{ name: offered, installed: false, owner: { kind: { case: "source" } } }]);
+      expect(available).toMatchObject([{ name: offered, marketCategory: "Productivity", installed: false, owner: { kind: { case: "source" } } }]);
       expect((await clients.extension.listExtensions({ query: offered, installed: true })).extensions).toEqual([]);
       await computer.verifyMarket();
       const { sessions } = await clients.session.listSessions({});

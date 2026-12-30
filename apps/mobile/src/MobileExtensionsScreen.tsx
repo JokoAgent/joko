@@ -183,6 +183,26 @@ function extensionRank(extension: MobileExtension, recent?: ReadonlyMap<string, 
   return recent?.get(extension.extensionId) ?? (100 + (extension.recentIndex ?? 100));
 }
 
+function useAvailableExtensions(
+  { colors, locale }: Pick<MobileExtensionsScreenProps, "colors" | "locale">,
+  owner: string | undefined, entries: readonly MobileExtension[] | undefined, disabled: boolean
+) {
+  const [choice, setChoice] = useState<{ owner: string; category: string }>();
+  const packages = entries?.filter(item => !item.installed && item.installState !== "updateAvailable") ?? [];
+  const categories = [...new Set(packages.flatMap(item => item.marketCategory ? [item.marketCategory] : []))].sort();
+  const active = choice && choice.owner === owner && categories.includes(choice.category) ? choice.category : undefined;
+  const controls = owner && categories.length > 0 ? <View style={styles.computerFilters}>
+    <ScrollView horizontal keyboardShouldPersistTaps="handled" contentContainerStyle={styles.computerFilterActions}>
+      <Action label={mobileMessage(locale, "extension.categories.all")} colors={colors} selected={!active}
+        disabled={disabled} onPress={() => setChoice(undefined)} />
+      {categories.map(category => <Action key={category} colors={colors} selected={active === category}
+        label={mobileMessage(locale, "extension.categories.choose", { name: category })}
+        disabled={disabled} onPress={() => setChoice({ owner, category })} />)}
+    </ScrollView>
+  </View> : null;
+  return { controls, items: active ? packages.filter(item => item.marketCategory === active) : packages };
+}
+
 function MobileExtensionComputerDirectory({ computers, ...props }:
   MobileExtensionsScreenProps & { readonly computers: MobileExtensionComputers }) {
   const { colors, locale } = props;
@@ -300,11 +320,12 @@ function MobileExtensionComputerDirectory({ computers, ...props }:
     return () => abort.abort();
   }, [marketKey, targetKey]);
 
+  const available = market?.key === marketKey && market.result?.isCurrent() ? market.result : undefined;
+  const offers = useAvailableExtensions(props, targetKey, available?.catalog.extensions, opening);
   if (view && viewCurrent) return <MobileExtensionsOnComputer
     {...props} key={view.selection.ownerKey} onBack={returnToComputers}
     initial={view.selection} computerName={view.computer.name} initialQuery={query} />;
 
-  const available = market?.key === marketKey ? market.result : undefined;
   const unavailable: string[] = [];
   const rows = (showInstalled ? scoped : []).flatMap(computer => {
     const result = results.get(computer.key);
@@ -315,11 +336,10 @@ function MobileExtensionComputerDirectory({ computers, ...props }:
   const rank = ({ computer, extension }: typeof rows[number]) => extensionRank(extension, computer.recentExtensions);
   rows.sort((a, b) => rank(a) - rank(b) || (b.extension.addedAt ?? 0) - (a.extension.addedAt ?? 0));
   if (showMarket && target && market?.key === marketKey) {
-    if (available?.isCurrent()) {
-      const packages = available.catalog.extensions.filter(extension => !extension.installed || extension.updateAvailable);
-      for (const extension of filterMobileExtensions(packages, query)) {
-        if (showInstalled && extension.installed && rows.some(row => row.computer.key === target.key
-          && row.extension.extensionId === extension.extensionId)) continue;
+    if (available) {
+      const installed = new Set(rows.filter(row => row.computer.key === target.key).map(row => row.extension.extensionId));
+      for (const extension of filterMobileExtensions(offers.items, query)) {
+        if (installed.has(extension.extensionId)) continue;
         rows.push({ computer: target, extension });
       }
     } else if (!unavailable.includes(target.name)) unavailable.push(target.name);
@@ -368,6 +388,7 @@ function MobileExtensionComputerDirectory({ computers, ...props }:
         </View>
       </Modal>}
     </View>}
+    {offers.controls}
     {unavailable.length > 0 && <Text accessibilityRole="alert" style={[styles.notice, styles.caption, readingSurface, { color: colors.muted }]}>
       {mobileMessage(locale, "extension.computers.unavailable", { names: unavailable.join(", ") })}
     </Text>}
@@ -731,10 +752,10 @@ function MobileExtensionsOnComputer({
   const visibleLibrary = libraryView?.ownerKey === ownerKey ? libraryView : undefined;
   const extensions = visibleDirectory.catalog?.extensions ?? [];
   const recent = transport?.recentExtensions;
-  const filtered = useMemo(() => {
-    const result = filterMobileExtensions(includeAvailable ? extensions : extensions.filter(item => item.installed), query);
-    return [...result].sort((a, b) => extensionRank(a, recent) - extensionRank(b, recent) || (b.addedAt ?? 0) - (a.addedAt ?? 0));
-  }, [extensions, includeAvailable, query, recent]);
+  const offers = useAvailableExtensions({ colors, locale }, ownerKey, includeAvailable ? extensions : undefined, !!mutation);
+  const installed = !browseAvailable || query.trim().length > 0 ? extensions.filter(item => item.installed) : [];
+  const filtered = [...filterMobileExtensions([...installed, ...offers.items], query)]
+    .sort((a, b) => extensionRank(a, recent) - extensionRank(b, recent) || (b.addedAt ?? 0) - (a.addedAt ?? 0));
   const selected = visibleDetail.extensionId
     ? extensions.find((extension) => extension.extensionId === visibleDetail.extensionId)
     : undefined;
@@ -797,10 +818,11 @@ function MobileExtensionsOnComputer({
               {query.length > 0 && <Action label={mobileMessage(locale, "common.clear")} colors={colors}
                 onPress={() => setQuery("")} />}
             </View>
+            {offers.controls}
             <FlatList keyboardShouldPersistTaps="handled" contentContainerStyle={filtered.length === 0 ? styles.emptyList : styles.rows}
               data={filtered} keyExtractor={(extension) => extension.extensionId}
               ListEmptyComponent={<Centered colors={colors} text={mobileMessage(locale,
-                query.trim() ? "extension.noResults" : "extension.empty")} />}
+                includeAvailable ? "extension.noResults" : "extension.empty")} />}
               renderItem={({ item: extension }) => <Pressable accessibilityRole="button"
                 accessibilityLabel={mobileMessage(locale, "extension.openAccessibility", { name: extension.name })}
                 accessibilityState={{ selected: extension.extensionId === visibleDetail.extensionId }}
