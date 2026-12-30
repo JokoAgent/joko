@@ -248,6 +248,7 @@ packagedIt("opens the installed local MCP App inside the original Desktop, runs 
     const profile = await mkdtemp(join(tmpdir(), "joko-settings-desktop-"));
     profileDirectory = profile;
     const { page, owner } = await openManagedPluginDesktop(profile, process.env.JOKO_PACKAGED_MCP_BROWSER);
+    await selectEnglish(page);
     await verifyPackagedLocalApp(profile, page, owner);
   });
 

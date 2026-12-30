@@ -99,7 +99,8 @@ async function measure(owner: PairedClient, sessionId: string, page?: Page) {
   expect(approval.request.value.allowedDecisions).toContain(PermissionDecisionKind.ALLOW_ONCE);
   const { interactionId, generation } = approval;
   if (page) {
-    await page.locator(".decision-options .decision-option").filter({ hasText: "Allow once" }).click({ timeout: 15_000 });
+    const once = page.locator(".decision-options .decision-option").filter({ has: page.getByText("Allow once", { exact: true }) });
+    await once.click({ timeout: 15_000 });
   } else {
     const granted = await submit(clients.operation, connectionId,
       resolvePermissionMutation({ connectionId, interactionId, generation, decision: PermissionDecisionKind.ALLOW_ONCE }));
@@ -202,9 +203,16 @@ export async function verifyPackagedLocalApp(profile: string, page: Page, owner:
     const output = inner.locator("output");
     const read = (value: number) => waitFor(() => output.textContent({ timeout: 15_000 }),
       text => text === sessionId + " " + value, "original worker calculation", 20_000);
-    await read(42);
-    const surface = await outer.getAttribute("src");
-    expect(surface).toMatch(/^joko-mcp-app:\/\/[a-f0-9-]+\/sandbox$/u);
+    const verifySurface = async () => {
+      await read(42);
+      const surface = await outer.getAttribute("src");
+      expect(surface).toMatch(/^joko-mcp-app:\/\/[a-f0-9-]+\/sandbox$/u);
+      const host = new URL(surface!).hostname;
+      expect(await output.evaluate(element => element.ownerDocument.location.href))
+        .toBe(`joko-mcp-app://${host}-view/assets/index.html`);
+      return surface;
+    };
+    const surface = await verifySurface();
     await inner.getByRole("button", { name: "Add one" }).click();
     await read(43);
     const leave = async () => {
@@ -217,8 +225,7 @@ export async function verifyPackagedLocalApp(profile: string, page: Page, owner:
     };
     await leave();
     await reopen();
-    await read(42);
-    expect(await outer.getAttribute("src")).not.toBe(surface);
+    expect(await verifySurface()).not.toBe(surface);
     await disable();
     await leave();
     await reopen();

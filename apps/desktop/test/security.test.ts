@@ -181,7 +181,8 @@ describe("Desktop security policy", () => {
     expect(headers["X-Test"]).toEqual(["one"]);
     expect(headers["Content-Security-Policy"]).toEqual(["default-src 'none'", DESKTOP_CONTENT_SECURITY_POLICY]);
     expect(DESKTOP_CONTENT_SECURITY_POLICY).toContain("frame-ancestors 'none'");
-    expect(DESKTOP_CONTENT_SECURITY_POLICY).toContain("frame-src 'self' https: http:");
+    expect(DESKTOP_CONTENT_SECURITY_POLICY.split("; ").filter(directive => directive.includes("joko-mcp-app:")))
+      .toEqual(["frame-src 'self' https: http: joko-mcp-app:"]);
     expect(DESKTOP_CONTENT_SECURITY_POLICY).toContain("object-src 'none'");
     expect(DESKTOP_CONTENT_SECURITY_POLICY).toContain("script-src 'self' 'unsafe-eval'");
     expect(DESKTOP_CONTENT_SECURITY_POLICY.split("; ").filter(directive => directive.startsWith("worker-src "))).toEqual(["worker-src 'self'"]);

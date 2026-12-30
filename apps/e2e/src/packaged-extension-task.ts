@@ -32,7 +32,10 @@ export async function openPackagedPluginTask(page: Page, owner: PairedClient, en
   const sessionId = sessionIdFrom(await pluginOperation(owner, createSessionMutation({
     backendId, providerId, modelId, targetId: target.result.payload.value.targetId, displayName: title
   }).payload));
-  await page.evaluate(id => { location.hash = "/tasks/" + encodeURIComponent(id); }, sessionId);
+  // The owner's receipt can precede this window's directory update. Open the
+  // actual row so a missing task cannot redirect the approval back to the list.
+  await page.evaluate(() => { location.hash = "/tasks/"; });
+  await page.locator(`.sidebar button.session-row__main[data-session-id="${sessionId}"]:not([data-machine-profile])`).click();
   await page.locator('.timeline[data-timeline-session-id="' + sessionId + '"]').waitFor();
   return sessionId;
 }
