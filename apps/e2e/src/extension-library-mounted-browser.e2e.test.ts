@@ -1396,10 +1396,28 @@ describe("mounted Extension Library main-view bridge", () => {
       expect(await composer.getByText("Processed.txt", { exact: true }).count()).toBe(0);
       expect(pi.application.store.listRuns({ sessionId: alternate })).toHaveLength(0);
       await page.goto(pi.baseUrl + "/#/tasks/" + source);
-      await timeline.getByText(answer, { exact: true }).waitFor();
+      const originalTask = page.locator(`main[data-input-session-id="${source}"]`);
+      await originalTask.locator(".session-header").getByRole("button", { name: "Original Pi answer", exact: true }).waitFor();
+      await originalTask.locator(".timeline-shell").getByText(answer, { exact: true }).waitFor();
       expect(await display.count()).toBe(0);
       await selectSnippet();
-      await page.locator(".selection-quote-actions").waitFor();
+      try {
+        await page.locator(".selection-quote-actions").waitFor();
+      } catch (cause) {
+        const state = await page.evaluate(id => {
+          const selection = document.getSelection();
+          const reply = document.querySelector(".timeline[data-joko-selection-quote-context] .message-assistant__body");
+          return {
+            original: reply?.closest("main")?.dataset.inputSessionId === id,
+            rangeInReply: !!selection?.rangeCount && !!reply?.contains(selection.getRangeAt(0).commonAncestorContainer),
+            snippet: selection?.toString() === " Pi plugin ",
+            composerFocused: !!document.activeElement?.closest(".composer-rich-editor")
+          };
+        }, source);
+        throw new Error("Missing quote actions after plugin revocation " + JSON.stringify(state), { cause });
+      }
+      await editor.waitFor();
+      expect(await originalTask.evaluate(main => main.ownerDocument.getSelection()?.toString())).toBe(" Pi plugin ");
       expect(await page.locator("[data-plugin-selection]").count()).toBe(0);
       expect(await pending(source)).toBeUndefined();
       expect(pi.application.store.listRuns({ sessionId: source }).map(item => item.descriptor.id)).toEqual([runId]);

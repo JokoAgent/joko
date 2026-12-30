@@ -861,36 +861,28 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
 
   useEffect(() => {
     const container = composerStackRef.current;
-    const ownerDocument = container?.ownerDocument;
-    const activeElement = ownerDocument?.activeElement ?? null;
-    const neutral = activeElement === null
-      || activeElement === ownerDocument?.body
-      || activeElement === ownerDocument?.documentElement;
-    if (!shouldAutoFocusComposer({
-      enabled: autoFocus,
-      readOnly,
-      hydrated: hydratedSession === session.id,
-      activeElementIsNeutral: neutral,
-      activeElementMatchesAnchor: activeElement !== null && activeElement === focusAnchorRef.current,
-      activeElementInsideComposer: activeElement !== null && container?.contains(activeElement) === true
-    })) return;
-    const ownerWindow = ownerDocument?.defaultView;
-    if (ownerWindow === null || ownerWindow === undefined) return;
-    const frame = ownerWindow.requestAnimationFrame(() => {
-      const currentContainer = composerStackRef.current;
-      const currentDocument = currentContainer?.ownerDocument;
-      const currentActive = currentDocument?.activeElement ?? null;
-      const currentNeutral = currentActive === null
-        || currentActive === currentDocument?.body
-        || currentActive === currentDocument?.documentElement;
-      if (!shouldAutoFocusComposer({
+    const ownerWindow = container?.ownerDocument.defaultView;
+    if (!container || !ownerWindow) return;
+    const canFocus = () => {
+      if (composerStackRef.current !== container || !container.isConnected) return false;
+      const { ownerDocument } = container;
+      const { activeElement } = ownerDocument;
+      // Selecting a non-editable reply can leave focus on the document body.
+      return shouldAutoFocusComposer({
         enabled: autoFocus,
         readOnly,
         hydrated: hydratedSession === session.id,
-        activeElementIsNeutral: currentNeutral,
-        activeElementMatchesAnchor: currentActive !== null && currentActive === focusAnchorRef.current,
-        activeElementInsideComposer: currentActive !== null && currentContainer?.contains(currentActive) === true
-      })) return;
+        hasSelection: ownerDocument.getSelection()?.isCollapsed === false,
+        activeElementIsNeutral: activeElement === null
+          || activeElement === ownerDocument.body
+          || activeElement === ownerDocument.documentElement,
+        activeElementMatchesAnchor: activeElement !== null && activeElement === focusAnchorRef.current,
+        activeElementInsideComposer: activeElement !== null && container.contains(activeElement)
+      });
+    };
+    if (!canFocus()) return;
+    const frame = ownerWindow.requestAnimationFrame(() => {
+      if (!canFocus()) return;
       // Keep the final focus decision and the DOM focus in this frame.
       richEditorRef.current?.focus("end", { immediate: true });
     });

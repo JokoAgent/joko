@@ -281,6 +281,36 @@ it("keeps editor transactions from replacing a draft while its owner is still re
   expect(view.editor().value).toBe(edited);
 });
 
+it.each(["during hydration", "before the focus frame", "collapsed"] as const)(
+  "respects the timeline selection %s when a saved task draft arrives",
+  async timing => {
+    const view = await mount(draft("Previous task draft"));
+    const read = Promise.withResolvers<Awaited<ReturnType<AppController["readDraftSnapshot"]>>>();
+    const controller = { ...view.api, readDraftSnapshot: vi.fn(() => read.promise) };
+    await view.render(baseSession, controller, undefined, undefined, undefined, true);
+    expect(view.editor().readOnly).toBe(true);
+    const reply = document.body.appendChild(document.createElement("article"));
+    const text = reply.appendChild(document.createTextNode("A Pi plugin reply"));
+    const selection = document.getSelection()!;
+    if (timing === "during hydration") selection.setBaseAndExtent(text, 1, text, 12);
+    await act(async () => read.resolve({ revision: 2, draft: draft("Saved task draft") }));
+    if (timing === "before the focus frame") selection.setBaseAndExtent(text, 12, text, 1);
+    if (timing === "collapsed") selection.collapse(text, 1);
+    expect(document.activeElement).toBe(document.body);
+    await flushAnimationFrames();
+    expect(view.editor().readOnly).toBe(false);
+    expect(view.editor().value).toBe("Saved task draft");
+    if (timing === "collapsed") {
+      expect(document.activeElement).toBe(view.editor());
+    } else {
+      expect(document.activeElement).toBe(document.body);
+      expect(selection.toString()).toBe(" Pi plugin ");
+    }
+    expect(view.api.send).not.toHaveBeenCalled();
+    selection.removeAllRanges();
+  }
+);
+
 it("restores an empty composer with one conditional save and no delayed autosave or Send", async () => {
   vi.useFakeTimers();
   const view = await mountRewindDraft(draft(""));
@@ -1323,7 +1353,8 @@ async function mount(
     nextController: AppController = activeController,
     nextBackend: BackendView = backend,
     nextObjectiveDialogHandoff: ObjectiveDialogHandoffRequest | undefined = activeObjectiveDialogHandoff,
-    rewindDraftContinuation?: RewindDraftContinuation
+    rewindDraftContinuation?: RewindDraftContinuation,
+    autoFocus = false
   ) => {
     activeController = nextController;
     activeObjectiveDialogHandoff = nextObjectiveDialogHandoff;
@@ -1331,7 +1362,7 @@ async function mount(
       controller={activeController}
       session={session}
       backend={nextBackend}
-      autoFocus={false}
+      autoFocus={autoFocus}
       queue={[]}
       workspace={workspace}
       extraDirectories={[]}
