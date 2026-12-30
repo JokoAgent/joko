@@ -460,7 +460,7 @@ export interface SidebarProps {
   readonly onPreviewScheduleDeletion?: (schedule: ScheduleView) => Promise<ScheduleDeletionPreview>;
   readonly onDeleteSchedule?: (schedule: ScheduleView, disposition: GeneratedSessionDisposition) => Promise<void>;
   readonly selectionPending?: boolean;
-  readonly onBulkDelete?: (sessions: readonly SessionView[]) => void;
+  readonly onBulkDelete?: (sessions: readonly SessionView[], onSettled: (released: ReadonlySet<string>) => void) => void;
   readonly onCopyTaskLink?: (session: SessionView, profileId?: string) => void;
   readonly onExportPortableSession?: (session: SessionView) => void;
   readonly onSplitSession?: (session: SessionView, side: "right" | "bottom") => void;
@@ -2733,7 +2733,10 @@ function SidebarContent(props: SidebarProps & { readonly recovery: SidebarRecove
           <span><strong>{selectedSessions.length}</strong> {t("projects.tasks")}</span>
           <IconButton label={t("session.archive")} disabled={props.selectionPending || !selectedSessions.some(session => !session.archived)}
             disabledReason={t(props.selectionPending ? "session.selectionPending" : "session.selectionInactive")} onClick={archiveSelectedSessions}><Archive aria-hidden="true" /></IconButton>
-          <IconButton label={t("session.delete")} disabled={props.selectionPending} disabledReason={t("session.selectionPending")} onClick={() => { const batch = takeVisibleBulkSelection(); clearSessionSelection(); if (batch.length > 0) props.onBulkDelete?.(batch); }}><Trash2 aria-hidden="true" /></IconButton>
+          <IconButton label={t("session.delete")} disabled={props.selectionPending} disabledReason={t("session.selectionPending")} onClick={() => {
+            const batch = takeVisibleBulkSelection();
+            if (batch.length && !props.selectionPending) props.onBulkDelete?.(batch, settleSessionSelection);
+          }}><Trash2 aria-hidden="true" /></IconButton>
           <IconButton label={t("common.dismiss")} disabled={props.selectionPending} disabledReason={t("session.selectionPending")} onClick={clearSessionSelection}><X aria-hidden="true" /></IconButton>
         </div>}
         {!searchPopupOpen && <SidebarListSettings

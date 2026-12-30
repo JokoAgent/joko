@@ -1101,6 +1101,67 @@ describe("session host, durable events, and reconnect semantics", () => {
     expect(store.getSession(outside).descriptor.archived).toBe(false);
   });
 
+  mountedTimelineIt("keeps refused deletions selected, reads a lost receipt and continues without resending unresolved deletions", { timeout: 90_000 }, async () => {
+    fixture = await OrchestratorE2eFixture.start({ webDirectory: process.env.JOKO_MOUNTED_WEB_DIR! });
+    const owner = await fixture.pair("Deletion Owner");
+    const backendId = fixture.adapter().id, targetId = fixture.targetId();
+    const task = async (displayName: string) => sessionIdFrom(await submit(owner.clients.operation, owner.connectionId,
+      createSessionMutation({ backendId, targetId, displayName })));
+    const refused = await task("Refused"), unknown = await task("Unknown"), lost = await task("Lost reply");
+    const last = await task("Last"), outside = await task("Outside");
+    browser = await chromium.launch({ executablePath: process.env.JOKO_BROWSER_EXECUTABLE!, headless: true });
+    const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, locale: "en-US" });
+    await page.goto(`${fixture.baseUrl}/#/tasks/${encodeURIComponent(last)}`);
+    await pairMountedNode(page, fixture, "Deletion Web");
+    const { store } = fixture.application;
+    const submissions: { id: string; op: string; native: boolean }[] = [];
+    await page.route("**/joko.v1.OperationService/SubmitOperation", async route => {
+      const bytes = route.request().postDataBuffer();
+      const request = bytes && fromBinary(SubmitOperationRequestSchema, bytes);
+      if (!request || request.mutation?.payload.case !== "deleteSession") return route.continue();
+      const { sessionId: id, deleteNativeSession: native } = request.mutation.payload.value;
+      submissions.push({ id, op: request.operationId, native });
+      if (id === refused) return route.fulfill({ status: 403, contentType: "application/json",
+        body: JSON.stringify({ code: "permission_denied", message: "Owner refused deletion" }) });
+      if (id === unknown) return route.abort("connectionreset");
+      if (id === lost) {
+        await route.fetch();
+        await expect.poll(() => store.findOperation(request.operationId)?.status).toBe("completed");
+        return route.abort("connectionreset");
+      }
+      return route.continue();
+    });
+    const row = (id: string) => page.locator(`.sidebar button[data-session-id="${id}"]`).first();
+    const selected = page.locator(".sidebar-bulk-actions");
+    const review = selected.getByRole("button", { name: "Delete task", exact: true });
+    const confirmation = page.getByRole("dialog", { name: "Delete task", exact: true });
+    await expect.poll(() => row(last).getAttribute("aria-current")).toBe("page");
+    const order = await page.locator(".sidebar .session-row button[data-session-id]").evaluateAll(rows => rows.map(row => row.getAttribute("data-session-id")));
+    const anchor = order.indexOf(last);
+    const next = [...order.slice(anchor + 1), ...order.slice(0, anchor).reverse()].find(id => id && id !== last && id !== lost);
+    expect(next).toBeTruthy();
+    await row(refused).click({ modifiers: ["Shift"] });
+    for (const id of [unknown, lost, last]) await row(id).click({ modifiers: ["Control"] });
+    await review.click();
+    await confirmation.waitFor();
+    expect(await confirmation.locator(".delete-dialog__sessions li").allTextContents()).toEqual(["Refused", "Unknown", "Lost reply", "Last"]);
+    await confirmation.getByRole("button", { name: "Cancel", exact: true }).click();
+    expect(submissions).toEqual([]);
+    expect(await selected.locator("strong").textContent()).toBe("4");
+    await review.click();
+    await confirmation.getByRole("button", { name: "Delete", exact: true }).click();
+    await page.getByText(/Tasks deleted: 2\. Still awaiting confirmation for 1\..*Failed: 1\..*Owner refused deletion/u).waitFor();
+    expect(await selected.locator("strong").textContent()).toBe("1");
+    expect(await page.locator(".session-row.is-selected [data-session-id]").getAttribute("data-session-id")).toBe(refused);
+    await expect.poll(() => row(next!).getAttribute("aria-current")).toBe("page");
+    expect(submissions.map(item => item.id)).toEqual([refused, unknown, lost, last]);
+    expect(submissions.every(item => !item.native)).toBe(true);
+    expect(store.listOperations({ limit: 50 }).filter(item => item.kind === "deleteSession").map(item => item.id).sort())
+      .toEqual(submissions.slice(2).map(item => item.op).sort());
+    for (const id of [lost, last]) expect(store.getSession(id).descriptor.deletedAt).toBeDefined();
+    for (const id of [refused, unknown, outside]) expect(store.getSession(id).descriptor.deletedAt).toBeUndefined();
+  });
+
   mountedTimelineIt("locks dialogue title and body search to the original task group until explicit release", { timeout: 90_000 }, async () => {
     fixture = await OrchestratorE2eFixture.start({ webDirectory: process.env.JOKO_MOUNTED_WEB_DIR! });
     const owner = await fixture.pair("Dialogue search Owner");

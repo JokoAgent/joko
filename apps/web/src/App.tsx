@@ -52,7 +52,7 @@ import { DesktopExtensionFormHost } from "./components/DesktopExtensionFormHost.
 import { RuntimeProcessMonitorBroker } from "./components/RuntimeProcessMonitorBroker.js";
 import { RuntimeProcessMonitorWindow } from "./components/RuntimeProcessMonitorWindow.js";
 import { VisionBridgeToasts } from "./components/VisionBridgeToasts.js";
-import { Sidebar, sidebarSessionElementsInVisualOrder } from "./components/Sidebar.js";
+import { Sidebar, sidebarSessionElementsInVisualOrder, visibleSidebarSessionIds } from "./components/Sidebar.js";
 import { TaskSharingInvitationDialog, TaskSharingNavigation } from "./components/TaskSharingSettings.js";
 import { TaskSharingSession } from "./components/TaskSharingSession.js";
 import { offerTaskSharingInvitation, clearTaskSharingInvitation } from "./task-sharing-invitation.js";
@@ -201,6 +201,7 @@ import {
   summarizeSessionArchivePreflights,
   type WorktreeRemovalPreflightSummary
 } from "./worktree-removal-preflight.js";
+import { deleteSelectedTasks } from "./task-deletion-receipt.js";
 import { reviewTaskBatch, type TaskBatchReview, type TaskBatchSelection } from "./task-batch.js";
 import { PartnerConversationScope } from "./components/PartnerConversation.js";
 import { PartnerGroupPage, PartnerGroupsNavigation } from "./components/PartnerGroups.js";
@@ -274,6 +275,8 @@ interface NavigationDragState {
 }
 
 interface SessionDeleteDialogRequest {
+  readonly owner: string;
+  readonly onSettled?: (released: ReadonlySet<string>) => void;
   readonly sessions: readonly SessionView[];
   readonly preflight: WorktreeRemovalPreflightSummary;
 }
@@ -475,8 +478,10 @@ function ApplicationWorkspace({ controller, initialInspectorSubagentFocusRequest
   };
   const [taskTagSessionId, setTaskTagSessionId] = useState<string>();
   const [archiveRemoval, setArchiveRemoval] = useState<SessionArchiveDialogRequest>();
-  const [selectionFlight, setSelectionFlight] = useState<symbol>();
-  const removeArchivedSessions = useRef<((sessions: readonly SessionView[], navigate?: boolean, fallbackSessionIds?: readonly string[]) => void) | undefined>(undefined);
+  const [selectionFlight, setSelectionFlight] = useState<{
+    readonly deleting?: ReadonlySet<string>; readonly owner: string | undefined; readonly navigationRevision: number | undefined;
+  }>();
+  const removeCompletedSessions = useRef<((sessions: readonly SessionView[], navigate?: boolean, fallbackSessionIds?: readonly string[]) => void) | undefined>(undefined);
   const [deleteRemoval, setDeleteRemoval] = useState<SessionDeleteDialogRequest>();
   const [actionError, setActionError] = useState<string>();
   const [retryableMessageDeepLinkKey, setRetryableMessageDeepLinkKey] = useState<string>();
@@ -679,7 +684,7 @@ function ApplicationWorkspace({ controller, initialInspectorSubagentFocusRequest
     setArchiveRemoval(undefined);
     setDeleteRemoval(undefined);
     setSelectionFlight(undefined);
-  }, [removalOwnerId, state.connectionGeneration]);
+  }, [removalOwnerId, connectionOwner]);
   const providerModelRefreshLifecycleRef = useRef<ReturnType<typeof createProviderModelRefreshLifecycle> | undefined>(undefined);
   providerModelRefreshLifecycleRef.current ??= createProviderModelRefreshLifecycle({
     refresh: async () => {
@@ -1391,6 +1396,10 @@ function ApplicationWorkspace({ controller, initialInspectorSubagentFocusRequest
     const replacement = sessionSplitPanes(sessionSplitLayout.root)
       .find((pane) => activeIds.has(pane.sessionId))?.sessionId;
     setFocusedSplitSessionId(replacement);
+    // Let an active deletion settle its original sidebar order before the
+    // ordinary missing-task redirect chooses the first available task.
+    if (routeSessionId && selectionFlight?.deleting?.has(routeSessionId)
+      && selectionFlight.owner === connectionOwner && selectionFlight.navigationRevision === state.navigationRevision) return;
     if (!routeExists) {
       const expectedNavigationRevision = state.navigationRevision;
       controller.navigate(replacement === undefined
@@ -1403,8 +1412,10 @@ function ApplicationWorkspace({ controller, initialInspectorSubagentFocusRequest
   }, [
     backgroundTaskRoute,
     commitSessionSplitLayout,
+    connectionOwner,
     controller,
     focusedSplitSessionId,
+    selectionFlight,
     sessionSplitLayout,
     splitOwnerId,
     state.connectionState,
@@ -3097,12 +3108,13 @@ function ApplicationWorkspace({ controller, initialInspectorSubagentFocusRequest
     let nextLayout = sessionSplitLayout;
     for (const sessionId of removed) nextLayout = removeSessionSplit(nextLayout, sessionId);
     if (nextLayout !== sessionSplitLayout) commitSessionSplitLayout(nextLayout);
-    if (!navigateAfterRemoval || activeSession === undefined || !removed.has(activeSession.id)) return;
+    const viewed = activeSession?.id ?? (state.route.kind === "session" || state.route.kind === "files" ? state.route.sessionId : undefined);
+    if (!navigateAfterRemoval || !viewed || !removed.has(viewed)) return;
     const replacement = sessionSplitPanes(nextLayout.root)[0]?.sessionId ?? fallbackSessionIds.find(sessionId =>
       !removed.has(sessionId) && controllerRef.current.state.snapshot.sessions.some(session => session.id === sessionId && !session.archived));
     controller.navigate(replacement === undefined ? { kind: "session" } : { kind: "session", sessionId: replacement });
   };
-  removeArchivedSessions.current = removeSessionsFromNavigation;
+  removeCompletedSessions.current = removeSessionsFromNavigation;
   const checkArchiveSelection = (sessions: readonly SessionView[], archived: boolean): boolean => {
     // Check the whole selection before any submission, including a refreshed
     // binding received while a confirmation dialog was open.
@@ -3114,8 +3126,8 @@ function ApplicationWorkspace({ controller, initialInspectorSubagentFocusRequest
     }
     return true;
   };
-  const submitSelection = async (action: () => Promise<void>): Promise<void> => {
-    const flight = Symbol();
+  const submitSelection = async (action: () => Promise<void>, deleting?: ReadonlySet<string>): Promise<void> => {
+    const flight = { deleting, owner: connectionOwner, navigationRevision: controllerRef.current.state.navigationRevision };
     setSelectionFlight(flight);
     try { await action(); }
     finally { setSelectionFlight(current => current === flight ? undefined : current); }
@@ -3152,7 +3164,7 @@ function ApplicationWorkspace({ controller, initialInspectorSubagentFocusRequest
     review.onSettled?.(new Set(completed.map(session => session.id)));
     if (archived && completed.length > 0) {
       const unchangedRoute = controllerRef.current.state.navigationRevision === navigationRevision;
-      removeArchivedSessions.current?.(completed, true, unchangedRoute ? originalPaneIds : []);
+      removeCompletedSessions.current?.(completed, true, unchangedRoute ? originalPaneIds : []);
     }
     const result = t(archived ? "projects.batchArchived" : "projects.batchRestored", { count: completed.length });
     if (firstFailure !== undefined) {
@@ -3216,7 +3228,7 @@ function ApplicationWorkspace({ controller, initialInspectorSubagentFocusRequest
       await controllerRef.current.archiveSession(session.id, true, preflight?.archiveConfirmations?.[session.id]);
     }
     if (!isCurrentOwner()) return;
-    removeArchivedSessions.current?.(sessions, onArchived === undefined);
+    removeCompletedSessions.current?.(sessions, onArchived === undefined);
     if (controllerRef.current.state.navigationRevision === state.navigationRevision) onArchived?.();
   };
   const requestArchiveSessions = (
@@ -3308,28 +3320,71 @@ function ApplicationWorkspace({ controller, initialInspectorSubagentFocusRequest
       ? controller.completeRetainedInboxTask(session.id, session.generation, observedAt, session.inboxCompletion)
       : controller.completeRetainedInboxTask(session.id, session.generation, observedAt));
   };
-  const requestDeleteSessions = (sessions: readonly SessionView[]): void => {
+  const requestDeleteSessions = (sessions: readonly SessionView[], onSettled?: SessionDeleteDialogRequest["onSettled"]): void => {
     const batch = uniqueSessions(sessions);
-    if (batch.length === 0) return;
-    runAction(`delete-preflight:${batch.map((session) => session.id).join(",")}`, async () => {
+    if (!batch.length || !connectionOwner || onSettled && selectionFlight) return;
+    runAction(`delete-preflight:${batch.map(session => session.id).join(",")}`, async () => {
       const preflight = await prepareWorktreeRemoval(batch);
-      if (preflight !== undefined) setDeleteRemoval({ sessions: batch, preflight });
+      if (preflight !== undefined) setDeleteRemoval({ sessions: batch, preflight, owner: connectionOwner, onSettled });
     });
   };
-  const deleteSessionsNow = async (
-    sessions: readonly SessionView[],
-    deleteNative: boolean
-  ): Promise<void> => {
-    const removed = new Set(sessions.map((session) => session.id));
-    if (state.route.kind === "files" && activeSession !== undefined && removed.has(activeSession.id)) {
-      const allowed = await requestWorkspaceDocumentLeave({
-        reason: "switch-session",
-        matches: (identity) => removed.has(identity.sessionId)
-      });
-      if (!allowed) return;
-    }
-    for (const session of sessions) await controller.deleteSession(session.id, deleteNative);
-    removeSessionsFromNavigation(sessions);
+  const dismissDeleteSessions = (): void => {
+    removalRequestGenerationRef.current += 1;
+    setDeleteRemoval(undefined);
+  };
+  const confirmDeleteSessions = (deleteNative: boolean): void => {
+    const request = deleteRemoval;
+    if (!request || request.owner !== connectionOwner) return;
+    const { sessions, onSettled } = request;
+    const current = () => authenticatedConnectionKey(controllerRef.current.state) === request.owner;
+    runAction(`delete-confirm:${sessions.map(session => session.id).join(",")}`, async () => {
+      const refreshed = await prepareWorktreeRemoval(sessions);
+      if (!refreshed || !current()) return;
+      if (!sameWorktreeRemovalSummary(request.preflight, refreshed)) {
+        setDeleteRemoval({ ...request, preflight: refreshed });
+        return;
+      }
+      dismissDeleteSessions();
+      const remove = (session: SessionView) => {
+        const live = controllerRef.current.state.snapshot.sessions.find(row => row.id === session.id);
+        if (live && live.generation !== session.generation) throw new Error(t("session.deleteChanged"));
+        return controllerRef.current.deleteSession(session.id, deleteNative);
+      };
+      const selected = new Set(sessions.map(session => session.id));
+      const apply = async () => {
+        const navigationRevision = controllerRef.current.state.navigationRevision;
+        if (state.route.kind === "files" && activeSession && selected.has(activeSession.id)) {
+          const allowed = await requestWorkspaceDocumentLeave({
+            reason: "switch-session", matches: identity => selected.has(identity.sessionId)
+          });
+          if (!allowed || !current()) return;
+        }
+        const sameRoute = () => controllerRef.current.state.navigationRevision === navigationRevision;
+        if (!onSettled) {
+          await remove(sessions[0]!);
+          if (current()) removeCompletedSessions.current?.(sessions, sameRoute());
+          return;
+        }
+        const order = visibleSidebarSessionIds(document.querySelector<HTMLElement>(".sidebar"));
+        const anchor = activeSession ? order.indexOf(activeSession.id) : -1;
+        const result = await deleteSelectedTasks(sessions, current, remove);
+        if (!result || !current()) return;
+        const { completed, unconfirmed, failures } = result;
+        onSettled(new Set([...completed, ...unconfirmed].map(session => session.id)));
+        if (completed.length) {
+          const alternatives = anchor < 0 ? [] : [...order.slice(anchor + 1), ...order.slice(0, anchor).reverse()];
+          removeCompletedSessions.current?.(completed, sameRoute(), alternatives);
+        }
+        let notice = t("session.batchDeleted", { count: completed.length });
+        if (unconfirmed.length) notice += t("session.deleteUnconfirmed", { count: unconfirmed.length });
+        if (failures.length) throw new Error(t("projects.batchFailed", { result: notice, count: failures.length,
+          reason: messageOf(failures[0]!.reason, t("error.unexpected")) }));
+        if (unconfirmed.length) throw new Error(notice);
+        setLayoutNotice(notice);
+      };
+      if (onSettled) await submitSelection(apply, selected);
+      else await apply();
+    });
   };
   const copyTaskLink = (session: Pick<SessionView, "id">, targetProfileId = state.activeProfile?.id, commandFocus?: TaskCommandFocus): void => {
     const request = ++taskLinkCopyRef.current;
@@ -4099,49 +4154,15 @@ function ApplicationWorkspace({ controller, initialInspectorSubagentFocusRequest
         session={deleteRemoval?.sessions.length === 1 ? deleteRemoval.sessions[0] : undefined}
         preflight={deleteRemoval?.preflight}
         t={t}
-        onClose={() => {
-          removalRequestGenerationRef.current += 1;
-          setDeleteRemoval(undefined);
-        }}
-        onDelete={(deleteNative) => {
-          const request = deleteRemoval;
-          if (request === undefined) return;
-          runAction(`delete-confirm:${request.sessions.map((session) => session.id).join(",")}`, async () => {
-            const refreshed = await prepareWorktreeRemoval(request.sessions);
-            if (refreshed === undefined) return;
-            if (!sameWorktreeRemovalSummary(request.preflight, refreshed)) {
-              setDeleteRemoval({ sessions: request.sessions, preflight: refreshed });
-              return;
-            }
-            removalRequestGenerationRef.current += 1;
-            setDeleteRemoval(undefined);
-            await deleteSessionsNow(request.sessions, deleteNative);
-          });
-        }}
+        onClose={dismissDeleteSessions}
+        onDelete={confirmDeleteSessions}
       />
       <BulkDeleteSessionDialog
         sessions={deleteRemoval !== undefined && deleteRemoval.sessions.length > 1 ? deleteRemoval.sessions : []}
         preflight={deleteRemoval?.preflight}
         t={t}
-        onClose={() => {
-          removalRequestGenerationRef.current += 1;
-          setDeleteRemoval(undefined);
-        }}
-        onDelete={(deleteNative) => {
-          const request = deleteRemoval;
-          if (request === undefined) return;
-          runAction(`bulk-delete-confirm:${request.sessions.map((session) => session.id).join(",")}`, async () => {
-            const refreshed = await prepareWorktreeRemoval(request.sessions);
-            if (refreshed === undefined) return;
-            if (!sameWorktreeRemovalSummary(request.preflight, refreshed)) {
-              setDeleteRemoval({ sessions: request.sessions, preflight: refreshed });
-              return;
-            }
-            removalRequestGenerationRef.current += 1;
-            setDeleteRemoval(undefined);
-            await deleteSessionsNow(request.sessions, deleteNative);
-          });
-        }}
+        onClose={dismissDeleteSessions}
+        onDelete={confirmDeleteSessions}
       />
       <PortableSessionDialogHost
         controller={controller}

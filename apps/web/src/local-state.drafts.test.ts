@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { LocalState } from "./local-state.js";
 import type { ComposerDraft, ConnectionProfile, ExtensionSettingsApi, ExtensionMainViewSurfaceView, PendingMessageFork, PendingSideChatDraft, SideChatOperationView } from "./model.js";
 import { recoverSideChatDraft } from "./side-chat-draft-recovery.js";
-import { bindTaskDeletions, type PendingTaskDeletion, type TaskDeletionReceipt } from "./task-deletion-receipt.js";
+import { bindTaskDeletions, deleteSelectedTasks, type PendingTaskDeletion, type TaskDeletionReceipt } from "./task-deletion-receipt.js";
 import { bindTaskInputRecovery, inputAdmissionUnknown, pendingInputError, type PendingTaskInput, type TaskInputOutcome, type TaskInputRecovery, type TaskInputSubmission } from "./task-input-admission.js";
 import { bindExtensionSettingsOperationJournal, extensionSettingsProfilePin, parsePendingExtensionSettingsOperation, type ExtensionSettingsOperationReceipt } from "./extension-settings-operation.js";
 
@@ -309,6 +309,48 @@ describe("durable composer draft surfaces", () => {
       expect(read.mock.calls.every(([row]) => row.operationId === original!.operationId)).toBe(true);
       expect(dispatch).toHaveBeenCalledOnce(); expect(schedule).not.toHaveBeenCalled();
     } finally { vi.unstubAllGlobals(); }
+  });
+
+  it("continues selected deletions after refusal, separates uncertain replies and only purges confirmed drafts", async () => {
+    vi.stubGlobal("IDBKeyRange", { bound: (lower: string, upper: string) => ({ lower, upper }) });
+    try {
+      const store = local(draftDatabase().value);
+      const profile: ConnectionProfile = { id: "c", deviceId: "d", serverId: "n", origin: "https://node.example", name: "Original" };
+      const tasks = ["refused", "unknown", "changed", "confirmed", "last"];
+      for (const id of tasks) await store.saveDraft("n", "c", id, draft(id));
+      const read = vi.fn(async ({ id }: PendingTaskDeletion): Promise<TaskDeletionReceipt> => {
+        if (id === "unknown") return { state: "pending" };
+        if (id === "confirmed") return { state: "succeeded" };
+        return { state: "failed", message: "Denied", stateMayHaveChanged: id === "changed" };
+      });
+      const dispatch = vi.fn(async (id: string) => { if (id !== "last") throw new Error("Lost response"); });
+      const binding = bindTaskDeletions(profile, store, { read, deleteSession: dispatch, deleteSchedule: vi.fn() }, () => undefined);
+      const remove = (id: string) => binding.remove({ kind: "session", id, deleteNative: false });
+      const result = await deleteSelectedTasks(tasks, () => true, remove);
+      expect(result?.completed).toEqual(["confirmed", "last"]);
+      expect(result?.unconfirmed).toEqual(["unknown", "changed"]);
+      expect(result?.failures).toEqual([{ session: "refused", reason: new Error("Denied") }]);
+      expect(dispatch.mock.calls.map(([id]) => id)).toEqual(tasks);
+      const originals = await store.listTaskDeletions(profile);
+      expect(originals.map(task => task.id).sort()).toEqual(["changed", "unknown"]);
+      read.mockRejectedValueOnce(new Error("Still offline"));
+      expect((await deleteSelectedTasks(["unknown", "changed"], () => true, remove))?.unconfirmed).toEqual(["unknown", "changed"]);
+      expect(dispatch).toHaveBeenCalledTimes(5);
+      expect(await store.listTaskDeletions(profile)).toEqual(originals);
+      for (const id of tasks.slice(0, 3)) expect((await store.readDraft("n", "c", id))?.text).toBe(id);
+      for (const id of tasks.slice(3)) expect(await store.readDraft("n", "c", id)).toBeUndefined();
+    } finally { vi.unstubAllGlobals(); }
+  });
+
+  it("retires the original deletion selection before another connection can receive a write or result", async () => {
+    let active = true;
+    const remove = vi.fn(async (_id: string) => { active = false; });
+    expect(await deleteSelectedTasks(["a", "b"], () => active, remove)).toBeUndefined();
+    expect(remove).toHaveBeenCalledExactlyOnceWith("a");
+    expect(await deleteSelectedTasks(["c"], () => active, remove)).toBeUndefined();
+    expect(remove).toHaveBeenCalledOnce();
+    active = true;
+    expect(await deleteSelectedTasks(["d"], () => active, remove)).toBeUndefined();
   });
 
   it("uses only the original Schedule cleanup manifest after restart and never retires a replacement request", async () => {

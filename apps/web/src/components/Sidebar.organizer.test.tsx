@@ -2451,6 +2451,28 @@ describe("Sidebar organizer display controls", () => {
     expect(onSnooze).not.toHaveBeenCalled();
   });
 
+  it("keeps a cancelled deletion selected and releases only confirmed or unresolved rows after review", async () => {
+    const onBulkDelete = vi.fn<NonNullable<SidebarProps["onBulkDelete"]>>();
+    const sessions = ["a", "b", "c"].map(id => ({ ...session(), id, name: id }));
+    const { container } = await renderSidebar(DEFAULT_UI_PREFERENCES.sidebarDisplayPreferences, vi.fn(), {
+      snapshot: scheduleSnapshot(sessions), onBulkDelete
+    });
+    for (const id of ["a", "b", "c"]) {
+      const row = container.querySelector<HTMLButtonElement>(`[data-session-id="${id}"]`)!;
+      await act(async () => row.dispatchEvent(new MouseEvent("click", { bubbles: true, ctrlKey: true, detail: 1 })));
+    }
+    const review = () => container.querySelector<HTMLButtonElement>(".sidebar-bulk-actions button[aria-label='session.delete']")!.click();
+    await act(review);
+    expect(container.querySelectorAll(".session-row.is-selected")).toHaveLength(3);
+    await act(review);
+    expect(onBulkDelete).toHaveBeenCalledTimes(2);
+    const [submitted, settle] = onBulkDelete.mock.calls[1]!;
+    expect(submitted).toEqual(sessions);
+    await act(async () => settle(new Set(["a", "c"])));
+    expect(container.querySelectorAll(".session-row.is-selected")).toHaveLength(1);
+    expect(container.querySelector(".session-row.is-selected [data-session-id='b']")).not.toBeNull();
+  });
+
   it("opens the task menu at the row context point and supports synchronous selection, inline rename, bulk actions, and quick archive", async () => {
     const onNavigate = vi.fn();
     const onRename = vi.fn();
@@ -3112,6 +3134,7 @@ interface SidebarRenderOptions {
   readonly onRenameTarget?: SidebarProps["onRenameTarget"];
   readonly onRemoveTarget?: SidebarProps["onRemoveTarget"];
   readonly onTaskBatch?: SidebarProps["onTaskBatch"];
+  readonly onBulkDelete?: SidebarProps["onBulkDelete"];
   readonly onSearchMessages?: SidebarProps["onSearchMessages"];
   readonly onSearchRemoteMessages?: SidebarProps["onSearchRemoteMessages"];
   readonly onCopyTargetLink?: SidebarProps["onCopyTargetLink"];
@@ -3221,6 +3244,7 @@ async function renderSidebar(
       onRenameTarget={options.onRenameTarget}
       onRemoveTarget={options.onRemoveTarget}
       onTaskBatch={options.onTaskBatch}
+      onBulkDelete={options.onBulkDelete}
       onCopyTargetLink={options.onCopyTargetLink}
       onArchive={options.onArchive ?? noop}
       onSnooze={options.onSnooze}

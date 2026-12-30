@@ -40,9 +40,32 @@ interface DeletionGateway {
   read(record: PendingTaskDeletion, signal?: AbortSignal): Promise<TaskDeletionReceipt>;
 }
 
+class UnconfirmedTaskDeletion extends Error {}
+
+export async function deleteSelectedTasks<T>(
+  sessions: readonly T[], current: () => boolean, remove: (session: T) => Promise<unknown>
+) {
+  const completed: T[] = [], unconfirmed: T[] = [];
+  const failures: { session: T; reason: unknown }[] = [];
+  for (const session of sessions) {
+    if (!current()) return;
+    try { await remove(session); completed.push(session); }
+    catch (reason) {
+      if (reason instanceof UnconfirmedTaskDeletion) unconfirmed.push(session);
+      else failures.push({ session, reason });
+    }
+  }
+  if (current()) return { completed, unconfirmed, failures };
+}
+
 /** Repeated clicks and reopened windows can read only the deletion already claimed by this paired connection. */
 export function bindTaskDeletions(profile: ConnectionProfile, store: DeletionStore, gateway: DeletionGateway, current: () => void) {
   const pending = new EventTarget();
+  const unconfirmed = (cause?: unknown): never => {
+    pending.dispatchEvent(new Event("pending"));
+    throw new UnconfirmedTaskDeletion(cause instanceof Error ? cause.message
+      : "Check the original task deletion after the node confirms its result.", { cause });
+  };
   const settle = async (record: PendingTaskDeletion, receipt: TaskDeletionReceipt) => {
     current();
     if (receipt.state === "failed" && !receipt.stateMayHaveChanged) await store.finishTaskDeletion(profile, record, []);
@@ -64,7 +87,7 @@ export function bindTaskDeletions(profile: ConnectionProfile, store: DeletionSto
           if (record.kind === "session" && intent.kind === "session" && record.deleteNative !== intent.deleteNative) {
             throw new Error("Check the original task deletion before changing native cleanup.");
           }
-          receipt = await gateway.read(record);
+          receipt = await gateway.read(record).catch(unconfirmed);
         } else {
           dispatched = true;
           if (record.kind === "session") {
@@ -82,12 +105,15 @@ export function bindTaskDeletions(profile: ConnectionProfile, store: DeletionSto
           [Code.InvalidArgument, Code.PermissionDenied, Code.Unauthenticated, Code.FailedPrecondition].includes(error.code)) {
           current(); await store.finishTaskDeletion(profile, record, []); throw error;
         }
-        if (!observed || observed.state === "pending" || observed.state === "missing") { pending.dispatchEvent(new Event("pending")); throw error; }
+        if (!observed || observed.state === "pending" || observed.state === "missing") return unconfirmed(error);
         receipt = observed;
       }
       await settle(record, receipt);
-      if (receipt.state === "failed") throw new Error(receipt.message);
-      if (receipt.state !== "succeeded") throw new Error("Check the original task deletion after the node confirms its result.");
+      if (receipt.state === "failed") {
+        if (receipt.stateMayHaveChanged) return unconfirmed(new Error(receipt.message));
+        throw new Error(receipt.message);
+      }
+      if (receipt.state !== "succeeded") return unconfirmed();
       return receipt.schedule;
     },
     async recover(signal: AbortSignal): Promise<boolean> {
