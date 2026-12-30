@@ -2586,13 +2586,15 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
 
   #readControls(input: Readonly<Record<string, unknown>>, caller: SessionDescriptor, context: BridgeToolCallContext): unknown {
     assertKeys(input, ["scope", "category", "capabilityId", "key", "toolQuery", "operation", "cursor"]);
-    return readSessionControls({
+    const result = readSessionControls({
       category: optionalText(input["category"], "category", 80),
       key: capabilityIdentifier(input, 160),
       toolQuery: optionalText(input["toolQuery"], "toolQuery", 200),
       operation: optionalText(input["operation"], "operation", 160),
       cursor: optionalText(input["cursor"], "cursor", 512)
     }, this.#controlDiscovery(caller, context));
+    context.assertCurrent?.();
+    return result;
   }
 
   #controlDiscovery(caller: SessionDescriptor, context: BridgeToolCallContext): Parameters<typeof readSessionControls>[1] {

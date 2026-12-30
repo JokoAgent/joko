@@ -37,6 +37,7 @@ export interface Control {
   provider?: string;
   location?: string;
   section?: string;
+  settingsQuery?: string;
 }
 
 const GROUPS: readonly Control[] = [
@@ -274,11 +275,13 @@ export function readSessionControls(query: Query, discovery: Discovery): unknown
     const operations = names.flatMap(name => {
       const tool = lookup(control, name);
       if (!tool) return [];
+      const args = control.section ? { section: control.section }
+        : name === "list_app_settings" && control.settingsQuery ? { query: control.settingsQuery } : undefined;
       return [{
         name, description: operation ? tool.description : tool.description.slice(0, 180),
         ...(name === "send_to_session" ? discovery.taskOptions() : {}),
         call: control.provider ? { server: control.provider, tool: name, args: {} }
-          : { server, tool: "call_tool", args: { name, ...(control.section && { args: { section: control.section } }) } },
+          : { server, tool: "call_tool", args: { name, ...(args && { args }) } },
         ...(operation ? { inputSchema: tool.inputSchema, schemaComplete: true,
           ...(tool.readOnly !== undefined && { read_only: tool.readOnly }),
           ...(tool.requiresPermission !== undefined && { requiresPermission: tool.requiresPermission }) } : {
@@ -287,7 +290,7 @@ export function readSessionControls(query: Query, discovery: Discovery): unknown
       }];
     });
     return { control: {
-      key, capabilityId: control.key, domain: control.domain, kind: control.section ? "settings" : "operations",
+      key, capabilityId: control.key, domain: control.domain, kind: control.section || control.settingsQuery ? "settings" : "operations",
       title: control.title, summary: control.summary, ...(control.location && { location: control.location }),
       ...(control.section && lookup(control, "get_app_settings") && { settingsSchema: {
         server, tool: "call_tool", args: { name: "get_app_settings", args: { section: control.section } }

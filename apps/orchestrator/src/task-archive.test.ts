@@ -126,6 +126,41 @@ async function settingsFixture(pi?: ConstructorParameters<typeof SessionHelperSe
   return { ...f, governance, assertCurrent, capture, approve, applyPriority, owner, call, search, prediction, policies, declarations, codex, memoryTarget, project, subagents, rendererSettings };
 }
 
+it("discovers plugin settings on the original node without installing plugins or offering writes in plan mode", async () => {
+  const f = await settingsFixture();
+  const read = (input: Record<string, unknown>, context: BridgeToolCallContext = f.owner(1)) =>
+    f.call("get_capabilities", { scope: "control", ...input }, context);
+  expect(await read({ toolQuery: "打开设置" })).toMatchObject({ data: {
+    items: expect.arrayContaining([expect.objectContaining({ capabilityId: "application.settings-navigation" })])
+  } });
+  expect(await read({ capabilityId: "application.settings-navigation" })).toMatchObject({ data: { control: {
+    operations: [{ name: "get_settings_link" }, { name: "list_app_settings", call: { args: { name: "list_app_settings" } } }]
+  } } });
+  for (const term of ["插件设置", "plugin settings"]) {
+    expect(await read({ toolQuery: term })).toMatchObject({ data: {
+      items: expect.arrayContaining([expect.objectContaining({ capabilityId: "tools.plugin-settings", availability: "available" })])
+    } });
+  }
+  const scope = { capabilityId: "tools.plugin-settings" };
+  const list = { name: "list_app_settings", args: { query: "plugins." } };
+  expect(await read(scope)).toMatchObject({ data: { control: { kind: "settings", operations: [
+    { name: list.name, call: { tool: "call_tool", args: list } }, { name: "get_app_settings" },
+    { name: "update_app_settings" }, { name: "reset_app_settings" }
+  ] } } });
+  expect(await f.call(list.name, list.args)).toMatchObject({ data: { sections: [] } });
+  expect(await read({ ...scope, operation: "get_app_settings" })).toMatchObject({ data: { control: {
+    operations: [{ read_only: true, inputSchema: expect.any(Object) }]
+  } } });
+  f.capture.mockReturnValue({ connection: f.who.connection, assertCurrent: f.assertCurrent, planMode: true });
+  expect(await read(scope)).toMatchObject({ data: { control: { operations: [
+    { name: "list_app_settings" }, { name: "get_app_settings" }
+  ], missingOperations: ["update_app_settings", "reset_app_settings"] } } });
+  const denied = await read(scope, { ...f.owner(2), localProductScope: undefined });
+  expect(denied).toMatchObject({ data: { control: { availability: "unavailable_in_context", operations: [] } } });
+  expect(JSON.stringify(denied)).not.toContain("inputSchema");
+  expect(f.approve).not.toHaveBeenCalled();
+});
+
 it.each(["dedicated", "shared"])("fences application settings by connection, document, single approval and committed readback, including loss after dispatch (%s)", async mode => {
   const f = await settingsFixture();
   const connections = f.application.connections;

@@ -3,12 +3,16 @@ import type { Control } from "./session-helper-catalog.js";
 // A location describes a user-facing surface. It supplies neither a grant
 // nor permission to inspect the preferences of the client viewing the task.
 function surface(key: string, domain: Control["domain"], title: string, summary: string, terms: string, location: string,
-  operations?: Pick<Control, "names" | "provider" | "section">): Control {
+  operations?: Pick<Control, "names" | "provider" | "section" | "settingsQuery">): Control {
   return { key, domain, title, summary, terms, location, names: [], ...operations };
 }
 const settings = (section: string) => ({ section, names: ["get_app_settings", "update_app_settings", "reset_app_settings"] });
 
 export const INDEPENDENT_CONTROLS: readonly Control[] = [
+  surface("application.settings-navigation", "application", "Find settings and open a settings page",
+    "List settings available to this task or get a link for the user to open on the original device.",
+    "设置入口 打开设置 设置页面 设置链接 查找设置 settings page link navigate", "Settings",
+    { names: ["get_settings_link", "list_app_settings"] }),
   surface("application.preferences", "application", "Language, theme and notifications",
     "Choose language, theme, notifications, smart sending, ignored directories, worktree branch naming and Home usage on the original client.",
     "语言 主题 通知 发送快捷键 发送方式 智能发送 忽略目录 首页用量 工作树命名 分支命名 language theme notifications smart enter worktree branch naming worktreeModelNaming", "Settings > General and Personalization",
@@ -165,6 +169,10 @@ export const INDEPENDENT_CONTROLS: readonly Control[] = [
     "Search for plugins. Use the original installation and approval flow to make changes.",
     "插件 插件市场 更新插件 升级插件 plugin extension marketplace", "Plugins",
     { provider: "joko_plugin_market", names: ["search_plugins", "install_plugin", "update_plugin", "uninstall_plugin"] }),
+  surface("tools.plugin-settings", "tools-and-extensions", "Installed plugin settings",
+    "List approved plugin settings on this computer. Use the exact returned section to read its fields and revision before requesting an edit or reset.",
+    "插件设置 修改插件设置 重置插件设置 插件配置 plugin settings configure extension reset", "Plugins",
+    { settingsQuery: "plugins.", names: ["list_app_settings", "get_app_settings", "update_app_settings", "reset_app_settings"] }),
   surface("input.voice", "media-and-input", "Voice input",
     "Inspect the microphone, language, dictionary and interaction sounds on the original device.",
     "语音 输入 麦克风 词典 音效 voice microphone dictionary", "Settings > Voice input"),

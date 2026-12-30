@@ -790,6 +790,28 @@ describe("SessionHelperToolBridgeProvider", () => {
     expect(runtimeCatalog).not.toHaveBeenCalled();
   });
 
+  it("discards a control schema if the runtime grant retires while discovering the original server", async () => {
+    const { provider } = fixture();
+    const schedule = SCHEDULER_TOOLS.find(tool => tool.name === "schedule_list")!;
+    let active = true;
+    const owner = { ...context(), localProductScope: true as const, assertCurrent: () => {
+      if (!active) throw new Error("Retired grant");
+    }, runtimeCatalog: () => {
+      active = false;
+      return [{ server: SCHEDULER_TOOL_PROVIDER_ID, source: "builtin" as const, status: "registered" as const, tools: [schedule] }];
+    } };
+    const args = { capabilityId: "automations.schedule" };
+    const detail = await callNested(provider, "get_capabilities", { scope: "control", ...args, operation: "schedule_list" }, owner);
+    expect(active).toBe(false);
+    expect(detail.isError).toBe(true);
+    expect(JSON.stringify(detail.structuredContent)).not.toContain("inputSchema");
+    active = true;
+    const listed = await provider.callTool("list_tools", args, undefined, owner);
+    expect(active).toBe(false);
+    expect(listed.isError).toBe(true);
+    expect(JSON.stringify(listed.structuredContent)).not.toContain("schedule_list");
+  });
+
   it("binds five-result pages to the caller, filters and current authority without leaking denied schemas", async () => {
     const { provider, store } = fixture();
     const read = (args: Record<string, unknown>, caller = context()) =>
