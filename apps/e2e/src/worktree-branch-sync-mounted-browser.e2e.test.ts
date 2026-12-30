@@ -681,11 +681,13 @@ mountedIt("recovers a lost project switch in the production editor, undoes only 
   await branch("topic").click();
   await stash.click();
   await refresh.click();
-  const acknowledge = popover.getByRole("button", { name: "I have checked the project", exact: true });
+  const notice = popover.getByRole("alert").filter({
+    has: page.getByRole("button", { name: "I have checked the project", exact: true })
+  });
+  const acknowledge = notice.getByRole("button", { name: "I have checked the project", exact: true });
   await acknowledge.waitFor();
-  const notice = popover.getByRole("alert").filter({ has: acknowledge });
-  expect(await notice.textContent()).toContain(base.slice(0, 10));
-  expect(await notice.textContent()).toContain("new note.txt");
+  expect(await notice.locator("p").textContent()).toContain(base.slice(0, 10));
+  await notice.getByRole("listitem").filter({ hasText: "new note.txt" }).waitFor();
   expect(await branch("topic").isDisabled()).toBe(true);
   await capture("unknown-390-dark");
   await acknowledge.click();
