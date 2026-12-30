@@ -2412,6 +2412,56 @@ it("selects members by the exact requested speed without substituting ordinary F
   await expect(f.groups.router.pick(input, new AbortController().signal)).rejects.toThrow();
 });
 
+it("binds the group's Fast preference to the subscription while allowing unrelated changes after an account switch", async () => {
+  const f = await fixture("groupFast"), { key, members } = f;
+  const service = f.groups.service, signal = new AbortController().signal;
+  const config = { strategy: "ordered" as const, autoSwitch: true, members: [members[0]!], allowFast: false };
+  await service.update(key, config, 0n, signal);
+  const original = await f.first.describe();
+  vi.mocked(f.first.describe).mockResolvedValue({ ...original, providers: original.providers!.map(row => ({ ...row, accessKind: "apiKey" })) });
+  await f.registry.refresh(f.first.id);
+  expect(service.supportsFastPolicy(key)).toBe(false);
+  await expect(service.update(key, { ...config, allowFast: true }, 1n, signal)).rejects.toThrow(/subscription Fast/);
+  await expect(service.update(key, { ...config, allowFast: undefined }, 1n, signal)).rejects.toThrow(/subscription Fast/);
+  const edited = { ...config, members: config.members.map(row => ({ ...row, capacity: 3 })) };
+  expect(await service.update(key, edited, 1n, signal)).toMatchObject({ revision: 2n, config: edited });
+  await expect(service.update(key, config, 1n, signal)).rejects.toThrow(/revision/i);
+  vi.mocked(f.first.describe).mockResolvedValue(original);
+  await f.registry.refresh(f.first.id);
+  expect(service.supportsFastPolicy(key)).toBe(true);
+  expect(service.snapshot(key)).toMatchObject({ revision: 2n, config: edited });
+  expect(subscriptionFastAllowed(f.store, f.registry.get(f.first.id).descriptor, key.providerId, f.groups.store)).toBe(false);
+});
+
+it("applies group Fast limits only for the current subscription and keeps the bound executor's own limit", async () => {
+  const f = await fixture("groupFast");
+  f.groups.store.update(f.key, { strategy: "ordered", autoSwitch: true, members: [f.members[1]!], allowFast: false }, 0n);
+  const sessionId = (await f.create("fast-policy-switch")).value.sessionId;
+  const current = () => subscriptionFastAllowed(f.store, f.registry.get(f.second.id).descriptor, "test", f.groups.store, sessionId);
+  expect(f.groups.store.binding(sessionId)?.backendId).toBe(f.second.id);
+  expect(current()).toBe(false);
+  const original = await f.first.describe();
+  vi.mocked(f.first.describe).mockResolvedValue({ ...original, providers: original.providers!.map(row => ({ ...row, accessKind: "apiKey" })) });
+  await f.registry.refresh(f.first.id);
+  expect(current()).toBe(true);
+  const shared = f.groups.sharedProvider(f.key.backendId, f.key.providerId)!;
+  expect(shared.models[0]).toMatchObject({ supportsFastMode: true, supportsUltrafastMode: true });
+  expect(shared.catalog.providers[0]?.group?.allowFast).toBeUndefined();
+  const catalog = f.groups.decorateCatalog(message(contract.GetHostedAgentCatalogResponseSchema, { backends: [shared.catalog] }));
+  expect(catalog.backends[0]?.providers[0]?.group?.allowFast).toBeUndefined();
+  const restrict = (allowFast: boolean) => writeProviderFastPolicies(f.store, [{ backendId: f.second.id, providerId: "test", allowFast }], false);
+  restrict(false);
+  expect(current()).toBe(false);
+  restrict(true);
+  expect(current()).toBe(true);
+  vi.mocked(f.first.describe).mockResolvedValue({ ...original, providers: [] });
+  await f.registry.refresh(f.first.id);
+  expect(current()).toBe(false);
+  vi.mocked(f.first.describe).mockResolvedValue(original);
+  await f.registry.refresh(f.first.id);
+  expect(current()).toBe(false);
+});
+
 it.each([true, "ultrafast"] as const)("applies group Fast limits to the bound member's next prompt without changing its task preference (%s)", async speed => {
   const f = await fixture("groupFast");
   const config = { strategy: "ordered" as const, autoSwitch: true, members: [f.members[1]!, f.members[0]!] };

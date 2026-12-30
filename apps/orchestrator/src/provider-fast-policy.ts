@@ -6,7 +6,7 @@ import type { OperationalStore, ProviderGroupStore } from "@joko/store";
 
 type Choice = Pick<ProviderFastPolicy, "providerId" | "backendId" | "allowFast">;
 type ReadStore = Pick<OperationalStore, "findSetting">;
-type GroupPolicies = Pick<ProviderGroupStore, "snapshot" | "binding">;
+type GroupPolicies = Pick<ProviderGroupStore, "snapshot" | "binding" | "store">;
 type Speed = boolean | "ultrafast";
 const key = "settings.provider_fast_policy";
 export function providerFastPolicyRevision(store: ReadStore) {
@@ -46,7 +46,15 @@ export function subscriptionFastAllowed(store: ReadStore, backend: BackendDescri
     // Only the bound route inherits its owner's switch. Other tasks keep their own policy.
     const binding = sessionId === undefined ? undefined : groups?.binding(sessionId);
     const group = binding?.backendId === backend.id && binding.providerId === providerId ? binding.group : key;
-    if (groups?.snapshot(group).config?.allowFast === false) return false;
+    const snapshot = groups?.snapshot(group);
+    if (groups && snapshot?.config?.allowFast === false) {
+      // Only the owner can determine eligibility for a remote group. For
+      // local groups the original account may have switched to an API key.
+      if (snapshot.ownerNodeId) return false;
+      const owner = group.backendId === backend.id ? backend : groups.store.getBackend(group.backendId).descriptor;
+      if (!owner.providers?.some(row => row.providerId === group.providerId && row.accessKind)
+        || supportsSubscriptionFastPolicy(owner, group.providerId)) return false;
+    }
     return !supportsSubscriptionFastPolicy(backend, providerId) || choices(store).get(identity(key))?.allowFast !== false;
   }
   catch { return false; }

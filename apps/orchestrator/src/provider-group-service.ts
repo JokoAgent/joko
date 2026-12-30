@@ -136,7 +136,9 @@ export class ProviderGroupService {
       }
     }
     signal.throwIfAborted();
-    if (config?.allowFast !== undefined && !this.supportsFastPolicy(group)) {
+    // Saving a full group also echoes the dormant owner's preference. Only a
+    // current subscription can change it, including resetting it to unset.
+    if (config && config.allowFast !== previous.config?.allowFast && !this.supportsFastPolicy(group)) {
       throw new Error("The original Provider group does not support a subscription Fast preference.");
     }
     assertCurrent?.();
