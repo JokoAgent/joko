@@ -1047,8 +1047,7 @@ final class JokoConnectionUITests: XCTestCase {
         let composer = taskMessageEditors.firstMatch
         waitForTaskRead(title, composer: composer, timeout: 25)
         _ = try observe("view")
-        tap(composer, atCenter: true)
-        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 10))
+        try focusTaskEditor(title: title, checkpoint: "diagnostics")
         composer.typeText("Check my connection")
         wait(composer, "value == 'Check my connection'")
         press("Send")
@@ -1159,8 +1158,7 @@ final class JokoConnectionUITests: XCTestCase {
         XCTAssertEqual(clear["verified"], "true", "The real node must read back all three references after the iOS edit.")
         wait(composer, "value == nil OR value IN {'', 'Task message', 'Message Joko…', 'Type a message or hold to talk'}", timeout: 20)
         screenshot("13-paired-draft-cleared")
-        tap(composer, atCenter: true)
-        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 10))
+        try focusTaskEditor(title: "Original workspace PDF task", checkpoint: "draft")
         composer.typeText("Quartz")
         wait(composer, "value == 'Quartz'")
         let reply = try XCTUnwrap(pdfFixtureInput("ci-paired-draft/reply"))
@@ -1551,8 +1549,7 @@ final class JokoConnectionUITests: XCTestCase {
         let reset = try XCTUnwrap(pdfFixtureInput("ci-paired-draft/clear-reply", method: "POST"))
         XCTAssertEqual(reset["verified"], "true", "The paired node must clear only the original Quartz reply without starting a Run.")
         wait(composer, "value == nil OR value IN {'', 'Task message', 'Message Joko…', 'Type a message or hold to talk'}", timeout: 20)
-        tap(composer, atCenter: true)
-        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 10))
+        try focusTaskEditor(title: "Original workspace PDF task", checkpoint: "wallpaper")
         composer.typeText("Show the wallpaper reading sample")
         wait(composer, "value == 'Show the wallpaper reading sample'")
         tapModelControl(app.buttons["Send"].firstMatch, "Send the wallpaper reading sample")
@@ -2356,9 +2353,46 @@ final class JokoConnectionUITests: XCTestCase {
     // Resolve the live editable WebKit descendant again after navigation.
     // The WebView wrapper can carry the same accessibility label as the textbox.
     private var taskMessageEditors: XCUIElementQuery {
-        app.webViews.descendants(matching: .any).matching(NSPredicate(
+        taskMessageEditors(in: app)
+    }
+
+    private func taskMessageEditors(in container: XCUIElement) -> XCUIElementQuery {
+        container.webViews.descendants(matching: .any).matching(NSPredicate(
             format: "label == %@ AND (elementType == %d OR elementType == %d)", "Task message",
             XCUIElement.ElementType.textView.rawValue, XCUIElement.ElementType.textField.rawValue))
+    }
+
+    // Applying a paired draft changes the WebView height. Wait for the text
+    // field in the original task window to settle before the single focus tap.
+    private func focusTaskEditor(title: String, checkpoint: String) throws {
+        let windows = app.windows.containing(.button, identifier: "task.header.back")
+        let owner = windows.firstMatch
+        let editors = taskMessageEditors(in: owner)
+        let field = editors.firstMatch
+        let initial = try XCTUnwrap(try? field.snapshot(), "Missing the original task editor before \(checkpoint).")
+        dismissDevelopmentNotice(overlapping: initial.frame, beforeConnectionInput: false)
+        var previous: CGRect?
+        let stable = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            guard windows.count == 1, self.taskMessageEditors.count == 1, editors.count == 1,
+                  let header = try? owner.descendants(matching: .any).matching(identifier: "task.header.title").element.snapshot(),
+                  header.label == title, let bounds = try? owner.snapshot().frame,
+                  let frame = try? field.snapshot().frame, !frame.isEmpty, bounds.contains(frame),
+                  field.isEnabled, field.isHittable else {
+                previous = nil
+                return false
+            }
+            defer { previous = frame }
+            return previous == frame
+        }, object: nil)
+        guard XCTWaiter.wait(for: [stable], timeout: 10) == .completed else {
+            XCTFail("No stable task editor before \(checkpoint). windows=\(windows.count), editors=\(editors.count).")
+            return
+        }
+        field.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        reportCheckpoint("\(checkpoint)-editor-tapped")
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 10),
+                      "The original task keyboard did not open after the \(checkpoint) editor tap.")
+        reportCheckpoint("\(checkpoint)-keyboard-visible")
     }
 
     private func waitForTaskRead(_ title: String, composer: XCUIElement? = nil, timeout: TimeInterval,
