@@ -850,6 +850,51 @@ final class JokoConnectionUITests: XCTestCase {
         try checkPairedComputers()
     }
 
+    private func checkAutomationDraft() {
+        let menu = app.buttons["Open menu"].firstMatch
+        let newDraft = app.buttons["New"].firstMatch
+        let close = app.buttons["Close editor"].firstMatch
+        let name = app.textFields["Automation name"].firstMatch
+        let clean = app.staticTexts["No unsaved changes"].firstMatch
+        let dirty = app.staticTexts["Unsaved changes"].firstMatch
+        let alert = app.alerts["Discard Automation draft?"].firstMatch
+        tapModelControl(menu, "the paired Home menu")
+        tapModelControl(app.buttons["Automations"].firstMatch, "Automations")
+        tapModelControl(newDraft, "the first Automation draft")
+        waitForStableLayout(clean)
+        tapModelControl(close, "leave a clean editor")
+        waitForStableLayout(newDraft, requireButton: true)
+        XCTAssertFalse(alert.exists)
+        tapModelControl(newDraft, "the second Automation draft")
+        tapModelControl(app.buttons["PR gatekeeper"].firstMatch, "the PR template")
+        waitForStableLayout(dirty)
+        tapModelControl(close, "request to discard the modified draft")
+        waitForStableLayout(alert)
+        screenshot("ios-automation-keep")
+        tapModelControl(alert.buttons["Keep editing"].firstMatch, "Keep editing")
+        wait(alert, "exists == false")
+        waitForStableLayout(dirty)
+        wait(name, "exists == true AND value == 'PR gatekeeper'")
+        let title = app.staticTexts["New Automation"].firstMatch
+        waitForStableLayout(title)
+        let start = title.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        let end = start.withOffset(CGVector(dx: 0, dy: app.windows.firstMatch.frame.height * 0.35))
+        start.press(forDuration: 0.1, thenDragTo: end, withVelocity: .slow, thenHoldForDuration: 0.1)
+        waitForStableLayout(alert)
+        screenshot("ios-automation-discard")
+        tapModelControl(alert.buttons["Discard"].firstMatch, "Discard")
+        wait(alert, "exists == false")
+        tapModelControl(newDraft, "a fresh Automation draft after discard")
+        waitForStableLayout(clean)
+        wait(name, "exists == true AND enabled == true")
+        XCTAssertNotEqual(name.value as? String, "PR gatekeeper")
+        XCTAssertFalse(dirty.exists)
+        tapModelControl(close, "leave the reopened clean editor")
+        waitForStableLayout(newDraft, requireButton: true)
+        tapModelControl(app.buttons["Back"].firstMatch, "Home from Automations")
+        waitForStableLayout(menu, requireButton: true)
+    }
+
     private func checkPairedComputers() throws {
         func observe(_ phase: String, timeout: TimeInterval = 45) throws -> [String: String] {
             let result = try XCTUnwrap(pdfFixtureInput("ci-computer/\(phase)", method: "POST", timeout: timeout))
@@ -859,15 +904,6 @@ final class JokoConnectionUITests: XCTestCase {
         func press(_ label: String) {
             tapModelControl(app.buttons[label].firstMatch, label)
         }
-        let inputs = try observe("prepare", timeout: 120)
-        let origin = try XCTUnwrap(inputs["origin"])
-        let original = try XCTUnwrap(inputs["original"])
-        let key = try XCTUnwrap(inputs["publicKey"])
-        let server = try XCTUnwrap(inputs["serverId"])
-        let title = try XCTUnwrap(inputs["title"])
-        let ledger = try XCTUnwrap(inputs["ledger"])
-        let packageName = try XCTUnwrap(inputs["extension"])
-        XCTAssertNotEqual(origin, original)
         press("Back to group")
         wait(app.buttons["Group settings"].firstMatch, "exists == true AND hittable == true")
         press("Back to Group conversations")
@@ -877,6 +913,16 @@ final class JokoConnectionUITests: XCTestCase {
         wait(directoryBack, "exists == true AND hittable == true")
         tapModelControl(directoryBack, "the Partner directory's Back action")
         wait(app.buttons["Open menu"].firstMatch, "exists == true AND hittable == true")
+        checkAutomationDraft()
+        let inputs = try observe("prepare", timeout: 120)
+        let origin = try XCTUnwrap(inputs["origin"])
+        let original = try XCTUnwrap(inputs["original"])
+        let key = try XCTUnwrap(inputs["publicKey"])
+        let server = try XCTUnwrap(inputs["serverId"])
+        let title = try XCTUnwrap(inputs["title"])
+        let ledger = try XCTUnwrap(inputs["ledger"])
+        let packageName = try XCTUnwrap(inputs["extension"])
+        XCTAssertNotEqual(origin, original)
         press("Open menu")
         press("Switch or add Joko node")
         tap(tab("Add Joko node"), atCenter: true)
