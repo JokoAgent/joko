@@ -269,7 +269,7 @@ function fixture(
     ...(options.state === undefined ? {} : { state: options.state }),
     ...(options.setBackend === undefined ? {} : { setBackend: options.setBackend }),
     ...(options.activeMode === undefined ? {} : { activeMode: options.activeMode }),
-    ...(options.userBrowser === undefined ? {} : { userBrowser: options.userBrowser as never }),
+    ...(options.userBrowser === undefined ? {} : { userBrowser: { assertBatchSupported: vi.fn(), ...options.userBrowser } as never }),
     ...(options.enabledForNewSessions === undefined
       ? {}
       : { enabledForNewSessions: options.enabledForNewSessions }),
@@ -2186,6 +2186,22 @@ describe("BrowserToolBridgeProvider batch, cdp, read, and afterSnapshot", () => 
     })).rejects.toThrow(/afterSnapshot/u);
     expect(browser.act).not.toHaveBeenCalled();
     expect(browser.snapshot).not.toHaveBeenCalled();
+  });
+
+  it("counts returned images separately from text-only extension snapshots in a batch", async () => {
+    const call = vi.fn(async (req: Record<string, unknown>) => ({
+      action: String(req["action"]), ok: true, data: { targetId: "ext-a", snapshot: "Text" }
+    }));
+    const { bridge } = fixture(undefined, undefined, { activeMode: () => "user-browser", userBrowser: { call } });
+    const run = (action: string) => bridge.callTool("browser", {
+      action: "batch", targetId: "ext-a", steps: Array.from({ length: 4 }, () => ({ action }))
+    });
+    await expect(run("screenshot")).rejects.toThrow(/at most 3/u);
+    expect(call).not.toHaveBeenCalled();
+    expect((await run("snapshot")).structuredContent).toMatchObject({ ok: true, data: { completed: 4 } });
+    const snapshots = call.mock.calls.filter(([req]) => req["action"] === "snapshot");
+    expect(snapshots).toHaveLength(4);
+    for (const [req] of snapshots) expect(req).toMatchObject({ targetId: "ext-a", maxChars: 6000 });
   });
 
   it.each([false, true])("reports the original batch failure in both receipts after a completed step (large=%s)", async large => {

@@ -1645,7 +1645,10 @@ export class BrowserToolBridgeProvider implements BridgeToolProvider {
     }
     const steps: Readonly<Record<string, unknown>>[] = [];
     const afterSnapshot = optionalRecord(input, "afterSnapshot");
-    let hasTab = input["targetId"] !== undefined;
+    const extension = this.#currentMode() === "user-browser";
+    const profile = optionalString(input, "profile", 256);
+    let knownTab = optionalString(input, "targetId", 512);
+    let hasTab = knownTab !== undefined;
     let imageSteps = 0;
     for (const [index, rawStepEntry] of rawSteps.entries()) {
       if (!isRecord(rawStepEntry)) throw new Error(`batch step ${index} must be an object.`);
@@ -1669,7 +1672,9 @@ export class BrowserToolBridgeProvider implements BridgeToolProvider {
         if (rawStep["afterSnapshot"] !== undefined && !supportsAfterSnapshot(stepAction, rawStep)) {
           throw new Error(`afterSnapshot is not allowed on action "${stepAction}".`);
         }
-        if (stepAction === "screenshot" || stepAction === "snapshot") imageSteps += 1;
+        if (stepAction === "snapshot" && rawStep["maxChars"] === undefined) rawStep = { ...rawStep, maxChars: 6000 };
+        // Managed snapshots include a PNG. Extension snapshots contain only text.
+        if (stepAction === "screenshot" || (stepAction === "snapshot" && !extension)) imageSteps += 1;
         if (stepAction === "cdp") {
           const issue = cdpCommandIssue(parseCdpCommands(rawStep["commands"]));
           if (issue !== undefined) throw new Error(issue);
@@ -1683,14 +1688,21 @@ export class BrowserToolBridgeProvider implements BridgeToolProvider {
           agentUrl(requiredString(rawStep, "url", 8_192));
         }
         const request = stepAction === "act" ? requiredRecord(rawStep, "request") : undefined;
-        if (stepAction !== "tabs") hasTab = stepAction !== "close" && request?.["kind"] !== "close";
+        const targetId = optionalString(rawStep, "targetId", 512) ?? knownTab;
+        if (extension) this.#userBrowser?.assertBatchSupported({
+          action: stepAction, ...(profile ? { profile } : {}), ...(targetId ? { targetId } : {}), ...(request ? { request } : {})
+        });
+        if (stepAction !== "tabs") {
+          hasTab = stepAction !== "close" && request?.["kind"] !== "close";
+          knownTab = !hasTab || stepAction === "open" ? undefined : optionalString(request ?? {}, "targetId", 512) ?? targetId;
+        }
       } catch (error) {
         throw new Error(`Browser batch step ${index}: ${error instanceof Error ? error.message : String(error)}`);
       }
-      steps.push(input["profile"] === undefined ? rawStep : { ...rawStep, profile: input["profile"] });
+      steps.push(profile === undefined ? rawStep : { ...rawStep, profile });
     }
     if (imageSteps > BATCH_MAX_IMAGES) {
-      throw new Error(`batch allows at most ${BATCH_MAX_IMAGES} screenshot/snapshot steps.`);
+      throw new Error(`batch allows at most ${BATCH_MAX_IMAGES} steps that return images.`);
     }
 
     const batchEpoch = this.#syncResultEpoch();

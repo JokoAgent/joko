@@ -419,6 +419,30 @@ describe("BrowserExtensionBridge and UserBrowserBackend", () => {
     expect(await polled.json()).toMatchObject({ job: null });
   });
 
+  it("preflights the selected extension capabilities before opening the first batch tab", async () => {
+    const { getPageControl, bridge, extensionId, nativeToken } = testControl();
+    const limited = await connectExtension(bridge, { extensionId, nativeToken, installedVersion: "0.4.39" });
+    const full = await connectExtension(bridge, { extensionId, nativeToken, installedVersion: "0.4.65" });
+    const tools = new BrowserToolBridgeProvider({
+      browser: { id: "browser", generation: 1, targetMode: "external" } as never,
+      transfers: {} as never, artifacts: {} as never,
+      activeMode: () => "user-browser", userBrowser: new UserBrowserBackend({ getPageControl })
+    });
+    const url = "https://example.test/";
+    const jobs = vi.spyOn(bridge, "act").mockResolvedValue({ ok: true, url, tabId: 7 });
+    for (const [profile, step] of [
+      [full.clientId, { action: "cdp", commands: [{ method: "DOM.getDocument" }] }],
+      [limited.clientId, { action: "screenshot" }],
+      [limited.clientId, { action: "requests" }],
+      [limited.clientId, { action: "act", request: { kind: "drag", startRef: "a", endRef: "b" } }],
+      [limited.clientId, { action: "act", request: { kind: "close" } }]
+    ] as const) {
+      await expect(tools.callTool("browser", { action: "batch", profile, steps: [{ action: "open", url }, step] }))
+        .rejects.toThrow(/batch step 1.*extension/i);
+    }
+    expect(jobs).not.toHaveBeenCalled();
+  });
+
   it("uses the chosen extension among two bound profiles for a batch and its final snapshot", async () => {
     const { getPageControl, bridge, extensionId, nativeToken } = testControl();
     await connectExtension(bridge, { extensionId, nativeToken });

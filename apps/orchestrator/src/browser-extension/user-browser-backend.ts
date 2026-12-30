@@ -189,9 +189,11 @@ export function extensionSupportsParity(version: string | null | undefined): boo
 }
 
 export function userBrowserCapabilities(
-  control: UserBrowserPageControl | null
+  control: UserBrowserPageControl | null,
+  profile?: string
 ): Readonly<Record<keyof typeof USER_BROWSER_BASE_CAPABILITIES, boolean>> {
-  const clients = control?.bridge.connectedClients() ?? [];
+  const all = control?.bridge.connectedClients() ?? [];
+  const clients = profile ? matchProfile(all, profile) : all;
   return clients.length === 0 || clients.some((client) => extensionSupportsParity(client.version))
     ? USER_BROWSER_PARITY_CAPABILITIES
     : USER_BROWSER_BASE_CAPABILITIES;
@@ -233,6 +235,31 @@ export class UserBrowserBackend {
 
   constructor(options: UserBrowserBackendOptions) {
     this.#options = options;
+  }
+
+  /** Inspect the selected installation without launching a browser or sending a page job. */
+  assertBatchSupported(request: UserBrowserCallRequest): void {
+    const { action, request: act } = request;
+    const target = typeof act?.targetId === "string" ? act.targetId : request.targetId;
+    const profile = request.profile ?? this.#resolveTarget(target)?.clientId;
+    const caps = userBrowserCapabilities(this.#options.getPageControl(), profile);
+    const unsupported = () => {
+      const name = action === "act" ? `act:${String(act?.kind)}` : action;
+      throw new Error(`The selected browser extension does not support ${name}. No batch actions ran.`);
+    };
+    switch (action) {
+      case "cdp": if (!caps.rawProtocol) unsupported(); break;
+      case "requests": case "responseBody": if (!caps.network) unsupported(); break;
+      case "screenshot": case "console": case "dialog": case "focus": case "close":
+        if (!caps[action]) unsupported();
+        break;
+      case "act":
+        if (act?.kind === "saveResource") unsupported();
+        if (act?.kind === "close" && !caps.close) unsupported();
+        if (act?.kind === "evaluate" && !caps.evaluate) unsupported();
+        if ((act?.kind === "clickCoords" || act?.kind === "drag" || act?.kind === "resize") && !caps.pointer) unsupported();
+        break;
+    }
   }
 
   /** A saved recipe follows an installation. A trial follows one connection and tab. */
