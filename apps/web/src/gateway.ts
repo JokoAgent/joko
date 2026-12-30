@@ -32,7 +32,7 @@ import { builtinSkillIntentForText, resolveBuiltinSkillDraft } from "./builtin-s
 import { CONTACTS_TOOL_POLICY_ID } from "./contacts-draft.js";
 import { projectProviderGroupRebalance } from "@joko/contracts";
 import { McpAppService, McpAppServiceOperateRequestSchema, McpAppServiceOperateResponseSchema } from "@joko/contracts";
-import { EXTENSION_MAIN_VIEW_KEEPALIVE_HEADER, EXTENSION_OAUTH_INVALIDATION_SCOPE, ExtensionCardService, ExtensionNetworkService, ExtensionOAuthService,
+import { EXTENSION_MAIN_VIEW_KEEPALIVE_HEADER, EXTENSION_OAUTH_INVALIDATION_SCOPE, MODEL_FAVORITES_INVALIDATION_SCOPE, ExtensionCardService, ExtensionNetworkService, ExtensionOAuthService,
   ExtensionTaskService, ExtensionOAuthServiceGetFlowRequestSchema, ExtensionOAuthServiceGetFlowResponseSchema, ExtensionAuthorizationPhase,
   SnapshotInvalidationReason } from "@joko/contracts";
 import { extensionCardFormDeliveryScope, pendingExtensionCardFormDelivery } from "@joko/contracts";
@@ -14926,7 +14926,8 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
           const changedGuestBinding = sharedTask && !duplicate && kind?.case === "sessionChanged" && kind.value.session !== undefined
             && kind.value.session.sessionId === this.#rawSnapshot?.sessions[0]?.sessionId
             && kind.value.session.nativeBinding?.runtimeGeneration !== this.#rawSnapshot?.sessions[0]?.nativeBinding?.runtimeGeneration;
-          const invalidated = (kind?.case === "projectionInvalidated" && !isExtensionOAuthInvalidation(event)) || changedGuestBinding;
+          const invalidated = (kind?.case === "projectionInvalidated" && !isExtensionOAuthInvalidation(event)
+            && !isModelFavoritesInvalidation(event)) || changedGuestBinding;
           const matchedDeletion = this.messageDeletionFromEvent(event);
           const deletionApplied = matchedDeletion?.deletion.applied === "receipt";
           if (matchedDeletion !== undefined) {
@@ -15570,6 +15571,12 @@ function isExtensionOAuthInvalidation(event: Event): boolean {
     && kind.value.reason === SnapshotInvalidationReason.PROJECTION_REBUILT;
 }
 
+function isModelFavoritesInvalidation(event: Event): boolean {
+  const kind = event.payload?.kind;
+  return kind?.case === "projectionInvalidated" && kind.value.scope === MODEL_FAVORITES_INVALIDATION_SCOPE
+    && kind.value.reason === SnapshotInvalidationReason.PROJECTION_REBUILT;
+}
+
 /**
  * Applies one already continuity-checked event to the client projection.
  * Entity events contain complete replacements, while token/tool/status events
@@ -15597,6 +15604,7 @@ export function projectSnapshotEvent(
   const kind = event.payload?.kind;
 
   if (kind?.case === "projectionInvalidated") {
+    if (isModelFavoritesInvalidation(event)) return { rawSnapshot: raw, snapshot: projected, refresh: "authoritative" };
     if (isExtensionOAuthInvalidation(event)) return { rawSnapshot: raw, snapshot: cursor === undefined ? projected
       : { ...projected, extensionOAuthRevision: cursor.sequence }, refresh: "none" };
     return { ...retireTimelineHistory(raw, projected, undefined, cursor?.sequence), refresh: "authoritative" };

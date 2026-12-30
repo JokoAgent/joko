@@ -24,6 +24,7 @@ const DURABLE_JSON_SHAPE_BASELINE = [
   "extension-catalog-change-event:owner-routing-null+content-free-v1",
   "session-attention:owner-manual-unread-subject-v1",
   "extension-oauth-change-event:owner-routing-null+content-free-v1",
+  "model-favorites-change-event:owner-routing-null+content-free-v1",
   "schedule-history-change-event:owner-routing-null+content-free-v1",
   "schedule-pre-run-hook:explicit-check-success+diagnosis-category+source-session+plugin-name-v1",
   "package-removal:retired-generation-fingerprint-v1",
@@ -326,6 +327,7 @@ CREATE TABLE events (
             AND json_extract(payload_json, '$.payload.type') IS NOT 'target_catalog_changed'
             AND json_extract(payload_json, '$.payload.type') IS NOT 'extension_catalog_changed'
             AND json_extract(payload_json, '$.payload.type') IS NOT 'extension_oauth_changed'
+            AND json_extract(payload_json, '$.payload.type') IS NOT 'model_favorites_changed'
             AND json_extract(payload_json, '$.payload.type') IS NOT 'schedule_history_changed')
           OR
           (backend_id IS NULL AND target_id IS NULL AND session_id IS NULL
@@ -333,6 +335,7 @@ CREATE TABLE events (
               OR json_extract(payload_json, '$.payload.type') IS 'target_catalog_changed'
               OR json_extract(payload_json, '$.payload.type') IS 'extension_catalog_changed'
               OR json_extract(payload_json, '$.payload.type') IS 'extension_oauth_changed'
+              OR json_extract(payload_json, '$.payload.type') IS 'model_favorites_changed'
               OR json_extract(payload_json, '$.payload.type') IS 'schedule_history_changed')
             AND run_id IS NULL AND attempt_id IS NULL AND operation_id IS NULL
             AND generation = 0 AND namespace IS NULL AND metadata_json IS NULL)

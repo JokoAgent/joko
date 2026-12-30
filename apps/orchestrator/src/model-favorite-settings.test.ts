@@ -3,10 +3,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import type { BackendDescriptor } from "@joko/core";
+import { MODEL_FAVORITES_INVALIDATION_SCOPE, SnapshotInvalidationReason } from "@joko/contracts";
 import { OperationalStore, RevisionConflictError } from "@joko/store";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { ModelFavoriteSettings, retireDeletedGroupFavorites, type ModelFavoriteConfiguration } from "./model-favorite-settings.js";
+import { toProtoEvent } from "./proto-mapper.js";
 
 const stores: OperationalStore[] = [];
 const directories: string[] = [];
@@ -58,6 +60,15 @@ describe("ModelFavoriteSettings", () => {
       store.transaction(() => settings.mutate({ kind: "modelGroup", groupId, groupRevision: 6n, saved: true }, expected));
     }
     const before = settings.snapshot();
+    const changes = () => store.listEvents({}).filter(event => event.payload.type === "model_favorites_changed");
+    const initial = changes();
+    expect(initial).toHaveLength(3);
+    expect(initial.at(-1)).toMatchObject({ revision: before.revision, sessionId: "", targetId: "", backendId: "" });
+    expect(initial.map(event => event.payload)).toEqual(Array(3).fill({ type: "model_favorites_changed" }));
+    expect(toProtoEvent(initial.at(-1)!).payload?.kind).toMatchObject({
+      case: "projectionInvalidated", value: { scope: MODEL_FAVORITES_INVALIDATION_SCOPE,
+        reason: SnapshotInvalidationReason.PROJECTION_REBUILT, minimumRevision: { value: before.revision } }
+    });
     const stored = () => store.findSetting("service", "orchestrator", "settings.model_favorites");
     expect(stored()).toMatchObject({ revision: before.revision, value: {
       favorites: [favorite()], modelGroupIds: ["keep", "remove"], seeded: true
@@ -68,6 +79,7 @@ describe("ModelFavoriteSettings", () => {
       throw new Error("cancel deletion");
     })).toThrow("cancel deletion");
     expect(settings.snapshot()).toEqual(before);
+    expect(changes()).toEqual(initial);
     store.transaction(() => retireDeletedGroupFavorites(store, new Set(["remove"])));
     const after = settings.snapshot();
     expect(after).toEqual({ ...before, revision: stored()!.revision, modelGroupIds: ["keep"] });
@@ -75,6 +87,8 @@ describe("ModelFavoriteSettings", () => {
     expect(() => withoutGroups.mutate({ kind: "remove", favoriteId: "favorite-a" }, before.revision)).toThrow(RevisionConflictError);
     store.transaction(() => retireDeletedGroupFavorites(store, new Set(["absent"])));
     expect(settings.snapshot()).toEqual(after);
+    expect(changes()).toHaveLength(4);
+    expect(changes().at(-1)?.revision).toBe(after.revision);
   });
 
   it("rejects malformed or repeated group ids even when the group catalog is unavailable", () => {

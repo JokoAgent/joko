@@ -6,7 +6,7 @@ import { editableProject, matchesProjectReceipt, mobileProjectMutation, projectD
   type MobileProjectApi, type MobileProjectCreationApi, type MobileProjectReview } from "./mobile-projects";
 import { projectCreationReceipt, reviewedProjectMutation, type ProjectCreationClient, type ProjectCreationReceipt } from "@joko/connection-transport";
 import { extensionCardFormDeliveryScope, isDrawioFilePath, pendingExtensionCardFormDelivery } from "@joko/contracts";
-import { encodeModelSpeed, decodeModelSpeed, sameSparseProfile, sparseProfileUnavailable } from "@joko/contracts";
+import { encodeModelSpeed, decodeModelSpeed, MODEL_FAVORITES_INVALIDATION_SCOPE, sameSparseProfile, sparseProfileUnavailable } from "@joko/contracts";
 import { viewedTaskAttentionMutation, viewedTaskAttentionReceipt, type ViewedPartnerConversation, type ViewedPartnerReply, type ViewedTaskAttention } from "@joko/contracts";
 import { DesktopVoiceConversationAction, ExtensionPackageAction } from "@joko/contracts";
 import { MobilePartnerVoiceAccessError, type MobilePartnerVoiceTransport } from "./mobile-partner-voice";
@@ -7933,7 +7933,9 @@ export class MobileClient {
         // Owner events are ordered, but their Store sequence also counts
         // entries the Owner scope hides. Only earlier positions are duplicates.
         if (cursor.sequence <= (this.#streamCursor ?? after).sequence) continue;
-        if (payload?.case === "projectionInvalidated") {
+        // Refresh favorites on the current stream so their own pending write can finish.
+        if (payload?.case === "projectionInvalidated" && !(payload.value.scope === MODEL_FAVORITES_INVALIDATION_SCOPE
+          && payload.value.reason === SnapshotInvalidationReason.PROJECTION_REBUILT)) {
           const saving = this.#partnerProfileSave;
           const deletion = this.#sessionDeletion;
           const owner = saving?.action === this.#mutationOwner && saving?.epoch === epoch && saving?.credential === credential ? saving

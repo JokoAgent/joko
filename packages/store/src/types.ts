@@ -1583,7 +1583,8 @@ export interface PersistedOwnerEvent extends Omit<EventEnvelope, "payload" | "ru
   readonly targetId: "";
   readonly sessionId: "";
   readonly generation: 0;
-  readonly payload: Extract<EventEnvelope["payload"], { readonly type: "device_changed" | "target_catalog_changed" | "extension_catalog_changed" | "extension_oauth_changed" | "schedule_history_changed" }>;
+  readonly payload: Extract<EventEnvelope["payload"], { readonly type: "device_changed" | "target_catalog_changed" | "extension_catalog_changed"
+    | "extension_oauth_changed" | "model_favorites_changed" | "schedule_history_changed" }>;
   readonly globalCursor: bigint;
   readonly runId?: never;
   readonly attemptId?: never;

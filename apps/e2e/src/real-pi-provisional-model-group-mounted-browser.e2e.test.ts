@@ -5,6 +5,7 @@ import { chromium, type Browser } from "playwright-core";
 import { expect, it } from "vitest";
 import { waitFor } from "./fixture.js";
 import { submit } from "./operations.js";
+import { createDispatchPhone } from "./paired-worker-mobile.js";
 import { REAL_PI_MODEL_ID, REAL_PI_PROVIDER_ID, RealPiSystemFixture } from "./real-pi-fixture.js";
 
 const mountedIt = process.env.JOKO_BROWSER_EXECUTABLE?.trim() && process.env.JOKO_MOUNTED_WEB_DIR?.trim() ? it : it.skip;
@@ -14,33 +15,8 @@ mountedIt("removes the original unsent Pi task before a model group creates and 
     providerResponder: () => ({ kind: "text", text: "Grouped input received." }) });
   let browser: Browser | undefined;
   try {
-    const targetId = "workspace-real-pi";
-    const inspector = await fixture.pair("Task preparation inspector");
-    const trust = await submit(inspector.clients.operation, inspector.connectionId, create(OperationMutationSchema, {
-      payload: { case: "setWorkspaceTrust", value: create(SetWorkspaceTrustMutationSchema, { workspaceId: targetId, trusted: true }) }
-    }));
-    expect(trust.state).toBe(OperationState.SUCCEEDED);
-    const groups = fixture.application.providerGroups!.taskModels;
-    const catalog = groups.list();
-    const source = catalog.sources.find(item => item.available && item.source?.backendId === "pi"
-      && item.source.providerId === REAL_PI_PROVIDER_ID && item.source.modelId === REAL_PI_MODEL_ID)?.source;
-    if (!source) throw new Error("The real Pi model is missing from the group source catalog.");
-    groups.save(catalog.config?.revision ?? 0n, [create(TaskModelGroupSchema, { groupId: "work", name: "Work",
-      strategy: TaskModelGroupStrategy.ORDERED, candidates: [{ source }] })]);
-
-    const displayName = "Task preparation browser";
-    const challenge = (await fixture.anonymous.connection.beginPairing({ deviceDisplayName: displayName })).challenge!;
     browser = await chromium.launch({ executablePath: process.env.JOKO_BROWSER_EXECUTABLE!, headless: true });
-    const page = await browser.newPage({ locale: "en-US", viewport: { width: 1440, height: 960 } });
-    await page.goto(fixture.baseUrl + "/#/tasks/new?target=" + targetId, { waitUntil: "domcontentloaded" });
-    await page.locator(".connection-tabs > button").nth(2).click();
-    await page.locator("details.device-authorization__manual > summary").click();
-    await page.getByLabel("Joko node address").fill(fixture.baseUrl);
-    await page.getByLabel("Pairing code").fill(fixture.pairingCode(challenge.challengeId));
-    await page.getByLabel("Device name").fill(displayName);
-    await page.locator("form.pair-form button[type=submit]").click();
-
-    const composer = page.locator(".new-task-composer");
+    const { composer, page, targetId, groups } = await openGroupComposer(fixture, browser);
     await composer.locator(".model-picker-trigger").click({ timeout: 30_000 });
     await page.getByRole("button", { name: "All models", exact: true }).click();
     await page.getByPlaceholder("Search models and Providers").fill(REAL_PI_MODEL_ID);
@@ -87,6 +63,109 @@ mountedIt("removes the original unsent Pi task before a model group creates and 
     expect(groups.binding(sessionId)?.source).toMatchObject({ backendId: "pi", providerId: REAL_PI_PROVIDER_ID, modelId: REAL_PI_MODEL_ID });
     expect(store.listQueueItems({ sessionId }).map(item => item.body.text)).toEqual([input]);
   } finally {
+    await browser?.close();
+    await fixture.close();
+  }
+});
+
+async function openGroupComposer(fixture: RealPiSystemFixture, browser: Browser) {
+  const targetId = "workspace-real-pi";
+  const inspector = await fixture.pair("Task preparation inspector");
+  const trust = await submit(inspector.clients.operation, inspector.connectionId, create(OperationMutationSchema, {
+    payload: { case: "setWorkspaceTrust", value: create(SetWorkspaceTrustMutationSchema, { workspaceId: targetId, trusted: true }) }
+  }));
+  expect(trust.state).toBe(OperationState.SUCCEEDED);
+  const groups = fixture.application.providerGroups!.taskModels;
+  const catalog = groups.list();
+  const source = catalog.sources.find(item => item.available && item.source?.backendId === "pi"
+    && item.source.providerId === REAL_PI_PROVIDER_ID && item.source.modelId === REAL_PI_MODEL_ID)?.source;
+  if (!source) throw new Error("The real Pi model is missing from the group source catalog.");
+  groups.save(catalog.config?.revision ?? 0n, [create(TaskModelGroupSchema, { groupId: "work", name: "Work",
+    strategy: TaskModelGroupStrategy.ORDERED, candidates: [{ source }] })]);
+
+  const displayName = "Task preparation browser";
+  const challenge = (await fixture.anonymous.connection.beginPairing({ deviceDisplayName: displayName })).challenge!;
+  const page = await browser.newPage({ locale: "en-US", viewport: { width: 1440, height: 960 } });
+  await page.goto(fixture.baseUrl + "/#/tasks/new?target=" + targetId, { waitUntil: "domcontentloaded" });
+  await page.locator(".connection-tabs > button").nth(2).click();
+  await page.locator("details.device-authorization__manual > summary").click();
+  await page.getByLabel("Joko node address").fill(fixture.baseUrl);
+  await page.getByLabel("Pairing code").fill(fixture.pairingCode(challenge.challengeId));
+  await page.getByLabel("Device name").fill(displayName);
+  await page.locator("form.pair-form button[type=submit]").click();
+
+  const composer = page.locator(".new-task-composer");
+  return { page, composer, inspector, targetId, groups };
+}
+
+mountedIt("shares group favorites between the production picker and a paired phone without changing the model or starting a task", { timeout: 120_000 }, async () => {
+  const fixture = await RealPiSystemFixture.start({ webDirectory: process.env.JOKO_MOUNTED_WEB_DIR! });
+  let browser: Browser | undefined;
+  let phone: Awaited<ReturnType<typeof createDispatchPhone>>["phone"] | undefined;
+  try {
+    browser = await chromium.launch({ executablePath: process.env.JOKO_BROWSER_EXECUTABLE!, headless: true });
+    const { composer, page, inspector, targetId } = await openGroupComposer(fixture, browser);
+    const mobile = await createDispatchPhone();
+    phone = mobile.phone;
+    await phone.start();
+    const name = "Model favorites phone";
+    const challenge = await phone.requestPairing(fixture.baseUrl, name);
+    await phone.pair(fixture.baseUrl, fixture.pairingCode(challenge), name);
+    const transport = () => mobile.phone.taskModelGroupTransport(targetId, true);
+    const favorites = async (saved: boolean) => {
+      const current = await waitFor(async () => transport()?.favorites, value => value?.ids.includes("work") === saved,
+        "the phone's current group favorite", 20_000);
+      const settings = (await inspector.clients.settings.getSettings({})).settings!.modelFavorites!;
+      expect(settings.modelGroups?.ids).toEqual(saved ? ["work"] : []);
+      expect(current!.ids).toEqual(settings.modelGroups!.ids);
+      expect(current!.revision).toBe(settings.revision!.value);
+      return current!;
+    };
+    const trigger = composer.locator(".model-picker-trigger");
+    await trigger.click();
+    await page.getByRole("button", { name: "All models", exact: true }).click();
+    const row = page.getByRole("listbox").getByRole("option").filter({ hasText: "Work" });
+    const add = row.getByRole("button", { name: "Add this configuration to favorites · Work", exact: true });
+    const remove = row.getByRole("button", { name: "Remove this favorite configuration · Work", exact: true });
+    await add.waitFor();
+    const original = await trigger.innerText();
+    const groupSelector = composer.getByRole("combobox", { name: "Model groups", exact: true });
+    const initialGroup = await groupSelector.inputValue();
+    expect(initialGroup).not.toBe("group:work");
+    const projects = phone.state.owner!.workspaces.filter(row => row.workspaceId === targetId);
+    expect(projects.some(row => row.targetId !== targetId && !row.trusted)).toBe(true);
+    expect(projects.filter(row => row.targetId === targetId && row.trusted)).toHaveLength(1);
+    await favorites(false);
+    const catalog = await transport()!.list(AbortSignal.timeout(10_000));
+    expect(catalog!.groups).toContainEqual({ id: "work", name: "Work" });
+    const choice = { groupId: "work", revision: catalog!.revision };
+    await add.click();
+    await remove.waitFor();
+    const starred = await favorites(true);
+    const savedModels = (await inspector.clients.settings.getSettings({})).settings!.modelFavorites!.favorites;
+    await page.getByRole("button", { name: "Favorites", exact: true }).click();
+    await remove.waitFor();
+    expect(await starred.save(choice, false)).toBe(true);
+    const cleared = await favorites(false);
+    expect(cleared.revision).toBeGreaterThan(starred.revision);
+    await remove.waitFor({ state: "detached" });
+    await page.getByRole("button", { name: "All models", exact: true }).click();
+    await add.waitFor();
+    await expect(starred.save(choice, false)).rejects.toThrow(/changed/u);
+    expect(await cleared.save(choice, true)).toBe(true);
+    const restored = await favorites(true);
+    expect(restored.revision).toBeGreaterThan(cleared.revision);
+    await remove.click();
+    await add.waitFor();
+    expect((await favorites(false)).revision).toBeGreaterThan(restored.revision);
+    expect((await inspector.clients.settings.getSettings({})).settings!.modelFavorites!.favorites).toEqual(savedModels);
+    expect(await trigger.innerText()).toBe(original);
+    expect(await groupSelector.inputValue()).toBe(initialGroup);
+    expect(await row.getAttribute("aria-selected")).toBe("false");
+    expect(fixture.application.store.listSessions({ targetId })).toHaveLength(0);
+    expect(fixture.providerRequests).toHaveLength(0);
+  } finally {
+    phone?.dispose();
     await browser?.close();
     await fixture.close();
   }

@@ -67,6 +67,13 @@ function readSettings(store: OperationalStore): { value: StoredModelFavoriteSett
   return { value, revision: record.revision };
 }
 
+function writeSettings(store: OperationalStore, value: StoredModelFavoriteSettings): void {
+  store.transaction(transaction => {
+    transaction.setSetting("service", "orchestrator", SETTING_KEY, value);
+    transaction.recordModelFavoritesChange();
+  });
+}
+
 /** Only explicit group deletion retires its favorite. Temporary source loss
  * or a filtered picker must leave the owner's saved choices alone. */
 export function retireDeletedGroupFavorites(store: OperationalStore, deleted: ReadonlySet<string>): void {
@@ -74,7 +81,7 @@ export function retireDeletedGroupFavorites(store: OperationalStore, deleted: Re
   const { value } = readSettings(store);
   const modelGroupIds = value.modelGroupIds.filter(id => !deleted.has(id));
   if (modelGroupIds.length !== value.modelGroupIds.length) {
-    store.setSetting("service", "orchestrator", SETTING_KEY, { ...value, modelGroupIds });
+    writeSettings(store, { ...value, modelGroupIds });
   }
 }
 
@@ -161,12 +168,7 @@ export class ModelFavoriteSettings {
         break;
       }
     }
-    this.#store.setSetting("service", "orchestrator", SETTING_KEY, {
-      format: 1,
-      seeded,
-      modelGroupIds,
-      favorites
-    } satisfies StoredModelFavoriteSettings);
+    writeSettings(this.#store, { format: 1, seeded, modelGroupIds, favorites });
   }
 
   #validatedStored(input: ModelFavoriteConfiguration): StoredModelFavoriteConfiguration {

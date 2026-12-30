@@ -53,6 +53,7 @@ import {
   SessionAttentionKind,
   SessionState,
   SnapshotInvalidationReason,
+  MODEL_FAVORITES_INVALIDATION_SCOPE,
   SnapshotSchema,
   TaskTagColor,
   ToolCallOutputMode,
@@ -2209,6 +2210,20 @@ describe("incremental event projection", () => {
       }
     });
     expect(() => projectSnapshotEvent(raw, snapshot, event)).toThrow(/without a duration/u);
+  });
+
+  it("refreshes model favorites at their owner cursor without retiring task timelines", () => {
+    const raw = create(SnapshotSchema, { generation: 3n, resumeCursor: { generation: 3n, sequence: 4n } });
+    const snapshot = mapSnapshot(raw);
+    const event = create(EventSchema, { eventId: "favorites", cursor: { generation: 3n, sequence: 5n },
+      payload: { kind: { case: "projectionInvalidated", value: {
+        scope: MODEL_FAVORITES_INVALIDATION_SCOPE, reason: SnapshotInvalidationReason.PROJECTION_REBUILT
+      } } } });
+    const projected = projectSnapshotEvent(raw, snapshot, event);
+    expect(projected.refresh).toBe("authoritative");
+    expect(projected.snapshot.cursor).toBe(5n);
+    expect(projected.rawSnapshot.resumeCursor?.sequence).toBe(5n);
+    expect(projected.snapshot.timelineHistoryRevisionBySession).toBe(snapshot.timelineHistoryRevisionBySession);
   });
 
   it("coalesces unsafe entity refreshes and marks invalidations authoritative", () => {

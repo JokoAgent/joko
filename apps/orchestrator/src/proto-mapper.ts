@@ -3262,6 +3262,11 @@ function toProtoEventPayload(event: PersistedEvent, context: EventMappingContext
       return protoPayload("projectionInvalidated", message<contract.ProjectionInvalidatedEvent>("joko.v1.ProjectionInvalidatedEvent", {
         reason: contract.SnapshotInvalidationReason.PROJECTION_REBUILT, scope: "owner", minimumRevision: toProtoRevision(event.revision)
       }));
+    case "model_favorites_changed":
+      return protoPayload("projectionInvalidated", message<contract.ProjectionInvalidatedEvent>("joko.v1.ProjectionInvalidatedEvent", {
+        reason: contract.SnapshotInvalidationReason.PROJECTION_REBUILT, scope: contract.MODEL_FAVORITES_INVALIDATION_SCOPE,
+        minimumRevision: toProtoRevision(event.revision)
+      }));
     case "extension_oauth_changed":
       return protoPayload("projectionInvalidated", message<contract.ProjectionInvalidatedEvent>("joko.v1.ProjectionInvalidatedEvent", {
         reason: contract.SnapshotInvalidationReason.PROJECTION_REBUILT, scope: contract.EXTENSION_OAUTH_INVALIDATION_SCOPE

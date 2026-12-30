@@ -3394,6 +3394,10 @@ export class OperationalStore {
     this.write(() => this.appendOwnerEvent("extension-oauth-changed", this.now(), { type: "extension_oauth_changed" }));
   }
 
+  recordModelFavoritesChange(): void {
+    this.write(() => this.appendOwnerEvent("model-favorites-changed", this.now(), { type: "model_favorites_changed" }));
+  }
+
   private appendOwnerEvent(traceId: string, emittedAt: number,
     event: PersistedOwnerEvent["payload"]): void {
     const revision = this.requireActiveRevision();
@@ -13805,6 +13809,9 @@ export class OperationalStore {
       if (input.payload.type === "extension_oauth_changed") {
         throw new StoreError("Plugin OAuth settings events require the service owner.");
       }
+      if (input.payload.type === "model_favorites_changed") {
+        throw new StoreError("Model favorites events require the service owner.");
+      }
       if (input.payload.type === "schedule_history_changed") {
         throw new StoreError("Schedule history events require the service owner.");
       }
@@ -13861,7 +13868,8 @@ export class OperationalStore {
         && (payload.role !== "assistant" || !validModelSubstitution(payload.modelSubstitution))) {
         throw new StoreError("A model substitution requires an exact assistant completion and bounded model identities.");
       }
-      if (payload.type === "device_changed" || payload.type === "target_catalog_changed" || payload.type === "extension_catalog_changed" || payload.type === "extension_oauth_changed" || payload.type === "schedule_history_changed") {
+      if (payload.type === "device_changed" || payload.type === "target_catalog_changed" || payload.type === "extension_catalog_changed"
+        || payload.type === "extension_oauth_changed" || payload.type === "model_favorites_changed" || payload.type === "schedule_history_changed") {
         throw new StoreError("Owner events cannot use Session routing.");
       }
       if (payload.type === "resource_usage" && (
@@ -27112,7 +27120,8 @@ function replayEventFromRow(row: Row): PersistedEvent {
   )) {
     throw new StoreError("Stored message Run usage does not match its exact completion identity.");
   }
-  if (payload.type === "device_changed" || payload.type === "target_catalog_changed" || payload.type === "extension_catalog_changed" || payload.type === "extension_oauth_changed" || payload.type === "schedule_history_changed") {
+  if (payload.type === "device_changed" || payload.type === "target_catalog_changed" || payload.type === "extension_catalog_changed"
+    || payload.type === "extension_oauth_changed" || payload.type === "model_favorites_changed" || payload.type === "schedule_history_changed") {
     if (row["backend_id"] !== null || row["target_id"] !== null || row["session_id"] !== null
       || row["run_id"] !== null || row["attempt_id"] !== null || row["operation_id"] !== null
       || row["generation"] !== 0 || row["namespace"] !== null || row["metadata_json"] !== null
@@ -27129,6 +27138,9 @@ function replayEventFromRow(row: Row): PersistedEvent {
     }
     if (payload.type === "extension_oauth_changed" && Object.keys(payload).length !== 1) {
       throw new StoreError("Stored OAuth event payload is invalid.");
+    }
+    if (payload.type === "model_favorites_changed" && Object.keys(payload).length !== 1) {
+      throw new StoreError("Stored model favorites event payload is invalid.");
     }
     return { id: stringValue(row["id"]), globalCursor: toBigInt(row["global_cursor"]),
       sequence: toBigInt(row["session_sequence"]), revision: toBigInt(row["revision"]),

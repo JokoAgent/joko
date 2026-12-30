@@ -191,6 +191,8 @@ export type EventPayload =
   | { readonly type: "extension_catalog_changed" }
   /** Content-free owner notification after plugin OAuth settings change. */
   | { readonly type: "extension_oauth_changed" }
+  /** Content-free owner notification after a model or group favorite changes. */
+  | { readonly type: "model_favorites_changed" }
   /** Content-free owner notification after a schedule history acknowledgement. */
   | { readonly type: "schedule_history_changed" }
   /** Content-free signal that the durable Session projection changed. */

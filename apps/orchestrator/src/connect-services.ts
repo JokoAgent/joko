@@ -10144,7 +10144,8 @@ function eventContext(
   dependencies: ConnectServiceDependencies,
   sharedTask: boolean
 ): EventMappingContext {
-  if (item.payload.type === "device_changed" || item.payload.type === "target_catalog_changed" || item.payload.type === "extension_catalog_changed" || item.payload.type === "extension_oauth_changed" || item.payload.type === "schedule_history_changed") return {};
+  if (item.payload.type === "device_changed" || item.payload.type === "target_catalog_changed" || item.payload.type === "extension_catalog_changed"
+    || item.payload.type === "extension_oauth_changed" || item.payload.type === "model_favorites_changed" || item.payload.type === "schedule_history_changed") return {};
   const store = dependencies.store;
   let session: StoredSession | undefined;
   let target: StoredTarget | undefined;
@@ -10226,7 +10227,8 @@ function eventContext(
 
 function eventMatchesScope(item: PersistedEvent, scope: contract.SnapshotScope | undefined, dependencies: ConnectServiceDependencies): boolean {
   if (item.payload.type === "device_changed" || item.payload.type === "task_tag_catalog_changed"
-    || item.payload.type === "target_catalog_changed" || item.payload.type === "extension_catalog_changed" || item.payload.type === "extension_oauth_changed" || item.payload.type === "schedule_history_changed") {
+    || item.payload.type === "target_catalog_changed" || item.payload.type === "extension_catalog_changed" || item.payload.type === "extension_oauth_changed"
+    || item.payload.type === "model_favorites_changed" || item.payload.type === "schedule_history_changed") {
     return scope?.kind.case === undefined || scope.kind.case === "owner";
   }
   if (scope?.kind.case !== "session" && dependencies.partnerGroupRuntime?.isGroupSession(item.sessionId) === true) return false;

@@ -53,6 +53,8 @@ export * from "./extension-targets.js";
 export const EXTENSION_MAIN_VIEW_KEEPALIVE_HEADER = "x-joko-extension-main-view-keepalive";
 /** Owner event scope for re-reading plugin OAuth settings. */
 export const EXTENSION_OAUTH_INVALIDATION_SCOPE = "extension-oauth";
+/** Re-read the owner's model and group favorites without retiring task history. */
+export const MODEL_FAVORITES_INVALIDATION_SCOPE = "model-favorites";
 export const EXTENSION_LIBRARY_FILE_NOT_FOUND = "EXTENSION_LIBRARY_FILE_NOT_FOUND";
 export * from "./remote-model-access.js";
 export * from "./provider-sharing-insights.js";

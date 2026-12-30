@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { vi } from "vitest";
 import type { CollaborationDraftLead, CollaborationGoal, DevicePeerDescriptor, DevicePeerRouteIdentity, GetPairedWorkerOperationRequest,
   GetPairedWorkerOperationResponse, ListCollaborationExecutionTargetsResponse, ManagePairedWorkerRequest, ManagePairedWorkerResponse,
-  WorkerDispatchApi } from "@joko/contracts";
+  Snapshot, WorkerDispatchApi } from "@joko/contracts";
 import type { PairedClient } from "./connect-clients.js";
 import type { RealPiSystemFixture } from "./real-pi-fixture.js";
 
@@ -38,13 +38,17 @@ vi.mock("../../mobile/node_modules/expo-crypto", () => ({
 }));
 
 interface DispatchPhone {
-  readonly state: { readonly status: string; readonly activeProfileId?: string; readonly selectedId?: string; readonly node?: { readonly serverId: string } };
+  readonly state: { readonly status: string; readonly activeProfileId?: string; readonly selectedId?: string; readonly node?: { readonly serverId: string }; readonly owner?: Snapshot };
   start(): Promise<void>;
   requestPairing(origin: string, name: string): Promise<string>;
   pair(origin: string, code: string, name: string): Promise<void>;
   connectSaved(profileId: string): Promise<void>;
   select(sessionId: string): Promise<void>;
   send(input: unknown, options: { operationId: string }): Promise<boolean>;
+  taskModelGroupTransport(targetId: string, withFavorites: true): {
+    list(signal: AbortSignal): Promise<{ revision: string; groups: readonly { id: string; name: string }[] } | undefined>;
+    favorites?: { ids: readonly string[]; revision: bigint; save(choice: { groupId: string; revision: string }, saved: boolean): Promise<boolean> };
+  } | undefined;
   taskCollaborationApi(): { readonly workerDispatch?: WorkerDispatchApi } | undefined;
   dispose(): void;
 }
