@@ -202,12 +202,14 @@ type SpeechWindow = Window & { jokoDesktop: {
 } };
 
 async function connectManagedDesktop(page: Page, expectedProfileId: string): Promise<void> {
-  const connect = page.locator("[data-managed-local-connect]");
+  // Cold restore renders the local button while the original profile is
+  // already connecting. Only an idle chooser needs a manual connection.
+  const connect = page.locator('.connection-card[aria-busy="false"] button[data-managed-local-connect]:enabled');
   const shell = page.locator(".app");
-  await connect.or(shell).first().waitFor({ state: "visible", timeout: 30_000 });
   const profile = () => page.evaluate(async () =>
     (await (window as unknown as SpeechWindow).jokoDesktop.managedOrchestrator.getConnection())?.profileId);
   expect(await profile()).toBe(expectedProfileId);
+  await connect.or(shell).first().waitFor({ state: "visible", timeout: 30_000 });
   if (await connect.isVisible()) await connect.click();
   await shell.waitFor({ state: "visible", timeout: 30_000 });
   expect(await profile()).toBe(expectedProfileId);
