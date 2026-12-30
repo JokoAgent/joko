@@ -156,6 +156,7 @@ export function ModelPicker({
   const configFlyoutRef = useRef<HTMLDivElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
   const rowRefs = useRef(new Map<string, HTMLDivElement>());
+  const focusedGroup = useRef<HTMLDivElement | null>(null);
   const feedbackTimerRef = useRef<number | undefined>(undefined);
   const pendingFocusRef = useRef<(() => void) | undefined>(undefined);
   const listboxId = useId();
@@ -325,6 +326,14 @@ export function ModelPicker({
   }, [favoriteSettings?.modelGroupIds, groupRevision, query, rail, taskGroups]);
   const navigationRows = [...groupRows, ...filteredRows];
   const activeIndex = Math.max(0, navigationRows.findIndex((row) => row.key === activeRowKey));
+  // A paired client can remove the focused row from Favorites. Keep keyboard
+  // navigation inside this picker without stealing focus from another control.
+  useLayoutEffect(() => {
+    const previous = focusedGroup.current;
+    if (!previous || previous.isConnected) return;
+    focusedGroup.current = null;
+    if (open && previous.ownerDocument.activeElement === previous.ownerDocument.body) searchRef.current?.focus();
+  }, [groupRows, open]);
   const priceTiers = useMemo(() => priceTierMap(visibleModels), [visibleModels]);
 
   const updatePosition = useCallback((): void => {
@@ -660,7 +669,8 @@ export function ModelPicker({
           aria-autocomplete="list"
           aria-controls={listboxId}
           aria-expanded="true"
-          aria-activedescendant={activeRowKey === undefined ? undefined : rowDomId(listboxId, activeRowKey)}
+          aria-activedescendant={activeRowKey !== undefined && navigationRows[activeIndex]?.key === activeRowKey
+            ? rowDomId(listboxId, activeRowKey) : undefined}
           placeholder={t("modelPicker.search")}
           value={query}
           onChange={(event) => { setQuery(event.target.value); setActiveRowKey(undefined); }}
@@ -704,7 +714,9 @@ export function ModelPicker({
                 id={rowDomId(listboxId, key)}
                 className={cx("model-picker__row", "model-picker__group", selected && "is-selected", favorite && "is-favorite",
                   key === activeRowKey && "is-active")}
-                onPointerMove={() => setActiveRowKey(key)} onFocus={() => setActiveRowKey(key)} onClick={choose}
+                onPointerMove={() => setActiveRowKey(key)}
+                onFocus={event => { focusedGroup.current = event.currentTarget; setActiveRowKey(key); }}
+                onBlur={() => { focusedGroup.current = null; }} onClick={choose}
                 onKeyDown={event => {
                   if (event.currentTarget !== event.target || event.key !== "Enter" && event.key !== " ") return;
                   event.preventDefault();
@@ -713,11 +725,15 @@ export function ModelPicker({
                 <span className="model-picker__row-mark"><Layers aria-hidden="true" /></span>
                 <span className="model-picker__row-copy"><span><strong>{group.name}</strong></span>
                   {group.quotaLabel && <small title={group.quotaLabel}>{group.quotaLabel}</small>}</span>
-                <IconButton className={cx("model-picker__star", favorite && "is-on")} disabled={favoriteBusy || selectionBusy}
+                <IconButton className={cx("model-picker__star", favorite && "is-on")} disabled={selectionBusy}
+                  aria-pressed={favorite} aria-disabled={favoriteBusy || selectionBusy}
                   label={`${t(favorite ? "modelPicker.removeFavorite" : "modelPicker.addFavorite")} · ${group.name}`}
-                  disabledReason={favoriteBusy || selectionBusy ? t("common.working") : undefined}
+                  tip={favoriteBusy ? t("common.working") : undefined}
+                  disabledReason={selectionBusy ? t("common.working") : undefined}
+                  onKeyDown={event => { if (event.key !== "Escape") event.stopPropagation(); }}
                   onClick={event => {
                     event.stopPropagation();
+                    if (favoriteBusy || selectionBusy) return;
                     void mutateRemoteFavorite({ kind: "modelGroup", groupId: group.id, groupRevision, saved: !favorite });
                   }}><Star aria-hidden="true" fill={favorite ? "currentColor" : "none"} /></IconButton>
                 {selected && <Check aria-hidden="true" />}
