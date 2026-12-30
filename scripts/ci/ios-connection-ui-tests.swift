@@ -1108,6 +1108,9 @@ final class JokoConnectionUITests: XCTestCase {
         let shortcut = "Open lantern · Play"
         let loading = app.staticTexts["Opening plugin preview…"].firstMatch
         waitForTaskRead(title, timeout: 25)
+        // The shared recording publishes a new button beside the screen.
+        // Resolve the screen after both controls have entered the task header.
+        _ = taskButton(shortcut)
         press("Virtual phone")
         _ = taskButton("Control screen")
         XCTAssertFalse(app.buttons["Stop controlling"].firstMatch.exists)

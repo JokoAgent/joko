@@ -1289,9 +1289,22 @@ async function verifyAndroidComputers(first: OrchestratorE2eFixture, manager: Pa
     await completeStep();
 
     await beginStep("view-plugin-screen");
-    const screenEntry = await waitNode(item => item.enabled && item.clickable && shows(item, "Virtual phone"),
-      "the installed screen plugin on the original task");
-    await interaction("tap", () => tapNode(screenEntry));
+    // Sharing publishes a second shortcut asynchronously. The screen moves
+    // out of its old slot when the card replaces Files in this same header.
+    const screenEntry = await waitFor(async () => {
+      const items = await nodes();
+      const heading = items.find(item => item.resourceId?.endsWith("task.header.title") && shows(item, title));
+      if (!heading) return;
+      const buttons = items.filter(item => item.enabled && item.clickable
+        && item.bounds.x1 >= heading.bounds.x2 && item.bounds.x2 > item.bounds.x1
+        && item.bounds.y1 < heading.bounds.y2 && item.bounds.y2 > heading.bounds.y1);
+      const screens = buttons.filter(item => shows(item, "Virtual phone"));
+      const cards = buttons.filter(item => shows(item, "Open lantern · Play"));
+      if (screens.length !== 1 || cards.length !== 1) return;
+      const screen = screens[0]!, card = cards[0]!;
+      if (card.bounds.x2 <= screen.bounds.x1 || screen.bounds.x2 <= card.bounds.x1) return screen;
+    }, Boolean, "the original task header with distinct screen and lantern buttons", 25_000);
+    await interaction("tap", () => tapNode(screenEntry!));
     const preview = await waitFor(nodes, items => items.some(item => item.enabled && shows(item, "Control screen"))
       && items.some(item => shows(item, "Display settings")), "the view-only plugin screen");
     expect(preview.some(item => shows(item, "Home") || shows(item, "Type on screen") || shows(item, "Stop controlling"))).toBe(false);
