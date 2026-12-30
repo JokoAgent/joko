@@ -3065,7 +3065,7 @@ function SessionPaneContent({ controller, session, target, backend, reviewReadOn
             </ExtensionWorkspaceMenu><span aria-hidden="true">/</span><button type="button" disabled={guest} onClick={onRename}>{session.name}</button><TaskTagDots tags={session.taskTags} t={t} /></div>
             {!guest && <PairedWorkerOriginMark origin={session.pairedWorkerOrigin} t={t} />}
             {!reviewReadOnly && !currentShareSelection && presentation === "standard" && <SessionWorktreeStorage
-              controller={controller} session={session} target={target} workspace={workspace} owner={timelineResourceOwnerKey}
+              controller={controller} session={session} target={target} workspace={workspace}
               archiveBlocked={running || !!session.compacting || !!session.activeRunId || !!backgroundTaskIds.length || movingSessionProject}
               onArchive={onArchive} t={t} />}
             <div className="session-heading__status"><StatusDot state={session.state === "retrying" ? "running" : session.state} label={session.state === "retrying" ? "running" : session.state} /><span>{sessionStateLabel(session.state, t)}</span>{displayBranch !== undefined && <Pill className="session-heading__branch" title={t("codeHost.branchBadge", { branch: displayBranch })} aria-label={t("codeHost.branchBadge", { branch: displayBranch })}><GitBranch aria-hidden="true" />{displayBranch}</Pill>}{session.nativeLeafId !== undefined && <Pill><GitBranch aria-hidden="true" />{shortId(session.nativeLeafId)}</Pill>}</div>

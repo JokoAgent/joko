@@ -2739,7 +2739,12 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     ]);
     if (response.snapshot === undefined) throw new GatewayError("Orchestrator returned an empty snapshot.");
     let raw = response.snapshot;
-    const entryMap = this.#taskSharing === undefined ? await loadWorkspaceEntries(transport, raw.workspaces, signal) : new Map<string, readonly WorkspaceEntry[]>();
+    // Files and Inspector load the selected checkout on demand. A catalog
+    // refresh must not enumerate the roots of every isolated task.
+    const projectRoots = new Set(raw.targets.map(target => target.workspaceId));
+    const entryMap = this.#taskSharing === undefined
+      ? await loadWorkspaceEntries(transport, raw.workspaces.filter(row => projectRoots.has(row.workspaceId)), signal)
+      : new Map<string, readonly WorkspaceEntry[]>();
     if (signal?.aborted === true || this.#transport !== transport || historyEpoch !== this.#sharedTaskHistoryEpoch) return;
     const currentCursor = this.#rawSnapshot?.resumeCursor;
     const fetchedCursor = raw.resumeCursor;

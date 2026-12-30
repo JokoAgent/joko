@@ -18357,6 +18357,33 @@ function modelDescriptorKey(backendId: string, providerId: string, modelId: stri
   return `${providerDescriptorKey(backendId, providerId)}\u0000${modelId}`;
 }
 
+function registeredTaskWorkspaces(dependencies: ConnectServiceDependencies, projected: contract.Snapshot): contract.WorkspaceDescriptor[] {
+  const coordinator = dependencies.sessionWorktrees;
+  if (!coordinator || !projected.sessions.some(session => session.worktree || session.localWorkspace)) return projected.workspaces;
+  const registrations = new Map(dependencies.workspaceService.listRegistrations().map(row => [row.id, row]));
+  const result = [...projected.workspaces];
+  const seen = new Set(result.map(row => row.workspaceId));
+  const projects = new Map(result.map(row => [row.targetId, row]));
+  for (const session of projected.sessions) {
+    const id = session.localWorkspace?.workspaceId ?? session.worktree?.workspaceId;
+    if (!id || seen.has(id) || session.archived || session.state === contract.SessionState.CLOSED
+      || session.worktree?.checkoutPending || session.worktree && session.worktree.state !== contract.SessionWorktreeState.ACTIVE) continue;
+    const project = projects.get(session.targetId), registration = registrations.get(id);
+    if (!project?.trusted || !registration || registration.root !== (session.localWorkspace?.path ?? session.worktree?.workingPathDisplay)) continue;
+    const stored = dependencies.store.findSession(session.sessionId);
+    if (!stored || stored.descriptor.targetId !== session.targetId || stored.revision !== session.version?.revision?.value
+      || stored.descriptor.worktree?.leaseId !== session.worktree?.leaseId
+      || !coordinator.ownsWorkspaceRegistration(stored, registration)) continue;
+    result.push(create(contract.WorkspaceDescriptorSchema, {
+      workspaceId: id, targetId: session.targetId, kind: project.kind, displayName: registration.displayName,
+      trusted: registration.trusted, serverPathDisplay: registration.root,
+      location: toProtoWorkspaceLocation(registration.remote?.binding), version: session.version
+    }));
+    seen.add(id);
+  }
+  return result;
+}
+
 async function enrichSnapshot(
   dependencies: ConnectServiceDependencies,
   projected: contract.Snapshot,
@@ -18481,6 +18508,7 @@ async function enrichSnapshot(
 
   return create(contract.SnapshotSchema, {
     ...projected,
+    workspaces: owner || scopeCase === "session" ? registeredTaskWorkspaces(dependencies, projected) : projected.workspaces,
     devices: owner
       ? dependencies.store.listDevices().map((device) => deviceFromRecord(
           device,

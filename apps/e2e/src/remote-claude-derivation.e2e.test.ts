@@ -157,6 +157,15 @@ it("keeps a remote Claude checkout and stored fork exact through dispatch, resta
     expect(application.store.getSession(sourceId).descriptor.worktree).toBeUndefined();
     expect(remote.activePaths()).toEqual([derived.worktree.path]);
 
+    const checkout = derived.worktree;
+    const expectRemoteFiles = async (client: typeof clients) => {
+      const { snapshot } = await client.event.getSnapshot({ scope: { kind: { case: "session", value: { sessionId: derivedId } } } });
+      expect(snapshot!.workspaces.filter(row => row.workspaceId === checkout.workspaceId)).toMatchObject([{
+        targetId, trusted: true, serverPathDisplay: checkout.path,
+        location: { kind: { case: "sshHost", value: { hostId: remoteWorkspace.hostId, workspaceRootDisplay: checkout.path } } }
+      }]);
+    };
+    await expectRemoteFiles(clients);
     const dispatched = await submit(clients.operation, paired.connection.id,
       sendInputMutation(derivedId, BigInt(derived.binding.generation), "continue in the remote checkout"));
     expect(dispatched.state).toBe(OperationState.SUCCEEDED);
@@ -184,6 +193,7 @@ it("keeps a remote Claude checkout and stored fork exact through dispatch, resta
     for (const displayName of ["Renamed remote project", "Final remote project name"]) {
       await renameProject(clients, displayName);
       expect(application.store.getSession(derivedId).descriptor.worktree).toEqual(derived.worktree);
+      await expectRemoteFiles(clients);
     }
 
     await running.close();
@@ -191,6 +201,7 @@ it("keeps a remote Claude checkout and stored fork exact through dispatch, resta
     const restarted = running.application;
     const restartedClients = createE2eClients(running.baseUrl, paired.authKey);
     const reopened = restarted.store.getSession(derivedId).descriptor;
+    await expectRemoteFiles(restartedClients);
     expect(reopened.worktree).toEqual(derived.worktree);
     expect(reopened.binding.nativeSessionId).toBe(derivedNativeId);
     expect(remote.deriveCount).toBe(1);

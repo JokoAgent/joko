@@ -81,6 +81,15 @@ describe("managed worktree removal preflight", () => {
     ));
     const initialBinding = fixture.application.store.getSession(sessionId).descriptor.worktree;
     if (initialBinding === undefined) throw new Error("Managed task has no worktree binding.");
+    const checkout = async (clients: typeof paired.clients, task?: string) => {
+      const { snapshot } = await clients.event.getSnapshot(task
+        ? { scope: { kind: { case: "session", value: { sessionId: task } } } } : {});
+      return snapshot!.workspaces.filter(row => row.workspaceId === initialBinding.workspaceId);
+    };
+    const expected = [{ targetId, trusted: true, serverPathDisplay: initialBinding.path, location: { kind: { case: "serviceNode" } } }];
+    expect(await checkout(paired.clients)).toMatchObject(expected);
+    expect(await checkout(paired.clients, sessionId)).toMatchObject(expected);
+    expect(await checkout(paired.clients, ordinarySessionId)).toEqual([]);
     const originalHead = (await git(initialBinding.path, ["rev-parse", "HEAD"])).trim();
     expect(initialBinding).toMatchObject({ state: "active" });
     await expect(paired.clients.worktree.getSessionWorktreeRemovalPreview({ sessionId })).resolves.toMatchObject({
@@ -109,6 +118,8 @@ describe("managed worktree removal preflight", () => {
       archiveMutation(sessionId, true)
     );
     expect(archived.state).toBe(OperationState.SUCCEEDED);
+    expect(await checkout(paired.clients)).toEqual([]);
+    expect(await checkout(paired.clients, sessionId)).toEqual([]);
     expect(fixture.application.store.getSession(sessionId).descriptor).toMatchObject({
       archived: true,
       worktree: { leaseId: initialBinding.leaseId, path: initialBinding.path, state: "preserved" }
@@ -131,6 +142,7 @@ describe("managed worktree removal preflight", () => {
     await fixture.close({ removeRoot: false });
     fixture = await OrchestratorE2eFixture.start({ rootDirectory });
     const restartedClients = fixture.clients(paired.authKey);
+    expect(await checkout(restartedClients)).toEqual([]);
     expect(fixture.application.store.getSession(sessionId).descriptor).toMatchObject({
       archived: true, worktree: { state: "preserved", leaseId: initialBinding.leaseId }
     });
@@ -148,6 +160,8 @@ describe("managed worktree removal preflight", () => {
       archiveMutation(sessionId, false)
     );
     expect(restored.state).toBe(OperationState.SUCCEEDED);
+    expect(await checkout(restartedClients)).toMatchObject(expected);
+    expect(await checkout(restartedClients, sessionId)).toMatchObject(expected);
     const restoredBinding = fixture.application.store.getSession(sessionId).descriptor.worktree;
     expect(restoredBinding).toMatchObject({
       leaseId: initialBinding.leaseId,

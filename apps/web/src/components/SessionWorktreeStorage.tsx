@@ -11,14 +11,13 @@ interface StorageProps {
   readonly session: SessionView;
   readonly target?: TargetView;
   readonly workspace?: WorkspaceView;
-  readonly owner: string;
   readonly archiveBlocked: boolean;
   readonly onArchive: () => void;
   readonly t: Translator;
 }
 
 export function SessionWorktreeStorage(props: StorageProps) {
-  const { controller, session, target, workspace, owner } = props;
+  const { controller, session, target, workspace } = props;
   const { state } = controller;
   if (!state.ready || state.connectionState !== "connected" || state.sessionAccess?.role === "guest"
     || session.hidden || session.archived || session.state === "closed" || session.pairedWorkerOrigin
@@ -35,7 +34,9 @@ export function SessionWorktreeStorage(props: StorageProps) {
     || !workspaceId || (!workspace && !session.worktree)
     || (workspace && (!workspace.trusted || workspace.remoteWorkspace || workspace.kind !== "userProject"
       || workspace.targetId !== target.id || workspace.id !== workspaceId))) return null;
-  const key = JSON.stringify([owner, state.connectionGeneration, session.id, String(session.generation),
+  // Hydrating the workspace for the same lease must not dismiss an open panel.
+  const key = JSON.stringify([state.activeProfile?.serverId, state.activeProfile?.id, state.activeProfile?.deviceId,
+    state.connectionGeneration, session.id, String(session.generation),
     target.id, String(target.revision), workspaceId, session.worktree?.leaseId]);
   return <StoragePanel key={key} {...props} />;
 }
@@ -66,12 +67,12 @@ function StoragePanel({ controller, session, archiveBlocked, onArchive, t }: Sto
   if (!open && !session.worktree && !repo) return null;
   const volume = repo?.volume;
   const low = !!volume && volume.totalBytes > 0n && volume.freeBytes * 10n < volume.totalBytes;
-  const free = volume && formatBytes(Number(volume.freeBytes));
+  const free = volume ? formatBytes(Number(volume.freeBytes)) : undefined;
   const active = repo?.candidates.filter(item => item.activeSessions.length > 0) ?? [];
   const current = active.find(item => item.activeSessions.some(ref => ref.sessionId === session.id));
   const safe = repo?.candidates.filter(item => item.category === "safe" && !item.activeSessions.length) ?? [];
   const primary = session.worktree ? (current ? [current] : []) : active;
-  const summary = low ? t("worktreeStorage.low", { free: free! })
+  const summary = low && free ? t("worktreeStorage.low", { free })
     : primary.length ? t("worktreeStorage.inUse", { size: size(primary) })
     : safe.length ? t("worktreeStorage.reclaimable", { size: size(safe) }) : undefined;
   const title = t("worktreeStorage.title");
@@ -88,8 +89,8 @@ function StoragePanel({ controller, session, archiveBlocked, onArchive, t }: Sto
     <Modal open={open} title={title} showClose closeLabel={t("common.close")} onClose={() => setOpen(false)}>
       {repo && <div className="worktree-storage__summary">
         <strong>{repo.repoDisplayName}</strong>
-        {volume && <span className={cx(low && "worktree-storage--low")} role={low ? "status" : undefined}>
-          {t(low ? "worktreeStorage.low" : "worktreeStorage.free", { free: free! })}
+        {free && <span className={cx(low && "worktree-storage--low")} role={low ? "status" : undefined}>
+          {t(low ? "worktreeStorage.low" : "worktreeStorage.free", { free })}
         </span>}
         <span>{t("worktreeStorage.inUse", { size: size(active) })}</span>
         <span>{t("worktreeStorage.reclaimable", { size: size(safe) })}</span>

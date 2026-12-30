@@ -46,7 +46,7 @@ import {
   type WorktreeCleanupOverviewResult
 } from "./session-worktree-cleanup.js";
 
-import type { WorkspaceService } from "./workspace-service.js";
+import type { WorkspaceRegistration, WorkspaceService } from "./workspace-service.js";
 import { matchesRemoteWorktreeTargetRevision } from "./ssh-worktree-rename-authority.js";
 import {
   remoteBindingFromLease,
@@ -901,6 +901,34 @@ export class SessionWorktreeCoordinator {
 
   #assertCheckoutNotUnderReview(sessionId: string): void {
     if (this.#reviewUsesCheckout(sessionId)) throw new SessionWorktreeCoordinatorError("SESSION_CONFLICT");
+  }
+
+  /** Join an already visible task to its live registration. Never open or restore a checkout for a catalog read. */
+  ownsWorkspaceRegistration(session: StoredSession, registration: WorkspaceRegistration): boolean {
+    const { id, worktree, targetId, archived, deletedAt } = session.descriptor;
+    if (!this.#initialized || archived || deletedAt !== undefined || !registration.trusted) return false;
+    const worker = readWorkerWorkspaceBinding(this.#store, id);
+    if (registration.id !== (worker?.workspaceId ?? worktree?.workspaceId)) return false;
+    const target = this.#store.getTarget(targetId);
+    if (!target.descriptor.trusted || isTargetDeleted(target)) return false;
+    if (worktree) {
+      const active = this.#activeBindings.get(id);
+      if (worktree.checkoutPending || worktree.state !== "active" || !active || !samePersistedBinding(active, worktree)) return false;
+      if (worktree.remote) {
+        return !worker && registration.remote?.targetId === targetId && worktree.remote.targetId === targetId
+          && worktree.path === registration.root && !!target.descriptor.remoteWorkspace
+          && matchesRemoteWorktreeTargetRevision(this.#store, target, id, worktree)
+          && sameRemoteWorkspace(worktree.remote.binding, target.descriptor.remoteWorkspace)
+          && sameRemoteWorkspace({ ...worktree.remote.binding, workspaceRoot: worktree.path }, registration.remote.binding);
+      }
+      if (!this.activeWorkspacePath(id, worktree)) return false;
+    }
+    if (registration.remote || target.descriptor.remoteWorkspace || session.descriptor.remoteWorkspace) return false;
+    if (worker) {
+      try { return this.effectiveTarget(session).workspaceRoot === registration.root && worker.path === registration.root; }
+      catch { return false; }
+    }
+    return worktree?.path === registration.root;
   }
 
   activeWorkspacePath(sessionId: string, expectedBinding: SessionWorktreeBinding): string | undefined {

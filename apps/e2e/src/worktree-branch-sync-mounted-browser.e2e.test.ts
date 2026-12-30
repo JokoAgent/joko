@@ -29,7 +29,8 @@ const retainedCheckout = (page: Page, message: string) => page.evaluate(text => 
 }), message);
 
 mountedIt("retains a sparse profile in the production editor and sends the first message into that exact Git checkout", { timeout: 120_000 }, async () => {
-  const node = await OrchestratorE2eFixture.start({ webDirectory, profiles: [PI_LIKE_PROFILE] });
+  const profileWithFiles = { ...PI_LIKE_PROFILE, capabilities: [...PI_LIKE_PROFILE.capabilities, { key: "workspace.files", supported: true }] };
+  const node = await OrchestratorE2eFixture.start({ webDirectory, profiles: [profileWithFiles] });
   fixture = node;
   const { store, sessionHost } = node.application, repository = node.workspaceDirectory, targetId = node.targetId();
   await sessionHost.registerTarget({ ...store.getTarget(targetId).descriptor, managed: false }, { workspaceId: "workspace-main" });
@@ -109,7 +110,10 @@ mountedIt("retains a sparse profile in the production editor and sends the first
     if (evidence) await page.screenshot({ path: join(evidence, `storage-header-${width}.png`) });
     await storage.click({ timeout: 15_000 });
     const dialog = page.getByRole("dialog", { name: "Worktree storage" });
-    await dialog.getByText("Current task", { exact: true }).waitFor({ timeout: 15_000 });
+    await dialog.getByText("Current task", { exact: true }).waitFor({ timeout: 15_000 }).catch(async cause => {
+      if (evidence) await page.screenshot({ path: join(evidence, `storage-failure-${width}.png`) });
+      throw cause;
+    });
     expect(await dialog.getByText(/free on disk|Low disk space/u).count()).toBe(1);
     expect(await dialog.getByText(/^[~\d.]+ (?:B|KB|MB|GB) in use$/u).count()).toBe(1);
     const active = dialog.locator(".worktree-cleanup-candidate").filter({ hasText: "Current task" });
@@ -122,6 +126,26 @@ mountedIt("retains a sparse profile in the production editor and sends the first
   }
   expect(node.adapter().sendCalls.filter(input => input.text === message)).toHaveLength(1);
   expect(store.findSessionWorktree(sent()[0]!.descriptor.id)).toMatchObject({ state: "active", path: binding.path });
+  await writeFile(join(binding.path, "checkout-only.txt"), "Visible only in this isolated checkout\n");
+  await writeFile(join(repository, "main-only.txt"), "Visible only in the registered project\n");
+  await page.getByRole("button", { name: "Worktree storage", exact: true }).click();
+  await page.getByRole("dialog", { name: "Worktree storage" }).getByRole("button", { name: "Archive task" }).click({ timeout: 15_000 });
+  const warning = page.getByRole("dialog", { name: "Archive task" });
+  await warning.getByRole("alert").filter({ hasText: "Workspaces with uncommitted changes: 1." }).waitFor({ timeout: 12_000 });
+  if (evidence) await page.screenshot({ path: join(evidence, "storage-archive-warning.png") });
+  await warning.getByRole("button", { name: "Cancel" }).click();
+  expect(store.findSessionWorktree(sent()[0]!.descriptor.id)).toMatchObject({ state: "active", path: binding.path });
+  await page.goto(`${node.baseUrl}/#/files/${encodeURIComponent(sent()[0]!.descriptor.id)}`);
+  const row = (name: string) => page.locator(`[data-workspace-tree-row][data-relative-path="${name}"]`);
+  await page.locator(".workspace-files-route__document").waitFor({ timeout: 12_000 });
+  const openTree = page.getByRole("button", { name: "Open navigation", exact: true });
+  if (await openTree.isVisible()) await openTree.click();
+  await row("checkout-only.txt").click({ timeout: 12_000 });
+  await page.locator(".workspace-files-route__document").getByText("Visible only in this isolated checkout", { exact: true }).waitFor({ timeout: 12_000 });
+  expect(await row("main-only.txt").count()).toBe(0);
+  expect(await row("src").count()).toBe(0);
+  expect(await row("docs").count()).toBe(1);
+  if (evidence) await page.screenshot({ path: join(evidence, "files-1280-light.png") });
   expect(errors).toEqual([]);
 });
 

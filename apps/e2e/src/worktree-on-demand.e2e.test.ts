@@ -33,6 +33,8 @@ async function createPinnedTask(fixture: RealPiSystemFixture) {
   const store = fixture.application.store;
   const before = store.getSession(sessionId).descriptor;
   expect(before.worktree).toMatchObject({ checkoutPending: true, sourceCommit: pin });
+  const pending = await owner.clients.event.getSnapshot({ scope: { kind: { case: "session", value: { sessionId } } } });
+  expect(pending.snapshot!.workspaces.map(row => row.workspaceId)).not.toContain(before.worktree!.workspaceId);
   const isolated = before.worktree!.path;
   await expect(readFile(join(isolated, "README.md"))).rejects.toMatchObject({ code: "ENOENT" });
   return { owner, root, git, pin, sessionId, store, before, isolated };
@@ -84,6 +86,10 @@ it.each([
     expect(after.binding).toEqual({ ...before.binding, generation: before.binding.generation + 1 });
     expect(after.worktree?.checkoutPending).toBeUndefined();
     expect(after.worktree?.sourceCommit).toBe(pin);
+    const active = await owner.clients.event.getSnapshot({ scope: { kind: { case: "session", value: { sessionId } } } });
+    expect(active.snapshot!.workspaces.filter(row => row.workspaceId === after.worktree!.workspaceId)).toMatchObject([{
+      targetId: after.targetId, trusted: true, serverPathDisplay: isolated, location: { kind: { case: "serviceNode" } }
+    }]);
     expect(await readFile(join(isolated, "result.txt"), "utf8")).toBe("isolated result\n");
     await expect(readFile(join(root, "result.txt"))).rejects.toMatchObject({ code: "ENOENT" });
     expect(store.listRuns({ sessionId })).toHaveLength(1);

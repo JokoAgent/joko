@@ -43,7 +43,7 @@ function setup() {
   const controller = { state, listWorktreeCleanupOverview: list, navigate, cleanupIdleWorktrees: cleanup } as unknown as AppController;
   const render = (overrides: Partial<Parameters<typeof SessionWorktreeStorage>[0]> = {}) => act(async () => root.render(
     <SessionWorktreeStorage controller={controller} t={(key, values) => translate("en", key, values)}
-      session={session} workspace={workspace} target={target} owner="node" archiveBlocked={false} onArchive={onArchive} {...overrides} />
+      session={session} workspace={workspace} target={target} archiveBlocked={false} onArchive={onArchive} {...overrides} />
   ));
   return { render, state, list, navigate, cleanup, onArchive, repo, policy };
 }
@@ -87,6 +87,9 @@ it("resolves an isolated lease from its registered project without requiring a s
   expect(f.list).toHaveBeenCalledWith([target.id], expect.any(AbortSignal));
   await click(trigger());
   expect(document.body.textContent).toContain("Current task");
+  await f.render();
+  expect(document.body.textContent).toContain("Current task");
+  expect(f.list).toHaveBeenCalledTimes(1);
   f.state.snapshot.workspaces[0]!.trusted = false;
   await f.render({ workspace: undefined });
   expect(trigger()).toBeNull();

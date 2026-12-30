@@ -1,4 +1,6 @@
+import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
+import { promisify } from "node:util";
 import { create, fromBinary, toBinary } from "@bufbuild/protobuf";
 import { Code, createClient, type Client } from "@connectrpc/connect";
 import { createConnectTransport } from "@connectrpc/connect-node";
@@ -60,6 +62,36 @@ class SharedStopAdapter extends InstrumentedFakeAdapter {
     await active.emit({ type: "done", outcome: "aborted" });
   }
 }
+
+it("keeps an active isolated checkout visible only to the project owner in a shared task", { timeout: 60_000 }, async () => {
+  const host = await OrchestratorE2eFixture.start({ taskSharing: true, serverId: "checkout-host" });
+  let home: OrchestratorE2eFixture | undefined;
+  try {
+    home = await OrchestratorE2eFixture.start({ taskSharing: true, serverId: "checkout-guest" });
+    const git = (...args: string[]) => promisify(execFile)("git", args, { cwd: host.workspaceDirectory, windowsHide: true });
+    await git("init", "-b", "main");
+    await git("-c", "user.name=Owner", "-c", "user.email=owner@example.test", "commit", "--allow-empty", "-m", "root");
+    const owner = await host.pair("Owner"), visitor = await home.pair("Visitor");
+    const sessionId = sessionIdFrom(await submit(owner.clients.operation, owner.connectionId,
+      createSessionMutation({ backendId: host.adapter().id, targetId: host.targetId(), displayName: "Isolated task", useWorktree: true })));
+    const checkout = host.application.store.getSession(sessionId).descriptor.worktree!;
+    const ownerApi = sharing(host, owner), visitorApi = sharing(home, visitor);
+    const share = (await ownerApi.createTaskShare({ operationId: randomUUID(), sessionId })).share!;
+    const { invitation } = await ownerApi.createTaskShareInvitation({ operationId: randomUUID(), shareId: share.shareId });
+    const joined = (await visitorApi.joinTaskShare({ operationId: randomUUID(), invitation, displayName: "Visitor" })).intent!.joined!;
+    const guest = (await visitorApi.getJoinedTaskSnapshot({ joinId: joined.joinId })).state!.snapshot!;
+    expect(guest.sessions[0]?.sessionId).toBe(sessionId);
+    expect(guest.sessions[0]?.worktree).toBeUndefined();
+    expect(guest.sessions[0]?.localWorkspace).toBeUndefined();
+    expect(guest.workspaces).toEqual([]);
+    expect(Buffer.from(toBinary(contract.SnapshotSchema, guest)).includes(Buffer.from(checkout.path))).toBe(false);
+    const authorized = (await owner.clients.event.getSnapshot({})).snapshot!;
+    expect(authorized.workspaces.filter(row => row.workspaceId === checkout.workspaceId)).toMatchObject([{ serverPathDisplay: checkout.path }]);
+  } finally {
+    await home?.close({ removeRoot: true });
+    await host.close({ removeRoot: true });
+  }
+});
 
 it("keeps two-node shared Task, authors, receipts, attachments and joined directory across both restarts then revokes access", async () => {
   let host: OrchestratorE2eFixture | undefined, home: OrchestratorE2eFixture | undefined;
