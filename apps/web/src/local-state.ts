@@ -178,9 +178,8 @@ export interface UiPreferences extends AppearancePreferences {
   /** Default for fresh project tasks; eligibility still fails closed per Target. */
   readonly newSessionWorktreeEnabled: boolean;
   readonly newSessionWorktreeOnDemand: boolean;
-  readonly worktreeOnDemandByProject: Readonly<Record<string, boolean>>;
-  /** Per-project worktree isolation overrides (max 200 normalized project keys); falls back to newSessionWorktreeEnabled when absent. */
-  readonly worktreeEnabledByProject: Readonly<Record<string, boolean>>;
+  /** A mode applies only to its paired node and registered project directory. */
+  readonly worktreeModeByProject: Readonly<Record<string, WorktreePreference>>;
   /** Local to a paired node and repository. null selects the whole checkout. */
   readonly worktreeProfilesByProject: Readonly<Record<string, WorktreeSparseProfileSelection | null>>;
   /** Per-target 7-day snooze timestamps (Unix ms) for the urgent worktree clutter indicator. */
@@ -215,7 +214,7 @@ export type UiPreferencesMutation = (current: UiPreferences) => UiPreferences;
 
 export const PERSONALIZATION_PROMPT_MAX_LENGTH = 8_000;
 export const PERSONALIZATION_PROMPT_MAX_OWNERS = 32;
-export const WORKTREE_ENABLED_BY_PROJECT_MAX_KEYS = 200;
+export const WORKTREE_MODE_BY_PROJECT_MAX_KEYS = 200;
 export const WORKTREE_CLUTTER_SNOOZE_MAX_KEYS = 200;
 export const WORKTREE_CLUTTER_SNOOZE_MS = 7 * 24 * 60 * 60 * 1_000;
 
@@ -242,8 +241,7 @@ export const DEFAULT_UI_PREFERENCES: UiPreferences = {
   sessionNotificationsEnabled: true,
   newSessionWorktreeEnabled: false,
   newSessionWorktreeOnDemand: false,
-  worktreeOnDemandByProject: {},
-  worktreeEnabledByProject: {},
+  worktreeModeByProject: {},
   worktreeProfilesByProject: {},
   worktreeClutterSnoozedUntilByTarget: {},
   sidebarDisplayPreferences: DEFAULT_SIDEBAR_DISPLAY_PREFERENCES,
@@ -275,8 +273,7 @@ const UI_PREFERENCE_KEYS = [
   "navigationWidth",
   "newSessionWorktreeEnabled",
   "newSessionWorktreeOnDemand",
-  "worktreeOnDemandByProject",
-  "worktreeEnabledByProject",
+  "worktreeModeByProject",
   "worktreeProfilesByProject",
   "worktreeClutterSnoozedUntilByTarget",
   "personalizationPrompts",
@@ -318,8 +315,7 @@ export function normalizeUiPreferences(value: unknown): UiPreferences {
   const appearance = normalizeAppearancePreferences(record);
   const personalizationPrompts = normalizePersonalizationPrompts(record["personalizationPrompts"]);
   const homeUsageDashboardByOwner = record["homeUsageDashboardByOwner"];
-  const worktreeEnabledByProject = normalizeWorktreeEnabledByProject(record["worktreeEnabledByProject"]);
-  const worktreeOnDemandByProject = normalizeWorktreeEnabledByProject(record["worktreeOnDemandByProject"]);
+  const worktreeModeByProject = normalizeProjectModes(record["worktreeModeByProject"]);
   const worktreeProfilesByProject = normalizeWorktreeProfiles(record["worktreeProfilesByProject"]);
   const worktreeClutterSnoozedUntilByTarget = normalizeWorktreeClutterSnoozedUntilByTarget(record["worktreeClutterSnoozedUntilByTarget"]);
   const sidebarDisplayPreferences = normalizeSidebarDisplayPreferences(record["sidebarDisplayPreferences"]);
@@ -365,9 +361,7 @@ export function normalizeUiPreferences(value: unknown): UiPreferences {
     || typeof record["newSessionWorktreeEnabled"] !== "boolean"
     || typeof record["newSessionWorktreeOnDemand"] !== "boolean"
     || record["newSessionWorktreeOnDemand"] && !record["newSessionWorktreeEnabled"]
-    || !samePersistedValue(worktreeOnDemandByProject, record["worktreeOnDemandByProject"])
-    || Object.keys(worktreeOnDemandByProject).some(key => !worktreeOnDemandByProject[key] || worktreeEnabledByProject[key] !== true)
-    || !samePersistedValue(worktreeEnabledByProject, record["worktreeEnabledByProject"])
+    || !samePersistedValue(worktreeModeByProject, record["worktreeModeByProject"])
     || !samePersistedValue(worktreeProfilesByProject, record["worktreeProfilesByProject"])
     || !samePersistedValue(worktreeClutterSnoozedUntilByTarget, record["worktreeClutterSnoozedUntilByTarget"])
     || !samePersistedValue(sidebarDisplayPreferences, record["sidebarDisplayPreferences"])
@@ -400,8 +394,7 @@ export function normalizeUiPreferences(value: unknown): UiPreferences {
     sessionNotificationsEnabled: record["sessionNotificationsEnabled"],
     newSessionWorktreeEnabled: record["newSessionWorktreeEnabled"],
     newSessionWorktreeOnDemand: record["newSessionWorktreeOnDemand"],
-    worktreeOnDemandByProject,
-    worktreeEnabledByProject,
+    worktreeModeByProject,
     worktreeProfilesByProject,
     worktreeClutterSnoozedUntilByTarget,
     sidebarDisplayPreferences,
@@ -546,8 +539,7 @@ function persistedUiPreferences(value: UiPreferences): { -readonly [Key in keyof
   if (value.sessionNotificationsEnabled) delete persisted.sessionNotificationsEnabled;
   if (!value.newSessionWorktreeEnabled) delete persisted.newSessionWorktreeEnabled;
   if (!value.newSessionWorktreeOnDemand) delete persisted.newSessionWorktreeOnDemand;
-  if (Object.keys(value.worktreeOnDemandByProject).length === 0) delete persisted.worktreeOnDemandByProject;
-  if (Object.keys(value.worktreeEnabledByProject).length === 0) delete persisted.worktreeEnabledByProject;
+  if (Object.keys(value.worktreeModeByProject).length === 0) delete persisted.worktreeModeByProject;
   if (Object.keys(value.worktreeProfilesByProject).length === 0) delete persisted.worktreeProfilesByProject;
   if (Object.keys(value.worktreeClutterSnoozedUntilByTarget).length === 0) delete persisted.worktreeClutterSnoozedUntilByTarget;
   if (Object.keys(value.personalizationPrompts).length === 0) delete persisted.personalizationPrompts;
@@ -2854,7 +2846,7 @@ export function normalizeWorktreeProjectKey(rawKey: string | null | undefined): 
   return normalized;
 }
 
-export function sparseProfileProjectKey(owner: string | undefined, root: string | undefined): string {
+export function worktreePreferenceKey(owner: string | undefined, root: string | undefined): string {
   const repository = normalizeWorktreeProjectKey(root);
   return repository && owner ? sha256HexSync(new TextEncoder().encode(JSON.stringify([owner, repository]))) : "";
 }
@@ -2877,43 +2869,20 @@ export function withProjectWorktreeProfile(
   return normalizeWorktreeProfiles(next);
 }
 
-export function normalizeWorktreeEnabledByProject(value: unknown): Readonly<Record<string, boolean>> {
-  if (value === null || typeof value !== "object" || Array.isArray(value)) return {};
-  const entries = new Map<string, boolean>();
-  for (const [rawKey, enabled] of Object.entries(value as Record<string, unknown>)) {
-    if (typeof enabled !== "boolean") continue;
-    const key = normalizeWorktreeProjectKey(rawKey);
-    if (key === "") continue;
-    if (entries.has(key)) entries.delete(key);
-    entries.set(key, enabled);
-  }
-  return Object.fromEntries([...entries.entries()].slice(-WORKTREE_ENABLED_BY_PROJECT_MAX_KEYS));
-}
-
-export function withProjectWorktreeEnabled(
-  current: Readonly<Record<string, boolean>> | undefined,
-  projectKey: string,
-  enabled: boolean
-): Readonly<Record<string, boolean>> {
-  const key = normalizeWorktreeProjectKey(projectKey);
-  if (key === "") throw new Error("A valid project key is required for worktree preferences.");
-  const entries = Object.entries(normalizeWorktreeEnabledByProject(current))
-    .filter(([candidate]) => candidate !== key);
-  entries.push([key, enabled]);
-  return Object.fromEntries(entries.slice(-WORKTREE_ENABLED_BY_PROJECT_MAX_KEYS));
-}
-
 export type WorktreePreference = "main" | "immediate" | "on-demand";
 
-/** An absent override follows the global setting. An explicit false keeps the main checkout. */
+function normalizeProjectModes(value: unknown): UiPreferences["worktreeModeByProject"] {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return {};
+  return Object.fromEntries(Object.entries(value).filter(([key, mode]) =>
+    /^[a-f0-9]{64}$/u.test(key) && (mode === "main" || mode === "immediate" || mode === "on-demand"))
+    .slice(-WORKTREE_MODE_BY_PROJECT_MAX_KEYS));
+}
+
 export function projectWorktreeOverride(
   preferences: Partial<UiPreferences>, projectKey: string
 ): WorktreePreference | undefined {
-  const key = normalizeWorktreeProjectKey(projectKey);
-  const projects = preferences.worktreeEnabledByProject;
-  if (!key || !projects || !Object.hasOwn(projects, key)) return;
-  if (!projects[key]) return "main";
-  return preferences.worktreeOnDemandByProject?.[key] === true ? "on-demand" : "immediate";
+  if (!/^[a-f0-9]{64}$/u.test(projectKey)) return;
+  return preferences.worktreeModeByProject?.[projectKey];
 }
 
 export function globalWorktreePreference(preferences: Partial<UiPreferences>): WorktreePreference {
@@ -2927,30 +2896,11 @@ export function withWorktreePreference(
     if (mode === "follow") throw new Error("The global checkout choice must be explicit.");
     return { ...current, newSessionWorktreeEnabled: mode !== "main", newSessionWorktreeOnDemand: mode === "on-demand" };
   }
-  const key = normalizeWorktreeProjectKey(projectKey);
-  if (!key) throw new Error("A valid project key is required for worktree preferences.");
-  const enabled = mode === "follow"
-    ? Object.fromEntries(Object.entries(current.worktreeEnabledByProject).filter(([candidate]) => candidate !== key))
-    : withProjectWorktreeEnabled(current.worktreeEnabledByProject, key, mode !== "main");
-  const onDemand = Object.fromEntries(Object.keys(enabled)
-    .filter(candidate => enabled[candidate] && (candidate === key ? mode === "on-demand" : current.worktreeOnDemandByProject?.[candidate] === true))
-    .map(candidate => [candidate, true]));
-  return { ...current, worktreeEnabledByProject: enabled, worktreeOnDemandByProject: onDemand };
-}
-
-export function resolveProjectWorktreeEnabled(
-  preferences: {
-    readonly newSessionWorktreeEnabled?: boolean;
-    readonly worktreeEnabledByProject?: Readonly<Record<string, boolean>>;
-  } | undefined,
-  projectKey: string | null | undefined
-): boolean {
-  const key = normalizeWorktreeProjectKey(projectKey);
-  const map = preferences?.worktreeEnabledByProject;
-  if (key !== "" && map !== undefined && Object.hasOwn(map, key)) {
-    return Boolean(map[key]);
-  }
-  return Boolean(preferences?.newSessionWorktreeEnabled);
+  if (!/^[a-f0-9]{64}$/u.test(projectKey)) throw new Error("A paired project is required for worktree preferences.");
+  const projects = { ...current.worktreeModeByProject };
+  delete projects[projectKey];
+  if (mode !== "follow") projects[projectKey] = mode;
+  return { ...current, worktreeModeByProject: normalizeProjectModes(projects) };
 }
 
 export function normalizeWorktreeClutterSnoozedUntilByTarget(value: unknown): Readonly<Record<string, number>> {

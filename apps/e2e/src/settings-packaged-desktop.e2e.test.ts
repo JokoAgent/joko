@@ -2180,27 +2180,33 @@ windowsPackagedIt("converges conversation settings across real application windo
   for (const isolation of [mainRestoredIsolation, secondRestoredIsolation]) await checked(isolation, true);
   await secondRestoredIsolation.uncheck();
   for (const isolation of [mainRestoredIsolation, secondRestoredIsolation]) await checked(isolation, false);
-  const persisted = await main.evaluate(async () => {
+  const { persisted, ownerPin } = await main.evaluate(async profileId => {
     const opened = indexedDB.open("joko-ui");
     const database = await new Promise<IDBDatabase>((resolveDatabase, reject) => {
       opened.onsuccess = () => resolveDatabase(opened.result);
       opened.onerror = () => reject(opened.error);
     });
     try {
-      const request = database.transaction("preferences", "readonly").objectStore("preferences").get("ui");
-      return await new Promise<Record<string, unknown>>((resolveValue, reject) => {
+      const read = (store: string, key: string) => new Promise<Record<string, unknown>>((resolveValue, reject) => {
+        const request = database.transaction(store, "readonly").objectStore(store).get(key);
         request.onsuccess = () => resolveValue(request.result as Record<string, unknown>);
         request.onerror = () => reject(request.error);
       });
+      const [persisted, owner] = await Promise.all([read("preferences", "ui"), read("profiles", profileId)]);
+      if (owner?.id !== profileId) throw new Error("Missing Desktop profile for the original task window.");
+      const ownerPin = JSON.stringify({ id: owner.id, deviceId: owner.deviceId, serverId: owner.serverId, origin: owner.origin,
+        transportKind: owner.transportKind ?? "https", endpointPublicKey: owner.endpointPublicKey, entryId: owner.entryId });
+      return { persisted, ownerPin };
     } finally { database.close(); }
-  });
+  }, originalOwner.profileId);
   for (const key of ["composerSendShortcut", "messageNavRailEnabled", "streamFadeEnabled",
     "webLinkOpenPreference", "localLinkOpenPreference", "newSessionWorktreeEnabled"]) {
     expect(persisted).not.toHaveProperty(key);
   }
   expect(persisted["personalizationPrompts"]).toBeUndefined();
-  const projectKey = projectProbe.repositoryRootDisplay.replace(/\\/gu, "/").replace(/^[A-Z]:/u, drive => drive.toLowerCase());
-  expect(persisted["worktreeEnabledByProject"]).toEqual({ [projectKey]: false });
+  const directory = projectProbe.repositoryRootDisplay.replace(/\\/gu, "/").replace(/^[A-Z]:/u, drive => drive.toLowerCase());
+  const projectKey = createHash("sha256").update(JSON.stringify([ownerPin, directory])).digest("hex");
+  expect(persisted["worktreeModeByProject"]).toEqual({ [projectKey]: "main" });
   expect(activeFixture.adapter().sendCalls).toHaveLength(1);
   expect(pageErrors).toEqual([]);
   console.info("Packaged settings: reload and default restores verified.");

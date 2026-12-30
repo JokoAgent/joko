@@ -20,12 +20,10 @@ import {
 } from "./NewTaskWorktreeBar.js";
 import {
   isWorktreeClutterSnoozed,
-  normalizeWorktreeProjectKey,
-  sparseProfileProjectKey,
+  worktreePreferenceKey,
   globalWorktreePreference,
   projectWorktreeOverride,
-  type WorktreePreference,
-  resolveProjectWorktreeEnabled
+  type WorktreePreference
 } from "../local-state.js";
 import { ProvisionalDraftTask } from "../provisional-draft-task.js";
 import { resolveTaskWorktreeName } from "../worktree-naming.js";
@@ -1081,15 +1079,13 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
     setRetainedLinkedCheckout(undefined);
     setWorktreeError(undefined);
   }, [linkedCheckoutToRestore, currentWorktreeSummary, t]);
-  const projectWorktreeKey = worktreeApplicable
-    ? normalizeWorktreeProjectKey(currentWorktreeSummary?.repositoryRoot || usableWorkspace?.serverPath || selected?.id || "")
-    : "";
-  const resolvedProjectWorktreeEnabled = typeof controller.setProjectWorktreeEnabled === "function" && projectWorktreeKey !== ""
-    ? resolveProjectWorktreeEnabled(controller.state.preferences, projectWorktreeKey)
-    : controller.state.preferences.newSessionWorktreeEnabled;
-  const worktreeEnabled = pendingIsolation?.owner === worktreeOwnerKey ? pendingIsolation.enabled : resolvedProjectWorktreeEnabled;
+  // A registered subdirectory owns its task mode. The enclosing Git root
+  // owns the sparse profile catalog, which can span several projects.
+  const projectWorktreeKey = worktreeApplicable ? worktreePreferenceKey(pairedPin, usableWorkspace.serverPath) : "";
   const globalWorktreeMode = globalWorktreePreference(controller.state.preferences);
   const projectWorktreeMode = projectWorktreeOverride(controller.state.preferences, projectWorktreeKey);
+  const worktreeEnabled = pendingIsolation?.owner === worktreeOwnerKey
+    ? pendingIsolation.enabled : (projectWorktreeMode ?? globalWorktreeMode) !== "main";
   const worktreeEligible = currentWorktreeProbe?.eligibility === "eligible";
   const worktreeCatalogReady = worktreeEligible && !worktreeLoading && worktreeError === undefined;
   const worktreeSourceMissing = worktreeCatalogReady && worktreeSourceRef !== undefined
@@ -1781,7 +1777,7 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
           ? undefined
           : summary.linkedWorktrees.find((candidate) => candidate.worktreeKey === current.worktreeKey));
       }
-      const key = sparseProfileProjectKey(pairedPin, probe.repositoryRoot);
+      const key = worktreePreferenceKey(pairedPin, probe.repositoryRoot);
       const preferred = key ? controllerRef.current.state.preferences.worktreeProfilesByProject?.[key] : undefined;
       // Original draft choices survive catalog refreshes, including a removed
       // branch or changed profile. Only a new choice may use a project default.
@@ -2691,7 +2687,7 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
 
   const selectWorktreeProfile = (profile: WorktreeSparseProfileSelection | null): void => {
     if (worktreePreferenceSavingRef.current || submittingRef.current || !ownsWorktreeState) return;
-    const key = sparseProfileProjectKey(pairedPin, currentWorktreeProbe?.repositoryRoot);
+    const key = worktreePreferenceKey(pairedPin, currentWorktreeProbe?.repositoryRoot);
     setWorktreeChoice({ owner: worktreeOwnerKey, project: worktreeProject, sourceRef: worktreeSourceRef, refreshRemote: refreshWorktreeRemote, sparseProfile: profile });
     if (!key || !controllerRef.current.setProjectWorktreeProfile) return;
     worktreePreferenceSavingRef.current = true;

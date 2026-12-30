@@ -3,6 +3,8 @@ import type { JSONContent } from "@tiptap/core";
 import { act, forwardRef, useImperativeHandle } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, expect, it, vi } from "vitest";
+import { worktreePreferenceKey } from "../local-state.js";
+import { extensionSettingsProfileKey } from "../extension-settings-operation.js";
 import type { AppController } from "../controller.js";
 import { plainTextToComposerDocument } from "../composer-quote-document.js";
 import { emptySnapshot, type AppSnapshot, type ComposerInlineMentionRange, type NewSessionDraft, type NewSessionLocalDraft } from "../model.js";
@@ -226,16 +228,17 @@ it.each([
   const submit = vi.fn(async (_draft: DelayedNewSessionDraft, _input: unknown, owner: NewSessionSubmissionOwner) => {
     await owner.queueFirstInput?.({ signal: owner.signal, created: () => undefined, accepted: () => undefined });
   });
+  const activeProfile = { id: "connection", serverId: "node", deviceId: "device", name: "Node", origin: "https://node.example" };
   const api = {
     state: {
-      activeProfile: { id: "connection", serverId: "node", deviceId: "device", origin: "https://node.example" },
+      activeProfile,
       snapshot,
       connectionGeneration: 1,
       navigationRevision: 1,
       connectionState: "connected",
       route: { kind: "newSession" },
       preferences: { locale: "en", newSessionWorktreeEnabled: !onDemand,
-        ...(onDemand && { worktreeEnabledByProject: { "d:/project": true }, worktreeOnDemandByProject: { "d:/project": true } }) }
+        ...(onDemand && { worktreeModeByProject: { [worktreePreferenceKey(extensionSettingsProfileKey(activeProfile), "D:/project")]: "on-demand" } }) }
     },
     setProjectWorktreeEnabled: vi.fn(),
     watchTargetWorktreeSourcePreference, setTargetWorktreeSourcePreference,

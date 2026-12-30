@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { globalWorktreePreference, projectWorktreeOverride, withWorktreePreference, normalizeUiPreferences } from "./local-state.js";
 import { sameConversationPreferences, withConversationPreferences } from "./conversation-preference-sync.js";
-import { DEFAULT_UI_PREFERENCES, LocalState, sparseProfileProjectKey, withProjectWorktreeProfile, type UiPreferences } from "./local-state.js";
+import { DEFAULT_UI_PREFERENCES, LocalState, worktreePreferenceKey, withProjectWorktreeProfile, type UiPreferences } from "./local-state.js";
 import { DEFAULT_SIDEBAR_OWNER_LAYOUT, withSidebarOwnerLayout } from "./sidebar-layout.js";
 import { subscribeAppearancePreferencesChange } from "./appearance-preference-sync.js";
 import { currentAppShortcutPlatform, withAppShortcutOverride, type AppShortcutCombo } from "./app-shortcuts.js";
@@ -13,15 +13,15 @@ import { subscribeConversationPreferencesChange } from "./conversation-preferenc
 describe("cross-window durable UI preference mutations", () => {
   it("scopes sparse profile preferences to the original computer and repository, including explicit full checkout", async () => {
     const database = memoryPreferenceDatabase(), local = memoryLocalState(database.database);
-    const first = sparseProfileProjectKey("computer", "D:\\Project\\"), second = sparseProfileProjectKey("other", "D:\\Project");
-    expect(first).toBe(sparseProfileProjectKey("computer", "d:/Project"));
+    const first = worktreePreferenceKey("computer", "D:\\Project\\"), second = worktreePreferenceKey("other", "D:\\Project");
+    expect(first).toBe(worktreePreferenceKey("computer", "d:/Project"));
     expect(first).not.toBe(second);
     const profile = { id: "code", revision: "a".repeat(64) };
     const profiles = withProjectWorktreeProfile(withProjectWorktreeProfile({}, first, profile), second, null);
     await local.savePreferences({ ...DEFAULT_UI_PREFERENCES, worktreeProfilesByProject: profiles });
     expect((await memoryLocalState(database.database).readPreferences())?.worktreeProfilesByProject).toEqual({ [first]: profile, [second]: null });
     let updated = profiles;
-    for (let i = 0; i < 128; i++) updated = withProjectWorktreeProfile(updated, sparseProfileProjectKey("other", "/repo/" + i), null);
+    for (let i = 0; i < 128; i++) updated = withProjectWorktreeProfile(updated, worktreePreferenceKey("other", "/repo/" + i), null);
     expect(Object.keys(updated)).toHaveLength(128);
     expect(updated[first]).toBeUndefined();
     expect(() => withProjectWorktreeProfile({}, second, { ...profile, revision: "" })).toThrow();
@@ -29,29 +29,33 @@ describe("cross-window durable UI preference mutations", () => {
 
   it("keeps global and project on-demand defaults through reopen, sync, eviction and returning to follow", async () => {
     const database = memoryPreferenceDatabase(), local = memoryLocalState(database.database);
-    const old = normalizeUiPreferences({ newSessionWorktreeEnabled: true, worktreeEnabledByProject: { "/fixed": false, "/old": true } });
+    const key = (path: string) => worktreePreferenceKey("owner", path);
+    const old = normalizeUiPreferences({ newSessionWorktreeEnabled: true,
+      worktreeModeByProject: { [key("/fixed")]: "main", [key("/old")]: "immediate" } });
     expect(globalWorktreePreference(old)).toBe("immediate");
     const global = withWorktreePreference(old, undefined, "on-demand");
     expect(sameConversationPreferences(old, global)).toBe(false);
     expect(globalWorktreePreference(global)).toBe("on-demand");
-    expect(projectWorktreeOverride(global, "/old")).toBe("immediate");
-    expect(projectWorktreeOverride(global, "/fixed")).toBe("main");
-    const pinned = withWorktreePreference(global, "C:\\work\\project\\", "on-demand");
+    expect(projectWorktreeOverride(global, key("/old"))).toBe("immediate");
+    expect(projectWorktreeOverride(global, key("/fixed"))).toBe("main");
+    const pinned = withWorktreePreference(global, key("C:\\work\\project\\"), "on-demand");
     const sync = withConversationPreferences(old, pinned);
-    expect(projectWorktreeOverride(sync, "c:/work/project")).toBe("on-demand");
+    expect(projectWorktreeOverride(sync, key("c:/work/project"))).toBe("on-demand");
     const changed = withWorktreePreference(sync, undefined, "main");
     expect(globalWorktreePreference(changed)).toBe("main");
-    expect(projectWorktreeOverride(changed, "C:/work/project")).toBe("on-demand");
+    expect(projectWorktreeOverride(changed, key("C:/work/project"))).toBe("on-demand");
     await local.savePreferences(changed);
     const restore = await memoryLocalState(database.database).readPreferences();
     expect(restore).toEqual(changed);
-    const follow = withWorktreePreference(restore!, "C:/work/project", "follow");
-    expect(projectWorktreeOverride(follow, "C:/work/project")).toBeUndefined();
-    expect(follow.worktreeOnDemandByProject).toEqual({});
+    const follow = withWorktreePreference(restore!, key("C:/work/project"), "follow");
+    expect(projectWorktreeOverride(follow, key("C:/work/project"))).toBeUndefined();
+    expect(follow.worktreeModeByProject).toEqual({ [key("/fixed")]: "main", [key("/old")]: "immediate" });
+    expect(projectWorktreeOverride(restore!, worktreePreferenceKey("other", "c:/work/project"))).toBeUndefined();
     let next = pinned;
-    for (let i = 0; i < 200; i++) next = withWorktreePreference(next, "/p/" + i, "immediate");
-    expect(Object.keys(next.worktreeEnabledByProject)).toHaveLength(200);
-    expect(next.worktreeOnDemandByProject).toEqual({});
+    for (let i = 0; i < 200; i++) next = withWorktreePreference(next, key("/p/" + i), "immediate");
+    expect(Object.keys(next.worktreeModeByProject)).toHaveLength(200);
+    expect(new Set(Object.values(next.worktreeModeByProject))).toEqual(new Set(["immediate"]));
+    expect(() => withWorktreePreference(pinned, "/unscoped", "main")).toThrow();
     expect(() => withWorktreePreference(pinned, "__proto__", "follow")).toThrow();
     expect(() => withWorktreePreference(pinned, undefined, "follow")).toThrow();
   });

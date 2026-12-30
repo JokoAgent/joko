@@ -3,7 +3,7 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeAll, expect, it, vi } from "vitest";
 import { useAppController, type AppController } from "./controller.js";
-import { DEFAULT_UI_PREFERENCES, LocalState, type UiPreferences, type UiPreferencesMutation } from "./local-state.js";
+import { DEFAULT_UI_PREFERENCES, LocalState, worktreePreferenceKey, type UiPreferences, type UiPreferencesMutation } from "./local-state.js";
 import { emptyTaskTeams } from "./task-teams.test-support.js";
 import { publishAppearancePreferencesChange } from "./appearance-preference-sync.js";
 import { publishAppShortcutPreferencesChange } from "./app-shortcut-preference-sync.js";
@@ -926,12 +926,12 @@ it.each([
     name: "per-project worktree preferences",
     changed: (left: UiPreferences, right: UiPreferences) => !sameConversationPreferences(left, right),
     publish: publishConversationPreferencesChange,
-    applyFirst: (controller: AppController) => controller.setProjectWorktreeEnabled("D:\\Projects\\Current", true),
-    applySecond: (controller: AppController) => controller.setProjectWorktreeEnabled("D:\\Projects\\Current", false),
-    externalFirst: { worktreeEnabledByProject: { "d:/Projects/Other": true } },
+    applyFirst: (controller: AppController) => controller.setProjectWorktreeEnabled(worktreePreferenceKey("node", "D:\\Projects\\Current"), true),
+    applySecond: (controller: AppController) => controller.setProjectWorktreeEnabled(worktreePreferenceKey("node", "D:\\Projects\\Current"), false),
+    externalFirst: { worktreeModeByProject: { [worktreePreferenceKey("node", "d:/Projects/Other")]: "immediate" as const } },
     externalSecond: {},
-    firstProjection: { newSessionWorktreeEnabled: false, worktreeEnabledByProject: { "d:/Projects/Current": true, "d:/Projects/Other": true } },
-    secondProjection: { newSessionWorktreeEnabled: false, worktreeEnabledByProject: { "d:/Projects/Current": false, "d:/Projects/Other": true } }
+    firstProjection: { newSessionWorktreeEnabled: false, worktreeModeByProject: { [worktreePreferenceKey("node", "d:/Projects/Current")]: "immediate" as const, [worktreePreferenceKey("node", "d:/Projects/Other")]: "immediate" as const } },
+    secondProjection: { newSessionWorktreeEnabled: false, worktreeModeByProject: { [worktreePreferenceKey("node", "d:/Projects/Current")]: "main" as const, [worktreePreferenceKey("node", "d:/Projects/Other")]: "immediate" as const } }
   }
 ])("hot-converges $name after queued local preference mutations", async ({ changed, publish, applyFirst, applySecond, externalFirst, externalSecond, firstProjection, secondProjection }) => {
   vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() }));

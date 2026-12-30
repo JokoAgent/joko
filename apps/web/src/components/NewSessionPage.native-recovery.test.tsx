@@ -8,7 +8,7 @@ import { ComposerDraftStateSchema, ListProviderSharesResponseSchema, PairedCompo
 import { sha256HexSync } from "../web-crypto.js";
 import { extensionSettingsProfileKey } from "../extension-settings-operation.js";
 
-import { withWorktreePreference } from "../local-state.js";
+import { withWorktreePreference, worktreePreferenceKey } from "../local-state.js";
 import type { AppController } from "../controller.js";
 import type { JSONContent } from "@tiptap/core";
 import { composerDocumentPlainText, composerDocumentQuotes, emptyComposerDocument, plainTextToComposerDocument } from "../composer-quote-document.js";
@@ -1313,6 +1313,43 @@ describe("new-task worktree authority", () => {
   }));
   const profileSelect = (root: ParentNode) => required(root.querySelector<HTMLSelectElement>(".worktree-profile-field select"));
 
+  it("isolates the worktree mode by paired device and registered directory, even for one repository", async () => {
+    const first = connectionProfile("paired", "node");
+    const api = controller({ discover: async () => [], profile: first,
+      draft: freshWorktreeDraft(false), probe: profileProbe, listSources: listBranches });
+    Object.assign(api, {
+      setProjectWorktreeEnabled: async (key: string, enabled: boolean) => {
+        Object.assign(api.state.preferences, withWorktreePreference(api.state.preferences, key, enabled ? "immediate" : "main"));
+      },
+      getTargetWorktreeWorkspaceSummary: async (targetId: string) => ({
+        targetId, eligibility: "eligible", repositoryRoot: "/project", linkedWorktrees: []
+      })
+    });
+    const mount = async (profile: ConnectionProfile, serverPath: string) => {
+      const current = { ...api, state: { ...api.state, activeProfile: profile, snapshot: { ...api.state.snapshot!,
+        workspaces: api.state.snapshot!.workspaces.map(workspace => ({ ...workspace, serverPath })) } } };
+      const { container, root } = await renderPage(current, vi.fn(async () => undefined));
+      await flush();
+      const trigger = required(container.querySelector<HTMLButtonElement>(".new-task-worktree-capsule__trigger"));
+      await act(async () => trigger.click());
+      const toggle = required(container.querySelector<HTMLButtonElement>('[role="checkbox"][aria-label="worktreeBar.isolateToggle"]'));
+      return { root, toggle, isolated: () => toggle.getAttribute("aria-checked") === "true" };
+    };
+    const original = await mount(first, "/project/docs");
+    expect(original.isolated()).toBe(false);
+    await act(async () => original.toggle.click());
+    expect(original.isolated()).toBe(true);
+    await unmountPage(original.root);
+    for (const [profile, path] of [[{ ...first, deviceId: "replacement" }, "/project/docs"],
+      [connectionProfile("other", "node-two"), "/project/docs"], [first, "/project/src"]] as const) {
+      const other = await mount(profile, path);
+      expect(other.isolated()).toBe(false);
+      await unmountPage(other.root);
+    }
+    const restored = await mount(first, "/project/docs/");
+    expect(restored.isolated()).toBe(true);
+  });
+
   it("keeps an on-demand project choice independent from the global default and sends the selected scope", async () => {
     const save = vi.fn(async (_draft: NewSessionLocalDraft) => undefined);
     const api = controller({ discover: async () => [], profile: connectionProfile("paired", "node"),
@@ -1335,13 +1372,14 @@ describe("new-task worktree authority", () => {
     const option = (group: string, name: string) => buttonWithText(required(container.querySelector(
       '[role="radiogroup"][aria-label="worktreeBar.' + group + '"]')), "worktreeBar." + name);
     await act(async () => option("timing", "onDemand").click());
-    expect(set).toHaveBeenLastCalledWith("/project", "on-demand");
+    const key = worktreePreferenceKey(extensionSettingsProfileKey(api.state.activeProfile!), "/workspace");
+    expect(set).toHaveBeenLastCalledWith(key, "on-demand");
     expect(option("timing", "onDemand").getAttribute("aria-checked")).toBe("true");
     await act(async () => option("global", "main").click());
     expect(set).toHaveBeenLastCalledWith(undefined, "main");
     expect(option("timing", "onDemand").getAttribute("aria-checked")).toBe("true");
     await act(async () => buttonWithText(container, "worktreeBar.follow").click());
-    expect(set).toHaveBeenLastCalledWith("/project", "follow");
+    expect(set).toHaveBeenLastCalledWith(key, "follow");
     expect(container.querySelector('[aria-label="worktreeBar.timing"]')).toBeNull();
     await act(async () => option("global", "onDemand").click());
     expect(option("timing", "onDemand").getAttribute("aria-checked")).toBe("true");
@@ -1724,12 +1762,13 @@ describe("new-task worktree authority", () => {
       discover: async () => [],
       draft: freshWorktreeDraft(true),
       worktreeEnabled: true,
+      profile: connectionProfile("original", "node"),
       probe: async () => probing.promise,
       listSources: async () => loadingSources.promise
     });
     const setProject = vi.fn(async (key: string, enabled: boolean) => {
       await saving.promise;
-      Object.assign(api.state.preferences, { worktreeEnabledByProject: { [key]: enabled } });
+      Object.assign(api.state.preferences, withWorktreePreference(api.state.preferences, key, enabled ? "immediate" : "main"));
     });
     Object.assign(api, {
       setProjectWorktreeEnabled: setProject,
@@ -1748,7 +1787,7 @@ describe("new-task worktree authority", () => {
     expect(document.activeElement).toBe(search);
 
     await act(async () => toggle.click());
-    expect(setProject).toHaveBeenCalledExactlyOnceWith("/workspace", false);
+    expect(setProject).toHaveBeenCalledExactlyOnceWith(worktreePreferenceKey(extensionSettingsProfileKey(api.state.activeProfile!), "/workspace"), false);
     expect(sendButton(container).disabled).toBe(true);
     expect(toggle.isConnected).toBe(true);
     expect(toggle.getAttribute("aria-checked")).toBe("false");

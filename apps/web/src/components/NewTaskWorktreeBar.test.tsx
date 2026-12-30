@@ -6,11 +6,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AppController } from "../controller.js";
 import { translate } from "../i18n.js";
 import {
-  WORKTREE_ENABLED_BY_PROJECT_MAX_KEYS,
+  WORKTREE_MODE_BY_PROJECT_MAX_KEYS,
   normalizeWorktreeProjectKey,
-  sparseProfileProjectKey,
-  resolveProjectWorktreeEnabled,
-  withProjectWorktreeEnabled
+  worktreePreferenceKey,
+  DEFAULT_UI_PREFERENCES,
+  projectWorktreeOverride,
+  withWorktreePreference
 } from "../local-state.js";
 import type {
   LinkedWorktreeSummaryView,
@@ -405,20 +406,25 @@ describe("NewTaskWorktreeBar & NewTaskBranchPopover", () => {
   it("isolates worktree and sparse profile preferences on literal POSIX siblings", () => {
     const paths = ["/srv/project", "/srv/project ", "/srv/project\\one", "/srv/project/one"];
     expect(paths.map(path => normalizeWorktreeProjectKey(path + "/"))).toEqual(paths);
-    expect(new Set(paths.map(path => sparseProfileProjectKey("owner", path))).size).toBe(paths.length);
-    const map = withProjectWorktreeEnabled(withProjectWorktreeEnabled({}, paths[0]!, false), paths[1]!, true);
-    expect(map).toEqual({ "/srv/project": false, "/srv/project ": true });
+    expect(new Set(paths.map(path => worktreePreferenceKey("owner", path))).size).toBe(paths.length);
+    const keys = paths.map(path => worktreePreferenceKey("owner", path));
+    const first = withWorktreePreference(DEFAULT_UI_PREFERENCES, keys[0]!, "main");
+    const next = withWorktreePreference(first, keys[1]!, "immediate");
+    expect(next.worktreeModeByProject).toEqual({ [keys[0]!]: "main", [keys[1]!]: "immediate" });
   });
 
   it("normalizes per-project keys on Windows, caps map at 200 projects, and resolves all 4 capsule modes", () => {
     expect(normalizeWorktreeProjectKey("C:\\Projects\\Joko\\")).toBe("c:/Projects/Joko");
-    let map: Readonly<Record<string, boolean>> = {};
+    const key = (i: number) => worktreePreferenceKey("owner", `/repos/project-${i}`);
+    let preferences = DEFAULT_UI_PREFERENCES;
     for (let i = 0; i < 205; i += 1) {
-      map = withProjectWorktreeEnabled(map, `/repos/project-${i}`, i % 2 === 0);
+      preferences = withWorktreePreference(preferences, key(i), i % 2 === 0 ? "immediate" : "main");
     }
-    expect(Object.keys(map)).toHaveLength(WORKTREE_ENABLED_BY_PROJECT_MAX_KEYS);
-    expect(resolveProjectWorktreeEnabled({ newSessionWorktreeEnabled: true, worktreeEnabledByProject: map }, "/repos/project-204")).toBe(true);
-    expect(resolveProjectWorktreeEnabled({ newSessionWorktreeEnabled: true, worktreeEnabledByProject: map }, "/repos/unknown")).toBe(true);
+    expect(Object.keys(preferences.worktreeModeByProject)).toHaveLength(WORKTREE_MODE_BY_PROJECT_MAX_KEYS);
+    expect(projectWorktreeOverride(preferences, key(4))).toBeUndefined();
+    expect(projectWorktreeOverride(preferences, key(5))).toBe("main");
+    expect(projectWorktreeOverride(preferences, key(204))).toBe("immediate");
+    expect(projectWorktreeOverride(preferences, key(205))).toBeUndefined();
 
     expect(resolveNewTaskWorktreeMode({ projectWorktreeEnabled: false, wtOneOff: false, wtUseMainOnce: false })).toBe("main");
     expect(resolveNewTaskWorktreeMode({ projectWorktreeEnabled: true, wtOneOff: false, wtUseMainOnce: false })).toBe("new");
