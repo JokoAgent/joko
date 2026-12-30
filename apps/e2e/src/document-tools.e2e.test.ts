@@ -261,17 +261,23 @@ if (packagedComputer) it("writes only the fresh browser field identified by the 
     const tools = provider;
     const session = await tools.openSession("browser-field-" + pid);
     const signal = AbortSignal.timeout(90_000);
+    let reportedUnavailable = false;
     const windows = async (workspace_root?: string) => {
       const result = await tools.callTool(session, "list_windows", {
         pid, on_screen_only: true, ...(workspace_root && { process_name: "chrome", query: title, workspace_root })
       }, signal);
       expect(result.isError).not.toBe(true);
+      if (!reportedUnavailable && result.structuredContent?.["enrichment"] === "unavailable") {
+        console.info("The packaged system process query was unavailable.");
+        reportedUnavailable = true;
+      }
       const rows = result.structuredContent?.["windows"];
       if (!Array.isArray(rows)) throw new Error("No window list for the isolated process.");
       return rows;
     };
     const original = await waitFor(async () => (await windows()).filter(row => row.pid === pid).map(row => ({
-      id: row.window_id, titled: row.title?.includes(title) === true, named: row.process?.name?.toLowerCase() === "chrome.exe",
+      id: row.window_id, titled: row.title?.includes(title) === true, hasName: !!row.process?.name, hasCommand: !!row.process?.command,
+      named: row.process?.name?.toLowerCase() === "chrome.exe",
       inWorkspace: row.process?.command?.includes(workspace) === true, identified: row.identity?.workspace_root === workspace
     })), rows => rows.some(row => row.titled), "the Chromium window title in its original process", 15_000);
     const matching = original.filter(row => row.titled);

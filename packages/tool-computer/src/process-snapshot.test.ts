@@ -1,4 +1,6 @@
+import { spawn } from "node:child_process";
 import { describe, expect, it, vi } from "vitest";
+import { BoundedCommandRunner } from "./process-runner.js";
 
 import type {
   ComputerCommandRequest,
@@ -47,7 +49,8 @@ describe("ComputerProcessSnapshotReader", () => {
     });
     expect(JSON.stringify(payload)).not.toContain("supersecret");
     expect(runner.run).toHaveBeenCalledWith(expect.objectContaining({
-      command: "powershell.exe",
+      command: expect.stringMatching(/^[a-z]:\\Windows\\System32\\WindowsPowerShell\\v1\.0\\powershell\.exe$/iu),
+      systemPowerShellOnly: true,
       timeoutMs: 4_000,
       maximumStdoutBytes: 2 * 1024 * 1024
     }));
@@ -84,6 +87,29 @@ describe("ComputerProcessSnapshotReader", () => {
     expect(command).toBe('editor "--token=[redacted]" "API_KEY=[redacted]" --ready');
     expect(redactProcessCommand(command)).toBe(command);
     expect(redactProcessCommand('editor --secret "one two')).toBe("editor --secret [redacted]");
+  });
+
+  it("distinguishes an unreadable Windows snapshot from an empty matching set and never caches it", async () => {
+    const runner = runnerReturning(result("not a process table"));
+    const reader = new ComputerProcessSnapshotReader({ platform: "win32", runner });
+    const data = { windows: [{ pid: 7, title: "Test" }] };
+    expect(await reader.enrichAndFilter(data, { process_name: "node" })).toMatchObject({ windows: [], enrichment: "unavailable" });
+    runner.run.mockResolvedValueOnce(result(JSON.stringify([{ ProcessId: 7, Name: "node.exe" }])));
+    expect(await reader.enrichAndFilter(data, {})).toMatchObject({ windows: [{ process: { name: "node.exe" } }] });
+    expect(runner.run).toHaveBeenCalledTimes(2);
+  });
+
+  it.runIf(process.platform === "win32")("preserves Unicode in the original Windows process command without using the inherited executable search path", async () => {
+    const marker = "项目 🔐";
+    const target = spawn(process.execPath, ["-e", "setTimeout(() => {}, 12000)", marker], { windowsHide: true, stdio: "ignore" });
+    try {
+      const pid = target.pid;
+      expect(pid).toBeGreaterThan(0);
+      const runner = new BoundedCommandRunner({ environment: { ...process.env, PATH: "" } });
+      const reader = new ComputerProcessSnapshotReader({ platform: "win32", runner });
+      const result = await reader.enrichAndFilter({ windows: [{ pid }] }, { pid, process_name: "node", query: marker });
+      expect(result).toMatchObject({ windows: [{ pid, process: { pid, name: "node.exe", command: expect.stringContaining(marker) } }] });
+    } finally { target.kill(); }
   });
 
   it("reads only the requested Windows PID and never reuses it as a complete process table", async () => {

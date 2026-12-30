@@ -153,14 +153,19 @@ export class ComputerProcessSnapshotReader {
     try {
       const result = this.#platform === "win32"
         ? await this.#runner.run({
-            command: "powershell.exe",
+            command: win32.join(process.env["SystemRoot"] ?? "C:\\Windows", "System32", "WindowsPowerShell", "v1.0", "powershell.exe"),
+            systemPowerShellOnly: true,
             arguments: [
               "-NoLogo",
               "-NoProfile",
               "-NonInteractive",
               "-Command",
-              "Get-CimInstance Win32_Process" + (pid === undefined ? "" : ` -Filter "ProcessId=${pid}"`)
-                + " | Select-Object ProcessId,ParentProcessId,Name,ExecutablePath,CommandLine | ConvertTo-Json -Compress"
+              // Node decodes the captured byte stream as UTF-8. Never let the
+              // host console code page change a workspace path or command.
+              "$ErrorActionPreference='Stop'; [Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); "
+                + "ConvertTo-Json -Compress -InputObject @(Get-CimInstance Win32_Process"
+                + (pid === undefined ? "" : ` -Filter "ProcessId=${pid}"`)
+                + " | Select-Object ProcessId,ParentProcessId,Name,ExecutablePath,CommandLine)"
             ],
             timeoutMs: 4_000,
             signal,
@@ -179,6 +184,7 @@ export class ComputerProcessSnapshotReader {
       const entries = this.#platform === "win32"
         ? parseWindowsProcesses(result.stdout)
         : parsePosixProcesses(result.stdout, this.#platform);
+      if (!entries) return { available: false, processes: new Map() };
       return { available: true, processes: new Map(entries.map((entry) => [entry.pid, entry])) };
     } catch (error) {
       if (error instanceof Error && error.name === "AbortError") throw error;
@@ -313,9 +319,10 @@ function parsePosixProcesses(output: string, platform: ComputerHostPlatform): re
   return entries;
 }
 
-function parseWindowsProcesses(output: string): readonly ProcessSnapshotEntry[] {
+function parseWindowsProcesses(output: string): readonly ProcessSnapshotEntry[] | undefined {
   let parsed: unknown;
-  try { parsed = JSON.parse(output.trim()); } catch { return []; }
+  try { parsed = JSON.parse(output.trim()); } catch { return undefined; }
+  if (!Array.isArray(parsed) && !isRecord(parsed)) return undefined;
   const rows = Array.isArray(parsed) ? parsed : [parsed];
   const entries: ProcessSnapshotEntry[] = [];
   for (const row of rows) {
