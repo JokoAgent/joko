@@ -1706,6 +1706,7 @@ function toProtoSessionAttention(attention: CoreSessionAttention): contract.Sess
         : contract.SessionAttentionKind.ERROR,
     unread: attention.unread,
     manualUnread: attention.manualUnread === true,
+    ...(attention.errorExpiresAt === undefined ? {} : { errorExpiresAt: toProtoTimestamp(attention.errorExpiresAt) }),
     subjectCursor: toProtoEventCursor(
       attention.subjectCursor,
       attention.subjectGeneration,
@@ -1779,9 +1780,14 @@ function fromProtoSessionAttention(attention: contract.SessionAttention): CoreSe
   if (attention.manualUnread && (kind !== "done" || !attention.unread)) {
     throw new ProtoMappingError("invalid_argument", "session.attention.manual_unread", "A reading reminder must be unread.");
   }
+  const errorExpiresAt = fromProtoTimestamp(attention.errorExpiresAt, "session.attention.error_expires_at");
+  if (errorExpiresAt !== undefined && (kind !== "error" || !attention.unread || errorExpiresAt <= 0)) {
+    throw new ProtoMappingError("invalid_argument", "session.attention.error_expires_at", "Only an unread error may carry a priority deadline.");
+  }
   return {
     kind,
     unread: attention.unread,
+    ...(errorExpiresAt === undefined ? {} : { errorExpiresAt }),
     ...(attention.manualUnread ? { manualUnread: true as const } : {}),
     subjectCursor: subjectCursor.sequence,
     subjectGeneration: safeNumber(subjectCursor.generation, "session.attention.subject_cursor.generation"),
@@ -3678,6 +3684,7 @@ function toProtoEventPayload(event: PersistedEvent, context: EventMappingContext
           attention: toProtoSessionAttention({
             kind: payload.kind,
             unread: payload.unread,
+            ...(payload.errorExpiresAt === undefined ? {} : { errorExpiresAt: payload.errorExpiresAt }),
             ...(payload.manualUnread ? { manualUnread: true as const } : {}),
             subjectCursor: BigInt(payload.subjectCursor),
             subjectGeneration: payload.subjectGeneration,
@@ -4404,6 +4411,7 @@ function fromProtoEventPayload(
         type: "session_attention",
         kind: mapped.kind,
         unread: mapped.unread,
+        ...(mapped.errorExpiresAt === undefined ? {} : { errorExpiresAt: mapped.errorExpiresAt }),
         ...(mapped.manualUnread ? { manualUnread: true as const } : {}),
         subjectCursor: mapped.subjectCursor.toString(),
         subjectGeneration: mapped.subjectGeneration,

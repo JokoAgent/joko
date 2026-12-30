@@ -27,6 +27,7 @@ interface GlanceTask {
 }
 type InboxFacts = Parameters<typeof classifyTaskInbox>[0] & {
   readonly targetId: string;
+  readonly attention?: { readonly errorExpiresAt?: number };
   readonly generation?: bigint;
   readonly unreadDone: boolean;
   readonly activityAt: number;

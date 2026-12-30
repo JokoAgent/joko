@@ -3,7 +3,7 @@ import { matchesPartnerChannelFilters, matchesTaskCreator, taskBackendIds, type 
   SessionAttentionKind, SessionState, TaskCompletionNotification, taskInboxSections, taskInboxPolicy, partnerGlanceTasks,
   matchesTaskListStatus, taskInboxWakeAt, taskSnoozeDeadline, TargetState, WorkspaceKind, type PartnerGlanceRow, type Session, type Snapshot, type TaskInboxSection } from "@joko/contracts";
 import { safeWindowRect, windowDivision, type MobileWindowGeometry } from "./mobile-window-geometry";
-import { mobileSessionAttention } from "./mobile-session-attention";
+import { mobileAttentionAt, mobileSessionAttention } from "./mobile-session-attention";
 import { timestampMs } from "@bufbuild/protobuf/wkt";
 
 export type MobileHomeStatusFilter = "active" | "archived" | "all";
@@ -152,10 +152,10 @@ function mobileContentPredicate(display: MobileHomeContentFilters, snapshot: Sna
     if (cutoff !== undefined && sessionActivityMillis(session) < cutoff) return false;
     if (display.hideScheduledTasks && (session.automationOrigin?.scheduleId.trim() || session.listOrigin?.partnerRoutine)
       || display.hideMessagingTasks && session.messagingOrigin) return false;
+    const attention = mobileAttentionAt(session, now);
     if (display.hideTaskCreated && session.listOrigin?.createdByTask
       && session.state !== SessionState.WAITING && session.state !== SessionState.ERROR
-      && !(session.attention?.unread && (session.attention.kind === SessionAttentionKind.ERROR
-        || session.attention.kind === SessionAttentionKind.AWAITING))
+      && attention?.kind !== SessionAttentionKind.ERROR && attention?.kind !== SessionAttentionKind.AWAITING
       && !pending.has(session.sessionId) && !failed.has(session.sessionId)) return false;
     if (!matchesTaskCreator(display.creators, profileScope, session.listOrigin)) return false;
     const source = display.taskSource;
@@ -175,7 +175,8 @@ export function buildMobileHomeSections(options: BuildMobileHomeSectionsOptions)
   if (parsed.explicit && parsed.terms.length === 0) return [];
   const inboxLabels = options.projectId === undefined && !normalizedQuery ? options.inboxLabels : undefined;
   const display = (normalizedQuery ? options.searchDisplay : options.display) ?? DEFAULT_MOBILE_HOME_DISPLAY;
-  const keep = mobileContentPredicate(display, snapshot, options.profileScope, options.now ?? Date.now(), !!normalizedQuery);
+  const now = options.now ?? Date.now();
+  const keep = mobileContentPredicate(display, snapshot, options.profileScope, now, !!normalizedQuery);
   const targets = new Map(snapshot.targets.map((target) => [target.targetId, target]));
   const workspaces = new Map(snapshot.workspaces.map((workspace) => [workspace.targetId, workspace]));
   const titleScores = new Map<string, number>();
@@ -252,18 +253,18 @@ export function buildMobileHomeSections(options: BuildMobileHomeSectionsOptions)
     const policy = mobileInboxPolicies(snapshot);
     const subscribedSessions = new Set(schedules.map(schedule => schedule.sessionId));
     const activeScheduleIds = new Set(schedules.map(schedule => schedule.scheduleId));
-    const now = options.now ?? Date.now();
     const grouped = new Map<TaskInboxSection, MobileHomeSessionItem[]>(taskInboxSections.map(section => [section, []]));
     for (const item of items) {
       const session = item.session;
       const run = activity.get(session.sessionId);
+      const attention = mobileAttentionAt(session, now);
       const unreadRunAt = run?.at;
       const section = classifyTaskInbox({ archived: session.archived, pinned: session.pinned, inboxCompletion: session.inboxCompletion, snooze: mobileTaskSnooze(session),
         ...policy(session), inboxAutoRunHoldUntil: mobileAutoRunHold(session),
         awaiting: run?.notice === "error" || awaiting.has(session.sessionId) || session.state === SessionState.WAITING
-          || session.attention?.unread === true && session.attention.kind === SessionAttentionKind.ERROR,
+          || attention?.kind === SessionAttentionKind.ERROR,
         running: item.workerRunning === true || session.state === SessionState.RUNNING || session.state === SessionState.RECOVERING,
-        unread: session.attention?.unread === true || run?.notice !== undefined, subscribed: subscribedSessions.has(session.sessionId)
+        unread: attention !== undefined || run?.notice !== undefined, subscribed: subscribedSessions.has(session.sessionId)
           || (session.automationOrigin !== undefined && activeScheduleIds.has(session.automationOrigin.scheduleId)),
         teammate: session.inboxSnoozeAllowed === false && !session.inboxCompletion || session.taskActivity?.completionNotification === TaskCompletionNotification.TEAMMATE
       }, now);
@@ -299,7 +300,7 @@ export function buildMobileHomeSections(options: BuildMobileHomeSectionsOptions)
       key,
       kind: group.kind,
       title: group.title,
-      items: sortHomeItems(group.items, display.sortBy)
+      items: sortHomeItems(group.items, display.sortBy, now)
     }));
   if (display.projectOrder === "manual" && options.projectId === undefined) {
     const rank = new Map(display.manualProjectOrder.map((key, index) => [key, index] as const));
@@ -325,7 +326,7 @@ export function previewMobileHomeProject(
 ): readonly MobileHomeSessionItem[] {
   if (items.length <= MOBILE_HOME_PROJECT_PREVIEW_LIMIT) return items;
   return items.filter(({ session, workerRunning }, index) => index < MOBILE_HOME_PROJECT_PREVIEW_LIMIT
-    || sessionActivityMillis(session) >= now - 86_400_000 || homeTaskPriority(session, workerRunning) < 3
+    || sessionActivityMillis(session) >= now - 86_400_000 || homeTaskPriority(session, workerRunning, now) < 3
     || pendingInteractions.has(session.sessionId));
 }
 
@@ -367,10 +368,10 @@ export function mobilePartnerTasks(rows: readonly PartnerGlanceRow[], snapshot: 
     if (keep && !keep(task)) return;
     if (projectIds && display && display.projectFilter !== "all"
       && !display.projectFilter.includes(task.projectId && projectIds.has(task.projectId) ? `project:${task.projectId}` : "dialogue")) return;
-    const attention = mobileSessionAttention(snapshot, task);
+    const attention = mobileSessionAttention(snapshot, task, now);
     const notice = activity?.get(task.sessionId)?.notice;
     return { targetId: task.targetId, generation: task.nativeBinding?.runtimeGeneration, ...policy(task), archived: task.archived, pinned: task.pinned,
-      snooze: mobileTaskSnooze(task), inboxCompletion: task.inboxCompletion, inboxAutoRunHoldUntil: mobileAutoRunHold(task),
+      attention: errorDeadline(task), snooze: mobileTaskSnooze(task), inboxCompletion: task.inboxCompletion, inboxAutoRunHoldUntil: mobileAutoRunHold(task),
       subscribed: mobileTaskFollowsActiveAutomation(snapshot, task),
       awaiting: notice === "error" || awaiting.has(task.sessionId) || task.state === SessionState.WAITING || attention?.kind === SessionAttentionKind.ERROR,
       running: task.state === SessionState.RUNNING || task.state === SessionState.RECOVERING,
@@ -385,8 +386,13 @@ function mobileAutoRunHold(session: Session): number | undefined {
   return until === undefined ? undefined : Number(until.seconds) * 1_000 + until.nanos / 1_000_000;
 }
 
+function errorDeadline(session: Session) {
+  const deadline = session.attention?.errorExpiresAt;
+  return deadline && { errorExpiresAt: timestampMs(deadline) };
+}
+
 export function mobileTaskInboxWakeAt(session: Session, now: number): number {
-  return taskInboxWakeAt({ snooze: mobileTaskSnooze(session), inboxAutoRunHoldUntil: mobileAutoRunHold(session) }, now);
+  return taskInboxWakeAt({ attention: errorDeadline(session), snooze: mobileTaskSnooze(session), inboxAutoRunHoldUntil: mobileAutoRunHold(session) }, now);
 }
 
 export function mobileTaskSnooze(session: Session): { readonly until?: number } | undefined {
@@ -400,20 +406,20 @@ export function mobileTaskFollowsActiveAutomation(snapshot: Snapshot | undefined
       || schedule.scheduleId === session.automationOrigin?.scheduleId)) === true;
 }
 
-function sortHomeItems(items: readonly MobileHomeSessionItem[], sortBy: MobileHomeTaskSort = "activity"): MobileHomeSessionItem[] {
+function sortHomeItems(items: readonly MobileHomeSessionItem[], sortBy: MobileHomeTaskSort = "activity", now = Date.now()): MobileHomeSessionItem[] {
   return [...items].sort((left, right) => {
     const byRecency = compareHomeItems(right, left);
     const comparison = sortBy === "created" ? compareTimestamps(right.session.createdAt, left.session.createdAt)
-      : sortBy === "priority" ? homeTaskPriority(left.session, left.workerRunning) - homeTaskPriority(right.session, right.workerRunning) || byRecency : byRecency;
+      : sortBy === "priority" ? homeTaskPriority(left.session, left.workerRunning, now) - homeTaskPriority(right.session, right.workerRunning, now) || byRecency : byRecency;
     return comparison || left.session.sessionId.localeCompare(right.session.sessionId);
   });
 }
 
-function homeTaskPriority(session: Session, workerRunning = false): number {
-  if (session.state === SessionState.WAITING || session.attention?.unread
-    && (session.attention.kind === SessionAttentionKind.AWAITING || session.attention.kind === SessionAttentionKind.ERROR)) return 0;
+function homeTaskPriority(session: Session, workerRunning: boolean | undefined, now: number): number {
+  const attention = mobileAttentionAt(session, now);
+  if (session.state === SessionState.WAITING || attention?.kind === SessionAttentionKind.AWAITING || attention?.kind === SessionAttentionKind.ERROR) return 0;
   if (workerRunning || session.state === SessionState.RUNNING || session.state === SessionState.RECOVERING) return 2;
-  if (session.attention?.unread) return 1;
+  if (attention) return 1;
   return 3;
 }
 

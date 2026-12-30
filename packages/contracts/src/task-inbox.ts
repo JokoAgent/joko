@@ -68,10 +68,12 @@ export function taskSnoozeDeadline(snooze?: { readonly until?: number }): number
 export function taskInboxWakeAt(task: {
   readonly snooze?: { readonly until?: number };
   readonly inboxAutoRunHoldUntil?: number;
+  readonly attention?: { readonly errorExpiresAt?: number };
 }, now: number): number {
   const snooze = task.snooze?.until ?? 0;
   const followUp = task.inboxAutoRunHoldUntil ?? 0;
-  return Math.min(snooze > now ? snooze : Infinity, followUp > now ? followUp : Infinity);
+  const error = task.attention?.errorExpiresAt ?? 0;
+  return Math.min(snooze > now ? snooze : Infinity, followUp > now ? followUp : Infinity, error > now ? error : Infinity);
 }
 
 export function classifyTaskInbox(task: {

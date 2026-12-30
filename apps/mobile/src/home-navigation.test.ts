@@ -225,6 +225,26 @@ describe("mobile Home presentation", () => {
     expect(section(60_000)).toBe("inbox");
   });
 
+  it("retires the original error on its deadline without consuming it or hiding a pending request", () => {
+    const data = create(SnapshotSchema, { sessions: [{ sessionId: "task", displayName: "Task", state: SessionState.IDLE,
+      backendId: "backend", targetId: "dialogue", pinned: true, inboxSnoozeAllowed: true, lastActivityAt: timestampFromMs(1000),
+      attention: { kind: SessionAttentionKind.ERROR, unread: true, updatedAt: timestampFromMs(1900), errorExpiresAt: timestampFromMs(2000) } }] });
+    const task = data.sessions[0]!;
+    const group = (now: number) => buildMobileHomeSections({ snapshot: data, statusFilter: "all", labels, query: "", now,
+      inboxLabels: { inbox: "Inbox", working: "Working", snoozed: "Later", archived: "Archived" } }).map(item => item.key);
+    expect(group(1999)).toEqual(["inbox"]);
+    expect(group(2000)).toEqual([]);
+    expect(mobileTaskInboxWakeAt(task, 1999)).toBe(2000);
+    expect(mobileTaskInboxWakeAt(task, 2000)).toBe(Infinity);
+    expect(task.attention?.unread).toBe(true);
+    data.interactions = create(SnapshotSchema, { interactions: [{ state: InteractionState.PENDING, sessionId: "task" }] }).interactions;
+    expect(group(2000)).toEqual(["inbox"]);
+    data.interactions = [];
+    task.attention!.kind = SessionAttentionKind.DONE;
+    task.attention!.errorExpiresAt = undefined;
+    expect(group(2001)).toEqual(["inbox"]);
+  });
+
   it("keeps schedule notices distinct from the original acknowledgement time and retires only matching failures", () => {
     const data = create(SnapshotSchema, { sessions: [{ sessionId: "task", displayName: "Task", state: SessionState.IDLE,
       backendId: "backend", targetId: "dialogue", nativeBinding: { runtimeGeneration: 1n },

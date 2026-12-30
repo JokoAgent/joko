@@ -54,6 +54,7 @@ export interface MachineSessionCacheView {
   readonly lastActivityAt: number;
   readonly attentionKind?: SessionAttentionView["kind"];
   readonly attentionUnread?: boolean;
+  readonly errorExpiresAt?: number;
   readonly interactionKind?: InteractionView["kind"];
   readonly taskTags: readonly TaskTagDisplayView[];
   readonly inbox?: {
@@ -70,7 +71,9 @@ export interface MachineSessionCacheView {
 }
 
 export type InboxTaskView = Pick<SessionView, "id" | "name" | "generation" | "backendId" | "targetId" | "updatedAt"
-  | "lastUserInputAt" | "snooze" | "archived" | "pinned" | "state" | "inboxSnoozeAllowed" | "inboxAutoRunHoldUntil" | "inboxCompletion" | "completionBlocked" | "partnerSnoozeAllowed" | "collaborationWorker">;
+  | "lastUserInputAt" | "snooze" | "archived" | "pinned" | "state" | "inboxSnoozeAllowed" | "inboxAutoRunHoldUntil" | "inboxCompletion" | "completionBlocked" | "partnerSnoozeAllowed" | "collaborationWorker"> & {
+    readonly attention?: Pick<SessionAttentionView, "kind" | "unread" | "errorExpiresAt">;
+  };
 
 export interface InboxTaskSource<T extends InboxTaskView = InboxTaskView> {
   readonly session: T;
@@ -570,6 +573,7 @@ export type ModelOutputModalityView = "text" | "image" | "audio";
 export interface SessionAttentionView {
   readonly kind: "done" | "awaiting" | "error";
   readonly unread: boolean;
+  readonly errorExpiresAt?: number;
   readonly manualUnread?: true;
   readonly subjectCursor: TimelineHistoryCursorView;
   readonly attentionCursor: TimelineHistoryCursorView;

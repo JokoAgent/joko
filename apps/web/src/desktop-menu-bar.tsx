@@ -12,6 +12,7 @@ import type { TaskModelGroupsApi } from "./provider-group-settings.js";
 import { selectedMachineProfileIds } from "./machine-federation.js";
 import { newSessionProviderModel } from "./new-session-provider-model.js";
 import { projectNativeTaskStatusSnapshot } from "./native-task-status-bridge.js";
+import { useTaskSnoozeClock } from "./use-task-snooze-clock.js";
 import { randomUuid, sha256Hex } from "./web-crypto.js";
 import { pluginQuotaRoute, readDesktopPluginQuotas, retainUnreachablePluginQuotas, temporarilyUnavailable, type DesktopPluginQuotas } from "./desktop-menu-bar-plugin-usage.js";
 
@@ -365,7 +366,7 @@ export async function projectDesktopMenuBar(input: { readonly sources: readonly 
       routes.set(id, { source, sessionId: session.id, generation: session.generation });
     }
     const liveSessions = source.snapshot.sessions.filter(session => !session.archived && !session.hidden && session.state !== "closed");
-    const statusBySession = new Map(projectNativeTaskStatusSnapshot({ ownerId: source.profile.id, revision: 0n, locale,
+    const statusBySession = new Map(projectNativeTaskStatusSnapshot({ ownerId: source.profile.id, revision: 0n, locale, now: input.now,
       sessions: liveSessions, interactions: source.snapshot.interactions, timelineBySession: source.snapshot.timelineBySession,
       inputHandoffs: source.snapshot.inputHandoffs }).sessions.map(entry => [entry.sessionId, entry]));
     const partnersBySession = new Map((source.partners ?? []).filter(partner => partner.canonicalSessionId
@@ -554,6 +555,8 @@ export function useDesktopMenuBar(controller: AppController, ownsProjection: boo
     controller.state.connectionGeneration, controller.state.snapshot, controller.state.profiles, controller.state.nativeTaskStatusLiveSources,
     controller.state.preferences.machineSelection]);
   const sourcesRef = useRef(sources); sourcesRef.current = sources;
+  const errorClock = useTaskSnoozeClock(api && ownsProjection && available
+    ? sources.flatMap(source => source.snapshot.sessions.filter(task => task.attention?.errorExpiresAt !== undefined)) : []);
   const key = sources.map(desktopMenuBarSourceKey).sort().join("\n");
   useEffect(() => {
     if (!api || !ownsProjection) return;
@@ -612,7 +615,7 @@ export function useDesktopMenuBar(controller: AppController, ownsProjection: boo
         locale: controller.state.effectiveLocale, now: Date.now() }).then(publish).catch(() => undefined);
     });
     return () => { current = false; projection.current = undefined; };
-  }, [api, ownsProjection, available, settings, sources, readings, controller.state.effectiveLocale, visibleLocalSessionId]);
+  }, [api, ownsProjection, available, settings, sources, readings, controller.state.effectiveLocale, visibleLocalSessionId, errorClock]);
   useEffect(() => {
     if (!api || !ownsProjection) return;
     return api.onAction(action => {

@@ -654,6 +654,9 @@ message SessionAttention {
   // An owner-created reading reminder, never a new Backend completion.
   // Its subject cursor identifies the mark until read or superseded.
   bool manual_unread = 7;
+  // Owner deadline for an unread error's priority, measured from the
+  // subject Event. Expiry never advances the acknowledgement cursor.
+  google.protobuf.Timestamp error_expires_at = 8;
 }
 
 message NativeSessionTree {

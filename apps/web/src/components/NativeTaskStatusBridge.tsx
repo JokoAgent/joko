@@ -9,6 +9,7 @@ import type { WorktreeRemovalPreflightSummary } from "../worktree-removal-prefli
 import type { SessionView } from "../model.js";
 import { ArchiveSessionDialog } from "./SessionDialogs.js";
 import { translate } from "../i18n.js";
+import { useTaskSnoozeClock } from "../use-task-snooze-clock.js";
 
 export function NativeTaskStatusBridge({ controller, ownsProjection, visibleSessionIds }: {
   readonly controller: AppController; readonly ownsProjection: boolean; readonly visibleSessionIds: readonly string[];
@@ -20,6 +21,9 @@ export function NativeTaskStatusBridge({ controller, ownsProjection, visibleSess
   const revision = useRef(0n);
   const archiveRetirements = useRef<{ readonly key: string; readonly completions: ReadonlyMap<string, string> } | undefined>(undefined);
   const state = controller.state;
+  const errorClock = useTaskSnoozeClock(ownsProjection && supported ? [
+    ...state.snapshot.sessions, ...(state.nativeTaskStatusLiveSources ?? []).flatMap(source => source.snapshot.sessions)
+  ].filter(task => task.attention?.errorExpiresAt !== undefined) : []);
   const projection = useMemo(() => {
     const profile = state.connectionState === "connected" ? state.activeProfile : undefined;
     if (profile && ownsProjection && supported) {
@@ -37,7 +41,7 @@ export function NativeTaskStatusBridge({ controller, ownsProjection, visibleSess
       selectedProfileIds: new Set(selectedMachineProfileIds(state.preferences.machineSelection, state.profiles))
     });
   }, [ownsProjection, supported, state.connectionState, state.connectionGeneration, state.activeProfile, state.effectiveLocale,
-    state.snapshot, state.nativeTaskStatusLiveSources, state.preferences.machineSelection, state.profiles]);
+    state.snapshot, state.nativeTaskStatusLiveSources, state.preferences.machineSelection, state.profiles, errorClock]);
   const projectionRef = useRef(projection); projectionRef.current = projection;
   const notificationTracker = useRef(new NativeRemoteTaskTracker());
   const pendingNotifications = useRef(new Map<string, string>());

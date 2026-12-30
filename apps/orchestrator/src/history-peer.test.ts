@@ -540,8 +540,14 @@ describe("cross-device history discovery, search, and read", () => {
       expect(await voice(request, "after")).toMatchObject({ state: { tasks: [] } });
     } finally { clock.mockRestore(); }
     expect(store.getSessionAttention("remote-s1")).toEqual(advanced);
-    notice("remote-s1", "error", NOW);
+    expect(advanced.errorExpiresAt).toBe(NOW);
+    expect(store.getSession("remote-s2").descriptor.attention?.errorExpiresAt).toBe(NOW + 1);
+    const renewed = notice("remote-s1", "error", NOW);
+    expect(renewed.errorExpiresAt).toBe(NOW + 4 * 60 * 60 * 1000);
     expect(await list("errored")).toMatchObject({ data: { groups: [{ counts: { needsAttention: 2 }, totalMatching: 2 }] } });
+    const done = notice("remote-s2", "done", NOW + 1);
+    expect(done).toMatchObject({ kind: "done", unread: true, subjectCursor: done.attentionCursor });
+    expect(done.errorExpiresAt).toBeUndefined();
   });
 
   it("distinguishes unresolved schedule failures from successful notices, stopped runs and private routines", async () => {

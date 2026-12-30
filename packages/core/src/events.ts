@@ -409,6 +409,7 @@ export type EventPayload =
       readonly type: "session_attention";
       readonly kind: SessionAttentionKind;
       readonly unread: boolean;
+      readonly errorExpiresAt?: number;
       readonly manualUnread?: true;
       /** Decimal uint64; source Event that established the attention kind. */
       readonly subjectCursor: string;

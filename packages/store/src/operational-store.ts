@@ -10182,20 +10182,16 @@ export class OperationalStore {
 
   findSessionAttention(sessionId: string): SessionAttentionRecord | undefined {
     this.assertOpen();
-    const row = this.database.prepare(
-      "SELECT * FROM session_attention WHERE session_id = ?"
-    ).get(sessionId) as Row | undefined;
-    return row === undefined ? undefined : sessionAttentionFromRow(row);
-  }
-
-  /** The acknowledgement cursor can advance while the same error still owns
-   * the reminder. Read its original time without loading the event payload. */
-  sessionAttentionSubjectTime(sessionId: string, subjectCursor: bigint, subjectGeneration: number): number | undefined {
-    this.assertOpen();
+    // The acknowledgement fence can advance without changing the subject.
+    // Use the source timestamp even after restart, never the updated receipt.
     const row = this.database.prepare(`
-      SELECT emitted_at FROM events WHERE global_cursor = ? AND session_id = ? AND generation = ?
-    `).get(asSqlInteger(subjectCursor), sessionId, subjectGeneration);
-    return row === undefined ? undefined : numberValue(row["emitted_at"]);
+      SELECT a.*, CASE WHEN a.kind = 'error' AND a.unread = 1 THEN (
+        SELECT e.emitted_at FROM events e WHERE e.global_cursor = a.subject_cursor
+          AND e.session_id = a.session_id AND e.generation = a.subject_generation
+      ) END AS error_occurred_at
+      FROM session_attention a WHERE a.session_id = ?
+    `).get(sessionId) as Row | undefined;
+    return row === undefined ? undefined : sessionAttentionFromRow(row);
   }
 
   /** A mark has its own durable subject. Reusing the last completion would let
@@ -10262,6 +10258,7 @@ export class OperationalStore {
       }
       const current = this.findSessionAttention(input.sessionId);
       const effectiveKind = current?.unread === true && current.kind === "error" && input.kind !== "error"
+        && (current.errorExpiresAt === undefined || source.emittedAt < current.errorExpiresAt)
         ? "error"
         : input.kind;
       if (current !== undefined && input.sourceCursor <= current.attentionCursor) {
@@ -18555,6 +18552,7 @@ export class OperationalStore {
         type: "session_attention",
         kind: attention.kind,
         unread: attention.unread,
+        ...(attention.errorExpiresAt === undefined ? {} : { errorExpiresAt: attention.errorExpiresAt }),
         ...(attention.manualUnread ? { manualUnread: true as const } : {}),
         subjectCursor: attention.subjectCursor.toString(),
         subjectGeneration: attention.subjectGeneration,
@@ -25804,6 +25802,7 @@ function makerMemoryEntryFromRow(row: Row): MakerMemoryEntry {
 function sessionAttentionFromRow(row: Row): SessionAttentionRecord {
   return {
     sessionId: stringValue(row["session_id"]),
+    ...(row["error_occurred_at"] === null ? {} : { errorExpiresAt: numberValue(row["error_occurred_at"]) + 4 * 60 * 60 * 1000 }),
     kind: enumValue(row["kind"], ["done", "awaiting", "error"] as const),
     unread: booleanValue(row["unread"]),
     ...(booleanValue(row["manual_unread"]) ? { manualUnread: true as const } : {}),
@@ -25892,6 +25891,7 @@ function withSessionAttention(
       attention: {
         kind: attention.kind,
         unread: attention.unread,
+        ...(attention.errorExpiresAt === undefined ? {} : { errorExpiresAt: attention.errorExpiresAt }),
         ...(attention.manualUnread ? { manualUnread: true as const } : {}),
         subjectCursor: attention.subjectCursor,
         subjectGeneration: attention.subjectGeneration,

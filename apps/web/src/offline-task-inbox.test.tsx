@@ -205,6 +205,46 @@ it("preserves silent tasks and explicit notification overrides in the original c
     inbox: { ...cache.sessions[0]!.inbox, inboxPolicy: "invented" } }] })).toBeUndefined();
 });
 
+it("retires the original error on its deadline live and after a cold reload without losing the acknowledgement time", async () => {
+  const profile: ConnectionProfile = { id: "peer", deviceId: "paired", serverId: "server", name: "Original", origin: "https://peer.example" };
+  const cursor = { opaqueToken: "source", sequence: 1n, generation: 1n };
+  const task: SessionView = { id: "task", name: "Pinned", backendId: "backend", targetId: "target", generation: 1n,
+    state: "idle", updatedAt: 1000, pinned: true, archived: false, permissionMode: "ask", planMode: false, fastMode: false,
+    inboxSnoozeAllowed: true, attention: { kind: "error", unread: true, updatedAt: 1900, errorExpiresAt: 2000,
+      subjectCursor: cursor, attentionCursor: { ...cursor, sequence: 2n }, readThroughCursor: cursor } };
+  const snapshot = { ...emptySnapshot(), revision: 3n, generation: 1n, sessions: [task] };
+  const cache = machineCacheFromSnapshot(profile, snapshot);
+  const restored = normalizeMachineCache(JSON.parse(JSON.stringify(cache)))!;
+  for (const [source] of [liveInboxSources(snapshot), cachedInboxSources(profile, [restored])!]) {
+    expect(inboxSectionForSource(source!, 1999)).toBe("inbox");
+    expect(inboxSectionForSource(source!, 2000)).toBeUndefined();
+    expect(source!.unreadActivityAt).toBe(1900);
+  }
+  expect(task.attention?.unread).toBe(true);
+  expect(normalizeMachineCache({ ...cache, sessions: [{ ...cache.sessions[0], errorExpiresAt: -1 }] })).toBeUndefined();
+  const [waiting] = liveInboxSources({ ...snapshot, sessions: [{ ...task, state: "waiting" }] });
+  expect(inboxSectionForSource(waiting!, 2000)).toBe("inbox");
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  vi.useFakeTimers({ now: 1999 });
+  const container = document.body.appendChild(document.createElement("div"));
+  const root = createRoot(container);
+  const onDone = vi.fn();
+  try {
+    await act(async () => root.render(<TaskInboxPage snapshot={snapshot} editable offline={false}
+      pendingEntries={[]} locale="en" navigationOpen onOpenNavigation={() => undefined} onSnooze={() => undefined}
+      onDone={onDone} t={key => key} />));
+    expect(container.querySelector("li")?.textContent).toContain(task.name);
+    await act(async () => vi.advanceTimersByTimeAsync(1));
+    expect(container.querySelector("li")).toBeNull();
+    expect(onDone).not.toHaveBeenCalled();
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+    vi.useRealTimers();
+    vi.unstubAllGlobals();
+  }
+});
+
 it("keeps schedule notices separate from the acknowledgement time through an offline reload", () => {
   const profile: ConnectionProfile = { id: "peer", deviceId: "paired", serverId: "server", name: "Original", origin: "https://peer.example" };
   const sessions: SessionView[] = ["stopped", "recovered", "quiet", "dismissed", "failed", "interrupted", "done", "other"].map(id => ({

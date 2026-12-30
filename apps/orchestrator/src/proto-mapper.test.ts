@@ -886,6 +886,13 @@ describe("proto mapper", () => {
 
     const proto = toProtoSession(stored);
     expect(fromProtoSession(proto).attention).toEqual(stored.descriptor.attention);
+    const active = { ...stored.descriptor.attention!, kind: "error" as const, unread: true,
+      readThroughCursor: 0n, readThroughGeneration: 0, errorExpiresAt: 14_400_010 };
+    const error = toProtoSession({ ...stored, descriptor: { ...stored.descriptor, attention: active } });
+    expect(fromProtoSession(error).attention).toEqual(active);
+    const invalid = toProtoSession(stored);
+    invalid.attention!.errorExpiresAt = toProtoTimestamp(14_400_010);
+    expect(() => fromProtoSession(invalid)).toThrow(/Only an unread error/u);
 
     if (proto.attention === undefined) throw new Error("Expected Session attention");
     proto.attention.readThroughCursor = toProtoEventCursor(42n, 6, 1_234);
@@ -916,10 +923,11 @@ describe("proto mapper", () => {
     expect(() => fromProtoSession(subjectProto)).toThrow(/subject cursor is inconsistent/u);
   });
 
-  it("uses the attention Event timestamp as its replayed read-model timestamp", () => {
+  it.each(["awaiting", "error"] as const)("uses the attention Event timestamp on replay without resetting the %s priority deadline", kind => {
     const payload: EventPayload = {
       type: "session_attention",
-      kind: "awaiting",
+      kind,
+      ...(kind === "error" ? { errorExpiresAt: 14_400_010 } : {}),
       unread: true,
       subjectCursor: "41",
       subjectGeneration: 3,

@@ -1150,6 +1150,8 @@ export type SessionAttentionKind = "done" | "awaiting" | "error";
 export interface SessionAttention {
   readonly kind: SessionAttentionKind;
   readonly unread: boolean;
+  /** End of error priority. The stored unread receipt remains independently addressable. */
+  readonly errorExpiresAt?: UnixMillis;
   /** The subject is a reading reminder and must not trigger completion delivery. */
   readonly manualUnread?: true;
   /** Event that established `kind`; may precede the CAS fence. */

@@ -217,6 +217,7 @@ export function machineCacheFromSnapshot(profile: ConnectionProfile, snapshot: A
           } : {}),
           ...(session.attention === undefined ? {} : {
             attentionKind: session.attention.kind,
+            ...(session.attention.errorExpiresAt !== undefined && { errorExpiresAt: session.attention.errorExpiresAt }),
             attentionUnread: session.attention.unread
           }),
           ...(interactions.get(session.id) === undefined ? {} : { interactionKind: interactions.get(session.id) }),
@@ -330,7 +331,7 @@ function normalizeCachedSession(value: unknown): MachineSessionCacheView | undef
   if (value === null || typeof value !== "object" || Array.isArray(value)) return undefined;
   const record = value as Record<string, unknown>;
   const required = ["archived", "id", "lastActivityAt", "name", "pinned", "state", "taskTags"];
-  const allowed = new Set([...required, "attentionKind", "attentionUnread", "interactionKind", "targetName", "backendId", "backendName",
+  const allowed = new Set([...required, "attentionKind", "attentionUnread", "errorExpiresAt", "interactionKind", "targetName", "backendId", "backendName",
     "automationLabel", "teammateTask", "project", "inbox", "collaborationWorker", "pairedWorkerOrigin"]);
   const origin = record["pairedWorkerOrigin"];
   if (Object.hasOwn(record, "pairedWorkerOrigin") && (record["collaborationWorker"] !== true
@@ -343,6 +344,7 @@ function normalizeCachedSession(value: unknown): MachineSessionCacheView | undef
   const lastActivityAt = record["lastActivityAt"];
   if (typeof lastActivityAt !== "number" || !Number.isSafeInteger(lastActivityAt) || lastActivityAt < 0) return undefined;
   const attentionKind = record["attentionKind"];
+  const errorExpiresAt = record["errorExpiresAt"];
   const interactionKind = record["interactionKind"];
   const hasTargetName = Object.hasOwn(record, "targetName");
   const targetName = boundedText(record["targetName"], MAX_NAME_LENGTH);
@@ -365,6 +367,7 @@ function normalizeCachedSession(value: unknown): MachineSessionCacheView | undef
     || hasAttentionKind !== hasAttentionUnread
     || (hasAttentionKind && attentionKind !== "done" && attentionKind !== "awaiting" && attentionKind !== "error")
     || (hasAttentionUnread && typeof record["attentionUnread"] !== "boolean")
+    || errorExpiresAt !== undefined && (attentionKind !== "error" || record["attentionUnread"] !== true || !cacheTime(errorExpiresAt))
     || (hasInteractionKind && interactionKind !== "permission" && interactionKind !== "question" && interactionKind !== "plan" && interactionKind !== "select" && interactionKind !== "confirm" && interactionKind !== "input" && interactionKind !== "editor")
     || (Object.hasOwn(record, "collaborationWorker") && typeof record["collaborationWorker"] !== "boolean")
   ) return undefined;
@@ -390,6 +393,7 @@ function normalizeCachedSession(value: unknown): MachineSessionCacheView | undef
     ...(record["collaborationWorker"] === true ? { collaborationWorker: true } : {}),
     ...(origin ? { pairedWorkerOrigin: { released: true as const } } : {}),
     lastActivityAt,
+    ...(errorExpiresAt === undefined ? {} : { errorExpiresAt }),
     ...(hasAttentionKind
       ? { attentionKind: attentionKind as NonNullable<MachineSessionCacheView["attentionKind"]>, attentionUnread: record["attentionUnread"] as boolean }
       : {}),

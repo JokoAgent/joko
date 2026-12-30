@@ -182,7 +182,6 @@ export function dispatchedBy(store: OperationalStore, context: TaskHistoryContex
 }
 
 type TaskListOrder = { id: string; rank: number; at: number; deadline: number };
-const errorAttentionLifetime = 4 * 60 * 60 * 1000;
 
 export function compareTaskList(view: TaskListInput["view"]) {
   return (a: TaskListOrder, b: TaskListOrder) => view === "snoozed"
@@ -208,8 +207,7 @@ export function createTaskListReader(store: OperationalStore, now: number) {
     const running = run?.state === "running" || run?.state === "retrying" || run?.state === "queued";
     const notice = notices.get(sessionId);
     const error = !task.archived && task.attention?.unread && task.attention.kind === "error" ? task.attention : undefined;
-    const occurred = error && store.sessionAttentionSubjectTime(sessionId, error.subjectCursor, error.subjectGeneration);
-    const errored = !task.archived && (notice === "error" || !!error && (occurred === undefined || now - occurred < errorAttentionLifetime));
+    const errored = !task.archived && (notice === "error" || !!error && (error.errorExpiresAt === undefined || now < error.errorExpiresAt));
     const unread = !task.archived && (task.attention?.unread === true && task.attention.kind === "done"
       || notice === "done");
     const attention = waiting || errored || unread;

@@ -1,3 +1,4 @@
+import { timestampMs } from "@bufbuild/protobuf/wkt";
 import { CapabilitySupport, SessionAttentionKind, type EventCursor, type Session, type Snapshot, type ViewedTaskAttention } from "@joko/contracts";
 
 export interface MobileSessionAttention {
@@ -5,10 +6,16 @@ export interface MobileSessionAttention {
   readonly cursor: EventCursor;
 }
 
-export function mobileSessionAttention(owner: Snapshot | undefined, session: Session | undefined): MobileSessionAttention | undefined {
+export function mobileAttentionAt(session: Session, now: number): Session["attention"] {
+  const attention = session.attention;
+  return attention?.unread && !(attention.kind === SessionAttentionKind.ERROR && attention.errorExpiresAt
+    && timestampMs(attention.errorExpiresAt) <= now) ? attention : undefined;
+}
+
+export function mobileSessionAttention(owner: Snapshot | undefined, session: Session | undefined, now = Date.now()): MobileSessionAttention | undefined {
   if (!owner || !session || session.archived || session.hidden || session.provisionalDraftId
     || session.automationOrigin || session.derivationOrigin?.sideChat) return undefined;
-  const attention = session.attention;
+  const attention = mobileAttentionAt(session, now);
   const cursor = attention?.attentionCursor;
   if (!attention?.unread || !cursor?.opaqueToken || cursor.sequence <= 0n
     || (attention.kind !== SessionAttentionKind.DONE && attention.kind !== SessionAttentionKind.AWAITING

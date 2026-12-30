@@ -2,7 +2,7 @@
 
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 import type { AppController } from "../controller.js";
 import { DEFAULT_UI_PREFERENCES } from "../local-state.js";
@@ -11,11 +11,14 @@ import { NativeTaskStatusBridge } from "./NativeTaskStatusBridge.js";
 
 let root: Root | undefined;
 
+beforeEach(() => { vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true); });
+
 afterEach(async () => {
   if (root !== undefined) await act(async () => root?.unmount());
   root = undefined;
   document.body.replaceChildren();
   Reflect.deleteProperty(window, "jokoDesktop");
+  vi.unstubAllGlobals();
 });
 
 it("waits for the original connection refresh before publishing again on native resume", async () => {
@@ -91,7 +94,7 @@ it("publishes only the concrete effective locale, including the unmount tombston
   }));
 });
 
-it("keeps an observed archived completion retired after restore and publishes a fresh turn", async () => {
+it("keeps an observed archived completion retired after restore and publishes a fresh turn as error priority expires", async () => {
   const publish = vi.fn<JokoDesktopApi["nativeTaskStatus"]["publish"]>(async () => undefined);
   Object.defineProperty(window, "jokoDesktop", {
     configurable: true,
@@ -125,6 +128,17 @@ it("keeps an observed archived completion retired after restore and publishes a 
   ]);
   expect(await show({ ...original, state: "running", updatedAt: 11, attention: { ...original.attention!, kind: "error" } }))
     .toMatchObject([{ phase: "error" }]);
+  vi.useFakeTimers();
+  try {
+    const attention = { ...original.attention!, kind: "error" as const, errorExpiresAt: Date.now() + 100 };
+    expect(await show({ ...original, state: "running", attention })).toMatchObject([{ phase: "error" }]);
+    await act(async () => vi.advanceTimersByTimeAsync(99));
+    expect(publish.mock.lastCall?.[0].sessions).toMatchObject([{ phase: "error" }]);
+    await act(async () => vi.advanceTimersByTimeAsync(1));
+    expect(publish.mock.lastCall?.[0].sessions).toMatchObject([{ phase: "running" }]);
+    expect(await show({ ...original, state: "error", attention })).toEqual([]);
+    expect(attention.unread).toBe(true);
+  } finally { vi.useRealTimers(); }
   expect(await show({ ...original, archived: true, updatedAt: 11 })).toEqual([]);
   expect(await show({ ...original, updatedAt: 11 })).toEqual([]);
   expect(original.attention?.unread).toBe(true);

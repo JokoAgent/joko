@@ -13,14 +13,24 @@ export function webPartnerTasks(rows: readonly PartnerGlanceRow[], snapshot: Par
     return { targetId: task.targetId, generation: task.generation, activityAt: task.updatedAt, archived: task.archived, pinned: task.pinned, snooze: task.snooze,
       inboxCompletion: task.inboxCompletion, inboxAutoRunHoldUntil: task.inboxAutoRunHoldUntil, subscribed: source.subscribed,
       inboxPolicy: source.inboxPolicy, projectMuted: source.projectMuted, lastUserInputAt: task.lastUserInputAt,
-      awaiting: source.awaiting, running: task.state === "running" || task.state === "retrying",
-      teammate: task.listOrigin?.partnerRoutine === true || source.teammate, unread: source.unread,
+      attention: task.attention, ...inboxSignalsAt(source, now), running: task.state === "running" || task.state === "retrying",
+      teammate: task.listOrigin?.partnerRoutine === true || source.teammate,
       unreadDone: source.scheduleNotice === "done" || task.attention?.kind === "done" && task.attention.unread };
   }, now);
 }
 
-export function inboxSectionForSource({ session, awaiting, unread, subscribed, teammate, inboxPolicy, projectMuted }: InboxTaskSource, now: number): TaskInboxSection | undefined {
-  return classifyTaskInbox({ ...session, awaiting, unread, subscribed, teammate, inboxPolicy, projectMuted, activityAt: session.updatedAt,
+/** A timed error can expire independently of a live request or schedule notice.
+ * The raw receipt and observation time remain available for explicit completion. */
+export function inboxSignalsAt(source: InboxTaskSource, now: number) {
+  const attention = source.session.attention;
+  const error = attention?.unread && attention.kind === "error";
+  const expired = error && attention.errorExpiresAt !== undefined && now >= attention.errorExpiresAt;
+  return { awaiting: source.awaiting || !!error && !expired, unread: expired ? source.scheduleNotice !== undefined : source.unread };
+}
+
+export function inboxSectionForSource(source: InboxTaskSource, now: number): TaskInboxSection | undefined {
+  const { session, subscribed, teammate, inboxPolicy, projectMuted } = source;
+  return classifyTaskInbox({ ...session, ...inboxSignalsAt(source, now), subscribed, teammate, inboxPolicy, projectMuted, activityAt: session.updatedAt,
     running: session.state === "running" || session.state === "retrying" }, now);
 }
 
@@ -42,7 +52,7 @@ export function liveInboxSources(snapshot: Pick<AppSnapshot, "sessions" | "sched
     const run = activity.get(session.id);
     const unreadActivityAt = Math.max(run?.at ?? 0, session.attention?.unread ? session.attention.updatedAt : 0);
     return [{ session, subscribed: followed.has(session.id) || (session.automationOrigin !== undefined && enabledIds.has(session.automationOrigin.scheduleId)),
-      awaiting: run?.notice === "error" || awaiting.has(session.id) || session.state === "waiting" || session.attention?.unread === true && session.attention.kind === "error",
+      awaiting: run?.notice === "error" || awaiting.has(session.id) || session.state === "waiting",
       unread: session.attention?.unread === true || run?.notice !== undefined, scheduleNotice: run?.notice,
       ...(unreadActivityAt > 0 ? { unreadActivityAt } : {}),
       inboxPolicy: session.taskActivity?.inboxPolicy, projectMuted: !!session.projectId && muted.has(session.projectId),
@@ -62,11 +72,11 @@ export function cachedInboxSources(profile: ConnectionProfile, caches: readonly 
     if (!inbox || !row.backendId || row.collaborationWorker) return [];
     return [{ session: { id: row.id, name: row.name, backendId: row.backendId, targetId: inbox.targetId, generation: BigInt(inbox.generation),
       state: row.state, pinned: row.pinned, archived: row.archived, updatedAt: row.lastActivityAt,
+      attention: row.attentionKind && { kind: row.attentionKind, unread: row.attentionUnread === true, errorExpiresAt: row.errorExpiresAt },
       lastUserInputAt: inbox.lastUserInputAt, snooze: inbox.snooze, inboxSnoozeAllowed: inbox.allowed, inboxCompletion: inbox.completion,
       inboxAutoRunHoldUntil: inbox.inboxAutoRunHoldUntil, completionBlocked: inbox.completionBlocked },
       inboxPolicy: inbox.inboxPolicy, projectMuted: inbox.projectMuted,
-      subscribed: inbox.subscribed, awaiting: inbox.scheduleNotice === "error" || row.interactionKind !== undefined
-        || row.state === "waiting" || row.attentionUnread === true && row.attentionKind === "error",
+      subscribed: inbox.subscribed, awaiting: inbox.scheduleNotice === "error" || row.interactionKind !== undefined || row.state === "waiting",
       unread: row.attentionUnread === true || inbox.scheduleNotice !== undefined, scheduleNotice: inbox.scheduleNotice,
       unreadActivityAt: inbox.unreadActivityAt, teammate: inbox.teammate }];
   });

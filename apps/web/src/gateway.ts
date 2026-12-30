@@ -18839,6 +18839,7 @@ function mapSession(
         attention: {
           kind: attentionKind,
           unread: attention.unread,
+          ...(attention.errorExpiresAt && { errorExpiresAt: timestampMs(attention.errorExpiresAt) }),
           ...(attention.manualUnread ? { manualUnread: true as const } : {}),
           subjectCursor: attention.subjectCursor === undefined
             ? {

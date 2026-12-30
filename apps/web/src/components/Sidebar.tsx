@@ -12,7 +12,7 @@ import { partnerSourceKey } from "../partner-sources.js";
 import { matchesPartnerChannelFilters, matchesTaskCreator, taskBackendIds, taskCreatorKey, toggleTaskBackend, toggleTaskCreator, toggleTaskPlugin,
   type TaskBackendSelection, type TaskCreator, type TaskCreatorFilter } from "@joko/contracts";
 import { matchesTaskListStatus, matchExplicitConversationSearchText, parseConversationSearchQuery, ProjectArchiveBlocker, setConversationSearchAll, taskInboxSections, taskSnoozeDeadline, type GetProjectArchivePreviewResponse, type OfflineInboxEntry, type TaskInboxSection } from "@joko/contracts";
-import { cachedInboxSources, hasPartnerTaskIdentity, inboxSectionForSource, liveInboxSources, type RemoteInboxChoice } from "../task-inbox-sources.js";
+import { cachedInboxSources, hasPartnerTaskIdentity, inboxSectionForSource, inboxSignalsAt, liveInboxSources, type RemoteInboxChoice } from "../task-inbox-sources.js";
 import { findOfflineInboxEntry, projectOfflineInboxChoice } from "../offline-task-inbox.js";
 import { useTaskSnoozeClock } from "../use-task-snooze-clock.js";
 import {
@@ -938,8 +938,10 @@ function SidebarContent(props: SidebarProps & { readonly recovery: SidebarRecove
     props.machineControl?.onInboxChoice?.(entry.profile, entry.source, choice);
   };
   const inboxNow = useTaskSnoozeClock([...inboxSessions, ...inboxRemoteEntries.map(entry => entry.source.session)]);
-  const unreadInbox = localInboxSources.some(source => source.unread && !source.awaiting && !source.teammate
-    && inboxSectionForSource(source, inboxNow) === "inbox");
+  const unreadInbox = localInboxSources.some(source => {
+    const { unread, awaiting } = inboxSignalsAt(source, inboxNow);
+    return unread && !awaiting && !source.teammate && inboxSectionForSource(source, inboxNow) === "inbox";
+  });
   const inboxGroups = new Map<TaskInboxSection, SidebarInboxEntry[]>(taskInboxSections.map(section => [section, []]));
   if (inboxMode) {
     const filteredLocal = new Set(currentMachineIncluded ? filterSidebarSessions(inboxSessions, listLayout, Date.now(), hiddenProjectIds)
@@ -7720,15 +7722,15 @@ function machinePresenceText(presence: MachinePresenceView, t: Translator): stri
   return t("machine.offline");
 }
 
-export function remoteCachedStatus(session: MachineSessionCacheView): SidebarRightStatus | undefined {
+export function remoteCachedStatus(session: MachineSessionCacheView, now = Date.now()): SidebarRightStatus | undefined {
   if (session.interactionKind !== undefined) return "awaiting";
   if (session.attentionUnread === true) {
-    if (session.attentionKind === "error") return "error";
+    if (session.attentionKind === "error" && (session.errorExpiresAt === undefined || now < session.errorExpiresAt)) return "error";
     if (session.attentionKind === "awaiting") return "awaiting";
     if (session.attentionKind === "done") return "done";
   }
   if (session.state === "running" || session.state === "retrying") return "running";
-  if (session.state === "error") return "error";
+  if (session.state === "error" && (session.errorExpiresAt === undefined || now < session.errorExpiresAt)) return "error";
   return undefined;
 }
 

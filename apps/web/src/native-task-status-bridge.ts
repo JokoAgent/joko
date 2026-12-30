@@ -5,6 +5,7 @@ import { isInternalContinuationTimelineItem } from "./runtime-recovery.js";
 
 export interface NativeTaskStatusProjectionInput {
   readonly ownerId: string;
+  readonly now?: number;
   readonly revision: bigint;
   readonly locale: Locale;
   readonly sessions: readonly SessionView[];
@@ -23,6 +24,7 @@ export function nativeTaskStatusProjectionOwner(
 export function projectNativeTaskStatusSnapshot(
   input: NativeTaskStatusProjectionInput
 ): JokoDesktopNativeTaskStatusSnapshot {
+  const now = input.now ?? Date.now();
   const interactionsBySession = new Map<string, InteractionView[]>();
   for (const interaction of input.interactions) {
     const session = input.sessions.find((candidate) => candidate.id === interaction.sessionId);
@@ -41,7 +43,7 @@ export function projectNativeTaskStatusSnapshot(
       && Number.isSafeInteger(value.generation) && value.generation > 0 && BigInt(value.generation) === session.generation
       && typeof value.requestId === "string" && value.requestId.length > 0 && value.requestId.length <= 128
       && Number.isSafeInteger(value.stepNumber) && value.stepNumber > 0);
-    const phase = handoff ? "interaction" : nativeTaskPhase(session, interaction);
+    const phase = handoff ? "interaction" : nativeTaskPhase(session, interaction, now);
     if (phase === undefined) return [];
     const title = boundedDisplayText(interaction?.title || session.name || "Untitled task", 160);
     const detail = handoff ? input.locale === "zh-CN" ? "需要你代为输入，请打开原任务继续。" : "Private input is needed. Open the original task to continue."
@@ -127,12 +129,15 @@ export async function resolveNativeTaskStatusPermissionAction(
 
 function nativeTaskPhase(
   session: SessionView,
-  interaction: InteractionView | undefined
+  interaction: InteractionView | undefined,
+  now: number
 ): JokoDesktopNativeTaskStatusPhase | undefined {
   if (interaction !== undefined || session.attention?.kind === "awaiting" && session.attention.unread) {
     return "interaction";
   }
-  if (session.state === "error" || session.attention?.kind === "error" && session.attention.unread) return "error";
+  const expiresAt = session.attention?.errorExpiresAt;
+  if ((expiresAt === undefined || now < expiresAt)
+    && (session.state === "error" || session.attention?.kind === "error" && session.attention.unread)) return "error";
   // An unread completion belongs to a prior turn; keep it without masking live activity.
   if (session.state === "running" || session.state === "waiting" || session.state === "retrying") return "running";
   if (session.attention?.kind === "done" && session.attention.unread && !session.attention.manualUnread) return "completed";

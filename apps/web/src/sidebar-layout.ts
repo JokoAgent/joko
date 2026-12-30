@@ -798,6 +798,7 @@ export function visibleSidebarAttention(
 ): SessionView["attention"] {
   const attention = session.attention;
   if (attention?.unread !== true) return undefined;
+  if (attention.kind === "error" && attention.errorExpiresAt !== undefined && Date.now() >= attention.errorExpiresAt) return undefined;
   if (attention.manualUnread) return attention;
   if (context.viewedSessionId === session.id && attention.kind !== "error") return undefined;
   if (attention.kind === "done" && context.visibleDoneAttentionKeys !== undefined) {
