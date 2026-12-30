@@ -13,6 +13,7 @@ import {
   sanitizeBrowserFileName,
   sanitizeBrowserUrlForDisplay,
   validateBrowserEvaluateSource,
+  validateExtractSpec,
   validatePublicBrowserResourceUrl,
   validateTakeoverNavigationUrl,
   validateWebUrl,
@@ -53,6 +54,7 @@ import type { BrowserAutomationMode } from "./browser-settings.js";
 import type { UserBrowserBackend, UserBrowserCallRequest, UserBrowserRecipeTarget } from "./browser-extension/user-browser-backend.js";
 import { hasSecretPages, isSecretPage } from "./input-handoff/secretTaint.js";
 import type { BrowserTransferConnection, BrowserTransferCoordinator } from "./browser-transfers.js";
+import { getSharedMcpJsonSchemaValidator } from "./mcp-json-schema-validator.js";
 import type { BridgeToolArtifactOutput, BridgeToolCallContext, BridgeToolCallResult, BridgeToolProvider, McpCallResult, McpToolDescriptor } from "./mcp-router.js";
 import type {
   BrowserBridgeEffectAuthority,
@@ -149,6 +151,53 @@ export interface SameSiteTabSummary {
   readonly url: string;
   readonly title?: string;
   readonly owner?: "user" | "joko";
+}
+
+function validateBrowserSchema(
+  input: Readonly<Record<string, unknown>>,
+  schema: Readonly<Record<string, unknown>>,
+  label: string
+): void {
+  const validator = getSharedMcpJsonSchemaValidator();
+  const result = validator.getValidator(schema as Parameters<typeof validator.getValidator>[0])(input);
+  if (!result.valid) throw new Error(`${label} is invalid. ${result.errorMessage}`);
+}
+
+function validateBrowserActionOptions(action: typeof unifiedActions[number], input: Readonly<Record<string, unknown>>) {
+  if (input["deferValidation"] !== undefined && action !== "saveRecipe") throw new Error("deferValidation is only accepted by saveRecipe.");
+  if (input["backend"] !== undefined && action !== "setBackend") throw new Error("backend is only accepted by action=setBackend.");
+  if (input["steps"] !== undefined && action !== "batch") throw new Error("steps is only accepted by action=batch.");
+  if (input["commands"] !== undefined && action !== "cdp") throw new Error("commands is only accepted by action=cdp.");
+  if ((input["pages"] !== undefined || input["keep"] !== undefined) && action !== "read") throw new Error("pages and keep are only accepted by action=read.");
+  const hasProxy = input["proxyServer"] !== undefined || input["proxyAllowedHostnames"] !== undefined;
+  if (hasProxy && action !== "start") throw new Error("Proxy options are only accepted by action=start.");
+  return hasProxy;
+}
+
+function browserReadSource(input: Readonly<Record<string, unknown>>, inheritsTab: boolean) {
+  if (input["url"] !== undefined && input["pages"] !== undefined) {
+    throw new Error("read accepts either url or pages, not both.");
+  }
+  if (input["frame"] !== undefined) {
+    throw new Error("read only inspects the main document text; use snapshot with frame for embedded frames.");
+  }
+  const addresses = input["pages"] !== undefined
+    ? requiredStringArray(input, "pages", READ_MAX_PAGES, 8_192).map(agentUrl)
+    : input["url"] !== undefined
+      ? [agentUrl(requiredString(input, "url", 8_192))]
+      : [];
+  const keep = input["keep"] === undefined ? false : requiredBoolean(input, "keep");
+  const label = optionalString(input, "label", 256);
+  if (addresses.length === 0 && input["targetId"] === undefined && !inheritsTab) {
+    throw new Error("read requires url, pages, or targetId.");
+  }
+  if (addresses.length === 0 && (input["keep"] !== undefined || label !== undefined)) {
+    throw new Error("keep and label are only valid when read is given url or pages.");
+  }
+  if (label !== undefined && addresses.length > 1) {
+    throw new Error("label can only be combined with a single url.");
+  }
+  return { addresses, keep, label };
 }
 
 function supportsAfterSnapshot(action: string, input: Readonly<Record<string, unknown>>): boolean {
@@ -1008,21 +1057,15 @@ export class BrowserToolBridgeProvider implements BridgeToolProvider {
   ): Promise<BridgeToolCallResult> {
     signal?.throwIfAborted();
     const action = requiredEnum(input, "action", unifiedActions);
-    if (input["deferValidation"] !== undefined && action !== "saveRecipe") throw new Error("deferValidation is only accepted by saveRecipe.");
-    if (input["backend"] !== undefined && action !== "setBackend") throw new Error("backend is only accepted by action=setBackend.");
-    if (input["steps"] !== undefined && action !== "batch") throw new Error("steps is only accepted by action=batch.");
-    if (input["commands"] !== undefined && action !== "cdp") throw new Error("commands is only accepted by action=cdp.");
-    if ((input["pages"] !== undefined || input["keep"] !== undefined) && action !== "read") throw new Error("pages and keep are only accepted by action=read.");
+    const hasProxy = validateBrowserActionOptions(action, input);
     // Batch options are assigned during preflight so the snapshot belongs to the final step's receipt.
     const afterSnapshot = action === "batch" ? undefined : optionalRecord(input, "afterSnapshot");
     if (afterSnapshot !== undefined) {
       if (!supportsAfterSnapshot(action, input)) {
         throw new Error("afterSnapshot requires act (excluding close), open, navigate, upload, cdp or a batch ending in a supported action.");
       }
-      assertObjectArguments(afterSnapshot, afterSnapshotSchema, "Browser afterSnapshot");
+      validateBrowserSchema(afterSnapshot, afterSnapshotSchema, "Browser afterSnapshot");
     }
-    const hasProxy = input["proxyServer"] !== undefined || input["proxyAllowedHostnames"] !== undefined;
-    if (hasProxy && action !== "start") throw new Error("Proxy options are only accepted by action=start.");
     if (hasProxy) parseBrowserProxyServer(input["proxyServer"], input["proxyAllowedHostnames"]);
     if (input["target"] === "node" && (action === "setBackend" || hasProxy)) throw new Error("This remote Browser route does not advertise mode switching or proxy startup.");
     const assertCurrent = () => { signal?.throwIfAborted(); this.#assertSessionContext(); };
@@ -1472,28 +1515,7 @@ export class BrowserToolBridgeProvider implements BridgeToolProvider {
     input: Readonly<Record<string, unknown>>,
     signal: AbortSignal | undefined
   ): Promise<BridgeToolCallResult> {
-    if (input["url"] !== undefined && input["pages"] !== undefined) {
-      throw new Error("read accepts either url or pages, not both.");
-    }
-    if (input["frame"] !== undefined) {
-      throw new Error("read only inspects the main document text; use snapshot with frame for embedded frames.");
-    }
-    const addresses = input["pages"] !== undefined
-      ? requiredStringArray(input, "pages", READ_MAX_PAGES, 8_192).map(agentUrl)
-      : input["url"] !== undefined
-        ? [agentUrl(requiredString(input, "url", 8_192))]
-        : [];
-    const keep = input["keep"] === undefined ? false : requiredBoolean(input, "keep");
-    const label = optionalString(input, "label", 256);
-    if (addresses.length === 0 && input["targetId"] === undefined) {
-      throw new Error("read requires url, pages, or targetId.");
-    }
-    if (addresses.length === 0 && (input["keep"] !== undefined || label !== undefined)) {
-      throw new Error("keep and label are only valid when read is given url or pages.");
-    }
-    if (label !== undefined && addresses.length > 1) {
-      throw new Error("label can only be combined with a single url.");
-    }
+    const { addresses, keep, label } = browserReadSource(input, false);
     const selector = optionalString(input, "selector", 4_096);
     const offset = input["offset"] === undefined ? 0 : requiredInteger(input, "offset", 0, 2_000_000);
     const maxChars = input["maxChars"] === undefined
@@ -1623,6 +1645,7 @@ export class BrowserToolBridgeProvider implements BridgeToolProvider {
     }
     const steps: Readonly<Record<string, unknown>>[] = [];
     const afterSnapshot = optionalRecord(input, "afterSnapshot");
+    let hasTab = input["targetId"] !== undefined;
     let imageSteps = 0;
     for (const [index, rawStepEntry] of rawSteps.entries()) {
       if (!isRecord(rawStepEntry)) throw new Error(`batch step ${index} must be an object.`);
@@ -1633,34 +1656,36 @@ export class BrowserToolBridgeProvider implements BridgeToolProvider {
         }
         rawStep = { ...rawStep, afterSnapshot };
       }
-      assertObjectArguments(rawStep, unifiedSchema, `Browser batch step ${index}`);
       const stepAction = requiredEnum(rawStep, "action", unifiedActions);
-      rejectRenderFields(rawStep);
-      if (stepAction === "batch") throw new Error("Nested batch actions are not supported.");
-      if (!BATCH_ACTIONS.has(stepAction)) {
-        throw new Error(`batch step ${index} action "${stepAction}" is not allowed inside batch.`);
-      }
-      if (rawStep["target"] !== undefined || rawStep["node"] !== undefined || rawStep["backend"] !== undefined || rawStep["profile"] !== undefined) {
-        throw new Error(`batch step ${index} cannot override target, node, backend, or profile.`);
-      }
-      if (stepAction === "screenshot" || stepAction === "snapshot") imageSteps += 1;
-      if (stepAction === "cdp") {
-        const issue = cdpCommandIssue(parseCdpCommands(rawStep["commands"]));
-        if (issue !== undefined) throw new Error(`batch step ${index}: ${issue}`);
-      }
-      if (stepAction === "read") {
-        if (rawStep["url"] !== undefined && rawStep["pages"] !== undefined) throw new Error(`batch step ${index}: read accepts either url or pages.`);
-        if (rawStep["url"] !== undefined) agentUrl(requiredString(rawStep, "url", 8_192));
-        if (rawStep["pages"] !== undefined) requiredStringArray(rawStep, "pages", READ_MAX_PAGES, 8_192).forEach(agentUrl);
-      }
-      if (stepAction === "open" && rawStep["url"] !== undefined) agentUrl(requiredString(rawStep, "url", 8_192));
-      if (stepAction === "navigate") agentUrl(requiredString(rawStep, "url", 8_192));
-      const stepAfterSnapshot = optionalRecord(rawStep, "afterSnapshot");
-      if (stepAfterSnapshot !== undefined) {
-        if (!supportsAfterSnapshot(stepAction, rawStep)) {
-          throw new Error(`batch step ${index}: afterSnapshot is not allowed on action "${stepAction}".`);
+      try {
+        validateBrowserSchema(rawStep, unifiedSchema, "Browser input");
+        rejectRenderFields(rawStep);
+        if (stepAction === "batch") throw new Error("Nested batch actions are not supported.");
+        if (!BATCH_ACTIONS.has(stepAction)) throw new Error(`Action "${stepAction}" is not allowed inside batch.`);
+        if (rawStep["target"] !== undefined || rawStep["node"] !== undefined || rawStep["backend"] !== undefined || rawStep["profile"] !== undefined) {
+          throw new Error("Cannot override target, node, backend, or profile.");
         }
-        assertObjectArguments(stepAfterSnapshot, afterSnapshotSchema, `Browser batch step ${index} afterSnapshot`);
+        validateBrowserActionOptions(stepAction, rawStep);
+        if (rawStep["afterSnapshot"] !== undefined && !supportsAfterSnapshot(stepAction, rawStep)) {
+          throw new Error(`afterSnapshot is not allowed on action "${stepAction}".`);
+        }
+        if (stepAction === "screenshot" || stepAction === "snapshot") imageSteps += 1;
+        if (stepAction === "cdp") {
+          const issue = cdpCommandIssue(parseCdpCommands(rawStep["commands"]));
+          if (issue !== undefined) throw new Error(issue);
+          if (!hasTab && rawStep["targetId"] === undefined) throw new Error("cdp requires targetId.");
+          if (rawStep["maxChars"] !== undefined) requiredInteger(rawStep, "maxChars", 500, 20_000);
+        }
+        if (stepAction === "read") browserReadSource(rawStep, hasTab);
+        if (stepAction === "extract") validateExtractSpec(requiredRecord(rawStep, "extract") as unknown as BrowserExtractSpec);
+        if (stepAction === "responseBody") requiredString(rawStep, "url", 4_096);
+        if (stepAction === "navigate" || (stepAction === "open" && rawStep["url"] !== undefined)) {
+          agentUrl(requiredString(rawStep, "url", 8_192));
+        }
+        const request = stepAction === "act" ? requiredRecord(rawStep, "request") : undefined;
+        if (stepAction !== "tabs") hasTab = stepAction !== "close" && request?.["kind"] !== "close";
+      } catch (error) {
+        throw new Error(`Browser batch step ${index}: ${error instanceof Error ? error.message : String(error)}`);
       }
       steps.push(input["profile"] === undefined ? rawStep : { ...rawStep, profile: input["profile"] });
     }

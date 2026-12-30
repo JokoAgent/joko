@@ -2158,6 +2158,36 @@ describe("BrowserToolBridgeProvider batch, cdp, read, and afterSnapshot", () => 
     expect(acquireAgentLease).not.toHaveBeenCalled();
   });
 
+  it("preflights nested values, action options and document reads before a batch can click", async () => {
+    const { bridge, browser } = fixture();
+    const click = { action: "act", request: { kind: "click", selector: "#send" } };
+    for (const last of [
+      { ...click, afterSnapshot: { maxChars: 50 } },
+      { ...click, afterSnapshot: { compact: "yes" } },
+      { action: "act", request: { kind: "click", doubleClick: "yes" } },
+      { action: "act" },
+      { action: "read", frame: "#nested" },
+      { action: "read", label: "two", pages: ["https://a.test/", "https://b.test/"] },
+      { action: "read", keep: true },
+      { action: "extract", fields: { url: "a@href" } },
+      { action: "tabs", proxyServer: "https://proxy.test/" },
+      { action: "snapshot", pages: ["https://example.test/"] },
+      { action: "snapshot", commands: [{ method: "DOM.getDocument" }] }
+    ]) {
+      await expect(bridge.callTool("browser", {
+        action: "batch", targetId: "page-1", steps: [click, last]
+      })).rejects.toThrow(/batch step 1/i);
+    }
+    await expect(bridge.callTool("browser", {
+      action: "batch", targetId: "page-1", steps: [click], afterSnapshot: { timeoutMs: 0 }
+    })).rejects.toThrow(/afterSnapshot/u);
+    await expect(bridge.callTool("browser", {
+      ...click, targetId: "page-1", afterSnapshot: { maxChars: 50 }
+    })).rejects.toThrow(/afterSnapshot/u);
+    expect(browser.act).not.toHaveBeenCalled();
+    expect(browser.snapshot).not.toHaveBeenCalled();
+  });
+
   it("executes batch steps with targetId propagation, fail-fast stopping, and rejects invalid batch shapes", async () => {
     const { bridge, browser } = fixture();
     await expect(bridge.callTool("browser", {
