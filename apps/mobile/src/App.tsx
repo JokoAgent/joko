@@ -5042,6 +5042,7 @@ export function NewTaskScreen({ colors, state, locale, onBack, onCreated, onImpo
       key={worktreeOwnerKey ?? `retained-${profileId}-${draft.targetId}`} ownerKey={worktreeOwnerKey}
       value={draft.worktree} colors={colors} locale={locale}
       onDemandBlocked={onDemandBlocked}
+      branchSync={sourceRef => client.newTaskBranchSync?.(draft.targetId, sourceRef)}
       disabled={!worktreeOwnerKey || state.busy || attachmentBusy || voice.busy || retained !== undefined || pendingCreate}
       load={signal => client.loadNewTaskWorktree(draft.targetId, signal)} onChange={worktree => patchDraft({ worktree })} />}
     <Field label={mobileMessage(locale, "newTask.name")} value={draft.name} onChange={(name) => patchDraft({ name })}

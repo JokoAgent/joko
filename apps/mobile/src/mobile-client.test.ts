@@ -4,6 +4,7 @@ import { TimestampSchema } from "@bufbuild/protobuf/wkt";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex } from "@noble/hashes/utils.js";
 import { ModelGroupFavoritesSchema, ModelSourceKind, ModelSourceDescriptorSchema, SetSessionRuntimeMutationSchema, TaskShareRuntimeControlSchema, QuestionRequestSchema, MessageBlockSchema } from "@joko/contracts";
+import { WorktreeBranchStatusSchema, WorktreeBranchSyncOperationSchema } from "@joko/contracts";
 import { RemoteHostSchema } from "@joko/contracts";
 import { PhoneDiagnosticDecision, PhoneDiagnosticRequestSchema, ResolvePhoneDiagnosticRequestResponseSchema } from "@joko/contracts";
 import { GetHostedAgentCatalogResponseSchema, ListProviderSharesResponseSchema, DecideProviderShareRequestResponseSchema, DecideProviderReshareResponseSchema,
@@ -10615,6 +10616,90 @@ describe("native mobile connection and operation ownership", () => {
     expect(drafts.newTask.readSync({ profileId: credential.profileId })).toEqual({
       targetId: "target", name: "Review", input: plainTextMobileComposerDraft("Keep this input"), worktree
     });
+  });
+
+  it("recovers only the original branch sync on the paired project after losing its response", async () => {
+    const network = projectedNetwork(automationAuthoringOwnerSnapshot), saved = memoryStorage(credential);
+    const drafts = memoryDraftStores(), signal = new AbortController().signal;
+    const source = "refs/heads/review", id = "branch-operation-771";
+    const status = create(WorktreeBranchStatusSchema, { branch: "review", remote: "origin", remoteBranch: "review", behind: 2, revision: "c".repeat(64) });
+    const entries = () => [...drafts.values].filter(([key]) => key.startsWith("joko.mobile.branch-sync."));
+    let persisted = "";
+    const sync = vi.fn(async () => { persisted = JSON.stringify(entries()); throw new ConnectError("Lost ack", Code.Unavailable); });
+    const operation = vi.fn(async () => create(WorktreeBranchSyncOperationSchema, { operationId: id, status: { ...status, behind: 0 }, updated: 2 }))
+      .mockResolvedValueOnce(create(WorktreeBranchSyncOperationSchema, { operationId: "another-operation", status }))
+      .mockResolvedValueOnce(create(WorktreeBranchSyncOperationSchema, { operationId: id, pending: true }));
+    const read = vi.fn(async () => status);
+    network.worktreeBranchRpc = vi.fn(() => ({ status: read, sync, operation }));
+    const app = client(network, saved.storage, undefined, undefined, () => id, undefined, drafts);
+    await app.start();
+    expect(app.newTaskBranchSync("target", "HEAD")).toBeUndefined();
+    const branch = app.newTaskBranchSync("target", source)!;
+    expect(network.worktreeBranchRpc).toHaveBeenCalledWith(credential, "target");
+    expect((await branch.read(signal)).status).toBe(status);
+    const updating = branch.sync(status, signal);
+    await expect(branch.sync(status, signal)).rejects.toThrow();
+    expect(await updating).toEqual({ unknown: true });
+    expect(sync).toHaveBeenCalledWith(source, status.revision, id, expect.any(AbortSignal));
+    expect(persisted).toContain(id);
+    expect(persisted).not.toContain(credential.authKey);
+    expect(persisted).not.toContain(source);
+    app.dispose();
+    await expect(branch.read(signal)).rejects.toThrow();
+    const reopened = client(network, saved.storage, undefined, undefined, () => "another-id", undefined, {
+      ...drafts, newTask: new MobileNewTaskDraftStore(drafts.newTask.driver) });
+    await reopened.start();
+    const original = reopened.newTaskBranchSync("target", source)!;
+    expect(await original.read(signal)).toEqual({ unknown: true });
+    await expect(original.sync(status, signal)).rejects.toThrow(/previous/);
+    expect(await original.read(signal)).toEqual({ pending: true });
+    expect(entries()).toHaveLength(1);
+    expect(await original.read(signal)).toMatchObject({ updated: 2, status: { behind: 0 } });
+    expect(entries()).toEqual([]);
+    expect(operation).toHaveBeenCalledTimes(3);
+    expect(operation).toHaveBeenCalledWith(id, expect.any(AbortSignal));
+    expect(sync).toHaveBeenCalledOnce();
+    expect(network.submit).not.toHaveBeenCalled();
+    reopened.dispose();
+  });
+
+  it("fences branch sync on an untrusted target, malformed status, refusal, storage failure or retired connection", async () => {
+    const trusted = clone(SnapshotSchema, automationAuthoringOwnerSnapshot);
+    const network = projectedNetwork(trusted), drafts = memoryDraftStores(), signal = new AbortController().signal;
+    const status = create(WorktreeBranchStatusSchema, { branch: "review", revision: "b".repeat(64) });
+    const sync = vi.fn(async () => { throw new ConnectError("Changed", Code.Aborted); });
+    const read = vi.fn(async () => status);
+    network.worktreeBranchRpc = vi.fn(() => ({ status: read, sync, operation: vi.fn() }));
+    const app = client(network, memoryStorage(credential).storage, undefined, undefined, () => "branch-operation", undefined, drafts);
+    await app.start();
+    const branch = app.newTaskBranchSync("target", "refs/heads/review")!;
+    await expect(branch.sync({ ...status, blocked: "diverged" }, signal)).rejects.toThrow();
+    await expect(branch.sync({ ...status, branch: "another" }, signal)).rejects.toThrow();
+    await expect(branch.sync({ ...status, revision: "" }, signal)).rejects.toThrow();
+    vi.spyOn(drafts.newTask.driver, "setItem").mockRejectedValueOnce(new Error("storage full"));
+    await expect(branch.sync(status, signal)).rejects.toThrow("storage full");
+    expect(sync).not.toHaveBeenCalled();
+    await expect(branch.sync(status, signal)).rejects.toThrow("Changed");
+    expect((await branch.read(signal)).status).toEqual(status);
+    trusted.workspaces[0]!.trusted = false;
+    expect(app.newTaskBranchSync("target", "refs/heads/review")).toBeUndefined();
+    await expect(branch.sync(status, signal)).rejects.toThrow();
+    trusted.workspaces[0]!.trusted = true;
+    let resume!: () => void;
+    const driver = drafts.newTask.driver;
+    const write = driver.setItem.bind(driver);
+    vi.mocked(driver.setItem).mockImplementationOnce(async (key, value) => {
+      await write(key, value);
+      await new Promise<void>(resolve => { resume = resolve; });
+    });
+    const update = branch.sync(status, signal);
+    await vi.waitFor(() => expect(resume).toBeDefined());
+    app.setForeground(false);
+    resume();
+    await expect(update).rejects.toThrow();
+    expect([...drafts.values.keys()].some(key => key.startsWith("joko.mobile.branch-sync."))).toBe(false);
+    expect(sync).toHaveBeenCalledOnce();
+    app.dispose();
   });
 
   it("retires a pending new-task Worktree lookup on background before loading its branches", async () => {

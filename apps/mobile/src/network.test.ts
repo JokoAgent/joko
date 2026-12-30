@@ -1,6 +1,8 @@
 import { create, fromBinary, toBinary } from "@bufbuild/protobuf";
 import { GetTaskModelGroupSwitchRequestSchema, GetTaskModelGroupSwitchResponseSchema } from "@joko/contracts";
 import { ProbeTargetWorktreeRequestSchema, ProbeTargetWorktreeResponseSchema, WorktreeEligibility } from "@joko/contracts";
+import { GetTargetWorktreeBranchStatusRequestSchema, GetTargetWorktreeBranchStatusResponseSchema, SyncTargetWorktreeBranchRequestSchema,
+  SyncTargetWorktreeBranchResponseSchema, GetWorktreeBranchSyncOperationRequestSchema, GetWorktreeBranchSyncOperationResponseSchema } from "@joko/contracts";
 import { ListTaskModelGroupsResponseSchema, PreviewTaskModelGroupRequestSchema, PreviewTaskModelGroupResponseSchema } from "@joko/contracts";
 import { mobileTaskModelGroupChoice } from "./mobile-task-model-groups";
 import { EventCursorSchema, GetProviderUsageRequestSchema, GetProviderUsageResponseSchema, GetUsageHistoryRequestSchema, GetUsageHistoryResponseSchema, JOKO_API_VERSION,
@@ -2090,6 +2092,39 @@ describe("mobile Automation paging", () => {
       response.targetId = "other";
       await expect(load()).rejects.toThrow(/another Target/);
       expect(reads).toEqual([false, true, true, true]);
+    } finally { fetcher.mockRestore(); }
+  });
+
+  it("reads branch sync status on the selected project, submits its exact revision and only polls by operation", async () => {
+    const credential: PairedCredential = { endpointPublicKey: mobileNetworkFixtureEndpointPublicKey, profileId: "profile", serverId: "server",
+      deviceId: "phone", connectionId: "connection", origin: "https://node.example", displayName: "Node", authKey: "fixture-only" };
+    const targetId = "project", sourceRef = "refs/remotes/origin/review", expectedRevision = "a".repeat(64), operationId = "branch-operation";
+    const status = { branch: sourceRef, remoteOnly: true, revision: expectedRevision, remote: "origin", remoteBranch: "review" };
+    const calls: string[] = [];
+    const fetcher = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      expect(new Headers(init?.headers).get("authorization")).toBe("Bearer fixture-only");
+      const method = String(input).split("/joko.v1.WorktreeService/")[1]!;
+      calls.push(method);
+      const body = new Uint8Array(init?.body as Uint8Array);
+      const reply = (bytes: Uint8Array) => new Response(Uint8Array.from(bytes), { headers: { "content-type": "application/proto" } });
+      if (method === "GetTargetWorktreeBranchStatus") {
+        expect(fromBinary(GetTargetWorktreeBranchStatusRequestSchema, body)).toMatchObject({ targetId, sourceRef });
+        return reply(toBinary(GetTargetWorktreeBranchStatusResponseSchema, create(GetTargetWorktreeBranchStatusResponseSchema, { status })));
+      }
+      if (method === "SyncTargetWorktreeBranch") {
+        expect(fromBinary(SyncTargetWorktreeBranchRequestSchema, body)).toMatchObject({ targetId, sourceRef, operationId, expectedRevision, rebase: false });
+        return reply(toBinary(SyncTargetWorktreeBranchResponseSchema, create(SyncTargetWorktreeBranchResponseSchema, { operation: { operationId, pending: true } })));
+      }
+      expect(fromBinary(GetWorktreeBranchSyncOperationRequestSchema, body).operationId).toBe(operationId);
+      return reply(toBinary(GetWorktreeBranchSyncOperationResponseSchema, create(GetWorktreeBranchSyncOperationResponseSchema,
+        { operation: { operationId, updated: 1, status } })));
+    });
+    try {
+      const api = mobileNetwork.worktreeBranchRpc!(credential, targetId), signal = new AbortController().signal;
+      expect(await api.status(sourceRef, signal)).toMatchObject(status);
+      expect(await api.sync(sourceRef, expectedRevision, operationId, signal)).toMatchObject({ pending: true, operationId });
+      expect(await api.operation(operationId, signal)).toMatchObject({ pending: false, status, updated: 1 });
+      expect(calls).toEqual(["GetTargetWorktreeBranchStatus", "SyncTargetWorktreeBranch", "GetWorktreeBranchSyncOperation"]);
     } finally { fetcher.mockRestore(); }
   });
 

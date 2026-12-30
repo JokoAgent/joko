@@ -46,6 +46,41 @@ async function createPinnedTask(fixture: RealPiSystemFixture) {
   return { owner, root, git, pin, sessionId, store, before, isolated };
 }
 
+it("fast-forwards the selected branch from a paired phone only after explicit sync and reads the original receipt", { timeout: 90_000 }, async () => {
+  const fixture = await RealPiSystemFixture.start({ workspaceTrusted: true });
+  let phone: Awaited<ReturnType<typeof createDispatchPhone>>["phone"] | undefined;
+  try {
+    const { git, pin, root } = await initializeProject(fixture);
+    const remote = join(fixture.rootDirectory, "upstream.git"), publisher = join(fixture.rootDirectory, "publisher");
+    await git("init", "--bare", remote);
+    await git("remote", "add", "origin", remote);
+    await git("push", "-u", "origin", "main");
+    await git("clone", "--branch", "main", remote, publisher);
+    await writeFile(join(publisher, "README.md"), "phone-upstream-8532\n");
+    await git("-C", publisher, "-c", "user.name=Publisher", "-c", "user.email=publisher@example.test", "commit", "-am", "Upstream");
+    await git("-C", publisher, "push", "origin", "main");
+    const head = await git("-C", publisher, "rev-parse", "HEAD");
+    phone = (await createDispatchPhone()).phone;
+    await phone.start();
+    const name = "Branch phone", targetId = "workspace-real-pi", source = "refs/heads/main";
+    const challenge = await phone.requestPairing(fixture.baseUrl, name);
+    await phone.pair(fixture.baseUrl, fixture.pairingCode(challenge), name);
+    const api = phone.newTaskBranchSync(targetId, source)!;
+    const signal = AbortSignal.timeout(45_000);
+    const { status } = await api.read(signal);
+    expect(status).toMatchObject({ branch: "main", remote: "origin", remoteBranch: "main", ahead: 0, behind: 0 });
+    expect(await git("rev-parse", "origin/main")).toBe(pin);
+    expect(await git("rev-parse", "HEAD")).toBe(pin);
+    expect((await api.sync(status!, signal)).pending).toBe(true);
+    const result = await waitFor(() => api.read(signal), row => !row.pending, "paired phone branch update", 40_000);
+    expect(result).toMatchObject({ updated: 1, status: { branch: "main", behind: 0 } });
+    expect(await git("rev-parse", "HEAD")).toBe(head);
+    expect(await readFile(join(root, "README.md"), "utf8")).toBe("phone-upstream-8532\n");
+    expect((await phone.loadNewTaskWorktree(targetId)).sources.find(row => row.ref === source)?.commit).toBe(head);
+    expect(fixture.application.store.listSessions({ targetId })).toHaveLength(0);
+  } finally { phone?.dispose(); await fixture.close(); }
+});
+
 it("creates a pinned on-demand task from the paired phone and delivers one original Pi input without a checkout", { timeout: 125_000 }, async () => {
   const requests: string[] = [];
   const fixture = await RealPiSystemFixture.start({ workspaceTrusted: true, providerResponder: ({ request }) => {

@@ -1,6 +1,7 @@
 import { remoteDesktopPeerKey } from "./remote-desktop-peer";
 import { Code, ConnectError, createClient, type Interceptor, type Transport } from "@connectrpc/connect";
 import { mapSparseProfiles, type WorktreeSparseCatalog } from "@joko/contracts";
+import type { MobileBranchRpc } from "./mobile-worktree-branch";
 import { createProjectCreationClient, type ProjectCreationClient } from "@joko/connection-transport";
 import { isViewedPartnerReply, type ViewedPartnerPrivateThread, type ViewedPartnerReply } from "@joko/contracts";
 import type { DiscoverNativeSessionsResponse, NativeSessionCandidate } from "@joko/contracts";
@@ -589,6 +590,7 @@ export interface MobileNetwork {
   probeTargetWorktree(credential: PairedCredential, targetId: string, signal?: AbortSignal, includeSparseProfiles?: boolean): Promise<MobileTargetWorktreeProbe>;
   readSessionArchivePreview(credential: PairedCredential, sessionId: string, signal?: AbortSignal): Promise<SessionArchivePreview>;
   listTargetWorktreeSources(credential: PairedCredential, targetId: string, signal?: AbortSignal): Promise<readonly MobileTargetWorktreeSource[]>;
+  worktreeBranchRpc?(credential: PairedCredential, targetId: string): MobileBranchRpc;
   downloadBlob(credential: PairedCredential, blob: BlobRef, signal?: AbortSignal): Promise<VerifiedBlobDownload>;
   readCachedBlob?(profile: MobileConnectionProfile, blob: BlobRef, signal?: AbortSignal): Promise<VerifiedBlobDownload | undefined>;
   readCachedImageThumbnail?(profile: MobileConnectionProfile, blob: BlobRef, edge: 256 | 1024, signal?: AbortSignal): Promise<ImageThumbnail | undefined>;
@@ -3553,6 +3555,16 @@ export const mobileNetwork: MobileNetwork = {
       ...(response.onDemandAvailable && { onDemandAvailable: true }),
       ...(includeSparseProfiles && response.sparseProfiles && { sparseProfiles: mapSparseProfiles(response.sparseProfiles) }),
       canRefreshRemote: response.canRefreshRemote
+    };
+  },
+  worktreeBranchRpc(credential, targetId) {
+    const service = createClient(WorktreeService, credentialTransport(credential));
+    return {
+      status: async (sourceRef, signal) => (await service.getTargetWorktreeBranchStatus({ targetId, sourceRef }, options(signal))).status,
+      sync: async (sourceRef, expectedRevision, operationId, signal) => (await service.syncTargetWorktreeBranch({
+        targetId, sourceRef, expectedRevision, operationId
+      }, options(signal))).operation,
+      operation: async (operationId, signal) => (await service.getWorktreeBranchSyncOperation({ operationId }, options(signal))).operation
     };
   },
   async listTargetWorktreeSources(credential, targetId, signal) {

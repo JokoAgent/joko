@@ -2,6 +2,9 @@
 import { act, createElement, useState, type ComponentProps } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { create } from "@bufbuild/protobuf";
+import { WorktreeBranchStatusSchema } from "@joko/contracts";
+import type { MobileBranchSync } from "./mobile-worktree-branch";
 import { MobileNewTaskWorktree } from "./MobileNewTaskWorktree";
 import type { MobileAutomationWorktreeProof } from "./mobile-automation-authoring";
 import type { MobileNewTaskWorktree as WorktreeSelection } from "./new-task-draft-store";
@@ -10,6 +13,8 @@ import type { MobileNewTaskWorktree as WorktreeSelection } from "./new-task-draf
 vi.mock("react-native", async () => {
   const React = await import("react");
   return { StyleSheet: { create: (value: unknown) => value },
+    TextInput: ({ accessibilityLabel, value, onChangeText }: { accessibilityLabel: string; value: string; onChangeText(text: string): void }) =>
+      React.createElement("input", { "aria-label": accessibilityLabel, value, onInput: (event: React.FormEvent<HTMLInputElement>) => onChangeText(event.currentTarget.value) }),
     View: ({ children, testID }: { children: React.ReactNode; testID?: string }) => React.createElement("div", { "data-testid": testID }, children),
     Text: ({ children, accessibilityRole }: { children: React.ReactNode; accessibilityRole?: string }) => React.createElement("span", { role: accessibilityRole }, children),
     Pressable: ({ children, accessibilityLabel, accessibilityRole, accessibilityState, disabled, onPress }: {
@@ -21,7 +26,7 @@ vi.mock("react-native", async () => {
 const colors = { border: "#ddd", surface: "#fff", brandBackground: "#efe", ink: "#111", negative: "#900", muted: "#666" };
 const changed = vi.fn();
 let root: Root, host: HTMLDivElement;
-type Props = Pick<ComponentProps<typeof MobileNewTaskWorktree>, "ownerKey" | "load" | "onDemandBlocked">;
+type Props = Pick<ComponentProps<typeof MobileNewTaskWorktree>, "ownerKey" | "load" | "onDemandBlocked" | "branchSync">;
 function Harness(props: Props) {
   const [value, setValue] = useState<WorktreeSelection>();
   return createElement(MobileNewTaskWorktree, { ...props, value, colors, locale: "en", disabled: false,
@@ -97,6 +102,57 @@ it("keeps the selected on-demand mode through branch edits and capability loss u
   expect(changed).toHaveBeenLastCalledWith({ refreshRemote: true, sourceRef: "refs/heads/review" });
   expect(host.querySelector('[role="alert"]')).toBeNull();
   expect(host.querySelector('[aria-label="Check out on demand"]')).toBeNull();
+});
+
+it("searches branches and checks the original pending sync without changing the saved source or sending a second request", async () => {
+  vi.useFakeTimers();
+  try {
+    const status = create(WorktreeBranchStatusSchema, { branch: "review", remote: "origin", remoteBranch: "review", behind: 3, revision: "a".repeat(64) });
+    const read = vi.fn<MobileBranchSync["read"]>().mockResolvedValueOnce({ status })
+      .mockResolvedValue({ status: { ...status, behind: 0 }, updated: 3 });
+    const sync = vi.fn<MobileBranchSync["sync"]>().mockResolvedValue({ pending: true });
+    const load = vi.fn(async () => ({ ...proof("main"), sources: [...proof("main").sources, ...proof("review").sources] }));
+    await render({ ownerKey: "node", load, branchSync: ownerKey => ({ ownerKey, read, sync }) });
+    await press("Isolated Worktree");
+    const field = host.querySelector<HTMLInputElement>('input[aria-label="Find a branch or commit"]')!;
+    await act(async () => { field.value = "VIEW"; field.dispatchEvent(new Event("input", { bubbles: true })); });
+    expect(host.querySelector('[aria-label="main"]')).toBeNull();
+    await press("review");
+    expect(host.textContent).toContain("review → origin/review");
+    expect(host.textContent).toContain("Behind 3");
+    const button = host.querySelector<HTMLButtonElement>('[aria-label="Sync branch"]')!;
+    await act(async () => { button.click(); button.click(); });
+    expect(sync).toHaveBeenCalledOnce();
+    expect(sync).toHaveBeenCalledWith(status, expect.any(AbortSignal));
+    await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+    expect(host.textContent).toContain("Commits synced · 3");
+    expect(load).toHaveBeenCalledTimes(2);
+    expect(read).toHaveBeenCalledTimes(2);
+    expect(changed).toHaveBeenLastCalledWith({ refreshRemote: false, sourceRef: "refs/heads/review" });
+    expect(changed).toHaveBeenCalledTimes(2);
+  } finally { vi.useRealTimers(); }
+});
+
+it("retires the original branch sync on selection change and blocks diverged and missing upstreams", async () => {
+  const sync = vi.fn<MobileBranchSync["sync"]>();
+  const status = create(WorktreeBranchStatusSchema, { branch: "review", revision: "b".repeat(64), remote: "origin", remoteBranch: "review" });
+  let finish!: (value: { status: typeof status }) => void, original!: AbortSignal;
+  const read = vi.fn<MobileBranchSync["read"]>()
+    .mockImplementationOnce(signal => { original = signal; return new Promise(resolve => { finish = resolve; }); })
+    .mockResolvedValueOnce({ status: { ...status, blocked: "diverged", conflictFiles: ["original.ts"] } })
+    .mockResolvedValueOnce({ status: { ...status, blocked: "missing-remote" } }).mockResolvedValue({ status });
+  await render({ ownerKey: "node", load: async () => ({ ...proof("main"), sources: [...proof("main").sources, ...proof("review").sources] }),
+    branchSync: ownerKey => ({ ownerKey, read, sync }) });
+  await press("Isolated Worktree"); await press("main"); await press("review");
+  expect(original.aborted).toBe(true);
+  await act(async () => finish({ status: { ...status, branch: "main" } }));
+  expect(host.textContent).toContain("branches have diverged");
+  expect(host.textContent).toContain("original.ts");
+  expect(host.querySelector<HTMLButtonElement>('[aria-label="Sync branch"]')!.disabled).toBe(true);
+  await press("Refresh status"); await press("Refresh status");
+  expect(host.textContent).toContain("upstream branch could not be found");
+  expect(host.querySelector<HTMLButtonElement>('[aria-label="Sync branch"]')!.disabled).toBe(true);
+  expect(sync).not.toHaveBeenCalled();
 });
 
 it("cancels an old owner's lookup and never adopts its branches into the next project", async () => {

@@ -44,6 +44,7 @@ import { MobileNewTaskModelMemory, type MobileNewTaskSourceSelection } from "./m
 import { mobileTaskModelGroupChoice, type MobileTaskModelGroupChoice, type MobileTaskModelGroupMedia, type MobileTaskModelGroupTransport } from "./mobile-task-model-groups";
 import type { MobileNewTaskGroup } from "./new-task-draft-store";
 import { matchesMobileReservation, mobileCheckoutRequiresDirectory, mobileCheckoutReservation } from "./mobile-checkout-reservation";
+import { mobileWorktreeBranch, type MobileBranchSync } from "./mobile-worktree-branch";
 import { NativeSessionCandidateState, type NativeSessionCandidate } from "@joko/contracts";
 import { nativeAttachDigest, nativeAttachMutation, nativeAttachReceiptMatches, nativeReferenceDigest,
   type MobileNativeSessionBrowser } from "./mobile-native-attach";
@@ -12555,6 +12556,20 @@ export class MobileClient {
       && candidate.targetId === targetId);
     return key && target?.location?.kind.case === "serviceNode" && workspace?.kind === WorkspaceKind.USER_PROJECT
       ? `${key}\u001fnew-task-worktree\u001f${this.#epoch}` : undefined;
+  }
+
+  readonly #branchWrites = new Set<string>();
+
+  newTaskBranchSync(targetId: string, sourceRef: string): MobileBranchSync | undefined {
+    const ownerKey = this.newTaskWorktreeOwnerKey(targetId), credential = this.#credential, driver = this.newTaskDrafts?.driver;
+    const rpc = this.network.worktreeBranchRpc, lifetime = this.#abort?.signal;
+    const allowed = () => !this.#joinedTask && this.#state.owner?.scope?.kind.case === "owner"
+      && this.#newTaskAuthority(targetId, this.#state.owner)?.workspace?.trusted === true;
+    if (!ownerKey || !credential || !driver || !rpc || !lifetime || !allowed() || sourceRef.length > 1024
+      || !/^refs\/(heads|remotes)\/[^\p{Cc}\u2028\u2029]+$/u.test(sourceRef)) return;
+    return mobileWorktreeBranch({ ownerKey, sourceRef, lifetime, driver, rpc: rpc.call(this.network, credential, targetId),
+      scope: JSON.stringify([mobileCredentialKey(credential), targetId]), newId: this.newId, writes: this.#branchWrites,
+      current: () => credential === this.#credential && allowed() && this.newTaskWorktreeOwnerKey(targetId) === ownerKey });
   }
 
   async loadNewTaskWorktree(targetId: string, signal?: AbortSignal): Promise<MobileAutomationWorktreeProof> {

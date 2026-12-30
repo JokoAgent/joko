@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import { resolveSparseProfile, sameSparseProfile, sparseProfileUnavailable } from "@joko/contracts";
-import { Pressable, StyleSheet, Text, View } from "react-native";
+import { Pressable, StyleSheet, Text, TextInput, View } from "react-native";
+import { MobileWorktreeBranchSync } from "./MobileWorktreeBranchSync";
+import type { MobileBranchSync } from "./mobile-worktree-branch";
 import type { MobileAutomationWorktreeProof } from "./mobile-automation-authoring";
 import { mobileAutomationWorktreeEligibilityLabel } from "./mobile-automation-presentation";
 import type { MobileSupportedLocale } from "./mobile-locale-preference";
@@ -9,13 +11,14 @@ import type { MobilePartnersColors } from "./MobilePartnersScreen";
 import type { MobileNewTaskWorktree as WorktreeSelection } from "./new-task-draft-store";
 import { mobileRadius } from "./mobile-surface-style";
 
-export function MobileNewTaskWorktree({ ownerKey, value, load, onChange, disabled, onDemandBlocked, colors, locale }: {
+export function MobileNewTaskWorktree({ ownerKey, value, load, onChange, disabled, onDemandBlocked, branchSync, colors, locale }: {
   readonly ownerKey: string | undefined;
   readonly value: WorktreeSelection | undefined;
   readonly load: (signal: AbortSignal) => Promise<MobileAutomationWorktreeProof>;
   readonly onChange: (value: WorktreeSelection | undefined) => void;
   readonly disabled: boolean;
   readonly onDemandBlocked?: boolean;
+  readonly branchSync?: (sourceRef: string) => MobileBranchSync | undefined;
   readonly colors: Pick<MobilePartnersColors, "border" | "surface" | "brandBackground" | "ink" | "negative" | "muted">;
   readonly locale: MobileSupportedLocale;
 }) {
@@ -25,6 +28,7 @@ export function MobileNewTaskWorktree({ ownerKey, value, load, onChange, disable
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [reload, setReload] = useState(0);
+  const [query, setQuery] = useState("");
   useEffect(() => {
     const controller = new AbortController();
     setProof(undefined); setError(""); setLoading(ownerKey !== undefined);
@@ -36,6 +40,13 @@ export function MobileNewTaskWorktree({ ownerKey, value, load, onChange, disable
     return () => controller.abort();
   }, [ownerKey, reload]);
   const locked = disabled || !ownerKey || loading;
+  const needle = query.trim().toLocaleLowerCase();
+  const sources = proof?.sources.filter(source => !needle || [source.displayName, source.ref, source.commit]
+    .some(field => field.toLocaleLowerCase().includes(needle))) ?? [];
+  const selectedRef = value?.sourceRef ?? proof?.sources.find(source => source.current && !source.remote)?.ref;
+  const branch = ownerKey && proof?.eligibility === "eligible" && selectedRef && proof.sources.some(source => source.ref === selectedRef)
+    ? branchSync?.(selectedRef) : undefined;
+  const search = locale === "zh-CN" ? "查找分支或提交" : "Find a branch or commit";
   const catalog = proof?.sparseProfiles;
   const defaultProfile = resolveSparseProfile(catalog, undefined);
   const missing = !!proof && sparseProfileUnavailable(catalog, value?.sparseProfile);
@@ -49,13 +60,18 @@ export function MobileNewTaskWorktree({ ownerKey, value, load, onChange, disable
     </Pressable>;
   return <View style={styles.section} testID="newTask.worktree">
     {choice(mobileMessage(locale, "automation.editor.worktree"), value !== undefined,
-      () => onChange(value ? undefined : { refreshRemote: false, ...(defaultProfile && { sparseProfile: defaultProfile }) }),
+      () => { setQuery(""); onChange(value ? undefined : { refreshRemote: false, ...(defaultProfile && { sparseProfile: defaultProfile }) }); },
       !value && proof?.eligibility !== "eligible")}
     {choice(mobileMessage(locale, loading ? "automation.editor.worktreeLoading" : "automation.editor.worktreeReload"),
       undefined, () => setReload(current => current + 1))}
     {error && <Text accessibilityRole="alert" style={{ color: colors.negative }}>{error}</Text>}
     {proof && proof.eligibility !== "eligible" && <Text style={{ color: colors.muted }}>
       {mobileAutomationWorktreeEligibilityLabel(locale, proof.eligibility)}</Text>}
+    {branch && <MobileWorktreeBranchSync key={branch.ownerKey} api={branch} disabled={locked} colors={colors} locale={locale}
+      onUpdated={async signal => {
+        const fresh = await latest.current(signal);
+        if (!signal.aborted && ownerKey) setProof({ owner: ownerKey, proof: fresh });
+      }} />}
     {value && <>
       {(proof?.onDemandAvailable || value.onDemand) && <>
         {choice(mobileMessage(locale, "newTask.checkout.immediate"), !value.onDemand, () => {
@@ -73,9 +89,18 @@ export function MobileNewTaskWorktree({ ownerKey, value, load, onChange, disable
         && <Text accessibilityRole="alert" style={{ color: colors.negative }}>{value.sourceRef} · {mobileMessage(locale, "common.unavailable")}</Text>}
       {choice(mobileMessage(locale, "automation.editor.defaultSource"), value.sourceRef === undefined,
         () => onChange({ ...value, sourceRef: undefined }), proof?.eligibility !== "eligible")}
-      {proof?.sources.map(source => <View key={source.ref}>
+      {!!proof?.sources.length && <TextInput accessibilityLabel={search} placeholder={search} placeholderTextColor={colors.muted}
+        autoCapitalize="none" autoCorrect={false} value={query} editable={!locked} onChangeText={setQuery}
+        style={[styles.choice, { color: colors.ink, backgroundColor: colors.surface, borderColor: colors.border }]} />}
+      {!!needle && !sources.length && <Text style={{ color: colors.muted }}>{locale === "zh-CN" ? "未找到匹配分支" : "No matching branches"}</Text>}
+      {sources.map(source => <View key={source.ref}>
         {choice(source.displayName, value.sourceRef === source.ref, () => onChange({ ...value, sourceRef: source.ref }),
-          proof?.eligibility !== "eligible")}</View>)}
+          proof?.eligibility !== "eligible")}
+        <Text style={[styles.mono, { color: colors.muted }]}>
+          {source.current ? (locale === "zh-CN" ? "当前 · " : "Current · ") : source.remote ? (locale === "zh-CN" ? "远端 · " : "Remote · ") : ""}
+          {source.commit.slice(0, 10)}
+        </Text>
+      </View>)}
       {choice(mobileMessage(locale, "automation.editor.refreshRemote"), value.refreshRemote,
         () => onChange({ ...value, refreshRemote: !value.refreshRemote }), proof?.canRefreshRemote !== true)}
       {proof?.eligibility === "eligible" && (missing || !!catalog?.profiles.length) && <>
@@ -99,4 +124,5 @@ export function MobileNewTaskWorktree({ ownerKey, value, load, onChange, disable
 }
 
 const styles = StyleSheet.create({ section: { gap: 8, paddingHorizontal: 16 },
+  mono: { fontFamily: "monospace", fontSize: 13, lineHeight: 20 },
   choice: { minHeight: 44, borderWidth: 1, borderRadius: mobileRadius.control, padding: 12, justifyContent: "center" }, disabled: { opacity: 0.45 } });

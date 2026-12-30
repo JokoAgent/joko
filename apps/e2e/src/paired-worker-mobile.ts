@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { vi } from "vitest";
 import type { CollaborationDraftLead, CollaborationGoal, DevicePeerDescriptor, DevicePeerRouteIdentity, GetPairedWorkerOperationRequest,
   GetPairedWorkerOperationResponse, ListCollaborationExecutionTargetsResponse, ManagePairedWorkerRequest, ManagePairedWorkerResponse,
-  Snapshot, WorkerDispatchApi, WorkspaceEntry } from "@joko/contracts";
+  Snapshot, WorkerDispatchApi, WorkspaceEntry, WorktreeBranchStatus } from "@joko/contracts";
 import type { PairedClient } from "./connect-clients.js";
 import type { RealPiSystemFixture } from "./real-pi-fixture.js";
 
@@ -47,6 +47,10 @@ interface DispatchPhone {
   select(sessionId: string): Promise<void>;
   selectNewTaskModel(targetId: string, model: { backendId: string; providerId: string; modelId: string; fastMode: boolean }): Promise<string>;
   loadNewTaskWorktree(targetId: string): Promise<{ onDemandAvailable?: boolean; sources: { ref: string; commit: string }[] }>;
+  newTaskBranchSync(targetId: string, sourceRef: string): {
+    read(signal: AbortSignal): Promise<{ status?: WorktreeBranchStatus; pending?: boolean; updated?: number }>;
+    sync(status: WorktreeBranchStatus, signal: AbortSignal): Promise<{ pending?: boolean; updated?: number }>;
+  } | undefined;
   create(targetId: string, name: string, input: unknown, objective: undefined, collaboration: undefined, uploads: undefined,
     worktree: { onDemand: true; sourceRef: string; refreshRemote: boolean }): Promise<{ sessionId?: string; created: boolean; sent: boolean }>;
   refresh(): Promise<void>;
