@@ -21,7 +21,14 @@ afterEach(async ({ task }) => {
     await mkdir(evidenceDirectory, { recursive: true }); const page = browser.contexts()[0]?.pages()[0];
     await page?.screenshot({ path: resolve(evidenceDirectory, "groups-web-failed.png"), fullPage: true });
   }
-  await browser?.close(); browser = undefined; await fixture?.close({ removeRoot: true }); fixture = undefined;
+  try {
+    // Let intercepted responses and their assertions finish while the request context is still live.
+    for (const context of browser?.contexts() ?? []) {
+      for (const page of context.pages()) await page.unrouteAll({ behavior: "wait" });
+    }
+  } finally {
+    await browser?.close(); browser = undefined; await fixture?.close({ removeRoot: true }); fixture = undefined;
+  }
 });
 
 async function verifyGroupPhoto(page: Page, settings: Locator, readGroup: () => Promise<{ avatarSha256?: string } | undefined>) {
@@ -371,8 +378,8 @@ mountedIt("opens a local group from the ordinary Partners page and submits its d
     }
     const response = await route.fetch();
     expect(response.status()).toBe(200);
-    acknowledged.push(read.throughSequence);
     await route.fulfill({ response });
+    acknowledged.push(read.throughSequence);
   });
   await page.locator(".partner-groups-section").getByRole("button", { name: /Local meeting board/u }).click();
   await page.getByRole("heading", { name: "Local meeting board", exact: true }).waitFor();
@@ -398,6 +405,10 @@ mountedIt("opens a local group from the ordinary Partners page and submits its d
       && message.attachments.some(file => file.name === "minutes.txt")) === true,
     "the local group's user message and dropped file");
   expect(saved.detail?.group?.id).toBe(group!.id);
+  const delivered = saved.detail!.messages.find(message => message.content === "@Aster keep this local"
+    && message.attachments.some(file => file.name === "minutes.txt"))!;
+  expect(delivered.sequence).toBeGreaterThan(seen.message!.sequence);
+  await expect.poll(() => acknowledged.some(sequence => sequence >= delivered.sequence), { timeout: 15_000 }).toBe(true);
   expect((await manager.clients.partnerNetwork.listPartnerNetwork({})).rooms).toHaveLength(0);
 }, 120_000);
 
