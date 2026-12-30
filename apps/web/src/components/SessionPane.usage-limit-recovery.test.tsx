@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { act } from "react";
+import { act, startTransition, Suspense } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { AppController } from "../controller.js";
@@ -48,13 +48,15 @@ const model = { providerId: "original-provider", modelId: "original-model", fast
 const profile = { id: "profile-one", serverId: "server-one", deviceId: "device-one", name: "Local", origin: "https://localhost" };
 
 it.each([
+  { change: "the next Pi history render suspends before the click", earlyReceipt: false, stalePaneAtClick: true, suspend: true, expectedRetry: true },
+  { change: "a suspended Pi history render replaces the failed Operation", earlyReceipt: false, stalePaneAtClick: true, suspend: true, replacement: true, expectedRetry: false },
   { change: "the visible pane trails the current task at the click", earlyReceipt: false, stalePaneAtClick: true, expectedRetry: true },
   { change: "gateway moves before Web commits", earlyReceipt: true, expectedRetry: true },
   { change: "Web moves before the original receipt", earlyReceipt: false, expectedRetry: true },
   { change: "history reloads without a runtime change", earlyReceipt: false, sameGeneration: true, expectedRetry: false },
   { change: "a different failed Operation appears", earlyReceipt: false, replacement: true, expectedRetry: false },
   { change: "the document retires during history reload", earlyReceipt: false, retire: true, expectedRetry: false }
-])("revalidates the original quota click when $change", async ({ earlyReceipt, replacement, retire, expectedRetry, sameGeneration, stalePaneAtClick }) => {
+])("revalidates the original quota click when $change", async ({ earlyReceipt, replacement, retire, expectedRetry, sameGeneration, stalePaneAtClick, suspend }) => {
   let finishOriginal!: (result: FailedInputModelRead) => void;
   const originalReceipt = new Promise<FailedInputModelRead>(resolve => { finishOriginal = resolve; });
   const read = vi.fn<NonNullable<AppController["readFailedInputModel"]>>()
@@ -66,7 +68,10 @@ it.each([
     getArtifactUrl: vi.fn(async () => "blob:artifact"), releaseArtifactUrl: vi.fn(),
     getPortableReplacementCleanup: vi.fn(async () => undefined)
   };
-  const render = (generation: bigint, timeline: readonly TimelineItemView[], timelineHistoryLoading = false, snapshotGeneration = generation) => {
+  const pending = new Promise<never>(() => {});
+  const Pause = vi.fn((): never => { throw pending; });
+  const render = (generation: bigint, timeline: readonly TimelineItemView[], timelineHistoryLoading = false,
+    snapshotGeneration = generation, pause = false) => {
     const current = { ...session, generation };
     const controller = { ...methods, state: {
       ready: true, connectionState: "connected", connectionGeneration: 3, navigationRevision: 1,
@@ -74,18 +79,28 @@ it.each([
       route: { kind: "session", sessionId: session.id }, preferences: DEFAULT_UI_PREFERENCES,
       effectiveLocale: "en", extensionNotifications: []
     } } as unknown as AppController;
-    return act(async () => root.render(<SessionPane
+    const pane = <Suspense fallback={null}><SessionPane
       controller={controller} session={current} backend={backend} models={[]} timeline={timeline}
       timelineHasEarlier={false} timelineHistoryLoading={timelineHistoryLoading} onLoadEarlierTimeline={async () => undefined}
       extensionWidgets={[]} extensionStatuses={[]} queue={[]} extraDirectories={[]} resources={[]} commandRefreshSignal={[]}
       remainingInteractions={0} navigationOpen={false} inspectorOpen={false} t={key => key}
       runAction={(_key, action) => { void action(); }} onOpenNavigation={() => undefined} onOpenInspector={() => undefined}
       onRename={() => undefined} onArchive={() => undefined} onDelete={() => undefined}
-    />));
+    />{pause && <Pause />}</Suspense>;
+    return act(async () => {
+      if (pause) startTransition(() => root.render(pane));
+      else root.render(pane);
+    });
   };
-  await render(1n, [quotaError], false, stalePaneAtClick ? 2n : 1n);
+  await render(1n, [quotaError], false, stalePaneAtClick && !suspend ? 2n : 1n);
   const button = [...host.querySelectorAll("button")].find(candidate => candidate.textContent === "errorTail.scheduleAfterReset");
   expect(button).toBeDefined();
+  if (suspend) {
+    await render(2n, [], true, 2n, true);
+    expect(Pause).toHaveBeenCalled();
+    expect(button!.isConnected).toBe(true);
+    expect(button!.closest("main")?.dataset.inputSessionGeneration).toBe("1");
+  }
   await act(async () => button!.click());
   const firstReads = stalePaneAtClick ? [] : [[session.id, 1n, input]];
   expect(read.mock.calls).toEqual(firstReads);

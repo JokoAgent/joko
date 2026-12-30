@@ -1276,8 +1276,13 @@ function SessionPaneContent({ controller, session, target, backend, reviewReadOn
     ? findFailedInputUsageLimit(session.id, recoveryPresentationTimeline, queue)
     : undefined;
   const usageLimitSource = errorTailUsageLimitRecovery === null ? historyUsageLimitRecovery?.item : errorTailProjection?.item;
-  const usageLimitSourceRef = useRef(usageLimitSource);
-  usageLimitSourceRef.current = usageLimitSource;
+  // A cold attach can suspend while the previous pane is still interactive.
+  // Only a committed history window can replace the visible recovery action.
+  const usageLimitSourceRef = useRef<TimelineItemView | undefined>(undefined);
+  useLayoutEffect(() => {
+    usageLimitSourceRef.current = usageLimitSource;
+    return () => { usageLimitSourceRef.current = undefined; };
+  }, [usageLimitSource]);
   const taskModelsApi = controller.state.snapshot.settings.taskModelGroupsAvailable === true
     && !guest && !reviewReadOnly && !running && !session.archived
     ? controller.providerGroups?.taskModels : undefined;
