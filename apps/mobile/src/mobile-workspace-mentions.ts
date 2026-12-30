@@ -10,6 +10,7 @@ import {
 } from "@joko/contracts";
 import {
   canonicalWorkspacePath,
+  resolveMobileTaskWorkspace,
   sortWorkspaceEntries,
   workspaceBasename,
   workspaceParentPath
@@ -112,29 +113,14 @@ export function createMobileWorkspaceMentionControls(
   detail: Snapshot | undefined,
   selectedId: string | undefined
 ): MobileWorkspaceMentionControls | undefined {
-  if (!authorityKey || !owner || !detail || !selectedId || owner.generation !== detail.generation) return undefined;
-  const ownerSession = unique(owner.sessions, (item) => item.sessionId === selectedId);
-  const detailSession = unique(detail.sessions, (item) => item.sessionId === selectedId);
-  if (!ownerSession || !detailSession || ownerSession.backendId !== detailSession.backendId
-    || ownerSession.targetId !== detailSession.targetId
-    || entityKey(ownerSession.version) !== entityKey(detailSession.version)
-    || ownerSession.nativeBinding?.runtimeGeneration !== detailSession.nativeBinding?.runtimeGeneration) return undefined;
-
+  if (!authorityKey || !owner || !detail || !selectedId) return undefined;
+  const resolved = resolveMobileTaskWorkspace(owner, detail, selectedId);
+  if (!resolved || resolved.ownerTarget.state !== TargetState.ACTIVE || resolved.target.state !== TargetState.ACTIVE
+    || resolved.target.backendId !== resolved.session.backendId) return undefined;
+  const { session: detailSession, target: detailTarget, ownerWorkspace, workspace: detailWorkspace, binding } = resolved;
   const ownerBackend = unique(owner.backends, (item) => item.backendId === detailSession.backendId);
   const detailBackend = unique(detail.backends, (item) => item.backendId === detailSession.backendId);
-  const ownerTarget = unique(owner.targets, (item) => item.targetId === detailSession.targetId);
-  const detailTarget = unique(detail.targets, (item) => item.targetId === detailSession.targetId);
-  if (!ownerBackend || !detailBackend || !ownerTarget || !detailTarget
-    || ownerTarget.backendId !== detailSession.backendId || detailTarget.backendId !== detailSession.backendId
-    || ownerTarget.state !== TargetState.ACTIVE || detailTarget.state !== TargetState.ACTIVE
-    || entityKey(ownerTarget.version) !== entityKey(detailTarget.version)
-    || !ownerTarget.workspaceId || ownerTarget.workspaceId !== detailTarget.workspaceId) return undefined;
-
-  const ownerWorkspace = unique(owner.workspaces, (item) => item.workspaceId === ownerTarget.workspaceId);
-  const detailWorkspace = unique(detail.workspaces, (item) => item.workspaceId === ownerTarget.workspaceId);
-  if (!ownerWorkspace || !detailWorkspace || ownerWorkspace.targetId !== ownerTarget.targetId
-    || detailWorkspace.targetId !== detailTarget.targetId
-    || entityKey(ownerWorkspace.version) !== entityKey(detailWorkspace.version)) return undefined;
+  if (!ownerBackend || !detailBackend) return undefined;
   const ownerPolicy = mobileWorkspaceMentionPolicy(ownerBackend, ownerWorkspace);
   const detailPolicy = mobileWorkspaceMentionPolicy(detailBackend, detailWorkspace);
   const allowLiteralBackslash = usesPosixWorkspacePaths(ownerWorkspace);
@@ -144,6 +130,7 @@ export function createMobileWorkspaceMentionControls(
   const surfaceOwnerKey = [
     authorityKey,
     "workspace-mentions",
+    binding,
     ownerWorkspace.workspaceId,
     entityKey(ownerWorkspace.version),
     ownerWorkspace.displayName,

@@ -7,6 +7,7 @@ import { ContactKind, ContactSource, ContactStatus, OperationState, PermissionMo
 import { expect, it } from "vitest";
 import { waitFor } from "./fixture.js";
 import { createSessionMutation, queueRunIdFrom, resolvePermissionMutation, sendInputMutation, sessionIdFrom, submit } from "./operations.js";
+import { createDispatchPhone } from "./paired-worker-mobile.js";
 import { REAL_PI_MODEL_ID, REAL_PI_PROVIDER_ID, RealPiSystemFixture } from "./real-pi-fixture.js";
 
 async function createPinnedTask(fixture: RealPiSystemFixture) {
@@ -59,8 +60,22 @@ it.each([
       arguments: { path: "result.txt", content: "isolated result\n" } };
     return { kind: "text", text: "Wrote the result." };
   } });
+  let phone: Awaited<ReturnType<typeof createDispatchPhone>>["phone"] | undefined;
   try {
     const { owner, root, git, pin, sessionId, store, before, isolated } = await createPinnedTask(fixture);
+    if (!selection) {
+      phone = (await createDispatchPhone()).phone;
+      await phone.start();
+      const name = "Worktree phone";
+      const challenge = await phone.requestPairing(fixture.baseUrl, name);
+      await phone.pair(fixture.baseUrl, fixture.pairingCode(challenge), name);
+      await phone.select(sessionId);
+      expect(phone.state).toMatchObject({ status: "connected", selectedId: sessionId });
+      expect(phone.state.detail?.sessions.find(row => row.sessionId === sessionId)?.worktree?.checkoutPending).toBe(true);
+      expect(phone.canOpenFiles()).toBe(false);
+      expect(phone.taskWorkspaceMentionControls()).toBeUndefined();
+      expect(phone.taskWorkspacePathPasteControls()).toBeUndefined();
+    }
     await git("checkout", "-b", "later");
     await writeFile(join(root, "README.md"), "unrelated-changes\n");
     await git("commit", "-am", "advance project");
@@ -92,10 +107,25 @@ it.each([
     }]);
     expect(await readFile(join(isolated, "result.txt"), "utf8")).toBe("isolated result\n");
     await expect(readFile(join(root, "result.txt"))).rejects.toMatchObject({ code: "ENOENT" });
+    if (phone) {
+      await phone.refresh();
+      expect(phone.state.selectedId).toBe(sessionId);
+      const workspaceId = after.worktree!.workspaceId;
+      expect(phone.taskWorkspaceMentionControls()?.workspaceId).toBe(workspaceId);
+      expect(phone.taskWorkspacePathPasteControls()).toMatchObject({ workspaceId, serverPathDisplay: isolated });
+      expect(phone.canOpenFiles()).toBe(true);
+      await phone.openFiles();
+      expect(phone.state.files.entries).toEqual(expect.arrayContaining([
+        expect.objectContaining({ workspaceId, relativePath: "result.txt" }),
+        expect.objectContaining({ workspaceId, relativePath: "README.md" })
+      ]));
+      await phone.previewWorkspaceEntry(phone.state.files.entries.find(row => row.relativePath === "README.md")!);
+      expect(phone.state.files.preview).toMatchObject({ kind: "text", text: "original-boundary-4407\n" });
+    }
     expect(store.listRuns({ sessionId })).toHaveLength(1);
     expect(store.listAttempts(runId)).toHaveLength(2);
     expect(store.listEvents({ sessionId, limit: 500 }).filter(event => event.payload.type === "done")).toHaveLength(1);
-  } finally { await fixture.close(); }
+  } finally { phone?.dispose(); await fixture.close(); }
 });
 
 it("publishes the approved real Pi on-demand attachment to its original task without a checkout", { timeout: 125_000 }, async () => {

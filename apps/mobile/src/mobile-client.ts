@@ -233,6 +233,7 @@ import {
   isTextMediaType,
   isTextFilePreviewMetadata,
   normalizeMediaType,
+  resolveMobileTaskWorkspace,
   resolveMobileWorkspaceAuthority,
   sortArtifacts,
   sortWorkspaceEntries,
@@ -17149,12 +17150,9 @@ export class MobileClient {
         ownerBackend: owner.backends.find(item => item.backendId === session.backendId)
       });
     if (!source || !timelineRows(events).some((row) => row.id === source.messageId && row.eventId === eventId && row.completed && row.kind === "user")) return undefined;
-    const workspaceId = session.localWorkspace?.workspaceId || session.worktree?.workspaceId || target.workspaceId;
-    const workspaces = owner.workspaces.filter((value) => value.workspaceId === workspaceId && value.targetId === session.targetId);
-    const detailWorkspaces = detail.workspaces.filter((value) => value.workspaceId === workspaceId && value.targetId === session.targetId);
-    const workspace = workspaceId && workspaces.length === 1 && detailWorkspaces.length === 1
-      && (workspaces[0]!.version?.revision?.value ?? 0n) > 0n && (workspaces[0]!.version?.generation ?? 0n) > 0n
-      && entityVersionKey(workspaces[0]!.version) === entityVersionKey(detailWorkspaces[0]!.version) ? workspaces[0] : undefined;
+    const resolved = this.#joinedTask ? undefined : resolveMobileTaskWorkspace(owner, detail, session.sessionId);
+    const version = resolved?.workspace.version;
+    const workspace = version && version.generation > 0n && (version.revision?.value ?? 0n) > 0n ? resolved.workspace : undefined;
     const idle = mobileMessageRewindIdle(session, detail)
       && !this.#state.pending.some((value) => value.sessionId === session.sessionId
         && (value.kind.startsWith("session-") || value.kind === "workspace-rewind"));
@@ -17162,7 +17160,7 @@ export class MobileClient {
       || source.target !== undefined && mobileRewindCapability(backend, capabilityNames.sessionRewind));
     const canFiles = idle && workspace !== undefined && source.runId !== undefined && mobileRewindCapability(backend, "workspace.rewind");
     return { authorityKey: JSON.stringify([context.controls.authorityKey, context.controls.surfaceOwnerKey, source.sourceKey, workspace?.workspaceId ?? "",
-      entityVersionKey(workspace?.version), workspace?.serverPathDisplay ?? "", workspace?.location?.kind ?? null]),
+      entityVersionKey(workspace?.version), workspace?.serverPathDisplay ?? "", workspace?.location?.kind ?? null, resolved?.binding]),
       surfaceOwnerKey: JSON.stringify([context.controls.surfaceOwnerKey, source.sourceKey]), sessionId: session.sessionId, source,
       ...(workspace ? { workspace } : {}), canDialogue, canFiles, canRewind: canDialogue || canFiles };
   }

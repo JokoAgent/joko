@@ -6,7 +6,12 @@ import {
   EntityVersionSchema,
   FileKind,
   FileRevisionSchema,
+  SessionLocalWorkspaceSchema,
+  SessionWorktreeSchema,
+  SessionWorktreeState,
   SnapshotSchema,
+  TargetState,
+  WorkspaceDescriptorSchema,
   WorkspaceEntrySchema,
   WorkspaceKind,
   capabilityNames
@@ -53,6 +58,27 @@ function fileSnapshot(workspaceId = "workspace") {
 }
 
 describe("mobile Workspace file ownership and presentation", () => {
+  it("keeps the approved Worker subdirectory within an isolated task workspace and rejects an obsolete registration", () => {
+    const owner = fileSnapshot();
+    owner.targets[0]!.state = TargetState.ACTIVE;
+    const task = owner.sessions[0]!;
+    task.localWorkspace = create(SessionLocalWorkspaceSchema, { workspaceId: "worker", path: "/checkout/subproject" });
+    const registered = create(WorkspaceDescriptorSchema, { workspaceId: "worker", targetId: "target", trusted: true,
+      serverPathDisplay: "/checkout/subproject", location: { kind: { case: "serviceNode", value: {} } }, version: task.version });
+    owner.workspaces.push(registered);
+    const current = () => resolveMobileWorkspaceAuthority(owner, owner, "session");
+    expect(current()?.workspace).toBe(registered);
+    task.worktree = create(SessionWorktreeSchema, { leaseId: "lease", workspaceId: "worker",
+      workingPathDisplay: "/checkout", state: SessionWorktreeState.ACTIVE });
+    expect(current()?.workspace).toBe(registered);
+    expect(resolveMobileWorkspaceAuthority(owner, undefined, "session")).toBeUndefined();
+    registered.serverPathDisplay = "/checkout";
+    expect(current()).toBeUndefined();
+    registered.serverPathDisplay = task.localWorkspace.path;
+    task.worktree.checkoutPending = true;
+    expect(current()).toBeUndefined();
+  });
+
   it("recognizes project and configuration text reported as a generic download", () => {
     for (const path of ["Directory.Build.props", "project.csproj.user", "project.FSPROJ.USER", "project.vbproj.user", "UI.razor", "workspace.slnx", "diagram.mermaid", "LICENSE"]) {
       expect(isTextFilePreviewMetadata("application/octet-stream", path), path).toBe(true);

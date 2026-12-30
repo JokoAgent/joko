@@ -63,7 +63,7 @@ import {
   ScheduleSessionMode, ScheduleSource, ScheduleState, SchedulerRuntimeSnapshotSchema,
   SendInputMutation_MessageEditSchema, SessionAttentionAcknowledgementIntent, SessionAttentionKind, SessionAttentionSchema, SessionAutomationOriginSchema,
   SessionContextStateSchema, SessionDerivationKind, SessionDerivationOriginSchema, SessionMessageSearchSessionStatus, SessionSchema, SessionState, SnapshotSchema,
-  SessionWorktreeSchema, SnapshotInvalidationReason, TargetState, TaskTagCatalogSchema, TaskTagColor, TaskTagDeletePreviewSchema, ToolCallOutputMode, WorkspaceKind, WorkspaceLocationSchema, capabilityNames, nativeSessionTreeWireFields
+  SessionWorktreeSchema, SessionWorktreeState, SnapshotInvalidationReason, TargetState, TaskTagCatalogSchema, TaskTagColor, TaskTagDeletePreviewSchema, ToolCallOutputMode, WorkspaceKind, WorkspaceLocationSchema, capabilityNames, nativeSessionTreeWireFields
 } from "@joko/contracts";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import * as workspaceHtml from "./mobile-file-html-snapshot";
@@ -17947,7 +17947,10 @@ describe("native message rewinds", () => {
   it("restores files independently at the exact Workspace/Run checkpoint when the backend lacks the message dialogue boundary", async () => {
     const f = fixture(false); const saved = memoryStorage(credential); const drafts = memoryDraftStores();
     f.workspace.workspaceId = "owned-workspace";
-    f.state.source.worktree = create(SessionWorktreeSchema, { workspaceId: "owned-workspace", leaseId: "owned-lease" });
+    f.workspace.trusted = true;
+    f.workspace.serverPathDisplay = "D:\\checkouts\\owned";
+    f.state.source.worktree = create(SessionWorktreeSchema, { workspaceId: "owned-workspace", leaseId: "owned-lease",
+      state: SessionWorktreeState.ACTIVE, workingPathDisplay: f.workspace.serverPathDisplay });
     const identity = { profileId: credential.profileId, sessionId: "session" }; drafts.composer.save(identity, plainTextMobileComposerDraft("Keep draft"));
     vi.mocked(f.network.submit).mockImplementationOnce(async (_credential, operationId, mutation) => {
       expect(mutation).toMatchObject({ preconditions: [{ expectedGeneration: 8n, expectedRevision: { value: 9n } }],
@@ -18520,6 +18523,115 @@ describe("native current-task branch navigation", () => {
 });
 
 describe("native current-task Files ownership", () => {
+  function isolatedTask() {
+    const data = clone(SnapshotSchema, workspacePathSnapshot);
+    const session = data.sessions[0]!;
+    const root = data.workspaces[0]!;
+    root.trusted = true;
+    root.location = create(WorkspaceLocationSchema, { kind: { case: "serviceNode", value: {} } });
+    const checkout = create(WorkspaceDescriptorSchema, { ...root, workspaceId: "checkout",
+      serverPathDisplay: "D:\\checkouts\\original", displayName: "Isolated task", version: session.version });
+    data.workspaces.push(checkout);
+    session.worktree = create(SessionWorktreeSchema, { leaseId: "original", state: SessionWorktreeState.ACTIVE,
+      workspaceId: checkout.workspaceId, workingPathDisplay: checkout.serverPathDisplay });
+    return data;
+  }
+
+  it("uses the isolated task workspace for Files, pasted paths and sent references without changing new tasks", async () => {
+    const data = isolatedTask();
+    const network = projectedNetwork(data);
+    const entry = create(WorkspaceEntrySchema, { ...readme, workspaceId: "checkout",
+      revision: { ...readme.revision!, byteSize: 8n, opaqueRevision: "checkout-readme", sha256Hex: sha256Hex(new TextEncoder().encode("Isolated")) } });
+    vi.mocked(network.listWorkspaceDirectory).mockImplementation(async (_credential, id) => ({
+      entries: [id === "checkout" ? entry : readme], revision: "directory-" + id
+    }));
+    vi.mocked(network.listWorkspaceFileIndex).mockResolvedValue({ paths: ["README.md"], revision: "index", truncated: false });
+    vi.mocked(network.readWorkspaceFile).mockResolvedValue(create(FilePreviewSchema, {
+      entry, content: { case: "text", value: { utf8Text: "Isolated", startByte: 0n, endByte: 8n, totalLines: 1 } }
+    }));
+    const app = client(network, memoryStorage(credential).storage);
+    await app.start();
+    await app.openFiles();
+    expect(app.state.files.entries).toMatchObject([{ workspaceId: "checkout", relativePath: "README.md" }]);
+    await app.previewWorkspaceEntry(entry);
+    expect(app.state.files.preview).toMatchObject({ kind: "text", text: "Isolated" });
+    expect(network.readWorkspaceFile).toHaveBeenCalledWith(credential, "checkout", "README.md", entry.revision, expect.any(AbortSignal));
+    app.closeFiles();
+    expect(app.newTaskWorkspaceMentionControls("target")?.workspaceId).toBe("workspace");
+    expect(app.newTaskWorkspacePathPasteControls("target")?.serverPathDisplay).toBe("D:\\repo");
+    expect(app.taskWorkspacePathPasteControls()).toMatchObject({ workspaceId: "checkout", serverPathDisplay: "D:\\checkouts\\original" });
+    const path = app.taskWorkspacePathPasteControls()!;
+    await expect(app.validateTaskWorkspacePathPasteCandidates(path.surfaceOwnerKey, ["README.md"])).resolves
+      .toMatchObject([{ relativePath: "README.md", directory: false }]);
+    const controls = app.taskWorkspaceMentionControls()!;
+    const directory = await app.listTaskWorkspaceMentionDirectory(controls.surfaceOwnerKey, "");
+    expect(directory.entries).toMatchObject([{ workspaceId: "checkout", relativePath: "README.md" }]);
+    const mention = insertMobileWorkspaceMention(plainTextMobileComposerDraft("Read "), { start: 5, end: 5 },
+      directory.entries[0]!, "checkout-occurrence").draft;
+    await expect(app.send(mention)).resolves.toBe(true);
+    expect(network.submit).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(network.submit).mock.calls[0]?.[2]).toMatchObject({ payload: { case: "sendInput", value: {
+      sessionId: "session", input: { parts: [{}, { content: { case: "workspaceMention", value: { workspaceId: "checkout", relativePath: "README.md" } } }] }
+    } } });
+    for (const read of [network.listWorkspaceDirectory, network.listWorkspaceFileIndex]) {
+      expect(vi.mocked(read).mock.calls.map(call => call[1])).toEqual(expect.arrayContaining(["checkout"]));
+      expect(vi.mocked(read).mock.calls.some(call => call[1] !== "checkout")).toBe(false);
+    }
+  });
+
+  it("retires an isolated task workspace when the lease changes during a directory read", async () => {
+    const data = isolatedTask();
+    const network = projectedNetwork(data);
+    let finish!: (value: { entries: WorkspaceEntry[]; revision: string }) => void;
+    vi.mocked(network.listWorkspaceDirectory).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    const app = client(network, memoryStorage(credential).storage);
+    await app.start();
+    const previous = app.filesAuthorityKey();
+    const mentions = app.taskWorkspaceMentionControls()!.surfaceOwnerKey;
+    const paths = app.taskWorkspacePathPasteControls()!.surfaceOwnerKey;
+    const opening = app.openFiles();
+    await vi.waitFor(() => expect(finish).toBeDefined());
+    const replacement = clone(SnapshotSchema, data);
+    replacement.sessions[0]!.worktree!.leaseId = "replacement";
+    vi.mocked(network.readOwner).mockResolvedValue({ connection, device, snapshot: replacement });
+    vi.mocked(network.readSession).mockResolvedValue(replacement);
+    await app.refresh();
+    expect(app.filesAuthorityKey()).not.toBe(previous);
+    expect(app.taskWorkspaceMentionControls()!.surfaceOwnerKey).not.toBe(mentions);
+    expect(app.taskWorkspacePathPasteControls()!.surfaceOwnerKey).not.toBe(paths);
+    finish({ entries: [create(WorkspaceEntrySchema, { ...readme, workspaceId: "checkout" })], revision: "late" });
+    await opening;
+    expect(app.state.files.entries).toEqual([]);
+    expect(network.readWorkspaceFile).not.toHaveBeenCalled();
+    expect(network.submit).not.toHaveBeenCalled();
+  });
+
+  it.each(["pending", "preserved", "missing", "replaced", "untrusted", "path", "ambiguous", "retired"] as const)(
+    "never opens the project in place of an isolated task workspace (%s)", async reason => {
+      const owner = isolatedTask();
+      const detail = clone(SnapshotSchema, owner);
+      const task = detail.sessions[0]!;
+      if (reason === "pending") task.worktree!.checkoutPending = true;
+      if (reason === "preserved") task.worktree!.state = SessionWorktreeState.PRESERVED;
+      if (reason === "missing") detail.workspaces.pop();
+      if (reason === "replaced") task.worktree!.leaseId = "replacement";
+      if (reason === "untrusted") owner.workspaces[1]!.trusted = false;
+      if (reason === "path") detail.workspaces[1]!.serverPathDisplay = "D:\\another";
+      if (reason === "ambiguous") owner.workspaces.push(owner.workspaces[1]!);
+      if (reason === "retired") task.worktree = undefined;
+      const network = projectedNetwork(owner);
+      vi.mocked(network.readSession).mockResolvedValue(detail);
+      const app = client(network, memoryStorage(credential).storage);
+      await app.start();
+      expect(app.canOpenFiles()).toBe(false);
+      expect(app.taskWorkspaceMentionControls()).toBeUndefined();
+      expect(app.taskWorkspacePathPasteControls()).toBeUndefined();
+      await expect(app.openFiles()).rejects.toThrow();
+      expect(network.listWorkspaceDirectory).not.toHaveBeenCalled();
+      expect(network.listWorkspaceFileIndex).not.toHaveBeenCalled();
+      expect(network.submit).not.toHaveBeenCalled();
+    });
+
   async function textActionFixture(body = "\uFEFF# First\r\n\r\nSelected 😀 text\r\n", fileName = "README.md", mediaType = "text/markdown",
     share?: Pick<MobileFileShare, "perform">) {
     const length = BigInt(new TextEncoder().encode(body).length); const digest = sha256Hex(new TextEncoder().encode(body));

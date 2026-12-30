@@ -122,6 +122,17 @@ describe("mobile Workspace path paste ownership", () => {
     }), "target")).toBeUndefined();
   });
 
+  it("compares the root directory without accepting an empty candidate or a nested entry", () => {
+    const controls = createMobileWorkspacePathPasteControls("authority", snapshot(), snapshot(), "session")!;
+    const root = create(WorkspaceEntrySchema, { workspaceId: "workspace", relativePath: "README.md", kind: FileKind.REGULAR });
+    const nested = create(WorkspaceEntrySchema, { ...root, relativePath: "src/README.md" });
+    expect(projectMobileWorkspacePathPasteDirectory(controls, "", [root], "r1", ["readme.md"]))
+      .toEqual([{ candidateRelativePath: "readme.md", relativePath: "README.md", directory: false }]);
+    expect(() => projectMobileWorkspacePathPasteDirectory(controls, "", [root], "r1", [""])).toThrow();
+    expect(() => projectMobileWorkspacePathPasteDirectory(controls, "", [nested], "r1", ["README.md"])).toThrow(/outside/u);
+    expect(() => projectMobileWorkspacePathPasteDirectory(controls, "src", [root], "r1", ["src/README.md"])).toThrow(/outside/u);
+  });
+
   it("projects only unique exact parent entries and preserves authoritative Windows casing", () => {
     const controls = createMobileWorkspacePathPasteControls("authority", snapshot(), snapshot(), "session")!;
     const resolutions = projectMobileWorkspacePathPasteDirectory(controls, "SRC", [

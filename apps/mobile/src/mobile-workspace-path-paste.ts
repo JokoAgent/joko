@@ -16,7 +16,7 @@ import {
   mobileComposerWorkspacePathComparisonKey,
   mobileComposerWorkspacePathRootSupported
 } from "./mobile-composer-route-links";
-import { canonicalWorkspacePath, workspaceParentPath } from "./workspace-files";
+import { canonicalWorkspacePath, resolveMobileTaskWorkspace, workspaceParentPath } from "./workspace-files";
 
 export interface MobileWorkspacePathPasteControls {
   readonly authorityKey: string;
@@ -57,33 +57,17 @@ export function createMobileWorkspacePathPasteControls(
   detail: Snapshot | undefined,
   selectedId: string | undefined
 ): MobileWorkspacePathPasteControls | undefined {
-  if (!authorityKey || !owner || !detail || !selectedId || owner.generation !== detail.generation) return undefined;
-  const ownerSession = unique(owner.sessions, (item) => item.sessionId === selectedId);
-  const detailSession = unique(detail.sessions, (item) => item.sessionId === selectedId);
-  if (!ownerSession || !detailSession || ownerSession.backendId !== detailSession.backendId
-    || ownerSession.targetId !== detailSession.targetId
-    || entityKey(ownerSession.version) !== entityKey(detailSession.version)
-    || ownerSession.nativeBinding?.runtimeGeneration !== detailSession.nativeBinding?.runtimeGeneration) return undefined;
-
+  if (!authorityKey || !owner || !detail || !selectedId) return undefined;
+  const resolved = resolveMobileTaskWorkspace(owner, detail, selectedId);
+  if (!resolved || resolved.ownerTarget.state !== TargetState.ACTIVE || resolved.target.state !== TargetState.ACTIVE
+    || resolved.target.backendId !== resolved.session.backendId) return undefined;
+  const { session: detailSession, target: detailTarget, workspace: detailWorkspace, binding } = resolved;
   const ownerBackend = unique(owner.backends, (item) => item.backendId === detailSession.backendId);
   const detailBackend = unique(detail.backends, (item) => item.backendId === detailSession.backendId);
-  const ownerTarget = unique(owner.targets, (item) => item.targetId === detailSession.targetId);
-  const detailTarget = unique(detail.targets, (item) => item.targetId === detailSession.targetId);
   if (!ownerBackend || !detailBackend || !supportsWorkspaceFiles(ownerBackend) || !supportsWorkspaceFiles(detailBackend)
-    || !ownerTarget || !detailTarget || ownerTarget.state !== TargetState.ACTIVE || detailTarget.state !== TargetState.ACTIVE
-    || ownerTarget.backendId !== detailSession.backendId || detailTarget.backendId !== detailSession.backendId
-    || entityKey(ownerTarget.version) !== entityKey(detailTarget.version)
-    || !ownerTarget.workspaceId || ownerTarget.workspaceId !== detailTarget.workspaceId) return undefined;
-
-  const ownerWorkspace = unique(owner.workspaces, (item) => item.workspaceId === ownerTarget.workspaceId);
-  const detailWorkspace = unique(detail.workspaces, (item) => item.workspaceId === ownerTarget.workspaceId);
-  if (!ownerWorkspace || !detailWorkspace || ownerWorkspace.targetId !== ownerTarget.targetId
-    || detailWorkspace.targetId !== detailTarget.targetId
-    || entityKey(ownerWorkspace.version) !== entityKey(detailWorkspace.version)
-    || ownerWorkspace.serverPathDisplay !== detailWorkspace.serverPathDisplay
     || !mobileComposerWorkspacePathRootSupported(detailWorkspace.serverPathDisplay)) return undefined;
   return controls(authorityKey, selectedId, detailTarget.targetId, detailBackend.backendId,
-    detailWorkspace.workspaceId, detailWorkspace.serverPathDisplay, entityKey(detailWorkspace.version));
+    detailWorkspace.workspaceId, detailWorkspace.serverPathDisplay, entityKey(detailWorkspace.version), binding);
 }
 
 export function projectMobileWorkspacePathPasteDirectory(
@@ -102,8 +86,10 @@ export function projectMobileWorkspacePathPasteDirectory(
     try { path = canonicalWorkspacePath(entry.relativePath); }
     catch { throw new Error("The Joko node returned an invalid Workspace path candidate."); }
     const pathParent = workspaceParentPath(path);
-    if (entry.workspaceId !== controls.workspaceId
-      || comparisonKey(pathParent, controls) !== comparisonKey(parent, controls)) {
+    // The root directory is the empty string, never a valid file candidate.
+    const sameParent = pathParent === parent || (pathParent !== "" && parent !== ""
+      && comparisonKey(pathParent, controls) === comparisonKey(parent, controls));
+    if (entry.workspaceId !== controls.workspaceId || !sameParent) {
       throw new Error("The Joko node returned a Workspace path outside the requested directory.");
     }
     const key = comparisonKey(path, controls);
@@ -177,11 +163,12 @@ function controls(
   backendId: string,
   workspaceId: string,
   serverPathDisplay: string,
-  workspaceVersion: string
+  workspaceVersion: string,
+  binding = ""
 ): MobileWorkspacePathPasteControls {
   return {
     authorityKey,
-    surfaceOwnerKey: [authorityKey, "workspace-path-paste", workspaceId, workspaceVersion, serverPathDisplay].join("\u001f"),
+    surfaceOwnerKey: [authorityKey, "workspace-path-paste", workspaceId, workspaceVersion, serverPathDisplay, binding].join("\u001f"),
     ...(sessionId === undefined ? {} : { sessionId }),
     targetId,
     backendId,
