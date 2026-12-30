@@ -192,12 +192,21 @@ export async function verifyLocalAppService(externalBrowserExecutable: string) {
 
 export async function verifyPackagedLocalApp(profile: string, page: Page, owner: PairedClient) {
   const disable = await installMeasurement(profile, owner);
+  // The mounted composer can request a prediction from the same endpoint
+  // after the tool settles. Isolate the App turn in this temporary profile.
+  await pluginOperation(owner, { case: "updatePromptRecommendationSettings", value: { patch: { enabled: false } } });
   const requests: CapturedProviderRequest[] = [];
   const server = await startLocalProvider(requests, undefined, undefined, [], responder);
   try {
     const endpoint = "http://127.0.0.1:" + (server.address() as AddressInfo).port + "/v1";
     const sessionId = await openPackagedPluginTask(page, owner, endpoint, "Local measurement");
     await measure(owner, sessionId, page);
+    const verifyRequests = () => {
+      const last = requests.map(request => (request.body["messages"] as Array<{ role: string; tool_call_id?: string }>).at(-1));
+      expect(requests, JSON.stringify(last.map(message => message?.role))).toHaveLength(2);
+      expect(last).toMatchObject([{ role: "user" }, { role: "tool", tool_call_id: "local-measure" }]);
+    };
+    verifyRequests();
     const outer = page.locator(".mcp-app-card__frame");
     const inner = page.frameLocator(".mcp-app-card__frame").frameLocator("iframe");
     const output = inner.locator("output");
@@ -226,12 +235,13 @@ export async function verifyPackagedLocalApp(profile: string, page: Page, owner:
     await leave();
     await reopen();
     expect(await verifySurface()).not.toBe(surface);
+    verifyRequests();
     await disable();
     await leave();
     await reopen();
     await page.locator(".mcp-app-card [role=alert]").waitFor({ timeout: 30_000 });
     expect(await outer.count()).toBe(0);
-    expect(requests).toHaveLength(2);
+    verifyRequests();
   } finally {
     await new Promise<void>((resolve, reject) => {
       server.closeAllConnections();
