@@ -3465,7 +3465,7 @@ describe("EphemeralWorktreeService", () => {
       "-c", "user.name=Handoff", "-c", "user.email=h@example.invalid", "commit-tree", "HEAD^{tree}", "-p", parent, "-m", message
     ])).trim();
     const remoteCommit = await advance(original, "remote");
-    await git(cwd, ["push", remote, remoteCommit + ":refs/heads/release"]);
+    await git(remote, ["fetch", "--no-tags", cwd, remoteCommit + ":refs/heads/release"]);
     const localRef = "refs/heads/topic", trackingRef = "refs/remotes/upstream/release";
     const service = new EphemeralWorktreeService({ storageRoot: fixture.storageRoot });
     unwrap(await service.initialize());
@@ -3473,20 +3473,23 @@ describe("EphemeralWorktreeService", () => {
       sessionId, cwd, refreshRemote: true, handoffBase: true
     }, { readHandoffSource: root => { expect(root).toBe(cwd); return preferred; } })).lease.source;
     try {
+      expect((await git(cwd, ["rev-parse", trackingRef])).trim()).toBe(original);
       expect(await choose("ahead-remote")).toMatchObject({ ref: trackingRef, commit: remoteCommit, refreshed: true, remote: "upstream" });
       expect((await git(cwd, ["rev-parse", localRef])).trim()).toBe(original);
       const local = await advance(remoteCommit, "local");
       await git(cwd, ["update-ref", localRef, local, original]);
       expect(await choose("ahead-local")).toMatchObject({ ref: localRef, commit: local, refreshed: true });
       const divergent = await advance(remoteCommit, "divergent");
-      await git(cwd, ["push", remote, divergent + ":refs/heads/release"]);
+      await git(remote, ["fetch", "--no-tags", cwd, divergent + ":refs/heads/release"]);
+      expect((await git(cwd, ["rev-parse", trackingRef])).trim()).toBe(remoteCommit);
       expect(await choose("divergent")).toMatchObject({ ref: trackingRef, commit: divergent, refreshed: true });
       await git(cwd, ["remote", "set-url", "upstream", join(fixture.root, "offline.git")]);
       expect(await choose("offline-local")).toMatchObject({ ref: localRef, commit: local, refreshed: false, remote: "upstream" });
       await git(cwd, ["update-ref", localRef, original, local]);
       expect(await choose("offline-tracking")).toMatchObject({ ref: trackingRef, commit: divergent, refreshed: false });
       await git(cwd, ["remote", "set-url", "upstream", remote]);
-      await git(cwd, ["push", remote, ":refs/heads/release"]);
+      await git(remote, ["update-ref", "-d", "refs/heads/release", divergent]);
+      expect((await git(cwd, ["rev-parse", trackingRef])).trim()).toBe(divergent);
       expect(await choose("gone-remote")).toMatchObject({ ref: localRef, commit: original, refreshed: false });
       expect((await choose("gone-preference", trackingRef)).commit).toBe(original);
       expect((await git(cwd, ["rev-parse", trackingRef])).trim()).toBe(divergent);

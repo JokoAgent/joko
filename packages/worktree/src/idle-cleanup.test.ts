@@ -1160,7 +1160,8 @@ describe("main-checkout inspection, linked worktrees probe, and branch switch / 
     await writeFile(join(repo, "remote.md"), "incoming\n");
     await git("add", "remote.md");
     await git("commit", "-m", "remote");
-    await git("push", remote, "HEAD:refs/heads/main");
+    await git("-C", remote, "fetch", "--no-tags", repo, "HEAD:refs/heads/main");
+    expect(await git("rev-parse", "refs/remotes/origin/main")).toBe(start);
     const updated = await git("rev-parse", "HEAD");
     await git("switch", "main");
     await writeFile(join(repo, "remote.md"), "private draft\n");
@@ -1201,14 +1202,17 @@ describe("main-checkout inspection, linked worktrees probe, and branch switch / 
     await git("remote", "set-url", "origin", remote);
     const fresh = await reviewMainBranchCheckout(repo, sourceRef);
     const incoming = await git("commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "incoming");
-    await git("push", remote, incoming + ":refs/heads/topic");
+    // A push to a URL matching origin can also update our local tracking ref.
+    // Publish from the bare side so the checkout still sees the reviewed tip.
+    await git("-C", remote, "fetch", "--no-tags", repo, incoming + ":refs/heads/topic");
+    expect(await git("rev-parse", sourceRef)).toBe(first.status.headCommit);
     expect(await apply(fresh.revision)).toMatchObject({ ok: false, conflictCode: "DIVERGED" });
     expect(await git("branch", "--show-current")).toBe("main");
     expect(await git("rev-parse", "topic")).toBe(local);
     expect(await git("rev-parse", sourceRef)).toBe(incoming);
     // A cached divergence must not make a resolved upstream unreachable.
     const resolved = await git("commit-tree", "HEAD^{tree}", "-p", incoming, "-p", local, "-m", "resolved");
-    await git("push", remote, resolved + ":refs/heads/topic");
+    await git("-C", remote, "fetch", "--no-tags", repo, resolved + ":refs/heads/topic");
     const retry = await reviewMainBranchCheckout(repo, sourceRef);
     expect(retry.blocked).toBeUndefined();
     expect(await git("rev-parse", sourceRef)).toBe(incoming);

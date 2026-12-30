@@ -61,7 +61,9 @@ it.each([false, true])("switches the original project branch from a paired phone
       await git("remote", "add", "origin", remote);
       await git("push", "origin", "topic");
       tip = await git("commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "remote update");
-      await git("push", remote, tip + ":refs/heads/topic");
+      await git("-C", remote, "fetch", "--no-tags", root, tip + ":refs/heads/topic");
+      expect(await git("-C", remote, "rev-parse", "topic")).toBe(tip);
+      expect(await git("rev-parse", source)).toBe(pin);
     }
     await writeFile(join(root, "README.md"), "phone-index\n");
     await git("add", "README.md");
