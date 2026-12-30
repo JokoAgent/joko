@@ -16229,6 +16229,37 @@ describe("native current-task Interaction ownership", () => {
 });
 
 describe("native current-task runtime controls", () => {
+  it("binds group favorites to the exact trusted target when several Backends share the workspace id", async () => {
+    const network = fakeNetwork(), base = runtimeControlProjection();
+    const target = automationAuthoringOwnerSnapshot.targets[0]!, workspace = automationAuthoringOwnerSnapshot.workspaces[0]!;
+    const other = create(WorkspaceDescriptorSchema, { ...workspace, targetId: "other", trusted: false });
+    const snapshotFor = (workspaces: Snapshot["workspaces"]) => create(SnapshotSchema, {
+      ...base, targets: [target, create(TargetSchema, { ...target, targetId: "other", backendId: "second" })],
+      backends: [...base.backends, create(BackendDescriptorSchema, { ...base.backends[0]!, backendId: "second" })],
+      workspaces, settings: { ...base.settings!, taskModelGroupsAvailable: true,
+        modelFavorites: { ...base.settings!.modelFavorites!, modelGroups: create(ModelGroupFavoritesSchema, { ids: ["work"] }) } }
+    });
+    let owner = snapshotFor([other, workspace]);
+    network.readOwner = vi.fn(async () => ({ connection, device, snapshot: owner }));
+    network.listTaskModelGroups = vi.fn(async () => ({ revision: "4", groups: [{ id: "work", name: "Work" }] }));
+    const app = client(network, memoryStorage(credential).storage, undefined, undefined, ids());
+    await app.start();
+    const picker = app.taskModelGroupTransport("target", true);
+    expect(picker?.favorites?.ids).toEqual(["work"]);
+    expect(app.taskModelGroupTransport("other", true)).toBeUndefined();
+    expect(app.newTaskModels("target").length).toBeGreaterThan(0);
+    owner = snapshotFor([workspace, other, workspace]);
+    await app.refresh();
+    expect(app.taskModelGroupTransport("target", true)).toBeUndefined();
+    expect(app.newTaskModels("target")).toEqual([]);
+    await expect(picker!.favorites!.save({ groupId: "work", revision: "4" }, false)).rejects.toThrow("changed");
+    owner = snapshotFor([other]);
+    await app.refresh();
+    expect(app.taskModelGroupTransport("target", true)).toBeUndefined();
+    expect(network.submit).not.toHaveBeenCalled();
+    app.dispose();
+  });
+
   it("submits a group favorite only on the original computer with both revisions without switching models", async () => {
     const network = fakeNetwork(), saved = memoryStorage(credential), base = runtimeControlProjection();
     const owner = create(SnapshotSchema, { ...base, targets: automationAuthoringOwnerSnapshot.targets,

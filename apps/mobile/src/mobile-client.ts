@@ -3377,7 +3377,7 @@ export class MobileClient {
       modelRoutes: () => {
         try { current(); } catch { return []; }
         const target = this.#state.owner?.targets.find(row => row.targetId === this.#selectedSession()?.targetId);
-        const workspace = this.#state.owner?.workspaces.find(row => row.workspaceId === target?.workspaceId);
+        const workspace = modelTargetWorkspace(this.#state.owner, target);
         return target ? this.#selectableModelRoutes(workspace?.location?.kind.case === "sshHost") : [];
       },
       modelGroups: () => {
@@ -12519,7 +12519,7 @@ export class MobileClient {
   taskModelGroupTransport(targetId: string, withFavorites = false): MobileTaskModelGroupTransport | undefined {
     const key = this.#newTaskAuthorityKey(targetId), owner = this.#state.owner, credential = this.#credential;
     const target = owner?.targets.find(row => row.targetId === targetId);
-    const workspace = owner?.workspaces.find(row => row.workspaceId === target?.workspaceId && row.targetId === targetId);
+    const workspace = modelTargetWorkspace(owner, target);
     if (!key || !credential || this.#joinedTask || owner?.scope?.kind.case !== "owner" || !owner.settings?.taskModelGroupsAvailable || !workspace?.trusted
       || target?.location?.kind.case !== "serviceNode" || !this.network.listTaskModelGroups) return undefined;
     const ownerKey = JSON.stringify([key, this.#epoch]);
@@ -12574,10 +12574,9 @@ export class MobileClient {
   }
 
   newTaskModels(targetId: string) {
-    if (!this.#newTaskAuthorityKey(targetId)) return [];
-    const owner = this.#state.owner;
-    const target = owner?.targets.find(row => row.targetId === targetId), workspace = owner?.workspaces.find(row => row.workspaceId === target?.workspaceId);
-    return this.#selectableModelRoutes(workspace?.location?.kind.case === "sshHost");
+    const authority = this.#newTaskAuthority(targetId, this.#state.owner);
+    if (!authority) return [];
+    return this.#selectableModelRoutes(authority.workspace?.location?.kind.case === "sshHost");
   }
 
   #selectableModelRoutes(ssh: boolean) {
@@ -12617,15 +12616,13 @@ export class MobileClient {
     if (this.#newTaskAuthorityKey(targetId) !== authority || !selection) return targetId;
     const owner = this.#state.owner, target = owner?.targets.find(row => row.targetId === targetId);
     if (!resolveMobileExplicitNewTaskModelAuthority(owner, selection.backendId, selection)) return targetId;
-    const workspace = owner?.workspaces.find(row => row.workspaceId === target?.workspaceId);
-    return owner?.targets.find(row => row.backendId === selection.backendId && row.state === TargetState.ACTIVE
-      && workspace !== undefined && owner.workspaces.some(candidate => candidate.workspaceId === row.workspaceId
-        && sameMobileModelSourceProject(workspace, candidate)))?.targetId ?? targetId;
+    const workspace = modelTargetWorkspace(owner, target);
+    return owner && workspace ? modelSourceTarget(owner, workspace, selection.backendId)?.targetId ?? targetId : targetId;
   }
 
   async selectNewTaskModel(targetId: string, selection: MobileNewTaskSourceSelection, isCurrent: () => boolean = () => true): Promise<string> {
     const owner = this.#state.owner, authority = this.#newTaskAuthorityKey(targetId), credential = this.#ready();
-    const target = owner?.targets.find(row => row.targetId === targetId), workspace = owner?.workspaces.find(row => row.workspaceId === target?.workspaceId);
+    const target = owner?.targets.find(row => row.targetId === targetId), workspace = modelTargetWorkspace(owner, target);
     const model = resolveMobileExplicitNewTaskModelAuthority(owner, selection.backendId, selection);
     const execution = resolveMobileNewTaskExecutionAuthority(owner, selection.backendId);
     if (!target || !workspace || !model || !execution?.canSelectModel || !authority) throw new Error("The model source is unavailable for this project.");
@@ -12639,8 +12636,7 @@ export class MobileClient {
     const assertOwner = (): void => {
       if (!isCurrent() || this.#credential !== credential || this.#newTaskAuthorityKey(targetId) !== authority) throw new Error("The model source owner changed.");
     };
-    let selectedTarget = owner!.targets.find(row => row.state === TargetState.ACTIVE && row.backendId === selection.backendId
-      && owner!.workspaces.some(candidate => candidate.workspaceId === row.workspaceId && sameMobileModelSourceProject(workspace, candidate)))?.targetId;
+    let selectedTarget = modelSourceTarget(owner!, workspace, selection.backendId)?.targetId;
     if (!selectedTarget) {
       if (this.#state.pending.some(row => row.kind === "model-source-target")) throw new Error("The previous model source project is still pending. Recover its operation before retrying.");
       const mutation = create(OperationMutationSchema, {
@@ -19678,10 +19674,8 @@ export class MobileClient {
       || device.kind !== DeviceKind.MOBILE || device.revoked || !device.connectionIds.includes(credential.connectionId)
       || !target || target.state !== TargetState.ACTIVE || !revision || revision.value < 1n
       || !backend || backend.backendId !== target.backendId || !supportsText(backend)) return undefined;
-    const workspace = target.workspaceId
-      ? uniqueValue(owner.workspaces, (candidate) => candidate.workspaceId === target.workspaceId)
-      : undefined;
-    if (target.workspaceId && (!workspace || workspace.targetId !== target.targetId)) return undefined;
+    const workspace = modelTargetWorkspace(owner, target);
+    if (target.workspaceId && !workspace) return undefined;
     return { credential, connection, device, target, backend, workspace };
   }
 
@@ -22770,6 +22764,20 @@ function sameMobileModelSelection(
     && actual.model.modelId === expected.modelId
     && actual.effortId === (expected.effortId ?? "")
       && decodeModelSpeed(actual) === expected.fastMode;
+}
+
+// Several Backends can expose the same workspace id with different target trust and revisions.
+function modelTargetWorkspace(owner: Snapshot | undefined, target: Snapshot["targets"][number] | undefined) {
+  if (!owner || !target?.workspaceId) return undefined;
+  return uniqueValue(owner.workspaces, row => row.workspaceId === target.workspaceId && row.targetId === target.targetId);
+}
+
+function modelSourceTarget(owner: Snapshot, workspace: Snapshot["workspaces"][number], backendId: string) {
+  return owner.targets.find(target => {
+    if (target.state !== TargetState.ACTIVE || target.backendId !== backendId) return false;
+    const candidate = modelTargetWorkspace(owner, target);
+    return candidate !== undefined && sameMobileModelSourceProject(workspace, candidate);
+  });
 }
 
 function uniqueValue<T>(values: readonly T[], predicate: (value: T) => boolean): T | undefined {
