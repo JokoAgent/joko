@@ -642,6 +642,16 @@ browserIt("runs inspected tools in Chromium, compacts settled mail by count and 
     await vi.waitFor(async () => {
       const result = await provider.callTool("inspect", {}, undefined, context);
       expect(result.structuredContent).toMatchObject({ writes: 1, sends: 0, saved: { editor: { body: "Edited", bodyHtml: '<p style="color:red">Edited</p>' } } });
+      // The provider increments writes before the host persists the read-back and
+      // publishes the saved card. Send from that same confirmed draft.
+      expect(readHostMailRecords().records[draft.key]).toMatchObject({
+        account: "account-one", draftId: "draft-one", fingerprint: "revision-2", state: "draft"
+      });
+      const saved = readMailCard(manager.get("task", mailId).card.html)!;
+      expect(saved).toMatchObject({ key: draft.key, state: "draft" });
+      expect(Object.fromEntries(saved.fields.map(field => [field.name, field.value]))).toMatchObject({
+        body: "Edited", bodyHtml: '<p style="color:red">Edited</p>'
+      });
     }, { timeout: 6000 });
     draft = readMailCard(manager.get("task", mailId).card.html)!;
     const currentValues = () => Object.fromEntries(readMailCard(manager.get("task", mailId).card.html)!.fields.map(field => [field.name, field.value]));
