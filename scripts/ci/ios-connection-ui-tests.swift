@@ -794,9 +794,17 @@ final class JokoConnectionUITests: XCTestCase {
             format: "label == %@ AND (elementType == %d OR elementType == %d)", "Find in PDF",
             XCUIElement.ElementType.searchField.rawValue, XCUIElement.ElementType.textField.rawValue)).firstMatch
         func openSearch(first: Bool) {
-            XCTAssertEqual(openFind.count, 1, "The PDF must show one closed Find action before each opening.")
             wait(findButton, "exists == true AND enabled == true AND hittable == true AND selected == false", timeout: 15)
+            // After closing WebKit's search, the native selection can clear
+            // before the accessibility label returns to the toolbar button.
+            let closed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+                openFind.count == 1 && toolbarFind.count == 1 && findButton.label == "Find in PDF"
+                    && !findButton.isSelected && !findField.exists && !closeFind.exists
+            }, object: nil)
+            XCTAssertEqual(XCTWaiter.wait(for: [closed], timeout: 10), .completed,
+                           "The original toolbar must be the only closed Find action. First opening: \(first)")
             waitForStableLayout(findButton, in: pdfWindow, requireButton: true)
+            XCTAssertEqual(openFind.count, 1, "The PDF must show one closed Find action before each opening.")
             let frame = findButton.frame
             let bounds = pdfWindow.frame
             XCTAssertEqual(openFind.element.frame, frame)
