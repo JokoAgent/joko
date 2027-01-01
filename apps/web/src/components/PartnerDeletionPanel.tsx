@@ -5,7 +5,7 @@ import type { AppController } from "../controller.js";
 import type { PartnerProfileView } from "../model.js";
 import { PartnerDeletionReceipts } from "../partner-deletion-receipts.js";
 import type { Translator } from "./types.js";
-import { Button, Modal } from "./ui.js";
+import { Button, CheckboxControl, Modal } from "./ui.js";
 
 export function PartnerDeletionPanel({ controller, ownerKey, foreground, partner, pending, t, onClose, onChanged }: {
   readonly controller: AppController; readonly ownerKey: string; readonly foreground: boolean;
@@ -20,10 +20,11 @@ export function PartnerDeletionPanel({ controller, ownerKey, foreground, partner
   const [busy, setBusy] = useState(false);
   const [ready, setReady] = useState(false);
   const [error, setError] = useState<string>();
+  const [keepLocalProject, setKeepLocalProject] = useState(false);
   const [confirmation, setConfirmation] = useState("");
   const [records, setRecords] = useState<ReadonlyMap<string, PartnerDeletionView | undefined>>(new Map());
   const signature = JSON.stringify(pending.map((item) => [item.requestId, item.phase, item.failure]));
-  useEffect(() => setConfirmation(""), [partner?.id, partner?.revision]);
+  useEffect(() => { setConfirmation(""); setKeepLocalProject(false); }, [ownerKey, partner?.id, partner?.revision]);
   useEffect(() => {
     if (!foreground || controller.state.connectionState !== "connected") { request.current?.abort(); setReady(false); return; }
     if (busyRef.current) return;
@@ -76,7 +77,7 @@ export function PartnerDeletionPanel({ controller, ownerKey, foreground, partner
       receipts.current!.claim(id);
       setRecords((old) => new Map(old).set(id, undefined));
       signal.throwIfAborted();
-      return { deletion: await current.current.controller.deletePartner(id, selected.id, selected.revision, name, signal), retired: false };
+      return { deletion: await current.current.controller.deletePartner(id, selected.id, selected.revision, name, keepLocalProject, signal), retired: false };
     }, true);
   };
   const recover = (id: string, kind: "read" | "retry" | "retire"): void => act(async (signal) => {
@@ -91,6 +92,7 @@ export function PartnerDeletionPanel({ controller, ownerKey, foreground, partner
       <h2>{t("partners.deletionRecovery")}</h2>{error && <p role="alert">{error}</p>}
       {[...records].map(([id, record]) => <div key={id} className="partner-delete-dialog">
         <p role="status">{t(!record ? "partners.deletionUnknown" : record.failure ? `partners.deletion.${record.failure}` : `partners.deletion.${record.phase}`)}</p>
+        {record && <p>{t(record.keepLocalProject ? "partners.keepProjectBody" : "partners.deleteWarning")}</p>}
         <div className="modal__actions"><Button disabled={busy || !ready} onClick={() => recover(id, "read")}>{t("partners.checkDeletion")}</Button>
           {record && record.phase !== "completed" && <Button disabled={busy || !ready} onClick={() => recover(id, "retry")}>{t("partners.retryDeletion")}</Button>}
           {!record && <Button disabled={busy || !ready} onClick={() => recover(id, "retire")}>{t("partners.retireDeletion")}</Button>}</div>
@@ -100,7 +102,10 @@ export function PartnerDeletionPanel({ controller, ownerKey, foreground, partner
       description={t("partners.deleteBody")} size="small" onClose={busy ? () => undefined : onClose}>
       <div className="partner-delete-dialog">
         {controller.state.activeProfile && <strong>{controller.state.activeProfile.name}</strong>}
-        <p>{t("partners.deleteWarning")}</p>
+        <label className="check-row"><CheckboxControl aria-label={t("partners.keepLocalProject")} checked={keepLocalProject} disabled={busy || records.size > 0}
+          onChange={event => { setKeepLocalProject(event.target.checked); setConfirmation(""); }} />
+          <span>{t("partners.keepLocalProject")}</span></label>
+        <p>{t(keepLocalProject ? "partners.keepProjectBody" : "partners.deleteWarning")}</p>
         {error && <p role="alert">{error}</p>}<label className="field"><span>{t("partners.typeName", { name: partner?.displayName ?? "" })}</span>
           <input autoComplete="off" value={confirmation} disabled={busy || records.size > 0} onChange={(event) => setConfirmation(event.target.value)} /></label>
         <div className="modal__actions"><Button onClick={onClose} disabled={busy}>{t("common.cancel")}</Button>

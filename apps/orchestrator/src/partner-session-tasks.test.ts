@@ -834,7 +834,7 @@ describe("Partner independent Session tasks", () => {
     const paused = await f.partners.setLifecycle(f.partner.id, selected.revision, "paused");
     expect(f.store.countQueueItems({ sessionId: task.sessionId!, states: ["accepted", "dispatching", "backend_accepted", "dispatch_unknown"] })).toBe(0);
     expect(f.tasks.isHeld(task.sessionId!)).toBe(true);
-    const deletion = await f.partners.deletePartner({ requestId: "delete-own-tasks", partnerId: f.partner.id, expectedRevision: paused.revision, confirmName: paused.displayName });
+    const deletion = await f.partners.deletePartner({ requestId: "delete-own-tasks", partnerId: f.partner.id, expectedRevision: paused.revision, keepLocalProject: false, confirmName: paused.displayName });
     expect(deletion.phase).toBe("completed"); expect(f.store.getSession(task.sessionId!).descriptor.archived).toBe(true);
     expect(f.tasks.list(f.partner.id)).toEqual([]);
   });

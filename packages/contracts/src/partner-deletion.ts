@@ -3,6 +3,7 @@ import { PartnerDeletionPhase, PartnerDeletionFailure, type PartnerDeletion } fr
 export interface PartnerDeletionView {
   readonly requestId: string;
   readonly partnerId: string;
+  readonly keepLocalProject: boolean;
   readonly phase: "closing" | "cleanup" | "completed";
   readonly failure?: "runtime_close_pending" | "home_cleanup_pending";
   readonly createdAt: number;
@@ -31,5 +32,5 @@ export function projectPartnerDeletion(value: PartnerDeletion | undefined): Part
   };
   const createdAt = time(value.createdAt); const updatedAt = time(value.updatedAt);
   if (updatedAt < createdAt) throw new Error("The Partner deletion timestamp changed backwards.");
-  return { requestId: value.requestId, partnerId: value.partnerId, phase, ...(failure ? { failure } : {}), createdAt, updatedAt };
+  return { requestId: value.requestId, partnerId: value.partnerId, keepLocalProject: value.keepLocalProject, phase, ...(failure ? { failure } : {}), createdAt, updatedAt };
 }

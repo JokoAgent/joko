@@ -423,7 +423,7 @@ if (args === "gateway call channels.status --json") {
 
     const partner = (await clients.partner.getPartner({ partnerId: saved!.partnerId })).partner!;
     await clients.partner.deletePartner({ requestId: "owned_discord_partner_delete", partnerId: partner.partnerId,
-      expectedRevision: partner.revision, confirmName: partner.displayName });
+      expectedRevision: partner.revision, keepLocalProject: false, confirmName: partner.displayName });
     expect(fixture.application.messaging!.listConnections().find(connection => connection.id === original.id)?.enabled).toBe(false);
     expect(fixture.application.partnerMessaging!.binding(original.id).partnerId).toBeUndefined();
   } finally {
@@ -665,7 +665,7 @@ it("imports into the production HTTP/SQLite/published runtime, uses its full red
   expect(fixture.application.store.getRun(continuedRun).descriptor.state).toBe("completed");
   expect((await clients.session.listRuntimeCommands({ sessionId: taskId })).commands.some(command => command.resourceId === unselected.skill.skillId)).toBe(false);
   expect(JSON.stringify(fixture.providerRequests)).not.toContain("UNSELECTED_TEMPLATE_BODY");
-  await clients.partner.deletePartner({ requestId: "product_import_delete_request", partnerId: partner.partnerId, expectedRevision: (await clients.partner.getPartner({ partnerId: partner.partnerId })).partner!.revision, confirmName: partner.displayName });
+  await clients.partner.deletePartner({ requestId: "product_import_delete_request", partnerId: partner.partnerId, expectedRevision: (await clients.partner.getPartner({ partnerId: partner.partnerId })).partner!.revision, keepLocalProject: false, confirmName: partner.displayName });
   const deletedImport = await fixture.application.partnerImports?.status(selection.requestId, { ownerKey: "service-check", assertCurrent() {} });
   expect(deletedImport?.status).toBe("needs-attention");
 }, 150000);
@@ -727,7 +727,7 @@ it("activates the already installed engineer Partner after the Owner configures 
 
   const original = (await clients.partner.getPartner({ partnerId: ready.partnerId })).partner!;
   await clients.partner.deletePartner({ requestId: randomUUID(), partnerId: original.partnerId, expectedRevision: original.revision,
-    confirmName: original.displayName });
+    keepLocalProject: false, confirmName: original.displayName });
   expect(fixture.application.store.getSession(sessionId).descriptor.deletedAt).toBeDefined();
   const available = (await currentApi.packages("en", signal)).find(row => row.packageId === entry.packageId)!;
   expect(available.installation).toBeUndefined();

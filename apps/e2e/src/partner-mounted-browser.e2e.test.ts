@@ -611,6 +611,13 @@ describe("mounted Partner collaboration product chain", () => {
       await review.waitFor();
       const remove = review.getByRole("button", { name: "Delete", exact: true });
       expect(await remove.isDisabled()).toBe(true);
+      const keep = review.getByRole("checkbox", { name: "Keep the local folder as a regular project", exact: true });
+      expect(await keep.isChecked()).toBe(false);
+      await review.getByRole("textbox").fill("Sasha");
+      await keep.click();
+      expect(await keep.isChecked()).toBe(true);
+      expect(await review.getByRole("textbox").inputValue()).toBe("");
+      expect(await remove.isDisabled()).toBe(true);
       await review.getByRole("textbox").fill("Sasha");
       await review.locator("button:enabled").filter({ hasText: /^Delete$/u }).waitFor();
       await review.getByRole("button", { name: "Cancel", exact: true }).click();
@@ -635,6 +642,24 @@ describe("mounted Partner collaboration product chain", () => {
       expect(duplicate.homeTargetId).not.toBe(original.homeTargetId);
       expect(duplicate.pinnedAt).toBeUndefined();
       expect(duplicate.hiddenAt).toBeUndefined();
+
+      const home = node.application.store.getTarget(duplicate.homeTargetId).descriptor.workspaceRoot;
+      const marker = join(home, "retained-file.txt");
+      await writeFile(marker, "Local project");
+      await sidebar.locator(`[data-sidebar-partner-id="${duplicate.partnerId}"] .partner-group-directory-row`).click({ button: "right" });
+      await page.getByRole("menuitem", { name: "Delete", exact: true }).click();
+      const confirmation = page.getByRole("dialog", { name: "Delete Sasha-2?", exact: true });
+      await confirmation.getByRole("checkbox", { name: "Keep the local folder as a regular project", exact: true }).click();
+      await confirmation.getByRole("textbox").fill("Sasha-2");
+      await confirmation.getByRole("button", { name: "Delete", exact: true }).click();
+      await confirmation.waitFor({ state: "detached" });
+      await waitFor(() => owner.clients.partner.listPartners({}), result => !result.partners.some(row => row.partnerId === duplicate.partnerId)
+        && !result.pendingDeletions.some(row => row.partnerId === duplicate.partnerId), "the copied Partner's deletion settled");
+      const project = node.application.store.getTarget(duplicate.homeTargetId);
+      expect(project.metadata).toEqual({ workspaceId: duplicate.homeTargetId });
+      expect(project.descriptor).toMatchObject({ displayName: "Sasha-2", workspaceRoot: home, trusted: false, managed: false });
+      expect(await readFile(marker, "utf8")).toBe("Local project");
+      expect((await profile()).canonicalSessionId).toBe(sasha.canonicalSessionId);
     } finally { await guest.close({ removeRoot: true }); }
   });
 

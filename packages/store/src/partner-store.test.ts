@@ -240,7 +240,7 @@ describe("PartnerStore", () => {
     f.store.setDirectoryDefaults(f.store.directoryState().revision, { ...capabilities(), permissionMode: "auto" });
     edited = f.store.getPartner(partner.id); expect(edited).toMatchObject({ initializationState: "ready", capabilities: { permissionMode: "auto" } });
     f.store.preparePartnerResume(partner.id, pause.id); f.store.recordPartnerPauseFailure(partner.id, pause.id);
-    const deletion = f.store.claimPartnerDeletion({ requestId: "pause-settings-delete", partnerId: partner.id, expectedRevision: edited.revision, confirmName: edited.displayName });
+    const deletion = f.store.claimPartnerDeletion({ requestId: "pause-settings-delete", partnerId: partner.id, expectedRevision: edited.revision, keepLocalProject: false, confirmName: edited.displayName });
     expect(deletion.sessionIds).toContain("foreign-child"); expect(f.store.getPartnerPause(partner.id)).toBeUndefined();
     expect(f.store.isPartnerSessionRetiring("foreign-child")).toBe(true);
   });
@@ -256,7 +256,7 @@ describe("PartnerStore", () => {
     expect(f.store.retirePartnerRestart(input.requestId)).toEqual(restart);
     expectStoreError(() => f.store.updatePartner(partner.id, partner.revision, { displayName: "Changed" }), "PARTNER_CHANGED");
     expectStoreError(() => f.store.claimPartnerDeletion({ requestId: "deletion-during-restart", partnerId: partner.id,
-      expectedRevision: partner.revision, confirmName: partner.displayName }), "PARTNER_CHANGED");
+      expectedRevision: partner.revision, keepLocalProject: false, confirmName: partner.displayName }), "PARTNER_CHANGED");
     expect(f.store.isPartnerSessionRestarting("canonical-restart")).toBe(true);
     f.store.settlePartnerRestart(input.requestId, false); f.store.close();
     const reopened = new PartnerStore(f.path); cleanups.push(async () => reopened.close());
@@ -271,18 +271,20 @@ describe("PartnerStore", () => {
     const profile = fixture.store.createPartner(input);
     expectStoreError(() => fixture.store.setLifecycle(profile.id, profile.revision, "deleted"), "PARTNER_INVALID");
     expectStoreError(() => fixture.store.claimPartnerDeletion({ requestId: "deletion-wrong-name", partnerId: profile.id,
-      expectedRevision: profile.revision, confirmName: "Delete" }), "PARTNER_INVALID");
+      expectedRevision: profile.revision, keepLocalProject: false, confirmName: "Delete" }), "PARTNER_INVALID");
     expect(fixture.store.getPartner(profile.id)).toEqual(profile);
     fixture.store.retirePartnerDeletion("deletion-absent-request");
     expectStoreError(() => fixture.store.claimPartnerDeletion({ requestId: "deletion-absent-request", partnerId: profile.id,
-      expectedRevision: profile.revision, confirmName: profile.displayName }), "PARTNER_INVALID");
+      expectedRevision: profile.revision, keepLocalProject: false, confirmName: profile.displayName }), "PARTNER_INVALID");
     const claimed = fixture.store.claimPartnerDeletion({ requestId: "deletion-confirmed-request", partnerId: profile.id,
-      expectedRevision: profile.revision, confirmName: profile.displayName });
-    expect(claimed).toMatchObject({ phase: "closing", partnerId: profile.id });
+      expectedRevision: profile.revision, keepLocalProject: false, confirmName: profile.displayName });
+    expect(claimed).toMatchObject({ phase: "closing", partnerId: profile.id, keepLocalProject: false });
+    expectStoreError(() => fixture.store.claimPartnerDeletion({ requestId: claimed.requestId, partnerId: profile.id,
+      expectedRevision: profile.revision, keepLocalProject: true, confirmName: profile.displayName }), "PARTNER_INVALID");
     expect(fixture.store.listPartners()).toEqual([]);
     expect(fixture.store.retirePartnerDeletion(claimed.requestId)).toEqual(claimed);
     expect(fixture.store.claimPartnerDeletion({ requestId: claimed.requestId, partnerId: profile.id,
-      expectedRevision: profile.revision, confirmName: "Changed caller body" })).toEqual(claimed);
+      expectedRevision: profile.revision, keepLocalProject: false, confirmName: "Changed caller body" })).toEqual(claimed);
     fixture.store.close(); const reopened = new PartnerStore(fixture.path); cleanups.push(async () => reopened.close());
     expect(reopened.getPartnerDeletion(claimed.requestId)).toEqual(claimed);
     expect(reopened.isPartnerDeletionRetired("deletion-absent-request")).toBe(true);
@@ -301,7 +303,7 @@ describe("PartnerStore", () => {
     const second = fixture.store.createPartner({ expectedDirectoryRevision: fixture.store.directoryState().revision,
       ...draft("Second"), avatar: { base64: photo.toString("base64") } });
     const remove = (profile: typeof first, id: string): void => {
-      fixture.store.claimPartnerDeletion({ requestId: id, partnerId: profile.id, expectedRevision: profile.revision, confirmName: profile.displayName });
+      fixture.store.claimPartnerDeletion({ requestId: id, partnerId: profile.id, expectedRevision: profile.revision, keepLocalProject: false, confirmName: profile.displayName });
       fixture.store.advancePartnerDeletion(id); fixture.store.completePartnerDeletion(id);
     };
     remove(first, "deletion-first-photo");
@@ -329,7 +331,7 @@ describe("PartnerStore", () => {
     const updated = reopened.updatePartner(created.id, created.revision, { displayName: "Updated" });
     expectStoreError(() => reopened.readPartnerAvatar(created.id, created.revision, image.sha256), "PARTNER_CHANGED");
     expect(reopened.readPartnerAvatar(created.id, updated.revision, image.sha256).image).toEqual(image);
-    reopened.claimPartnerDeletion({ requestId: "deletion-avatar-request", partnerId: created.id, expectedRevision: updated.revision, confirmName: updated.displayName });
+    reopened.claimPartnerDeletion({ requestId: "deletion-avatar-request", partnerId: created.id, expectedRevision: updated.revision, keepLocalProject: false, confirmName: updated.displayName });
     const deleted = reopened.getPartner(created.id);
     expectStoreError(() => reopened.readPartnerAvatar(created.id, deleted.revision, image.sha256), "PARTNER_NOT_FOUND");
   });
@@ -415,7 +417,7 @@ describe("PartnerStore", () => {
     const store = memoryStore(["one", "two"]);
     const input = { expectedDirectoryRevision: 1n, ...draft("Aster") };
     const created = store.createPartner(input);
-    const deletion = store.claimPartnerDeletion({ requestId: "deletion-created-request", partnerId: created.id, expectedRevision: created.revision, confirmName: created.displayName });
+    const deletion = store.claimPartnerDeletion({ requestId: "deletion-created-request", partnerId: created.id, expectedRevision: created.revision, keepLocalProject: false, confirmName: created.displayName });
     const deleted = store.getPartner(created.id);
     expect(store.getPartnerCreation(input.requestId)).toEqual(deleted);
     expect(store.retirePartnerCreation(input.requestId)).toEqual(deleted);
@@ -472,7 +474,7 @@ describe("PartnerStore", () => {
       () => store.createPartner({ expectedDirectoryRevision: 3n, ...draft("nova") }),
       "PARTNER_NAME_CONFLICT"
     );
-    store.claimPartnerDeletion({ requestId: "deletion-name-reuse", partnerId: first.id, expectedRevision: archived.revision, confirmName: first.displayName });
+    store.claimPartnerDeletion({ requestId: "deletion-name-reuse", partnerId: first.id, expectedRevision: archived.revision, keepLocalProject: false, confirmName: first.displayName });
     const deleted = store.getPartner(first.id);
     expect(deleted.lifecycle).toBe("deleted");
     const replacement = store.createPartner({ expectedDirectoryRevision: 4n, ...draft("nova") });
@@ -729,7 +731,7 @@ describe("PartnerStore", () => {
       senderSessionId: "session-one", recipientSessionId: "session-two", content: "For the original recipient."
     });
     const request = { requestId: "deletion-with-queued-message", partnerId: first.id,
-      expectedRevision: first.revision, confirmName: first.displayName };
+      expectedRevision: first.revision, keepLocalProject: false, confirmName: first.displayName };
     const claimed = store.claimPartnerDeletion(request);
     expect(store.getPrivateMessage(pending.message.id)).toMatchObject({ deliveryStatus: "failed" });
     expect(store.getPrivateThread(pending.thread.id, second.id)).toMatchObject({ thread: { messageCount: 0 }, messages: [] });

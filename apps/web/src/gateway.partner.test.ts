@@ -239,7 +239,7 @@ describe("Partner gateway", () => {
   });
   it("uses revision-fenced deletion RPCs and rejects malformed or late owner receipts", async () => {
     const requestId = "deletion-web-gateway-intent";
-    const deletion = { requestId, partnerId: "partner-one", phase: contract.PartnerDeletionPhase.CLOSING,
+    const deletion = { requestId, partnerId: "partner-one", keepLocalProject: true, phase: contract.PartnerDeletionPhase.CLOSING,
       failure: contract.PartnerDeletionFailure.RUNTIME_CLOSE_PENDING, createdAt: timestamp(1n), updatedAt: timestamp(2n) };
     let mode: "valid" | "identity" | "phase" | "absent" | "retired" | "contradiction" | "delayed" = "valid";
     let finish!: (value: object) => void;
@@ -255,11 +255,12 @@ describe("Partner gateway", () => {
     }, requests));
     await gateway.connect();
     expect((await gateway.listPartners()).pendingDeletions?.[0]).toMatchObject({ requestId, phase: "closing", failure: "runtime_close_pending" });
-    expect(await gateway.deletePartner(requestId, "partner-one", 8n, "Partner One")).toMatchObject({ requestId, phase: "closing" });
+    expect(await gateway.deletePartner(requestId, "partner-one", 8n, "Partner One", true)).toMatchObject({ requestId, phase: "closing" });
     expect(requests.find((request) => request.method === "deletePartner")?.input).toMatchObject({ requestId, partnerId: "partner-one",
-      expectedRevision: { value: 8n }, confirmName: "Partner One" });
+      expectedRevision: { value: 8n }, keepLocalProject: true, confirmName: "Partner One" });
+    await expect(gateway.deletePartner(requestId, "partner-one", 8n, "Partner One", false)).rejects.toThrow(/owner/u);
     expect(await gateway.retryPartnerDeletion(requestId)).toMatchObject({ requestId });
-    mode = "identity"; await expect(gateway.deletePartner(requestId, "partner-one", 8n, "Partner One")).rejects.toThrow(/owner/u);
+    mode = "identity"; await expect(gateway.deletePartner(requestId, "partner-one", 8n, "Partner One", true)).rejects.toThrow(/owner/u);
     mode = "phase"; await expect(gateway.getPartnerDeletion(requestId)).rejects.toThrow(/state/u);
     mode = "contradiction"; await expect(gateway.retirePartnerDeletion(requestId)).rejects.toThrow(/invalid/u);
     mode = "absent"; expect(await gateway.getPartnerDeletion(requestId)).toEqual({ retired: false });

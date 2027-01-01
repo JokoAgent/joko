@@ -6,7 +6,7 @@ export interface MobilePartnerDeletionTransport {
   readonly ownerKey: string;
   newRequestId(): string;
   listRequests(signal: AbortSignal): Promise<readonly string[]>;
-  delete(requestId: string, partner: MobilePartnerDirectoryProfile, confirmName: string, signal: AbortSignal): Promise<PartnerDeletionView>;
+  delete(requestId: string, partner: MobilePartnerDirectoryProfile, confirmName: string, keepLocalProject: boolean, signal: AbortSignal): Promise<PartnerDeletionView>;
   read(requestId: string, signal: AbortSignal): Promise<PartnerDeletionResult>;
   retry(requestId: string, signal: AbortSignal): Promise<PartnerDeletionView>;
   retire(requestId: string, signal: AbortSignal): Promise<PartnerDeletionResult>;

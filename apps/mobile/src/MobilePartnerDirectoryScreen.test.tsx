@@ -1369,7 +1369,7 @@ describe("MobilePartnerDirectoryScreen", () => {
         listRequests: vi.fn(async () => []), read: vi.fn(async () => ({ retired: false })), retry: vi.fn(), retire: vi.fn(),
         delete: vi.fn(async (requestId, partner) => {
           vi.mocked(active.list).mockResolvedValue({ ...catalog, partners: [] });
-          return { requestId, partnerId: partner.partnerId, phase: "completed" as const, createdAt: 1, updatedAt: 2 };
+          return { requestId, partnerId: partner.partnerId, keepLocalProject: false, phase: "completed" as const, createdAt: 1, updatedAt: 2 };
         }) };
       await render(active, undefined, undefined, undefined, undefined, deletion);
       if (selected.lifecycle === "archived") await press("Archived");
@@ -1380,7 +1380,7 @@ describe("MobilePartnerDirectoryScreen", () => {
       await act(async () => { input.value = selected.displayName; input.dispatchEvent(new Event("input", { bubbles: true })); });
       const confirmation = container.querySelector<HTMLButtonElement>('[data-testid="partnerDeletion.sheet"] button[aria-label="Delete Partner"]')!;
       await act(async () => confirmation.click());
-      expect(deletion.delete).toHaveBeenCalledWith("deletion-directory-intent", selected, selected.displayName, expect.any(AbortSignal));
+      expect(deletion.delete).toHaveBeenCalledWith("deletion-directory-intent", selected, selected.displayName, false, expect.any(AbortSignal));
       expect(container.querySelector('[data-testid="partnerDeletion.sheet"]')).toBeNull();
       expect(container.querySelector(`[data-testid="partnerDirectory.item.${selected.partnerId}"]`)).toBeNull();
       expect(active.open).not.toHaveBeenCalled(); expect(onOpenTask).not.toHaveBeenCalled();
@@ -1390,7 +1390,7 @@ describe("MobilePartnerDirectoryScreen", () => {
     let deletionSignal!: AbortSignal;
     const deletion: MobilePartnerDeletionTransport = { ownerKey: active.ownerKey, newRequestId: () => "deletion-directory-intent",
       listRequests: vi.fn(async () => []), read: vi.fn(async () => ({ retired: false })), retry: vi.fn(), retire: vi.fn(),
-      delete: vi.fn((_id, _partner, _name, signal) => { deletionSignal = signal; return new Promise<Awaited<ReturnType<MobilePartnerDeletionTransport["delete"]>>>((resolve) => { finish = resolve; }); }) };
+      delete: vi.fn((_id, _partner, _name, _keep, signal) => { deletionSignal = signal; return new Promise<Awaited<ReturnType<MobilePartnerDeletionTransport["delete"]>>>((resolve) => { finish = resolve; }); }) };
     await render(active, undefined, undefined, undefined, undefined, deletion);
     await act(async () => container.querySelector<HTMLButtonElement>('[data-testid="partnerDirectory.delete.ada"]')!.click());
     const input = container.querySelector<HTMLInputElement>('input[aria-label="Type Ada to confirm"]')!;
@@ -1400,7 +1400,7 @@ describe("MobilePartnerDirectoryScreen", () => {
     expect(deletionSignal.aborted).toBe(true); expect(container.querySelector('[data-testid="partnerDeletion.sheet"]')).toBeNull();
     expect(container.querySelector('[data-testid="partnerDirectory.delete.ada"]')).toBeNull();
     const reads = vi.mocked(next.list).mock.calls.length;
-    await act(async () => finish({ requestId: "deletion-directory-intent", partnerId: ada.partnerId, phase: "completed", createdAt: 1, updatedAt: 2 }));
+    await act(async () => finish({ requestId: "deletion-directory-intent", partnerId: ada.partnerId, keepLocalProject: false, phase: "completed", createdAt: 1, updatedAt: 2 }));
     expect(next.list).toHaveBeenCalledTimes(reads); expect(deletion.delete).toHaveBeenCalledOnce();
   });
   it("uses current Host facts and the shared optional caption without granting an old turn display", async () => {

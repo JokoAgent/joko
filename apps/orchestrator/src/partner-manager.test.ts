@@ -15,6 +15,8 @@ import {
 } from "@joko/store";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { SessionWorktreeCoordinator } from "./session-worktree-coordinator.js";
+import { WorkspaceService } from "./workspace-service.js";
 import { OperationalArtifactRepository } from "./artifact-repository.js";
 import { ArtifactStore } from "./artifact-store.js";
 import { PartnerManager, partnerSessionRuntimeFallback, type PartnerManagerOptions } from "./partner-manager.js";
@@ -336,7 +338,7 @@ describe("PartnerManager", () => {
     expect(f.partnerStore.getPartnerPause(partner.id)).toMatchObject({ phase: "resuming", failure: "state_commit_pending" });
     expect(f.manager.getPartner(partner.id)).toMatchObject({ lifecycle: "paused", pauseCleanupPending: true }); expect(restore).toHaveBeenCalledOnce();
     const nativeResume = vi.spyOn(f.adapter, "resumeSession");
-    const deletion = await f.manager.deletePartner({ requestId: "paused-delete-intent", partnerId: partner.id, expectedRevision: paused.revision, confirmName: paused.displayName });
+    const deletion = await f.manager.deletePartner({ requestId: "paused-delete-intent", partnerId: partner.id, expectedRevision: paused.revision, keepLocalProject: false, confirmName: paused.displayName });
     expect(deletion.phase).toBe("completed"); expect(f.partnerStore.getPartnerPause(partner.id)).toBeUndefined(); expect(nativeResume).not.toHaveBeenCalled();
   });
   it("fences a timed out pause until its old close settles and never lets a late close resume the Partner", async () => {
@@ -470,7 +472,7 @@ describe("PartnerManager", () => {
     const applying = fixture.sessionHost.applyToActiveSessions({ backendId: fixture.adapter.id }, async () => { enter(); await gate; });
     await entered; const close = vi.spyOn(fixture.adapter, "closeSession");
     const deletion = fixture.manager.deletePartner({ requestId: "deletion-runtime-setting", partnerId: partner.id,
-      expectedRevision: partner.revision, confirmName: partner.displayName });
+      expectedRevision: partner.revision, keepLocalProject: false, confirmName: partner.displayName });
     try {
       await vi.waitFor(() => expect(fixture.manager.getDeletion("deletion-runtime-setting")?.phase).toBe("closing"));
       expect(close).not.toHaveBeenCalled();
@@ -491,13 +493,14 @@ describe("PartnerManager", () => {
       prompt: { text: "Pending native turn", images: [], files: [], mentions: [], disposition: "prompt" } });
     await vi.waitFor(() => expect(send).toHaveBeenCalledOnce());
     const deletion = fixture.manager.deletePartner({ requestId: "deletion-pending-dispatch", partnerId: partner.id,
-      expectedRevision: partner.revision, confirmName: partner.displayName });
+      expectedRevision: partner.revision, keepLocalProject: false, confirmName: partner.displayName });
     try { await vi.waitFor(() => expect(close).toHaveBeenCalledOnce(), { timeout: 200 }); }
     finally { adapter.release(); await deletion; }
     expect(fixture.manager.getDeletion("deletion-pending-dispatch")?.phase).toBe("completed"); expect(send).toHaveBeenCalledOnce();
   });
-  it("closes and archives owned tasks, removes the managed home and preserves history and independent checkout files", async () => {
-    const fixture = await createFixture();
+  it.each([true, false])("applies the confirmed project choice to history and owned worktrees (keep %s)", async keepLocalProject => {
+    const fixture = await createFixture(undefined, undefined, undefined, [], undefined, true);
+    const release = vi.spyOn(fixture.worktrees!, "release").mockResolvedValue(undefined);
     const partner = await fixture.manager.createPartner(createInput(fixture.partnerStore, "Aster"));
     const home = join(fixture.homesRoot, readdirSync(fixture.homesRoot)[0]!);
     for (const directory of ["memory", "skills", "workspace"]) { mkdirSync(join(home, directory)); writeFileSync(join(home, directory, "private.txt"), "private material"); }
@@ -515,10 +518,38 @@ describe("PartnerManager", () => {
     const isolated = fixture.operationalStore.createSession({ ...session.descriptor, id: "retained-isolated-task",
       binding: { ...session.descriptor.binding, nativeSessionId: "retained-native", opaqueRef: "retained-native" }, worktree });
     const close = vi.spyOn(fixture.sessionHost, "closeIfActive"); const nativeDelete = vi.spyOn(fixture.sessionHost, "deleteNativeSession");
-    const deletion = await fixture.manager.deletePartner({ requestId: "deletion-owned-history", partnerId: partner.id,
-      expectedRevision: partner.revision, confirmName: partner.displayName });
-    expect(deletion.phase).toBe("completed"); expect(close).toHaveBeenCalledTimes(2); expect(nativeDelete).not.toHaveBeenCalled();
-    expect(existsSync(home)).toBe(false); expect(readFileSync(join(independent, "kept.txt"), "utf8")).toBe("keep me");
+    const note = { targetId: partner.homeTargetId, slug: "preference", title: "Preference", description: "Local preference", body: "Prefer brief answers." };
+    fixture.operationalStore.putMakerMemoryEntry({ ...note, kind: "user" });
+    fixture.operationalStore.putMakerMemoryEntry({ ...note, kind: "digest", backendId: session.descriptor.backendId });
+    expect(() => fixture.operationalStore.deleteRetiredPartnerMemory(partner.homeTargetId, partner.id)).toThrow(/retired Home/u);
+    const automation = join(home, ".joko", "automations", "schedules.json");
+    mkdirSync(join(home, ".joko", "automations"), { recursive: true }); writeFileSync(automation, "[]");
+    const input = { requestId: "deletion-owned-history", partnerId: partner.id,
+      expectedRevision: partner.revision, keepLocalProject, confirmName: partner.displayName };
+    const deletion = await fixture.manager.deletePartner(input);
+    expect(deletion).toMatchObject({ phase: "completed", keepLocalProject });
+    expect(await fixture.manager.deletePartner(input)).toEqual(deletion);
+    await expect(fixture.manager.deletePartner({ ...input, keepLocalProject: !keepLocalProject })).rejects.toThrow(/choice/u);
+    expect(close).toHaveBeenCalledTimes(2); expect(nativeDelete).not.toHaveBeenCalled();
+    expect(existsSync(home)).toBe(keepLocalProject);
+    expect(fixture.operationalStore.findMakerMemoryEntry(partner.homeTargetId, "user", note.slug) !== undefined).toBe(keepLocalProject);
+    expect(fixture.operationalStore.findMakerMemoryEntry(partner.homeTargetId, "digest", note.slug)?.body).toBe(note.body);
+    expect(readFileSync(join(independent, "kept.txt"), "utf8")).toBe("keep me");
+    expect(fixture.partnerStore.isPartnerTargetRetired(partner.homeTargetId)).toBe(!keepLocalProject);
+    for (const id of [session.descriptor.id, isolated.descriptor.id]) {
+      expect(fixture.operationalStore.getSession(id).descriptor.deletedAt !== undefined).toBe(!keepLocalProject);
+    }
+    if (keepLocalProject) {
+      expect(release).not.toHaveBeenCalled();
+      expect(readFileSync(automation, "utf8")).toBe("[]");
+      expect(fixture.workspaceService.register).toHaveBeenLastCalledWith({ id: partner.homeTargetId, root: home,
+        displayName: partner.displayName, trusted: false });
+      const project = fixture.operationalStore.getTarget(partner.homeTargetId);
+      expect(project.metadata).toEqual({ workspaceId: partner.homeTargetId });
+      expect(project.descriptor).toMatchObject({ workspaceRoot: home, managed: false, trusted: false });
+    } else {
+      expect(release).toHaveBeenCalledExactlyOnceWith(isolated.descriptor.id, undefined, undefined);
+    }
     expect(fixture.operationalStore.getSession(session.descriptor.id).descriptor.archived).toBe(true);
     expect(fixture.operationalStore.getSession(isolated.descriptor.id).descriptor).toMatchObject({ archived: true, worktree });
     expect(fixture.operationalStore.listEvents({ sessionId: session.descriptor.id }).map((event) => event.id)).toEqual(expect.arrayContaining(history));
@@ -528,11 +559,11 @@ describe("PartnerManager", () => {
     expect(() => fixture.partnerStore.getPartner(partner.id)).toThrow();
   });
 
-  it("persists shutdown failure without cleaning files and resumes after a cold service restart without another turn", async () => {
+  it.each([true, false])("recovers the original project choice after a cold restart without another turn (keep %s)", async keepLocalProject => {
     const fixture = await createFixture(); const partner = await fixture.manager.createPartner(createInput(fixture.partnerStore, "Restart"));
     const home = join(fixture.homesRoot, readdirSync(fixture.homesRoot)[0]!);
     const close = vi.spyOn(fixture.sessionHost, "closeIfActive").mockRejectedValueOnce(new Error("private failure"));
-    const input = { requestId: "deletion-restart-intent", partnerId: partner.id, expectedRevision: partner.revision, confirmName: partner.displayName };
+    const input = { requestId: "deletion-restart-intent", partnerId: partner.id, expectedRevision: partner.revision, keepLocalProject, confirmName: partner.displayName };
     const failed = await fixture.manager.deletePartner(input);
     expect(failed).toMatchObject({ phase: "closing", failure: "runtime_close_pending" }); expect(existsSync(home)).toBe(true);
     expect(await fixture.manager.deletePartner(input)).toEqual(failed); expect(close).toHaveBeenCalledOnce();
@@ -545,8 +576,45 @@ describe("PartnerManager", () => {
     const manager = new PartnerManager({ store: partners, operationalStore: store, sessionHost: host,
       workspaceService: fixture.workspaceService, homesRoot: fixture.homesRoot });
     cleanups.push(async () => { await host.dispose(); partners.close(); store.close(); });
-    await manager.recoverPending(); expect(manager.getDeletion(input.requestId)).toMatchObject({ phase: "completed" });
-    expect(store.getSession(partner.canonicalSessionId!).descriptor.archived).toBe(true); expect(existsSync(home)).toBe(false); expect(send).not.toHaveBeenCalled();
+    expect(partners.isPartnerTargetRetired(partner.homeTargetId)).toBe(true);
+    await manager.recoverPending(); expect(manager.getDeletion(input.requestId)).toMatchObject({ phase: "completed", keepLocalProject });
+    expect(partners.isPartnerTargetRetired(partner.homeTargetId)).toBe(!keepLocalProject);
+    expect(store.getSession(partner.canonicalSessionId!).descriptor.archived).toBe(true); expect(existsSync(home)).toBe(keepLocalProject); expect(send).not.toHaveBeenCalled();
+  });
+
+  it("retries a failed project registration without deleting the folder or opening the target early", async () => {
+    const f = await createFixture();
+    const partner = await f.manager.createPartner(createInput(f.partnerStore, "Retain"));
+    const home = f.operationalStore.getTarget(partner.homeTargetId).descriptor.workspaceRoot;
+    f.registerWorkspace.mockRejectedValueOnce(new Error("Unavailable"));
+    const pending = await f.manager.deletePartner({ requestId: "deletion-keep-intent", partnerId: partner.id,
+      expectedRevision: partner.revision, keepLocalProject: true, confirmName: partner.displayName });
+    expect(pending).toMatchObject({ phase: "cleanup", failure: "home_cleanup_pending", keepLocalProject: true });
+    expect(f.partnerStore.isPartnerTargetRetired(partner.homeTargetId)).toBe(true);
+    expect(f.operationalStore.getTarget(partner.homeTargetId).descriptor).toMatchObject({ managed: true, trusted: false });
+    expect((await f.manager.retryDeletion(pending.requestId)).phase).toBe("completed");
+    expect(existsSync(home)).toBe(true);
+    expect(f.partnerStore.isPartnerTargetRetired(partner.homeTargetId)).toBe(false);
+    expect(f.operationalStore.getTarget(partner.homeTargetId).descriptor).toMatchObject({ managed: false, trusted: false });
+  });
+
+  it("closes a pending delegation without deleting the receiving Partner's child or home", async () => {
+    const f = await createFixture();
+    const requester = await f.manager.createPartner(createInput(f.partnerStore, "Requester"));
+    const target = await f.manager.createPartner(createInput(f.partnerStore, "Receiver"));
+    const child = await f.sessionHost.createServiceSession({ operationId: "remove-delegated-child", serviceKind: "partner", targetId: target.homeTargetId,
+      title: "Delegated child", providerId: "test", modelId: "text", fastMode: false, planMode: false, permissionMode: "ask" });
+    const delegation = f.partnerStore.createDelegation({ id: "remove-owned-delegation", requesterPartnerId: requester.id, targetPartnerId: target.id,
+      parentSessionId: requester.canonicalSessionId!, title: "Owned task", objective: "Stop when the requester is removed." });
+    f.partnerStore.bindDelegationSession(delegation.id, delegation.revision, child.value.sessionId);
+    const deletion = await f.manager.deletePartner({ requestId: "deletion-requester-only", partnerId: requester.id,
+      expectedRevision: requester.revision, keepLocalProject: false, confirmName: requester.displayName });
+    expect(deletion.phase).toBe("completed");
+    const retired = f.operationalStore.getSession(child.value.sessionId).descriptor;
+    expect(retired.archived).toBe(true);
+    expect(retired.deletedAt).toBeUndefined();
+    expect(f.operationalStore.getSession(target.canonicalSessionId!).descriptor.archived).toBe(false);
+    expect(f.operationalStore.getTarget(target.homeTargetId).descriptor.trusted).toBe(true);
   });
 
   it("fails closed on a replaced managed home and retries only filesystem cleanup after runtime closure", async () => {
@@ -555,8 +623,12 @@ describe("PartnerManager", () => {
     const external = join(fixture.directory, "external-project"); mkdirSync(external); writeFileSync(join(external, "kept.txt"), "outside data");
     renameSync(home, saved); symlinkSync(external, home, process.platform === "win32" ? "junction" : "dir");
     const close = vi.spyOn(fixture.sessionHost, "closeIfActive");
+    await expect(fixture.manager.deletePartner({ requestId: "deletion-guarded-preserve", partnerId: partner.id,
+      expectedRevision: partner.revision, keepLocalProject: true, confirmName: partner.displayName })).rejects.toThrow();
+    expect(fixture.manager.getDeletion("deletion-guarded-preserve")).toBeUndefined();
+    expect(close).not.toHaveBeenCalled();
     const pending = await fixture.manager.deletePartner({ requestId: "deletion-guarded-home", partnerId: partner.id,
-      expectedRevision: partner.revision, confirmName: partner.displayName });
+      expectedRevision: partner.revision, keepLocalProject: false, confirmName: partner.displayName });
     expect(pending).toMatchObject({ phase: "cleanup", failure: "home_cleanup_pending" });
     expect(readFileSync(join(external, "kept.txt"), "utf8")).toBe("outside data"); expect(close).toHaveBeenCalledOnce();
     rmSync(home, { force: true, recursive: true }); renameSync(saved, home);
@@ -575,7 +647,7 @@ describe("PartnerManager", () => {
     const observed = pending.then(() => undefined, () => undefined);
     await vi.waitFor(() => expect(creation).toHaveBeenCalledOnce());
     const deletion = await fixture.manager.deletePartner({ requestId: "deletion-creation-fence", partnerId: partner.id,
-      expectedRevision: partner.revision, confirmName: partner.displayName });
+      expectedRevision: partner.revision, keepLocalProject: false, confirmName: partner.displayName });
     expect(deletion).toMatchObject({ phase: "closing", failure: "runtime_close_pending" }); expect(existsSync(home)).toBe(true);
     await expect(fixture.sessionHost.createServiceSession({ operationId: "late-partner-task", serviceKind: "partner", targetId: partner.homeTargetId,
       title: "Late task", providerId: "test", modelId: "text", effort: "medium", fastMode: false, permissionMode: "ask", planMode: false })).rejects.toThrow();
@@ -859,7 +931,7 @@ describe("PartnerManager", () => {
     );
     const restored = await fixture.manager.setLifecycle(inherited.id, archived.revision, "active");
     const deleted = await fixture.manager.deletePartner({ requestId: "deletion-inherited-request", partnerId: inherited.id,
-      expectedRevision: restored.revision, confirmName: restored.displayName });
+      expectedRevision: restored.revision, keepLocalProject: false, confirmName: restored.displayName });
     expect(deleted.phase).toBe("completed");
     expect(fixture.operationalStore.getSession(sessionId).descriptor).toEqual({
       ...sessionBeforeLifecycle,
@@ -894,7 +966,7 @@ describe("PartnerManager", () => {
       requestId: "delete-history-partner",
       partnerId: withHistory.id,
       expectedRevision: withHistory.revision,
-      confirmName: withHistory.displayName
+      keepLocalProject: true, confirmName: withHistory.displayName
     });
     expect(deletedHistory.phase).toBe("completed");
     const retiredHistory = fixture.operationalStore.getSession(historySessionId).descriptor;
@@ -905,7 +977,7 @@ describe("PartnerManager", () => {
       requestId: "delete-blank-partner",
       partnerId: blank.id,
       expectedRevision: blank.revision,
-      confirmName: blank.displayName
+      keepLocalProject: false, confirmName: blank.displayName
     });
     expect(deletedBlank.phase).toBe("completed");
     expect(fixture.operationalStore.getSession(blankSessionId).descriptor).toMatchObject({
@@ -1250,7 +1322,7 @@ it.each(["changed", "extra", "unbound", "missing choices"])("keeps imported hist
       blocks: [{ kind: "text", text: variant === "changed" ? "Real imported answer" : "Hello" },
         ...(variant === "extra" ? [{ kind: "text" as const, text: "Keep this second part" }] : [])] } });
   await f.manager.deletePartner({ requestId: "keep-imported-history", partnerId: partner.id,
-    expectedRevision: partner.revision, confirmName: partner.displayName });
+    expectedRevision: partner.revision, keepLocalProject: true, confirmName: partner.displayName });
   const retained = f.operationalStore.getSession(sessionId).descriptor;
   expect(retained.archived).toBe(true);
   expect(retained.deletedAt).toBeUndefined();
@@ -1266,7 +1338,7 @@ it("keeps imported history beyond a full page of package opening cards on Partne
   f.sessionHost.appendImportMessage(sessionId, "import-saved", "Imported work", () => undefined);
   expect(f.operationalStore.listRuns({ sessionId })).toHaveLength(0);
   await f.manager.deletePartner({ requestId: "delete-imported-history", partnerId: partner.id,
-    expectedRevision: partner.revision, confirmName: partner.displayName });
+    expectedRevision: partner.revision, keepLocalProject: true, confirmName: partner.displayName });
   const session = f.operationalStore.getSession(sessionId).descriptor;
   expect(session.archived).toBe(true);
   expect(session.deletedAt).toBeUndefined();
@@ -1305,7 +1377,7 @@ it("soft-deletes welcome-only canonical sessions and hidden channel/group lanes 
     requestId: "delete-welcome-partner",
     partnerId: welcomeOnly.id,
     expectedRevision: welcomeOnly.revision,
-    confirmName: welcomeOnly.displayName
+    keepLocalProject: true, confirmName: welcomeOnly.displayName
   });
 
   // Welcome-only canonical session is treated as blank and soft-deleted
@@ -1328,7 +1400,7 @@ it("soft-deletes welcome-only canonical sessions and hidden channel/group lanes 
     requestId: "delete-history-partner",
     partnerId: withHistory.id,
     expectedRevision: withHistory.revision,
-    confirmName: withHistory.displayName
+    keepLocalProject: true, confirmName: withHistory.displayName
   });
   const archived = f.operationalStore.getSession(historySessionId).descriptor;
   expect(archived.archived).toBe(true);
@@ -1340,7 +1412,8 @@ async function createFixture(
   adapter: FakeBackendAdapter = new FakeBackendAdapter(PARTNER_PROFILE),
   pauseGoal?: PartnerManagerOptions["pauseGoal"],
   additionalAdapters: readonly FakeBackendAdapter[] = [],
-  onReady?: PartnerManagerOptions["onReady"]
+  onReady?: PartnerManagerOptions["onReady"],
+  withWorktrees = false
 ) {
   const directory = mkdtempSync(join(tmpdir(), "joko-partner-manager-"));
   const operationalStore = new OperationalStore(join(directory, "operational.db"));
@@ -1352,10 +1425,13 @@ async function createFixture(
     ingestRoots: [directory]
   });
   await artifacts.initialize();
+  const worktrees = withWorktrees ? new SessionWorktreeCoordinator({ store: operationalStore, workspaces: new WorkspaceService(),
+    storageRoot: join(directory, "worktrees") }) : undefined;
+  await worktrees?.initialize();
   const sessionHost = new SessionHost(
     operationalStore,
     artifacts,
-    [adapter, ...additionalAdapters], { partnerSessionRetiring: (id) => partnerStore.isPartnerSessionRetiring(id)
+    [adapter, ...additionalAdapters], { ...(worktrees ? { worktrees } : {}), partnerSessionRetiring: (id) => partnerStore.isPartnerSessionRetiring(id)
       || partnerStore.isPartnerTargetRetiring(operationalStore.getSession(id).descriptor.targetId),
       partnerTargetRetired: (id) => partnerStore.isPartnerTargetRetired(id),
       partnerSessionRestarting: (id) => partnerStore.isPartnerSessionRestarting(id),
@@ -1390,7 +1466,7 @@ async function createFixture(
     operationalStore.close();
     rmSync(directory, { recursive: true, force: true });
   });
-  return { manager, operationalStore, partnerStore, sessionHost, homesRoot, workspaceService, registerWorkspace, directory, adapter };
+  return { manager, operationalStore, partnerStore, sessionHost, homesRoot, workspaceService, registerWorkspace, directory, adapter, worktrees };
 }
 
 function createInput(store: PartnerStore, displayName: string) {

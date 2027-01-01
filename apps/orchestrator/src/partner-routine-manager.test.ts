@@ -411,7 +411,7 @@ describe("Partner routine authority and independent execution", () => {
       ...definition, triggers: [{ id: "time", kind: "interval", intervalMs: 3600000 }], preRunHook: { command: 'node -e "process.exit(2)"' } } });
     await f.routines.run({ partnerId: f.partner.id, partnerRevision: f.partner.revision, routineId: routine.id, revision: routine.revision, requestId: "routine-check-request" });
     await vi.waitFor(() => expect(f.routines.history(f.partner.id, routine.id).runs[0]?.status).toBe("skipped"), { timeout: 5000 }); expect(f.adapter.sent).toEqual([]);
-    const deletion = await f.partners.deletePartner({ partnerId: f.partner.id, expectedRevision: f.partner.revision, requestId: "partner-routine-delete", confirmName: f.partner.displayName });
+    const deletion = await f.partners.deletePartner({ partnerId: f.partner.id, expectedRevision: f.partner.revision, requestId: "partner-routine-delete", keepLocalProject: false, confirmName: f.partner.displayName });
     expect(deletion.phase).toBe("completed"); expect(f.routines.engine.list(f.partner.id)).toEqual([]); expect((await f.storage.load())?.retiredRoutineIds).toContain(routine.id);
   });
 });

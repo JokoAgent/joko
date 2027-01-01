@@ -12054,13 +12054,13 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     return mapPartnerMutation(response.partner, response.directory);
   }
 
-  async deletePartner(requestId: string, partnerId: string, expectedRevision: bigint, confirmName: string, signal?: AbortSignal): Promise<PartnerDeletionView> {
+  async deletePartner(requestId: string, partnerId: string, expectedRevision: bigint, confirmName: string, keepLocalProject: boolean, signal?: AbortSignal): Promise<PartnerDeletionView> {
     const scope = this.captureActionScope(signal);
     const response = await createClient(PartnerService, scope.transport).deletePartner({ requestId, partnerId,
-      expectedRevision: { value: expectedRevision }, confirmName }, { signal: scope.signal });
+      expectedRevision: { value: expectedRevision }, confirmName, keepLocalProject }, { signal: scope.signal });
     scope.signal.throwIfAborted();
     const deletion = projectPartnerDeletion(response.deletion);
-    if (deletion.requestId !== requestId || deletion.partnerId !== partnerId) throw new Error("The Partner deletion owner changed.");
+    if (deletion.requestId !== requestId || deletion.partnerId !== partnerId || deletion.keepLocalProject !== keepLocalProject) throw new Error("The Partner deletion owner changed.");
     return deletion;
   }
 

@@ -5813,7 +5813,7 @@ describe("mobile Partner deletion authority", () => {
       removeItem: vi.fn(async (key: string) => { data.delete(key); }) };
     const receipts = new MobilePartnerDeletionReceipts(driver);
     const requestId = "deletion-native-client-intent";
-    const completed = { requestId, partnerId: profilePartner.partnerId, phase: "completed" as const, createdAt: 1, updatedAt: 2 };
+    const completed = { requestId, partnerId: profilePartner.partnerId, keepLocalProject: true, phase: "completed" as const, createdAt: 1, updatedAt: 2 };
     network.readOwner = vi.fn(async () => ({ connection, device, snapshot: runtimeControlProjection() }));
     network.listPartnerCatalog = vi.fn(async () => ({ directory: { revision: 4n, activeCount: 1, archivedCount: 0, errorCount: 0, updatedAt: 2000 }, partners: [profilePartner] }));
     network.deletePartner = vi.fn(async () => {
@@ -5851,7 +5851,7 @@ describe("mobile Partner deletion authority", () => {
     f.network.getPartnerDeletion = vi.fn(async () => ({ deletion: { ...f.completed, phase: "closing" as const }, retired: false }));
     await active.read(f.requestId, signal);
     expect(wallpaper.snapshot.preset).toBe("prism");
-    await active.delete(f.requestId, profilePartner, profilePartner.displayName, signal);
+    await active.delete(f.requestId, profilePartner, profilePartner.displayName, true, signal);
     expect(f.records.size).toBe(0);
     expect(wallpaper.snapshot.followApp).toBe(true);
     app.dispose();
@@ -5861,18 +5861,18 @@ describe("mobile Partner deletion authority", () => {
     const f = fixture(); const app = f.makeClient(); await app.start(); const active = app.partnerDeletionTransport()!;
     const signal = new AbortController().signal;
     expect(active.newRequestId()).toBe(f.requestId);
-    expect(await active.delete(f.requestId, profilePartner, profilePartner.displayName, signal)).toEqual(f.completed);
-    expect(f.network.deletePartner).toHaveBeenCalledWith(credential, f.requestId, profilePartner.partnerId, profilePartner.revision, profilePartner.displayName, signal);
+    expect(await active.delete(f.requestId, profilePartner, profilePartner.displayName, true, signal)).toEqual(f.completed);
+    expect(f.network.deletePartner).toHaveBeenCalledWith(credential, f.requestId, profilePartner.partnerId, profilePartner.revision, profilePartner.displayName, true, signal);
     expect(f.data.size).toBe(0); expect(await active.listRequests(signal)).toEqual([]);
   });
   it("recovers an unknown deletion across a new Client using reads and the existing intent only", async () => {
     const f = fixture(); const app = f.makeClient(); await app.start(); const signal = new AbortController().signal;
     f.network.deletePartner = vi.fn(async () => { throw new Error("lost response"); });
-    await expect(app.partnerDeletionTransport()!.delete(f.requestId, profilePartner, profilePartner.displayName, signal)).rejects.toThrow(/lost/u);
+    await expect(app.partnerDeletionTransport()!.delete(f.requestId, profilePartner, profilePartner.displayName, true, signal)).rejects.toThrow(/lost/u);
     app.dispose(); const reloaded = f.makeClient(); await reloaded.start(); const active = reloaded.partnerDeletionTransport()!;
     expect(await active.listRequests(signal)).toEqual([f.requestId]);
     expect(await active.read(f.requestId, signal)).toEqual({ retired: false }); expect(f.data.size).toBe(1);
-    await expect(active.delete(f.requestId, profilePartner, profilePartner.displayName, signal)).rejects.toThrow(/pending/u);
+    await expect(active.delete(f.requestId, profilePartner, profilePartner.displayName, true, signal)).rejects.toThrow(/pending/u);
     f.network.getPartnerDeletion = vi.fn(async () => ({ deletion: { ...f.completed, phase: "closing" as const, failure: "runtime_close_pending" as const }, retired: false }));
     expect((await active.read(f.requestId, signal)).deletion?.failure).toBe("runtime_close_pending");
     expect(await active.retry(f.requestId, signal)).toEqual(f.completed);
@@ -5881,17 +5881,17 @@ describe("mobile Partner deletion authority", () => {
   it("does not dispatch when full-name CAS or receipt persistence fails", async () => {
     const f = fixture(); const app = f.makeClient(); await app.start(); const active = app.partnerDeletionTransport()!;
     const signal = new AbortController().signal;
-    await expect(active.delete(f.requestId, { ...profilePartner, revision: 1n }, profilePartner.displayName, signal)).rejects.toThrow(/Refresh/u);
-    await expect(active.delete(f.requestId, profilePartner, "another name", signal)).rejects.toThrow(/Refresh/u);
+    await expect(active.delete(f.requestId, { ...profilePartner, revision: 1n }, profilePartner.displayName, true, signal)).rejects.toThrow(/Refresh/u);
+    await expect(active.delete(f.requestId, profilePartner, "another name", true, signal)).rejects.toThrow(/Refresh/u);
     f.driver.setItem.mockRejectedValueOnce(new Error("disk unavailable"));
-    await expect(active.delete(f.requestId, profilePartner, profilePartner.displayName, signal)).rejects.toThrow(/unavailable/u);
+    await expect(active.delete(f.requestId, profilePartner, profilePartner.displayName, true, signal)).rejects.toThrow(/unavailable/u);
     expect(f.network.deletePartner).not.toHaveBeenCalled(); expect(f.data.size).toBe(0);
   });
   it("ignores a late background result and retains the body-free receipt for foreground recovery", async () => {
     const f = fixture(); const app = f.makeClient(); await app.start(); const active = app.partnerDeletionTransport()!;
     let finish!: (value: typeof f.completed) => void;
     f.network.deletePartner = vi.fn(() => new Promise<typeof f.completed>((resolve) => { finish = resolve; }));
-    const first = active.delete(f.requestId, profilePartner, profilePartner.displayName, new AbortController().signal);
+    const first = active.delete(f.requestId, profilePartner, profilePartner.displayName, true, new AbortController().signal);
     await vi.waitFor(() => expect(f.network.deletePartner).toHaveBeenCalledOnce());
     app.setForeground(false); finish(f.completed); await expect(first).rejects.toThrow(/owner changed/u);
     expect(f.data.size).toBe(1); expect(app.partnerDeletionTransport()).toBeUndefined();

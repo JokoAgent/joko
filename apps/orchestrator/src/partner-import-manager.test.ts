@@ -939,7 +939,7 @@ describe("native import service and owning effects", () => {
     await expect(f.api.invitePackage(entry, "en", signal)).rejects.toMatchObject({ code: Code.FailedPrecondition });
     expect(f.storage.readReceipt(result.requestId)?.nativePackage).toEqual(differentVersion);
     f.storage.saveReceipt(receipt);
-    const deletion = await f.partners.deletePartner({ requestId: "package_install_delete_0001", partnerId: profile.id, expectedRevision: profile.revision, confirmName: profile.displayName });
+    const deletion = await f.partners.deletePartner({ requestId: "package_install_delete_0001", partnerId: profile.id, expectedRevision: profile.revision, keepLocalProject: false, confirmName: profile.displayName });
     expect(deletion.phase).toBe("completed");
     expect((await f.api.packages("en", signal)).find(row => row.packageId === entry.packageId)?.installation).toBeUndefined();
   }, 20_000);
@@ -1084,7 +1084,7 @@ describe("native import service and owning effects", () => {
     await writeFile(unrelated, "Other owner");
     phase = "delete";
     vi.spyOn(f.host, "retirePartnerSession").mockRejectedValueOnce(new Error("The original runtime is still closing."));
-    const deletion = await f.partners.deletePartner({ requestId: "owner_import_delete_0002", partnerId: partner.id, expectedRevision: partner.revision, confirmName: partner.displayName });
+    const deletion = await f.partners.deletePartner({ requestId: "owner_import_delete_0002", partnerId: partner.id, expectedRevision: partner.revision, keepLocalProject: false, confirmName: partner.displayName });
     expect(deletion).toMatchObject({ phase: "closing", failure: "runtime_close_pending" });
     await expect(f.storage.environment.read(partner.id, () => {})).rejects.toMatchObject({ code: "IMPORT_OWNER_RETIRED" });
     expect((await f.partners.retryDeletion(deletion.requestId)).phase).toBe("completed");

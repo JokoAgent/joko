@@ -35,8 +35,9 @@ async function mount(transport: MobilePartnerDeletionTransport, onChanged = vi.f
   const render = (next = transport) => <MobilePartnerDeletionPanel transport={next} partner={profilePartner} colors={colors} locale="en" onChanged={onChanged} />;
   await act(async () => { root.render(render()); await settle(); }); return { root, render, onChanged };
 }
-async function confirm(): Promise<void> {
+async function confirm(keep = false): Promise<void> {
   await act(async () => { button("Delete Partner").click(); await settle(); });
+  if (keep) await act(async () => { button("Keep the local folder as a regular project").click(); await settle(); });
   const input = document.querySelector<HTMLInputElement>("input")!;
   await act(async () => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, profilePartner.displayName);
     input.dispatchEvent(new Event("input", { bubbles: true })); });
@@ -44,11 +45,11 @@ async function confirm(): Promise<void> {
 }
 function transport(): MobilePartnerDeletionTransport {
   return { ownerKey: "node-one", newRequestId: () => "deletion-native-intent", listRequests: vi.fn(async () => []),
-    delete: vi.fn(async (requestId, partner) => ({ requestId, partnerId: partner.partnerId, phase: "completed" as const, createdAt: 1, updatedAt: 2 })),
+    delete: vi.fn(async (requestId, partner, _name, keepLocalProject) => ({ requestId, partnerId: partner.partnerId, keepLocalProject, phase: "completed" as const, createdAt: 1, updatedAt: 2 })),
     read: vi.fn(async () => ({ retired: false })), retire: vi.fn(async () => ({ retired: true })), retry: vi.fn() };
 }
 describe("Mobile Partner deletion", () => {
-  it("requires a full-name confirmation and closes only on a confirmed result", async () => {
+  it.each([true, false])("requires a full-name confirmation and sends the selected project choice (keep %s)", async keep => {
     const active = transport(); const view = await mount(active);
     const panel = () => document.querySelector<HTMLElement>('[data-testid="partnerDeletion.panel"]')!;
     expect(panel().style.paddingTop).toBe("16px");
@@ -58,7 +59,7 @@ describe("Mobile Partner deletion", () => {
     expect(panel().firstElementChild?.getAttribute("style") ?? "").toContain("height: 4px");
     expect(button("Delete Partner").disabled).toBe(true);
     await act(async () => { button("Cancel").click(); await settle(); }); expect(active.delete).not.toHaveBeenCalled();
-    await confirm(); expect(active.delete).toHaveBeenCalledWith("deletion-native-intent", profilePartner, profilePartner.displayName, expect.any(AbortSignal));
+    await confirm(keep); expect(active.delete).toHaveBeenCalledWith("deletion-native-intent", profilePartner, profilePartner.displayName, keep, expect.any(AbortSignal));
     expect(view.onChanged).toHaveBeenCalledWith(expect.objectContaining({ phase: "completed" }));
   });
   it("recovers unknown requests by querying or retiring them without another destructive dispatch", async () => {
@@ -69,10 +70,10 @@ describe("Mobile Partner deletion", () => {
   });
   it("aborts an old owner and ignores a late deletion result after a node switch", async () => {
     const active = transport(); let finish!: (value: Awaited<ReturnType<typeof active.delete>>) => void; let signal!: AbortSignal;
-    active.delete = vi.fn((_id, _partner, _name, expected) => { signal = expected; return new Promise<Awaited<ReturnType<typeof active.delete>>>((resolve) => { finish = resolve; }); });
+    active.delete = vi.fn((_id, _partner, _name, _keep, expected) => { signal = expected; return new Promise<Awaited<ReturnType<typeof active.delete>>>((resolve) => { finish = resolve; }); });
     const view = await mount(active); await confirm(); const next = { ...transport(), ownerKey: "node-two" };
     await act(async () => { view.root.render(view.render(next)); await settle(); }); expect(signal.aborted).toBe(true);
-    await act(async () => { finish({ requestId: "deletion-native-intent", partnerId: profilePartner.partnerId, phase: "completed", createdAt: 1, updatedAt: 2 }); await settle(); });
+    await act(async () => { finish({ requestId: "deletion-native-intent", partnerId: profilePartner.partnerId, keepLocalProject: false, phase: "completed", createdAt: 1, updatedAt: 2 }); await settle(); });
     expect(view.onChanged).not.toHaveBeenCalled(); expect(next.delete).not.toHaveBeenCalled();
   });
 });

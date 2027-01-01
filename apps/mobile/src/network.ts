@@ -389,7 +389,7 @@ export interface MobileNetwork {
   createPartner?(credential: PairedCredential, requestId: string, expectedDirectoryRevision: bigint,
     draft: MobilePartnerCreationDraft, signal?: AbortSignal): Promise<MobilePartnerCreationResult>;
   deletePartner?(credential: PairedCredential, requestId: string, partnerId: string, revision: bigint,
-    confirmName: string, signal?: AbortSignal): Promise<PartnerDeletionView>;
+    confirmName: string, keepLocalProject: boolean, signal?: AbortSignal): Promise<PartnerDeletionView>;
   getPartnerDeletion?(credential: PairedCredential, requestId: string, signal?: AbortSignal): Promise<PartnerDeletionResult>;
   getPartnerRestartControls?(credential: PairedCredential, partnerId: string, signal?: AbortSignal): Promise<{ readonly revision: bigint; readonly available: boolean }>;
   restartPartner?(credential: PairedCredential, requestId: string, partnerId: string, revision: bigint, signal?: AbortSignal): Promise<PartnerRestartView>;
@@ -2468,11 +2468,11 @@ export const mobileNetwork: MobileNetwork = {
       throw error;
     }
   },
-  async deletePartner(credential, requestId, partnerId, revision, confirmName, signal) {
+  async deletePartner(credential, requestId, partnerId, revision, confirmName, keepLocalProject, signal) {
     const response = await createClient(PartnerService, credentialTransport(credential)).deletePartner({ requestId,
-      partnerId, expectedRevision: { value: revision }, confirmName }, { signal }); signal?.throwIfAborted();
+      partnerId, expectedRevision: { value: revision }, confirmName, keepLocalProject }, { signal }); signal?.throwIfAborted();
     const deletion = projectPartnerDeletion(response.deletion);
-    if (deletion.requestId !== requestId || deletion.partnerId !== partnerId) throw new Error("The Partner deletion owner changed.");
+    if (deletion.requestId !== requestId || deletion.partnerId !== partnerId || deletion.keepLocalProject !== keepLocalProject) throw new Error("The Partner deletion owner changed.");
     return deletion;
   },
   async getPartnerDeletion(credential, requestId, signal) {

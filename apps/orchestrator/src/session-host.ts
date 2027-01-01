@@ -7551,13 +7551,14 @@ export class SessionHost {
 
   /** Retains native history, artifacts and independent worktrees. The Partner
    * manifest owns recovery; no client Session lifecycle operation is created. */
-  async retirePartnerSession(sessionId: string, operationId: string, options?: { readonly deleteIfBlank?: boolean; readonly forceDelete?: boolean }): Promise<void> {
+  async retirePartnerSession(sessionId: string, operationId: string, options?: { readonly deleteIfBlank?: boolean; readonly forceDelete?: boolean; readonly releaseWorktree?: boolean }): Promise<void> {
     this.#assertOpen();
     if (!this.isPartnerSessionRetiring(sessionId)) throw new StoreError("Partner retirement requires a durable owner.");
     const existing = this.#store.findSessionLifecycleCleanup(operationId);
     const disposition = existing?.disposition
       ?? (options?.forceDelete === true || (options?.deleteIfBlank === true && this.#isPartnerSessionBlank(sessionId)) ? "delete" : "archive");
-    let cleanup = this.#store.prepareSessionLifecycleCleanup({ operationId, sessionId, disposition });
+    const releaseWorktree = existing?.releaseWorktree ?? (disposition === "delete" && options?.releaseWorktree === true);
+    let cleanup = this.#store.prepareSessionLifecycleCleanup({ operationId, sessionId, disposition, releaseWorktree });
     if (cleanup.state === "completed") return;
     try {
       if (!cleanup.closeCompleted) {
@@ -7565,6 +7566,11 @@ export class SessionHost {
         await this.#closeSessionTerminals?.(sessionId);
         cleanup = this.#store.advanceSessionLifecycleCleanup({ operationId, phase: "close" });
       }
+      await advanceSessionLifecycleCleanup({
+        store: this.#store, sessionHost: this,
+        ...(this.#closeSessionTerminals ? { terminals: { closeSession: this.#closeSessionTerminals } } : {}),
+        ...(this.#worktrees ? { sessionWorktrees: this.#worktrees } : {})
+      }, cleanup);
       this.#store.finalizeSessionLifecycleCleanup({ operationId });
     } catch (error) {
       this.#store.recordSessionLifecycleCleanupFailure({ operationId, message: "Partner task shutdown is pending." });

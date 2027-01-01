@@ -331,7 +331,7 @@ describe("Partner learning save and successful reply", () => {
     f.learning.settled(f.source.occurrenceId, reply.id, "aborted"); f.learning.settled(f.source.occurrenceId, reply.id, "completed");
     await f.learning.drain(); expect(f.infer).not.toHaveBeenCalled();
     const paused = f.profiles.getPartner(f.partner.id); f.profiles.claimPartnerDeletion({ requestId: "delete-learning-partner",
-      partnerId: paused.id, expectedRevision: paused.revision, confirmName: paused.displayName });
+      partnerId: paused.id, expectedRevision: paused.revision, keepLocalProject: false, confirmName: paused.displayName });
     const seal = vi.spyOn(f.store, "sealPartnerLearningTurn");
     const newReply = f.reply("deleted-reply"); f.learning.sealed(f.source.occurrenceId, newReply.id);
     expect(seal).not.toHaveBeenCalled();

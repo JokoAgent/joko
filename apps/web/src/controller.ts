@@ -6600,8 +6600,8 @@ export function useAppController(): AppController {
       gateway().setPartnerHidden(partnerId, expectedRevision, hidden, signal),
     setPartnerLifecycle: (partnerId, expectedRevision, lifecycle, signal) =>
       gateway().setPartnerLifecycle(partnerId, expectedRevision, lifecycle, signal),
-    deletePartner: (requestId, partnerId, expectedRevision, confirmName, signal) =>
-      gateway().deletePartner(requestId, partnerId, expectedRevision, confirmName, signal),
+    deletePartner: (requestId, partnerId, expectedRevision, confirmName, keepLocalProject, signal) =>
+      gateway().deletePartner(requestId, partnerId, expectedRevision, confirmName, keepLocalProject, signal),
     getPartnerDeletion: (requestId, signal) => gateway().getPartnerDeletion(requestId, signal),
     getPartnerRestartControls: (partnerId, signal) => gateway().getPartnerRestartControls(partnerId, signal),
     restartPartner: (requestId, partnerId, revision, signal) => gateway().restartPartner(requestId, partnerId, revision, signal),

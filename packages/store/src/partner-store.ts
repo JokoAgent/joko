@@ -177,6 +177,7 @@ CREATE TABLE partner_deletions (
   request_id TEXT PRIMARY KEY,
   partner_id TEXT NOT NULL UNIQUE,
   home_target_id TEXT NOT NULL,
+  keep_local_project INTEGER NOT NULL CHECK (keep_local_project IN (0, 1)),
   session_ids_json TEXT NOT NULL,
   phase TEXT NOT NULL CHECK (phase IN ('closing', 'cleanup', 'completed')),
   failure TEXT CHECK (failure IS NULL OR failure IN ('runtime_close_pending', 'home_cleanup_pending')),
@@ -844,7 +845,7 @@ export class PartnerStore {
 
   isPartnerTargetRetired(targetId: string): boolean {
     this.#assertOpen();
-    return this.#database.prepare("SELECT request_id FROM partner_deletions WHERE home_target_id = ?").get(targetId) !== undefined;
+    return this.#database.prepare("SELECT request_id FROM partner_deletions WHERE home_target_id = ? AND (phase <> 'completed' OR keep_local_project = 0)").get(targetId) !== undefined;
   }
 
   isPartnerTargetRetiring(targetId: string): boolean {
@@ -864,14 +865,17 @@ export class PartnerStore {
   }
 
   claimPartnerDeletion(input: {
-    readonly requestId: string; readonly partnerId: string; readonly expectedRevision: bigint; readonly confirmName: string;
+    readonly requestId: string; readonly partnerId: string; readonly expectedRevision: bigint; readonly confirmName: string; readonly keepLocalProject: boolean;
   }): PartnerDeletionRecord {
     return this.#write(() => {
       const requestId = creationRequestId(input.requestId);
       const partnerId = entityId(input.partnerId, "Partner ID");
+      if (typeof input.keepLocalProject !== "boolean") throw new PartnerStoreError("PARTNER_INVALID", "Choose whether to keep the local project.");
       const existing = this.getPartnerDeletion(requestId);
       if (existing !== undefined) {
-        if (existing.partnerId !== partnerId) throw new PartnerStoreError("PARTNER_INVALID", "The deletion request belongs to another partner.");
+        if (existing.partnerId !== partnerId || existing.keepLocalProject !== input.keepLocalProject) {
+          throw new PartnerStoreError("PARTNER_INVALID", "The deletion partner or project choice changed.");
+        }
         return existing;
       }
       if (this.isPartnerDeletionRetired(requestId)) throw new PartnerStoreError("PARTNER_INVALID", "This deletion request was retired before dispatch.");
@@ -892,8 +896,8 @@ export class PartnerStore {
         ...delegated.map((row) => entityId(row['child_session_id'], "Partner child Session ID")),
         ...(pause?.sessions.map(session => session.sessionId) ?? [])])].sort();
       const at = this.#now();
-      this.#database.prepare(`INSERT INTO partner_deletions(request_id, partner_id, home_target_id, session_ids_json, phase, created_at, updated_at)
-        VALUES (?, ?, ?, ?, 'closing', ?, ?)`).run(requestId, partnerId, current.homeTargetId, JSON.stringify(sessionIds), at, at);
+      this.#database.prepare(`INSERT INTO partner_deletions(request_id, partner_id, home_target_id, keep_local_project, session_ids_json, phase, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, 'closing', ?, ?)`).run(requestId, partnerId, current.homeTargetId, Number(input.keepLocalProject), JSON.stringify(sessionIds), at, at);
       this.#database.prepare("UPDATE partners SET lifecycle = 'deleted', pinned_at = NULL, hidden_at = NULL, revision = ?, updated_at = ? WHERE id = ?")
         .run(nextNumber(current.revision, "Partner revision"), at, partnerId);
       this.#database.prepare("DELETE FROM partner_pauses WHERE partner_id = ?").run(partnerId);
@@ -964,6 +968,7 @@ export class PartnerStore {
     if (failure !== null && failure !== "runtime_close_pending" && failure !== "home_cleanup_pending") throw unavailable("Partner deletion failure is invalid.");
     return { requestId: creationRequestId(row['request_id']), partnerId: entityId(row['partner_id'], "Partner ID"),
       homeTargetId: entityId(row['home_target_id'], "Partner home Target ID"),
+      keepLocalProject: booleanInteger(row['keep_local_project'], "Partner project choice"),
       sessionIds: sessionIds.map((id) => entityId(id, "Partner deletion Session ID")), phase,
       ...(failure === null ? {} : { failure }), createdAt: timestamp(row['created_at'], "Partner deletion creation time"),
       updatedAt: timestamp(row['updated_at'], "Partner deletion update time") };

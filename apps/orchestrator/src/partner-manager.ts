@@ -1167,12 +1167,14 @@ export class PartnerManager {
   retireDeletion(requestId: string): PartnerDeletionRecord | undefined { return this.#store.retirePartnerDeletion(requestId); }
 
   async deletePartner(input: { readonly requestId: string; readonly partnerId: string;
-    readonly expectedRevision: bigint; readonly confirmName: string }): Promise<PartnerDeletionRecord> {
+    readonly expectedRevision: bigint; readonly confirmName: string; readonly keepLocalProject: boolean }): Promise<PartnerDeletionRecord> {
     return this.#serialized(input.partnerId, async () => {
       const existing = this.#store.getPartnerDeletion(input.requestId);
-      if (existing) {
-        if (existing.partnerId !== input.partnerId) throw new PartnerStoreError("PARTNER_INVALID", "The deletion request belongs to another partner.");
-        return existing;
+      if (existing) return this.#store.claimPartnerDeletion(input);
+      if (input.keepLocalProject) {
+        const profile = this.#store.getPartner(input.partnerId);
+        this.#localProjectTarget(profile.id, profile.homeTargetId, false);
+        await this.#checkedHome(profile.id, true);
       }
       const pause = this.#store.getPartnerPause(input.partnerId);
       if (pause?.phase === "closing") await this.#advancePause(pause);
@@ -1205,20 +1207,54 @@ export class PartnerManager {
         await Promise.allSettled(this.#store.listDelegations(deletion.partnerId).map((entry) => this.#locks.get(`delegation:${entry.id}`))
           .filter((entry): entry is Promise<void> => entry !== undefined));
         await this.#sessionHost.quiescePartnerTargetCreations(deletion.homeTargetId);
+        const independent = new Set(this.#ownedIndependentSessions?.(deletion.partnerId));
         deletion = this.#store.extendPartnerDeletionSessions(deletion.requestId,
           this.#operationalStore.listSessions({ targetId: deletion.homeTargetId, includeArchived: true, includeDeleted: true })
-            .map((session) => session.descriptor.id).concat(this.#ownedIndependentSessions?.(deletion.partnerId) ?? []));
+            .map((session) => session.descriptor.id).concat([...independent]));
         for (const sessionId of deletion.sessionIds) {
-          try { this.#operationalStore.getSession(sessionId); }
+          let session;
+          try { session = this.#operationalStore.getSession(sessionId).descriptor; }
           catch (error) { if (error instanceof NotFoundError) continue; throw error; }
           const operationId = `partner-retirement:${createHash("sha256").update(`${deletion.requestId}\n${sessionId}`).digest("hex")}`;
           const link = this.#store.getSessionLink(sessionId);
-          const forceDelete = link?.role === "group" || link?.role === "channel";
-          await this.#sessionHost.retirePartnerSession(sessionId, operationId, { deleteIfBlank: true, forceDelete });
+          // A delegated child can belong to a different Partner. Close it without disposing its history or checkout.
+          const owned = link ? link.partnerId === deletion.partnerId
+            : session.targetId === deletion.homeTargetId || independent.has(sessionId);
+          const discard = owned && !deletion.keepLocalProject;
+          await this.#sessionHost.retirePartnerSession(sessionId, operationId, {
+            deleteIfBlank: owned && !session.worktree, forceDelete: discard || owned && (link?.role === "group" || link?.role === "channel"),
+            releaseWorktree: discard && session.worktree !== undefined
+          });
         }
         deletion = this.#store.advancePartnerDeletion(deletion.requestId);
       }
-      await this.#removeHome(deletion.partnerId);
+      const home = await this.#checkedHome(deletion.partnerId, deletion.keepLocalProject);
+      if (deletion.keepLocalProject) {
+        if (!home) throw new Error("The project folder is missing.");
+        const { partnerId, homeTargetId } = deletion;
+        const target = this.#localProjectTarget(partnerId, homeTargetId, true);
+        const displayName = this.#store.getPartner(partnerId).displayName;
+        await this.#workspaceService.register({ id: homeTargetId, root: home, displayName, trusted: false });
+        if (this.#localProjectTarget(partnerId, homeTargetId, true).revision !== target.revision) {
+          throw new Error("The project changed during registration.");
+        }
+        this.#operationalStore.transaction(store => {
+          store.upsertTarget({ ...target.descriptor, managed: false, trusted: false, displayName }, { workspaceId: homeTargetId });
+          store.deleteSetting("target", homeTargetId, "partner-home.profile");
+        });
+      } else {
+        const { homeTargetId, partnerId } = deletion;
+        try {
+          this.#operationalStore.transaction(store => {
+            store.deleteRetiredPartnerMemory(homeTargetId, partnerId);
+            store.deleteSetting("target", homeTargetId, "partner-home.profile");
+          });
+        } catch (error) {
+          // A failed invitation can be deleted before its first Target is registered.
+          if (!(error instanceof NotFoundError)) throw error;
+        }
+        if (home) await rm(home, { recursive: true, force: true });
+      }
       this.#forgetIndependentTasks?.(deletion.partnerId);
       return this.#store.completePartnerDeletion(deletion.requestId);
     } catch {
@@ -1227,21 +1263,34 @@ export class PartnerManager {
     }
   }
 
-  async #removeHome(partnerId: string): Promise<void> {
+  #localProjectTarget(partnerId: string, targetId: string, resuming: boolean) {
+    const target = this.#operationalStore.getTarget(targetId);
+    const metadata = target.metadata as Record<string, unknown> | null;
+    const owner = target.descriptor.managed && metadata?.kind === "partner_home" && metadata.partnerId === partnerId;
+    const converted = resuming && !target.descriptor.managed && !target.descriptor.trusted && metadata?.workspaceId === targetId
+      && Object.keys(metadata).length === 1;
+    if ((!owner && !converted) || target.descriptor.remoteWorkspace
+      || !samePath(target.descriptor.workspaceRoot, join(this.#homesRoot, partnerHomeDirectoryName(partnerId)))) {
+      throw new PartnerStoreError("PARTNER_INVALID", "The Partner must have its original local home to keep the project.");
+    }
+    return target;
+  }
+
+  async #checkedHome(partnerId: string, required: boolean): Promise<string | undefined> {
     let rootInfo;
     try { rootInfo = await lstat(this.#homesRoot); }
-    catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return; throw error; }
+    catch (error) { if (!required && (error as NodeJS.ErrnoException).code === "ENOENT") return; throw error; }
     if (!rootInfo.isDirectory() || rootInfo.isSymbolicLink()) throw new Error("The managed home root changed.");
     const root = await realpath(this.#homesRoot);
     if (!samePath(root, this.#homesRoot)) throw new Error("The managed home root changed.");
     const home = join(root, partnerHomeDirectoryName(partnerId));
     let info;
     try { info = await lstat(home); }
-    catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return; throw error; }
+    catch (error) { if (!required && (error as NodeJS.ErrnoException).code === "ENOENT") return; throw error; }
     if (!info.isDirectory() || info.isSymbolicLink()) throw new Error("The managed home is not a directory.");
     const canonical = await realpath(home);
     if (!samePath(canonical, home) || !samePath(dirname(canonical), root)) throw new Error("The managed home escaped its root.");
-    await rm(canonical, { recursive: true, force: true });
+    return canonical;
   }
 
   async updateDirectoryDefaults(

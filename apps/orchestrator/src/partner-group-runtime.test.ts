@@ -503,7 +503,7 @@ describe("Hidden Partner group native execution", () => {
     await f.runtime.archive(f.groups.lanes(f.group.id)[0]!);
     expect(f.store.getSession(lane.sessionId).descriptor.archived).toBe(true);
     expect(f.store.getSession(f.members[0]!.canonicalSessionId!).descriptor.archived).toBe(false);
-    const deleted = await f.partners.deletePartner({ requestId: "group-member-deletion", partnerId: member.id, expectedRevision: active.revision, confirmName: active.displayName });
+    const deleted = await f.partners.deletePartner({ requestId: "group-member-deletion", partnerId: member.id, expectedRevision: active.revision, keepLocalProject: false, confirmName: active.displayName });
     expect(deleted.phase).toBe("completed"); expect(f.groups.get(f.group.id).memberIds).toContain(member.id);
     expect(f.store.getSession(lane.sessionId).descriptor.deletedAt).toBeDefined();
     expect(f.store.getSession(f.members[1]!.canonicalSessionId!).descriptor.archived).toBe(false);

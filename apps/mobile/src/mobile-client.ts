@@ -2727,15 +2727,15 @@ export class MobileClient {
         const catalog = await directory.list(signal); requireCurrent(signal);
         return [...new Set([...ids, ...(catalog.pendingDeletions ?? []).map((entry) => entry.requestId)])];
       },
-      delete: async (requestId, selected, confirmName, signal) => {
+      delete: async (requestId, selected, confirmName, keepLocalProject, signal) => {
         requireCurrent(signal); const catalog = await directory.list(signal); requireCurrent(signal);
         const fresh = catalog.partners.find((entry) => entry.partnerId === selected.partnerId);
         if (!fresh || fresh.revision !== selected.revision || fresh.displayName !== confirmName) throw new Error("Refresh the Partner before confirming deletion.");
         await receipts.claim(context.credential, requestId, signal); requireCurrent(signal);
         const action = this.#claimMutation();
         try {
-          const deletion = await this.network.deletePartner!(context.credential, requestId, selected.partnerId, selected.revision, confirmName, signal);
-          if (deletion.partnerId !== selected.partnerId) throw new Error("The Partner deletion owner changed.");
+          const deletion = await this.network.deletePartner!(context.credential, requestId, selected.partnerId, selected.revision, confirmName, keepLocalProject, signal);
+          if (deletion.partnerId !== selected.partnerId || deletion.keepLocalProject !== keepLocalProject) throw new Error("The Partner deletion owner changed.");
           await settle({ deletion, retired: false }, requestId, signal); return deletion;
         } finally { this.#releaseMutation(action); }
       },

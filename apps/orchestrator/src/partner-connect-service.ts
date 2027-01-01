@@ -315,7 +315,8 @@ export function createPartnerConnectService(
     deletePartner: async (request, context) => {
       authenticate(context); context.signal.throwIfAborted();
       return partnerRpc(async () => {
-        const deletion = await owner().deletePartner({ requestId: request.requestId, partnerId: request.partnerId,
+        if (request.keepLocalProject === undefined) throw new ConnectError("Choose whether to keep the local project.", Code.InvalidArgument);
+        const deletion = await owner().deletePartner({ keepLocalProject: request.keepLocalProject, requestId: request.requestId, partnerId: request.partnerId,
           expectedRevision: fromProtoRevision(request.expectedRevision, "expected_revision"), confirmName: request.confirmName });
         authenticate(context);
         return create(contract.DeletePartnerResponseSchema, { deletion: toProtoDeletion(deletion) });
@@ -504,7 +505,7 @@ function toProtoRestart(record: PartnerRestartRecord): contract.PartnerRestart {
 }
 
 function toProtoDeletion(record: PartnerDeletionRecord): contract.PartnerDeletion {
-  return create(contract.PartnerDeletionSchema, { requestId: record.requestId, partnerId: record.partnerId,
+  return create(contract.PartnerDeletionSchema, { requestId: record.requestId, partnerId: record.partnerId, keepLocalProject: record.keepLocalProject,
     phase: record.phase === "closing" ? contract.PartnerDeletionPhase.CLOSING : record.phase === "cleanup"
       ? contract.PartnerDeletionPhase.CLEANUP : contract.PartnerDeletionPhase.COMPLETED,
     failure: record.failure === "runtime_close_pending" ? contract.PartnerDeletionFailure.RUNTIME_CLOSE_PENDING

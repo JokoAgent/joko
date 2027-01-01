@@ -727,11 +727,11 @@ describe("PartnersPage", () => {
     expect(remove).not.toHaveBeenCalled();
   });
 
-  it("persists a body-free intent before confirmed deletion and refreshes after real completion", async () => {
+  it.each([true, false])("persists a body-free intent and confirms the project choice before deletion (keep %s)", async keepLocalProject => {
     const selected = partner(); let removed = false;
     const deletion = vi.fn(async (id: string, partnerId: string) => {
       expect([...Array(localStorage.length)].some((_item, index) => localStorage.getItem(localStorage.key(index)!) === id)).toBe(true);
-      removed = true; return { requestId: id, partnerId, phase: "completed" as const, createdAt: 1, updatedAt: 2 };
+      removed = true; return { requestId: id, partnerId, keepLocalProject, phase: "completed" as const, createdAt: 1, updatedAt: 2 };
     });
     const view = await mount({ partners: [selected], controllerOverrides: { deletePartner: deletion,
       getPartnerDeletion: vi.fn(async () => ({ retired: false })),
@@ -739,11 +739,19 @@ describe("PartnersPage", () => {
     const trigger = required(view.host.querySelector<HTMLButtonElement>('button.partner-card__delete'));
     await act(async () => { trigger.click(); await settle(); });
     const modal = required(document.body.querySelector<HTMLElement>('[role="dialog"]'));
-    const input = required(modal.querySelector<HTMLInputElement>("input"));
+    const input = required(modal.querySelector<HTMLInputElement>('input[autocomplete="off"]'));
+    const keep = required(modal.querySelector<HTMLButtonElement>('button[role="checkbox"][aria-label="partners.keepLocalProject"]'));
+    expect(keep.getAttribute("aria-checked")).toBe("false");
+    if (keepLocalProject) {
+      await act(async () => { setNativeValue(input, selected.displayName); input.dispatchEvent(new Event("input", { bubbles: true })); await settle(); });
+      await act(async () => { keep.click(); await settle(); });
+      expect(input.value).toBe("");
+      expect(modal.textContent).toContain("partners.keepProjectBody");
+    }
     expect(button(modal, "common.delete").disabled).toBe(true);
     await act(async () => { setNativeValue(input, selected.displayName); input.dispatchEvent(new Event("input", { bubbles: true })); await settle(); });
     await act(async () => { button(modal, "common.delete").click(); await settle(); });
-    expect(deletion).toHaveBeenCalledWith(expect.any(String), selected.id, selected.revision, selected.displayName, expect.any(AbortSignal));
+    expect(deletion).toHaveBeenCalledWith(expect.any(String), selected.id, selected.revision, selected.displayName, keepLocalProject, expect.any(AbortSignal));
     expect(localStorage.length).toBe(0); expect(document.body.querySelector('[role="dialog"]')).toBeNull();
     expect(view.host.querySelector('[data-partner-id="partner-one"]')).toBeNull();
   });
@@ -753,7 +761,7 @@ describe("PartnersPage", () => {
     const read = vi.fn(async () => ({ retired: false })); const retire = vi.fn(async () => ({ retired: true }));
     const view = await mount({ partners: [partner()], controllerOverrides: { deletePartner: deletion, getPartnerDeletion: read, retirePartnerDeletion: retire } });
     await act(async () => { required(view.host.querySelector<HTMLButtonElement>('button.partner-card__delete')).click(); await settle(); });
-    const modal = required(document.body.querySelector<HTMLElement>('[role="dialog"]')); const input = required(modal.querySelector<HTMLInputElement>("input"));
+    const modal = required(document.body.querySelector<HTMLElement>('[role="dialog"]')); const input = required(modal.querySelector<HTMLInputElement>('input[autocomplete="off"]'));
     await act(async () => { setNativeValue(input, partner().displayName); input.dispatchEvent(new Event("input", { bubbles: true })); });
     await act(async () => { button(modal, "common.delete").click(); await settle(); });
     expect(deletion).toHaveBeenCalledOnce(); expect(localStorage.length).toBe(1); expect(button(modal, "common.delete").disabled).toBe(true);

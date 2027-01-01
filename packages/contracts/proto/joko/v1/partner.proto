@@ -58,6 +58,7 @@ message PartnerDeletion {
   PartnerDeletionFailure failure = 4;
   google.protobuf.Timestamp created_at = 5;
   google.protobuf.Timestamp updated_at = 6;
+  bool keep_local_project = 7;
 }
 
 message DeletePartnerRequest {
@@ -65,6 +66,7 @@ message DeletePartnerRequest {
   string partner_id = 2;
   Revision expected_revision = 3;
   string confirm_name = 4;
+  optional bool keep_local_project = 5;
 }
 
 message DeletePartnerResponse {

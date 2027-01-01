@@ -22484,6 +22484,21 @@ export class OperationalStore {
     return makerMemoryEntryFromRow(row);
   }
 
+  /** Discard only the retiring Home's curated entries. Native digests belong to the Backend. */
+  deleteRetiredPartnerMemory(targetId: string, partnerId: string): void {
+    this.write(() => {
+      const target = this.getTarget(targetId);
+      const metadata = target.metadata as { kind?: unknown; partnerId?: unknown } | null;
+      if (!target.descriptor.managed || target.descriptor.trusted || metadata?.kind !== "partner_home" || metadata.partnerId !== partnerId) {
+        throw new StoreError("Partner memory removal requires the original retired Home.");
+      }
+      this.database.prepare(`DELETE FROM maker_memory_fts WHERE entry_id IN (
+        SELECT id FROM maker_memory_entries WHERE target_id = ? AND kind <> 'digest'
+      )`).run(targetId);
+      this.database.prepare("DELETE FROM maker_memory_entries WHERE target_id = ? AND kind <> 'digest'").run(targetId);
+    });
+  }
+
   /** Rebind curated Partner memory to a prepared home; native compression records stay with their old runtime. */
   movePartnerMemory(sourceTargetId: string, targetId: string, partnerId: string): void {
     this.write(() => {

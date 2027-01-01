@@ -1280,11 +1280,13 @@ describe("PartnerService", () => {
     const authorize = vi.fn(() => ({ connectionId: "connection-1" })); const service = createPartnerConnectService(fixture.manager, authorize);
     await expect(service.setPartnerLifecycle(create(contract.SetPartnerLifecycleRequestSchema, { partnerId: partner.id,
       expectedRevision: revision(partner.revision), lifecycle: contract.PartnerLifecycle.DELETED }), context())).rejects.toMatchObject({ code: Code.InvalidArgument });
-    const input = { requestId: "deletion-service-intent", partnerId: partner.id, expectedRevision: revision(partner.revision), confirmName: partner.displayName };
+    const input = { requestId: "deletion-service-intent", partnerId: partner.id, expectedRevision: revision(partner.revision), keepLocalProject: false, confirmName: partner.displayName };
+    const { keepLocalProject, ...missingChoice } = input;
+    await expect(service.deletePartner(create(contract.DeletePartnerRequestSchema, missingChoice), context())).rejects.toMatchObject({ code: Code.InvalidArgument });
     await expect(service.deletePartner(create(contract.DeletePartnerRequestSchema, { ...input, confirmName: "Wrong" }), context())).rejects.toMatchObject({ code: Code.InvalidArgument });
     expect(fixture.manager.getPartner(partner.id).lifecycle).toBe("active");
     const result = await service.deletePartner(create(contract.DeletePartnerRequestSchema, input), context());
-    expect(result.deletion).toMatchObject({ requestId: input.requestId, partnerId: partner.id, phase: contract.PartnerDeletionPhase.COMPLETED });
+    expect(result.deletion).toMatchObject({ requestId: input.requestId, partnerId: partner.id, keepLocalProject, phase: contract.PartnerDeletionPhase.COMPLETED });
     const recovered = await service.getPartnerDeletion(create(contract.GetPartnerDeletionRequestSchema, { requestId: input.requestId }), context());
     expect(recovered.deletion).toEqual(result.deletion); expect(recovered.retired).toBe(false);
     expect(JSON.stringify(result, (_key, value: unknown) => typeof value === "bigint" ? String(value) : value)).not.toContain(partner.displayName);

@@ -7917,7 +7917,7 @@ export interface OperationApi extends VoiceDictionaryPeerApi, PersonalDevelopmen
   setPartnerPinned(partnerId: string, expectedRevision: bigint, pinned: boolean, signal?: AbortSignal): Promise<PartnerMutationView>;
   setPartnerHidden(partnerId: string, expectedRevision: bigint, hidden: boolean, signal?: AbortSignal): Promise<PartnerMutationView>;
   setPartnerLifecycle(partnerId: string, expectedRevision: bigint, lifecycle: PartnerLifecycleView, signal?: AbortSignal): Promise<PartnerMutationView>;
-  deletePartner(requestId: string, partnerId: string, expectedRevision: bigint, confirmName: string, signal?: AbortSignal): Promise<import("@joko/contracts").PartnerDeletionView>;
+  deletePartner(requestId: string, partnerId: string, expectedRevision: bigint, confirmName: string, keepLocalProject: boolean, signal?: AbortSignal): Promise<import("@joko/contracts").PartnerDeletionView>;
   getPartnerDeletion(requestId: string, signal?: AbortSignal): Promise<import("@joko/contracts").PartnerDeletionResult>;
   getPartnerRestartControls(partnerId: string, signal?: AbortSignal): Promise<{ readonly revision: bigint; readonly available: boolean }>;
   restartPartner(requestId: string, partnerId: string, expectedRevision: bigint, signal?: AbortSignal): Promise<import("@joko/contracts").PartnerRestartView>;

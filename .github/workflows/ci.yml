@@ -523,6 +523,13 @@ jobs:
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/partner-manager.test.ts src/partner-connect-service.test.ts -t 'pins a Partner on its original computer|hides only the original Home roster entry|delivers bounded private messages through canonical tasks|maps activity, history, private threads'
           pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/mobile-client.test.ts src/network.test.ts -t 'uses generated node-local Partner pin RPCs|uses generated node-local directory and monotonic read RPCs|paired Partner group sources|visible group read|cold-recovers the same visible canonical Partner reply|opens a roster Partner only after exact|opens authenticated private detail without marking read'
           pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/mobile-partner-private.e2e.test.ts
+      - name: Verify the confirmed Partner project and history choice across recovery
+        if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' && runner.os == 'Linux' }}
+        run: |
+          pnpm --filter @joko/store exec vitest run --reporter=verbose src/partner-store.test.ts -t 'claims confirmed deletion'
+          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/partner-manager.test.ts src/partner-connect-service.test.ts -t 'authenticates confirmed deletion|confirmed project choice|original project choice|retries a failed project registration|closes a pending delegation|replaced managed home'
+          pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/PartnersPage.test.tsx src/gateway.partner.test.ts -t 'confirms the project choice|keeps lost deletion responses|revision-fenced deletion RPCs'
+          pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/MobilePartnerDeletionPanel.test.tsx src/MobilePartnerDirectoryScreen.test.tsx src/mobile-client.test.ts src/network.test.ts -t 'Partner deletion|deletion sheet|without opening or initializing a task|uses authenticated deletion'
       - name: Recover the original group thread read after an interrupted peer acknowledgement
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' && runner.os == 'Linux' }}
         run: |

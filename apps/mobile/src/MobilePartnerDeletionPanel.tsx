@@ -21,6 +21,7 @@ export function MobilePartnerDeletionPanel({ transport, partner, colors, locale,
   const readyOwner = useRef<string | undefined>(undefined); const actionGeneration = useRef(0);
   const [busy, setBusy] = useState(false); const [ready, setReady] = useState(false);
   const [confirming, setConfirming] = useState(startConfirming); const [name, setName] = useState("");
+  const [keepLocalProject, setKeepLocalProject] = useState(false);
   const [error, setError] = useState(false);
   const [records, setRecords] = useState<{ owner?: string; rows: ReadonlyMap<string, PartnerDeletionView | undefined> }>({ rows: new Map() });
   const rows = records.owner === owner ? records.rows : new Map<string, PartnerDeletionView | undefined>();
@@ -28,7 +29,7 @@ export function MobilePartnerDeletionPanel({ transport, partner, colors, locale,
     const next = new Map(old.owner === owner ? old.rows : []); if (terminal) next.delete(id); else next.set(id, deletion);
     return { owner, rows: next };
   });
-  useEffect(() => { setConfirming(startConfirming); setName(""); }, [owner, partner?.partnerId, partner?.revision, startConfirming]);
+  useEffect(() => { setConfirming(startConfirming); setName(""); setKeepLocalProject(false); }, [owner, partner?.partnerId, partner?.revision, startConfirming]);
   useEffect(() => {
     actionGeneration.current++; busyRef.current = false; setBusy(false); readyOwner.current = undefined;
     current.current.onBusyChange?.(false);
@@ -64,7 +65,7 @@ export function MobilePartnerDeletionPanel({ transport, partner, colors, locale,
   const remove = (): void => {
     if (!partner || !transport || name !== partner.displayName || rows.size > 0) return;
     const id = transport.newRequestId(); const selected = partner; const confirmed = name;
-    act(id, async (signal) => { update(id); return { deletion: await transport.delete(id, selected, confirmed, signal), retired: false }; });
+    act(id, async (signal) => { update(id); return { deletion: await transport.delete(id, selected, confirmed, keepLocalProject, signal), retired: false }; });
   };
   const button = (label: string, onPress: () => void, disabled = false, destructive = false) => <Pressable
     accessibilityRole="button" accessibilityLabel={label} accessibilityState={{ disabled: disabled || blocked }} disabled={disabled || blocked} onPress={onPress}
@@ -78,6 +79,8 @@ export function MobilePartnerDeletionPanel({ transport, partner, colors, locale,
     {[...rows].map(([id, record]) => <View key={id} style={{ gap: 8 }}>
       <Text style={{ color: colors.muted }}>{mobileMessage(locale, !record ? "partnerDeletion.unknown"
         : record.failure ? `partnerDeletion.${record.failure}` : `partnerDeletion.${record.phase}`)}</Text>
+      {record && <Text style={{ color: colors.muted }}>{mobileMessage(locale, record.keepLocalProject
+        ? "partnerDeletion.keepBody" : "partnerDeletion.discardBody")}</Text>}
       {button(mobileMessage(locale, "partnerDeletion.check"), () => act(id, (signal) => transport!.read(id, signal)), busy || !ready)}
       {record && record.phase !== "completed" && button(mobileMessage(locale, "partnerDeletion.retry"), () => act(id,
         async (signal) => ({ deletion: await transport!.retry(id, signal), retired: false })), busy || !ready)}
@@ -86,12 +89,22 @@ export function MobilePartnerDeletionPanel({ transport, partner, colors, locale,
     {partner && (confirming ? <>
       <Text accessibilityRole="header" style={{ color: colors.negative }}>{mobileMessage(locale, "partnerDeletion.title", { name: partner.displayName })}</Text>
       <Text style={{ color: colors.ink }}>{mobileMessage(locale, "partnerDeletion.body")}</Text>
+      <Pressable testID="partnerDeletion.keepProject" accessibilityRole="checkbox" accessibilityState={{ checked: keepLocalProject }}
+        accessibilityLabel={mobileMessage(locale, "partnerDeletion.keepProject")} disabled={busy || rows.size > 0}
+        onPress={() => { setName(""); setKeepLocalProject(value => !value); }}
+        style={{ flexDirection: "row", alignItems: "center", gap: 8, minHeight: 44 }}>
+        <View style={{ width: 20, height: 20, borderWidth: 1, borderRadius: mobileRadius.control, borderColor: colors.border,
+          justifyContent: "center", alignItems: "center" }}>{keepLocalProject && <Text style={{ color: colors.accent }}>✓</Text>}</View>
+        <Text style={{ flex: 1, color: colors.ink }}>{mobileMessage(locale, "partnerDeletion.keepProject")}</Text>
+      </Pressable>
+      <Text style={{ color: colors.muted }}>{mobileMessage(locale, keepLocalProject
+        ? "partnerDeletion.keepBody" : "partnerDeletion.discardBody")}</Text>
       <Text style={{ color: colors.muted }}>{mobileMessage(locale, "partnerDeletion.typeName", { name: partner.displayName })}</Text>
       <TextInput accessibilityLabel={mobileMessage(locale, "partnerDeletion.typeName", { name: partner.displayName })} value={name}
         onChangeText={setName} editable={!busy && rows.size === 0} autoCorrect={false} autoCapitalize="none"
         style={{ minHeight: 44, padding: 10, borderWidth: 1, borderRadius: mobileRadius.control, borderColor: colors.border, color: colors.ink }} />
       {button(mobileMessage(locale, "common.cancel"), () => { setName(""); setConfirming(false); onCancelConfirmation?.(); }, busy)}
       {button(mobileMessage(locale, "partnerDeletion.delete"), remove, !ready || busy || rows.size > 0 || name !== partner.displayName, true)}
-    </> : button(mobileMessage(locale, "partnerDeletion.delete"), () => { setName(""); setConfirming(true); }, !ready || busy || rows.size > 0, true))}
+    </> : button(mobileMessage(locale, "partnerDeletion.delete"), () => { setName(""); setKeepLocalProject(false); setConfirming(true); }, !ready || busy || rows.size > 0, true))}
   </View>;
 }

@@ -38,6 +38,7 @@ export interface PartnerDeletionRecord {
   readonly partnerId: string;
   readonly homeTargetId: string;
   readonly sessionIds: readonly string[];
+  readonly keepLocalProject: boolean;
   readonly phase: PartnerDeletionPhase;
   readonly failure?: PartnerDeletionFailure;
   readonly createdAt: number;

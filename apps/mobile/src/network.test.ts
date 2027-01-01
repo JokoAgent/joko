@@ -816,7 +816,7 @@ describe("mobile Partner catalog network", () => {
     const credential: PairedCredential = { endpointPublicKey: mobileNetworkFixtureEndpointPublicKey, profileId: "profile", origin: "https://node.example", serverId: "server",
       connectionId: "connection", deviceId: "phone", displayName: "Joko node", authKey: "partner-fixture-key" };
     const requestId = "deletion-native-network-intent";
-    const deletion = { requestId, partnerId: "partner-a", phase: PartnerDeletionPhase.CLOSING, failure: PartnerDeletionFailure.RUNTIME_CLOSE_PENDING,
+    const deletion = { requestId, partnerId: "partner-a", keepLocalProject: true, phase: PartnerDeletionPhase.CLOSING, failure: PartnerDeletionFailure.RUNTIME_CLOSE_PENDING,
       createdAt: { seconds: 1n }, updatedAt: { seconds: 2n } };
     let mode: "valid" | "identity" | "phase" | "absent" | "retired" | "contradiction" = "valid";
     const fetcher = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
@@ -827,7 +827,7 @@ describe("mobile Partner catalog network", () => {
           ...(mode === "phase" ? { phase: PartnerDeletionPhase.UNSPECIFIED } : {}) } };
       const headers = { "content-type": "application/proto" };
       if (path.endsWith("/DeletePartner")) {
-        expect(fromBinary(DeletePartnerRequestSchema, body)).toMatchObject({ requestId, partnerId: "partner-a", expectedRevision: { value: 2n }, confirmName: "Ada" });
+        expect(fromBinary(DeletePartnerRequestSchema, body)).toMatchObject({ requestId, partnerId: "partner-a", expectedRevision: { value: 2n }, keepLocalProject: true, confirmName: "Ada" });
         return new Response(toBinary(DeletePartnerResponseSchema, create(DeletePartnerResponseSchema, value)), { headers });
       }
       if (path.endsWith("/GetPartnerDeletion")) {
@@ -843,9 +843,9 @@ describe("mobile Partner catalog network", () => {
       return new Response(toBinary(RetirePartnerDeletionResponseSchema, create(RetirePartnerDeletionResponseSchema, value)), { headers });
     });
     try {
-      expect(await mobileNetwork.deletePartner!(credential, requestId, "partner-a", 2n, "Ada")).toMatchObject({ requestId, phase: "closing", failure: "runtime_close_pending" });
+      expect(await mobileNetwork.deletePartner!(credential, requestId, "partner-a", 2n, "Ada", true)).toMatchObject({ requestId, phase: "closing", failure: "runtime_close_pending" });
       expect(await mobileNetwork.retryPartnerDeletion!(credential, requestId)).toMatchObject({ requestId });
-      mode = "identity"; await expect(mobileNetwork.deletePartner!(credential, requestId, "partner-a", 2n, "Ada")).rejects.toThrow(/owner/u);
+      mode = "identity"; await expect(mobileNetwork.deletePartner!(credential, requestId, "partner-a", 2n, "Ada", true)).rejects.toThrow(/owner/u);
       mode = "phase"; await expect(mobileNetwork.getPartnerDeletion!(credential, requestId)).rejects.toThrow(/state/u);
       mode = "contradiction"; await expect(mobileNetwork.retirePartnerDeletion!(credential, requestId)).rejects.toThrow(/invalid/u);
       mode = "absent"; expect(await mobileNetwork.getPartnerDeletion!(credential, requestId)).toEqual({ retired: false });
