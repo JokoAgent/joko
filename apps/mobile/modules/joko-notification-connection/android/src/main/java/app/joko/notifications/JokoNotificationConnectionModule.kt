@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.os.Build
 import com.facebook.react.bridge.Arguments
+import com.facebook.react.bridge.ReactContext
 import com.facebook.react.jstasks.HeadlessJsTaskConfig
 import com.facebook.react.jstasks.HeadlessJsTaskContext
 import expo.modules.kotlin.Promise
@@ -48,8 +49,8 @@ class JokoNotificationConnectionModule : Module() {
         return@AsyncFunction
       }
       val connection = NotificationConnection(session, title, stop, promise, read = {
-        val react = requireNotNull(appContext.reactContext)
-        check(react.hasActiveReactInstance())
+        val react = appContext.reactContext
+        check(react is ReactContext && react.hasActiveReactInstance())
         // Keep React Native's timers live for the paired read even when the
         // Activity has paused. Only the ephemeral listener id crosses the bridge.
         val data = Arguments.createMap().apply { putString("session", session) }

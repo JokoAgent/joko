@@ -251,7 +251,9 @@ const hydrate = async () => {};
 beforeAll(async () => {
   vi.stubGlobal("__DEV__", false);
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  const registerHeadlessTask = vi.fn();
   vi.doMock("react-native", () => ({
+    AppRegistry: { registerHeadlessTask },
     View: forwardRef((props: NativeProps, ref) => {
       useImperativeHandle(ref, () => props.testID?.startsWith("home-project-heading:") ? {
         measureInWindow: (callback: NativeMeasure) => {
@@ -447,6 +449,7 @@ beforeAll(async () => {
     selectedIds: [], enterVisible() {}, rowTouchHandlers() {} }) }));
   vi.doMock("./use-mobile-screenshot-selection", () => ({ useMobileScreenshotSelection() {} }));
   ({ App, SessionsScreen, TaskScreen, NewTaskScreen } = await import("./App"));
+  expect(registerHeadlessTask).toHaveBeenCalledExactlyOnceWith("JokoReadNotification", expect.any(Function));
 });
 
 beforeEach(async () => {

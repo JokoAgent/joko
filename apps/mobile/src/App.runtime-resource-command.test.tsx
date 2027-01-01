@@ -204,6 +204,7 @@ beforeAll(async () => {
   vi.stubGlobal("__DEV__", false);
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   vi.doMock("react-native", () => ({
+    AppRegistry: { registerHeadlessTask: vi.fn() },
     View: surface, ScrollView: surface, SectionList: surface, Image: surface, ActivityIndicator: surface,
     Text: ({ children, style, accessibilityRole, accessibilityLiveRegion, numberOfLines, ellipsizeMode, selectable }: {
       children?: ReactNode; style?: unknown; accessibilityRole?: string; accessibilityLiveRegion?: "polite" | "assertive";
