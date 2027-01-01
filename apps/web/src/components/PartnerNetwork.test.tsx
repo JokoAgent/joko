@@ -137,6 +137,33 @@ describe("Shared conversation UI receipts", () => {
     expect(f.api.managePartnerNetwork).not.toHaveBeenCalled();
   });
 
+  it("opens the selected membership settings directly and returns to that conversation on close", async () => {
+    const f = setup(), m = wire.partnerNetworkMessages("en"), onClose = vi.fn();
+    const joined = create(wire.PartnerNetworkRoomSchema, { ...room, joinId: "original" });
+    f.api.listPartnerNetwork.mockResolvedValue(create(wire.ListPartnerNetworkResponseSchema, { rooms: [joined] }));
+    f.api.getPartnerNetwork.mockResolvedValue(create(wire.GetPartnerNetworkResponseSchema, { snapshot: { room: joined } }));
+    Object.assign(f.controller.state, { connectionState: "connected" });
+    const view = await mount(<PartnerNetworkNavigation controller={f.controller} onClose={onClose}>
+      <SidebarConversationList t={t} />
+    </PartnerNetworkNavigation>);
+    const row = view.element.querySelector<HTMLButtonElement>(".partner-group-directory-row")!;
+    await act(async () => { row.dispatchEvent(new KeyboardEvent("keydown", { key: "ContextMenu", bubbles: true })); });
+    await act(async () => button(m.settings, document.querySelector('[role="menu"]')!).click());
+    const groupId = wire.networkGroupRoute(joined), route = { kind: "partners", groupId, groupSettings: true } as const;
+    expect(f.controller.navigate).toHaveBeenCalledExactlyOnceWith(route);
+    expect(onClose).toHaveBeenCalledOnce();
+    Object.assign(f.controller.state, { route });
+    await act(async () => {
+      view.root.render(<PartnerNetworkPage controller={f.controller} route={groupId} t={t} onOpenNavigation={vi.fn()} />);
+      await settle();
+    });
+    const dialog = document.querySelector('[role="dialog"]')!;
+    expect(dialog.textContent).toContain(m.settings);
+    await act(async () => button(m.close, dialog).click());
+    expect(f.controller.navigate).toHaveBeenLastCalledWith({ kind: "partners", groupId }, { replace: true });
+    expect(f.api.managePartnerNetwork).not.toHaveBeenCalled();
+  });
+
   it("keeps the original node and full shared route on middle click, including a failed open", async () => {
     const f = setup(), onClose = vi.fn(), failed = vi.fn();
     const openPartner = vi.fn().mockRejectedValueOnce(new Error("unavailable")).mockResolvedValue({ opened: true });

@@ -208,6 +208,32 @@ it("opens a group by Command-click on macOS and leaves plain activation in the c
   expect(onClose).toHaveBeenCalledOnce();
 });
 
+it("opens settings for the original group from navigation and consumes the settings route on close", async () => {
+  const f = fixture(), onClose = vi.fn(), groupId = f.group.id;
+  await act(async () => {
+    root.render(<PartnerGroupsNavigation controller={f.controller} t={t} onClose={onClose}>
+      <SidebarConversationList t={t} />
+    </PartnerGroupsNavigation>);
+    await settle();
+  });
+  const row = host.querySelector<HTMLButtonElement>(".partner-group-directory-row")!;
+  await act(async () => { row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true })); });
+  await act(async () => button(m.settings, document.querySelector('[role="menu"]')!).click());
+  const route = { kind: "partners", groupId, groupSettings: true } as const;
+  expect(f.controller.navigate).toHaveBeenCalledExactlyOnceWith(route);
+  expect(onClose).toHaveBeenCalledOnce();
+  Object.assign(f.controller.state, { route });
+  await act(async () => {
+    root.render(<PartnerGroupPage controller={f.controller} groupId={groupId} t={t} onOpenNavigation={vi.fn()} />);
+    await settle();
+  });
+  const dialog = document.querySelector('[role="dialog"]')!;
+  expect(dialog.textContent).toContain(m.settings);
+  await act(async () => button(m.cancel, dialog).click());
+  expect(f.controller.navigate).toHaveBeenLastCalledWith({ kind: "partners", groupId }, { replace: true });
+  expect(f.api.update).not.toHaveBeenCalled();
+});
+
 it("pins a group from the browser menu and retires the menu on a connection change", async () => {
   vi.stubGlobal("navigator", Object.create(navigator, { locks: { value: locks } }));
   const f = fixture();

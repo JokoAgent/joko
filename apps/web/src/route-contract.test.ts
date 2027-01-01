@@ -8,6 +8,8 @@ describe("public route contract", () => {
     const routes = [
       { route: { kind: "projects", projectId: "project/one" } as const, hash: "#/projects/project%2Fone" },
       { route: { kind: "partners", partnerId: "partner/one" } as const, hash: "#/partners/partner%2Fone" },
+      { route: { kind: "partners", groupId: "group-one", groupSettings: true } as const, hash: "#/partners/groups/group-one?settings=1" },
+      { route: { kind: "partners", groupId: "network:join:group", groupSettings: true } as const, hash: "#/partners/groups/network%3Ajoin%3Agroup?settings=1" },
       { route: { kind: "partners" } as const, hash: "#/partners" },
       { route: { kind: "schedules", scheduleId: "schedule/one" } as const, hash: "#/schedules?focus=schedule%2Fone" },
       { route: { kind: "schedules", scheduleId: "schedule/one", profileId: "connection/one", serverId: "node-one" } as const, hash: "#/schedules?focus=schedule%2Fone&profile=connection%2Fone&server=node-one" },

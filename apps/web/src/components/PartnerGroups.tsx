@@ -8,7 +8,7 @@ import { createPartnerMemberSearch } from "@joko/contracts";
 import * as pinyinSearch from "pinyin-pro";
 import type { AppController } from "../controller.js";
 import { observePartnerTimelineExposure, partnerTimelineExposed } from "../partner-group-visibility.js";
-import { GroupConversationRow, latestPartnerPin, orderedGroups, setGroupPinned, useGroupPins } from "./PartnerGroupPins.js";
+import { GroupConversationRow, latestPartnerPin, orderedGroups, setGroupPinned, useGroupPins, useGroupSettings } from "./PartnerGroupPins.js";
 import { LocalHiddenGroups, useGroupVisibility } from "./LocalHiddenGroups.js";
 import type { ArtifactView, AttachmentDraft, PartnerProfileView } from "../model.js";
 import type { Translator } from "./types.js";
@@ -111,6 +111,7 @@ export function PartnerGroupsNavigation({ controller, onClose, children }: {
         <GroupConversationRow profile={dragProfile} scope={key + ":" + group.revision?.value} id={id} route={group.id}
           name={group.name} pinnedAt={pins.get(id)} locale={controller.state.effectiveLocale} partnerPin={partnerPin}
           icons={icons} active={active === group.id} hide={visibility.hide}
+          settings={{ label: m.settings, open: () => { controller.navigate({ kind: "partners", groupId: group.id, groupSettings: true }); onClose(); } }}
           activate={() => { controller.navigate({ kind: "partners", groupId: group.id }); onClose(); }}>
           <AvatarPile group={group} partners={partners} api={view.api} />
           <span className={icons ? "sr-only" : undefined}><strong>{group.name}</strong><small>{group.speakers.length ? m.replying : group.openPlan ? m.plan : group.lastMessage?.content || group.members.map(member => member.name).join(" · ")}</small></span>{!icons && <GroupReplyCount count={group.unreadCount} label={m.unread} />}
@@ -148,6 +149,7 @@ export function PartnerGroupsSection({ controller, partners, t }: { controller: 
       <GroupConversationRow key={group.id} profile={dragProfile} scope={key + ":" + group.revision?.value}
         id={"group:" + group.id} route={group.id} name={group.name} pinnedAt={pins.get("group:" + group.id)}
         locale={controller.state.effectiveLocale} partnerPin={partnerPin} hide={visibility.hide}
+        settings={{ label: m.settings, open: () => controller.navigate({ kind: "partners", groupId: group.id, groupSettings: true }) }}
         activate={() => controller.navigate({ kind: "partners", groupId: group.id })}>
         <AvatarPile group={group} partners={partners} api={view.api} /><span><strong>{group.name}</strong><small>{group.speakers.length ? m.replying : group.openPlan ? m.plan : group.lastMessage?.content || group.members.map(member => member.name).join(" · ")}</small></span>
         <GroupReplyCount count={group.unreadCount} label={m.unread} />
@@ -184,7 +186,8 @@ function GroupCreate({ view, controller, partners, m, onClose, onCreated, ownerD
 }
 
 export function PartnerGroupPage({ controller, groupId, t, onOpenNavigation }: { controller: AppController; groupId: string; t: Translator; onOpenNavigation(): void }): JSX.Element {
-  const { root, view, state, key, scope, m } = useGroups(controller, groupId), [partners, setPartners] = useState<readonly PartnerProfileView[]>([]), [settings, setSettings] = useState(false);
+  const { root, view, state, key, scope, m } = useGroups(controller, groupId), [partners, setPartners] = useState<readonly PartnerProfileView[]>([]);
+  const [settings, setSettings] = useGroupSettings(controller, groupId);
   const group = state.detail?.detail?.group, detail = state.detail?.detail, timeline = useRef<HTMLDivElement>(null), content = useRef<HTMLDivElement>(null), last = useRef<HTMLDivElement>(null);
   const retainedGroup = useRef<{ scope: string; id: string; group: groupWire.PartnerGroupSummary } | undefined>(undefined);
   if (group) retainedGroup.current = { scope, id: groupId, group }; else if (retainedGroup.current?.scope !== scope || retainedGroup.current?.id !== groupId || state.status === "ready" && state.catalog && !state.catalog.groups.some(item => item.id === groupId)) retainedGroup.current = undefined;

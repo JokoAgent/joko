@@ -1,6 +1,7 @@
 import { useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
 import { Pin, PinOff } from "lucide-react";
 import { translate } from "../i18n.js";
+import type { AppController } from "../controller.js";
 import { withLocalReceiptLock } from "../local-state.js";
 import type { ConnectionProfile, Locale, PartnerProfileView } from "../model.js";
 import type { PartnerSourceView } from "../partner-sources.js";
@@ -68,11 +69,22 @@ export function orderedGroups<T>(groups: readonly T[], pins: ReadonlyMap<string,
   if (!pins.size) return groups;
   return [...groups].sort((a, b) => (pins.get(key(b)) ?? 0) - (pins.get(key(a)) ?? 0));
 }
+export function useGroupSettings(controller: AppController, groupId: string, main = true) {
+  const { route } = controller.state;
+  const [dialog, setDialog] = useState(false);
+  const fromRoute = main && route.kind === "partners" && route.groupId === groupId && route.groupSettings === true;
+  return [dialog || fromRoute, (next: boolean) => {
+    setDialog(next);
+    if (!next && fromRoute) controller.navigate({ kind: "partners", groupId }, { replace: true });
+  }] as const;
+}
+
 export function GroupConversationRow({ profile, scope, id, route, name, pinnedAt, locale, partnerPin, active = false,
-  icons, activate, canPin = true, hide, children }: {
+  icons, activate, canPin = true, hide, settings, children }: {
   profile?: Owner; scope: string; id: string; route: string; name: string; pinnedAt?: number; locale: Locale;
   partnerPin: number; active?: boolean; icons?: boolean; activate: () => void; canPin?: boolean;
   hide?: (id: string, route: string) => Promise<void>; children: ReactNode;
+  settings: { label: string; open(): void };
 }) {
   const t: Translator = (key, values) => translate(locale, key, values);
   const owner = JSON.stringify([profile && storageKey(profile), scope, id, pinnedAt]);
@@ -84,6 +96,7 @@ export function GroupConversationRow({ profile, scope, id, route, name, pinnedAt
   return <div className="partner-group-pin-row">
     <PartnerConversationButton owner={owner} name={name} title={icons ? name : undefined} active={active} t={t}
       activation={partnerConversationButton(profile, "group", route, name, t("session.openNewWindow"), activate)}
+      settings={profile ? settings : undefined}
       onHide={profile && hide ? () => {
         setFailed(undefined);
         void hide(id, route).catch(() => setFailed({ owner, message: "partnerGroup.visibilityFailed" }));

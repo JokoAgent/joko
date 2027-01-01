@@ -12,7 +12,7 @@ import type { AppController } from "../controller.js";
 import { translate } from "../i18n.js";
 import { LocalHiddenGroups, useGroupVisibility } from "./LocalHiddenGroups.js";
 import { withLocalReceiptLock } from "../local-state.js";
-import { GroupConversationRow, latestPartnerPin, orderedGroups, setGroupPinned, useGroupPins } from "./PartnerGroupPins.js";
+import { GroupConversationRow, latestPartnerPin, orderedGroups, setGroupPinned, useGroupPins, useGroupSettings } from "./PartnerGroupPins.js";
 import { networkNoticeMatches } from "../partner-network-notifications.js";
 import type { PartnerNetworkApi } from "../partner-network-api.js";
 import { showPartnerNetworkHtml } from "../partner-network-html-preview.js";
@@ -142,6 +142,7 @@ export function PartnerNetworkNavigation({ controller, onClose, children }: {
         scope={controller.state.connectionGeneration + ":" + room.revision} id={id} route={partnerNetworkRoute(room)}
         name={room.name} pinnedAt={pins.get(id)} locale={controller.state.effectiveLocale} partnerPin={partnerPin}
         icons={icons} active={active === partnerNetworkRoute(room)} hide={visibility.hide}
+        settings={{ label: m.settings, open: () => { controller.navigate({ kind: "partners", groupId: partnerNetworkRoute(room), groupSettings: true }); onClose(); } }}
         activate={() => { controller.navigate({ kind: "partners", groupId: partnerNetworkRoute(room) }); onClose(); }}>
         <NetworkAvatar api={api} room={room} /><span className={icons ? "sr-only" : undefined}><strong>{room.name}</strong><small>{room.availability === "denied" ? m.denied : room.members.filter(member => member.state === "joined").map(member => wire.partnerNetworkActorName(member, room)).join(" · ")}</small></span>
         <NetworkIndicator room={room} m={m} icons={icons} />
@@ -193,6 +194,7 @@ export function PartnerNetworkSection({ controller, partners }: { controller: Ap
         name={room.name} pinnedAt={pins.get(networkPinId(room))} locale={controller.state.effectiveLocale} partnerPin={partnerPin}
         canPin={room.state === "active" || pins.has(networkPinId(room))}
         hide={room.state === "active" ? visibility.hide : undefined}
+        settings={{ label: m.settings, open: () => controller.navigate({ kind: "partners", groupId: partnerNetworkRoute(room), groupSettings: true }) }}
         activate={() => controller.navigate({ kind: "partners", groupId: partnerNetworkRoute(room) })}>
         <NetworkAvatar api={api} room={room} /><span><strong>{room.name}</strong><small>{room.availability === "denied" ? m.denied : room.state === "archived" ? m.archived : room.state === "dissolved" ? m.dissolved : room.members.filter(member => member.state === "joined").map(member => wire.partnerNetworkActorName(member, room)).join(" · ")}</small></span><NetworkIndicator room={room} m={m} />
       </GroupConversationRow>)}</div>
@@ -424,7 +426,8 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
 }) {
   const draftScope = JSON.stringify([controller.state.activeProfile?.serverId, controller.state.activeProfile?.id, controller.state.activeProfile?.deviceId, target.roomId, target.joinId]), initialDraft = useMemo(() => readNetworkDraft(draftScope, thread), []);
   const [localTasks, setLocalTasks] = useState<wire.PartnerNetworkLocalTask[]>([]);
-  const [snapshot, setSnapshot] = useState<wire.PartnerNetworkSnapshot>(), [messages, setMessages] = useState<wire.PartnerNetworkMessage[]>([]), [error, setError] = useState<string>(), [busy, setBusy] = useState(false), [settings, setSettings] = useState(false);
+  const [snapshot, setSnapshot] = useState<wire.PartnerNetworkSnapshot>(), [messages, setMessages] = useState<wire.PartnerNetworkMessage[]>([]), [error, setError] = useState<string>(), [busy, setBusy] = useState(false);
+  const [settings, setSettings] = useGroupSettings(controller, wire.networkGroupRoute({ id: target.roomId, joinId: target.joinId }), !thread);
   const [topicTitle, setTopicTitle] = useState(initialDraft.topicTitle ?? "");
   const [draft, setDraft] = useState(initialDraft.text), [mentions, setMentions] = useState<string[]>([...initialDraft.mentions]), [quote, setQuote] = useState(initialDraft.quoteId), [attachments, setAttachments] = useState<wire.PartnerNetworkAttachment[]>([...initialDraft.attachments]), [pending, setPending] = useState<Pending[]>([]), [partners, setPartners] = useState<PartnerProfileView[]>([]);
   const [quotes, setQuotes] = useState<readonly wire.GroupQuote[]>(initialDraft.quotes ?? []);

@@ -1,4 +1,4 @@
-import { ExternalLink, EyeOff, Pin, PinOff } from "lucide-react";
+import { ExternalLink, EyeOff, Pin, PinOff, Settings } from "lucide-react";
 import { useLayoutEffect, useState, type ReactNode } from "react";
 import type { partnerConversationButton } from "../partner-window-navigation.js";
 import { sidebarNewWindowShortcutLabel } from "../session-window-navigation.js";
@@ -11,12 +11,13 @@ interface Menu {
   position: { x: number; y: number };
 }
 
-export function PartnerConversationButton({ owner, name, title, active, activation, onPin, pinned, onHide, t, children }: {
+export function PartnerConversationButton({ owner, name, title, active, activation, onPin, pinned, settings, onHide, t, children }: {
   owner: string; name: string; title?: string; active: boolean; activation: ReturnType<typeof partnerConversationButton>;
   onPin?: () => void; pinned: boolean; onHide?: () => void; t: Translator; children: ReactNode;
+  settings?: { label: string; open(): void };
 }) {
   const [menu, setMenu] = useState<Menu>();
-  const enabled = !!(onPin || onHide || activation.openWindow);
+  const enabled = !!(onPin || settings || onHide || activation.openWindow);
   // Never reuse a menu after the connection, original row or pin receipt changes.
   useLayoutEffect(() => { setMenu(undefined); }, [owner, enabled, pinned]);
   const close = (restore: boolean) => {
@@ -49,6 +50,8 @@ export function PartnerConversationButton({ owner, name, title, active, activati
       {onPin && <button type="button" role="menuitem" onClick={() => { close(true); onPin(); }}>
         {pinned ? <PinOff aria-hidden="true" /> : <Pin aria-hidden="true" />}
         {t(pinned ? "partnerGroup.unpin" : "partnerGroup.pin", { name })}</button>}
+      {settings && <button type="button" role="menuitem" onClick={() => { close(true); settings.open(); }}>
+        <Settings aria-hidden="true" />{settings.label}</button>}
       {onHide && <button type="button" role="menuitem" onClick={() => { close(true); onHide(); }}>
         <EyeOff aria-hidden="true" />{t("partnerGroup.hideHere")}</button>}
     </TimelineLinkMenu>}

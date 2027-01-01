@@ -224,7 +224,7 @@ export type AppRoute =
   | { readonly kind: "projects"; readonly projectId?: string }
   | { readonly kind: "taskInbox" }
   | { readonly kind: "productFeedback"; readonly sessionId?: string }
-  | { readonly kind: "partners"; readonly partnerId?: string; readonly profileId?: string; readonly preparation?: boolean; readonly groupId?: string; readonly groupMessage?: import("@joko/contracts").PartnerNetworkAlertDestination }
+  | { readonly kind: "partners"; readonly partnerId?: string; readonly profileId?: string; readonly preparation?: boolean; readonly groupId?: string; readonly groupSettings?: boolean; readonly groupMessage?: import("@joko/contracts").PartnerNetworkAlertDestination }
   | { readonly kind: "schedules"; readonly scheduleId?: string; readonly profileId?: string; readonly serverId?: string }
   | { readonly kind: "tools"; readonly profileId?: string; readonly tab?: ToolsTab; readonly extensionId?: string; readonly recommendationNonce?: string }
   | { readonly kind: "extensionMainView"; readonly extensionId: string; readonly profileId?: string; readonly serverId?: string }
@@ -7526,7 +7526,8 @@ export function routeFromHash(hash: string): AppRoute {
     return { kind: "session" };
   }
   if (parts[0] === "projects") return { kind: "projects", ...(parts[1] === undefined ? {} : { projectId: parts[1] }) };
-  if (parts[0] === "partners" && parts[1] === "groups" && parts[2]) return { kind: "partners", groupId: parts[2] };
+  if (parts[0] === "partners" && parts[1] === "groups" && parts[2]) return { kind: "partners", groupId: parts[2],
+    ...(query.get("settings") === "1" && { groupSettings: true }) };
   if (parts[0] === "partners") return { kind: "partners", ...(parts[1] === undefined ? {} : { partnerId: parts[1] }),
     ...(query.get("profile") ? { profileId: query.get("profile")! } : {}), ...(query.get("prepare") === "1" ? { preparation: true } : {}) };
   if (parts[0] === "tools") {
@@ -7648,7 +7649,7 @@ export function appRouteHash(route: AppRoute): string {
   if (route.kind === "taskInbox") return "#/task-inbox";
   if (route.kind === "productFeedback") return route.sessionId ? `#/issues?task=${encodeURIComponent(route.sessionId)}` : "#/issues";
   if (route.kind === "partners") {
-    if (route.groupId) return `#/partners/groups/${encodeURIComponent(route.groupId)}`;
+    if (route.groupId) return `#/partners/groups/${encodeURIComponent(route.groupId)}${route.groupSettings ? "?settings=1" : ""}`;
     const query = new URLSearchParams();
     if (route.profileId !== undefined) query.set("profile", route.profileId);
     if (route.preparation) query.set("prepare", "1");
