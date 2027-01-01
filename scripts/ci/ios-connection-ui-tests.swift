@@ -2562,9 +2562,17 @@ final class JokoConnectionUITests: XCTestCase {
         checkAddress(url)
         screenshot("guide-pasted")
         tapPresentedButton(back, in: owner)
-        page(chapter, revisedHeading, "guide-returned")
+        // The website and the authenticated file use different WebViews and
+        // text fields. Verify the reloaded document before reading its address.
+        wait(content(revisedHeading), "exists == true AND hittable == true", timeout: 45)
         XCTAssertFalse(owner.buttons["Share address"].firstMatch.exists)
         XCTAssertTrue(owner.buttons["Share large.html"].firstMatch.exists)
+        let returnedAddresses = owner.textFields.matching(identifier: "Page address")
+        XCTAssertEqual(returnedAddresses.count, 1)
+        let returned = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", chapter),
+                                                  object: returnedAddresses.firstMatch)
+        XCTAssertEqual(XCTWaiter.wait(for: [returned], timeout: 25), .completed, "Expected the original guide's chapter after leaving the website.")
+        screenshot("guide-returned")
         tapPresentedButton(owner.buttons["Back to Files"].firstMatch, in: owner)
         tapPresentedButton(app.buttons["Back to Task"].firstMatch)
         _ = activeTaskTimeline(title)
