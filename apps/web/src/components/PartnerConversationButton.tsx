@@ -54,7 +54,7 @@ export function PartnerConversationButton({ owner, name, title, active, activati
       {activation.openWindow && <button type="button" role="menuitem" onClick={() => {
         close(true); activation.openWindow?.();
       }}><ExternalLink aria-hidden="true" />{t("session.openNewWindow")}
-        <kbd>{sidebarNewWindowShortcutLabel(undefined, t)}</kbd></button>}
+        <kbd className="session-menu__shortcut" aria-hidden="true">{sidebarNewWindowShortcutLabel(undefined, t)}</kbd></button>}
       {onPin && <button type="button" role="menuitem" onClick={() => { close(true); onPin(); }}>
         {pinned ? <PinOff aria-hidden="true" /> : <Pin aria-hidden="true" />}
         {t(pinned ? "partnerGroup.unpin" : "partnerGroup.pin", { name })}</button>}

@@ -170,6 +170,22 @@ packagedIt("suggests a distinct initial portrait and reopens the configured bund
       expect(next[index]).not.toBe(partnerPortraitSvg(avatar.value, closeUp));
     }
     expect((await manager.clients.partner.listPartners({})).partners).toHaveLength(1);
+    const originalRoute = page.url();
+    const conversation = page.locator(`.sidebar-partners [data-sidebar-partner-id="${row.partnerId}"] .partner-group-directory-row`);
+    await conversation.click({ button: "right" });
+    const [separate] = await Promise.all([
+      application.waitForEvent("window", { timeout: 30_000 }),
+      page.getByRole("menuitem", { name: "Open in new window", exact: true }).click({ noWaitAfter: true })
+    ]);
+    await separate.locator(`.timeline[data-timeline-session-id="${row.canonicalSessionId}"]`).waitFor({ state: "visible", timeout: 30_000 });
+    const query = new URL(separate.url()).searchParams;
+    expect(query.get("partnerWindow")).toBe("private");
+    expect(query.get("bootPartner")).toBe(row.partnerId);
+    expect(query.get("profile")).toBe(profiles[0]!.id);
+    expect(query.get("server")).toBe(host.application.serverId);
+    expect(page.url()).toBe(originalRoute);
+    await separate.close();
+    expect((await manager.clients.partner.getPartner({ partnerId: row.partnerId })).partner!.canonicalSessionId).toBe(row.canonicalSessionId);
     expect(host.providerRequests).toHaveLength(0);
   } finally { await host.close(); }
 });

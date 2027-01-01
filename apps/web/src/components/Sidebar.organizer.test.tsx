@@ -350,6 +350,7 @@ describe("Sidebar organizer display controls", () => {
     if (desktop) {
       const open = required(document.querySelector<HTMLButtonElement>('[role="menuitem"]'));
       expect(open.textContent).toContain("session.openNewWindow");
+      expect(open.querySelector("kbd")?.getAttribute("aria-hidden")).toBe("true");
       await act(async () => open.click());
       const owner = { kind: "private", profileId: peer.id, serverId: peer.serverId, conversationId: partner.id };
       expect(openPartner).toHaveBeenCalledExactlyOnceWith(owner);
