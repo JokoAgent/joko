@@ -47,7 +47,10 @@ export function PartnerSkillTransferReview({ controller, selection, target, owne
       if (proposal) {
         await applyTransferSkills(proposal, api, readSource, readTarget, prune, signal, slug => {
           if (!signal.aborted) setConfirmed(previous => [...previous, slug]);
-        }, () => { writing = true; });
+        }, () => {
+          controller.assertPartnerTransfer!(selection, signal);
+          writing = true;
+        });
         if (!signal.aborted) setStatus("saved");
       } else {
         const source = await readSource();

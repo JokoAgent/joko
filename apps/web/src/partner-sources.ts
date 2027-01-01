@@ -5,6 +5,7 @@ import type { AppSnapshot, ConnectionProfile, PartnerListView, PartnerProfileVie
 import type { OrchestratorGateway, GatewayCallbacks } from "./gateway.js";
 import type { PartnerAvatarView } from "./partner-avatar.js";
 import { readTransferSkills } from "./partner-skill-transfer.js";
+import { readTransferCapabilities } from "./partner-capability-transfer.js";
 
 export type PartnerSourceStatus = "loading" | "online" | "offline" | "readFailed" | "accessDenied" | "identityMismatch";
 export interface PartnerSourceRow {
@@ -251,6 +252,12 @@ export class PartnerSourceDirectory {
     return this.#withSession(key, partnerId, signal, async (resolution, gateway, combined) => {
       verify(resolution);
       return readTransferSkills(gateway.partnerSkillsApi(partnerId, key), resolution.partner, combined);
+    });
+  }
+  async readCapabilities(key: string, partnerId: string, signal: AbortSignal, verify: (value: PartnerSourceResolution) => void) {
+    return this.#withSession(key, partnerId, signal, async (resolution, gateway, combined) => {
+      verify(resolution);
+      return readTransferCapabilities(gateway, resolution.partner, key, combined);
     });
   }
   async #withSession<T>(key: string, partnerId: string, signal: AbortSignal,

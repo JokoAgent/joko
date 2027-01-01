@@ -86,6 +86,7 @@ import { formatPartnerDuration, partnerDelegationActive } from "./PartnerDelegat
 import { Button, CheckboxControl, IconButton, Modal, Pill, SelectControl, Spinner, cx, formatBytes } from "./ui.js";
 import type { Translator } from "./types.js";
 import { PartnerSkillTransferReview } from "./PartnerSkillTransferReview.js";
+import { PartnerCapabilityTransferReview } from "./PartnerCapabilityTransferReview.js";
 import { SavedModelGroupSelect } from "./SavedModelGroupSelect.js";
 import "./partners-page.css";
 
@@ -559,7 +560,10 @@ function PartnerTransferDialog({ selection, partners, directory, controller, sna
     void prepare().catch(() => { if (!request.signal.aborted) setFailed(true); });
     return () => request.abort();
   }, [selection]);
-  const verify = async (signal: AbortSignal) => { await original(signal); };
+  const verify = async (signal: AbortSignal) => {
+    await original(signal);
+    current.current.assertPartnerTransfer!(selection, signal);
+  };
   const finish = (result: PartnerMutationView) => { setSaved(result.partner); setDraft(undefined); onSaved(result); };
   const update = async () => {
     const signal = lifetime.current?.signal;
@@ -575,6 +579,7 @@ function PartnerTransferDialog({ selection, partners, directory, controller, sna
         || prior.homeTargetId !== target.homeTargetId || prior.lifecycle !== "active" || prior.initializationState !== "ready") {
         throw new Error("The target Partner changed.");
       }
+      app.assertPartnerTransfer!(selection, signal);
       dispatched = true;
       const result = await app.updatePartner(target.id, target.revision, { identitySource: profile.identitySource,
         description: profile.description, avatar: profile.avatar }, signal);
@@ -601,8 +606,12 @@ function PartnerTransferDialog({ selection, partners, directory, controller, sna
       {from && to && <strong>{selection.name} · {from.name} → {to.name}</strong>}
       {failed || !from || !to ? <p role="alert">{t(unconfirmed ? "partners.transferUnknown" : "partners.transferChanged")}</p>
         : saved ? <><p role="status">{t("partners.transferSaved", { name: to.name })} · {saved.displayName}</p>
-          {saved.initializationState === "ready" && <PartnerSkillTransferReview controller={controller} selection={selection} target={saved}
-            ownerKey={ownerKey} updating={target?.id === saved.id} busy={busy} onBusy={setBusy} t={t} />}
+          {saved.initializationState === "ready" && <>
+            <PartnerCapabilityTransferReview controller={controller} selection={selection} target={saved} ownerKey={ownerKey}
+              busy={busy} onBusy={setBusy} onUpdated={finish} t={t} />
+            <PartnerSkillTransferReview key={String(saved.revision)} controller={controller} selection={selection} target={saved}
+              ownerKey={ownerKey} updating={target?.id === saved.id} busy={busy} onBusy={setBusy} t={t} />
+          </>}
           <Button disabled={busy} onClick={() => controller.navigate({ kind: "partners", partnerId: saved.id }, { replace: true })}>{t("common.edit")}</Button></>
         : !profile ? <Spinner /> : <>
           <p>{t("partners.transferScope")}</p>

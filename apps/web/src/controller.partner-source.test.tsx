@@ -70,6 +70,9 @@ it.each([false, true])("adopts only the selected destination and rechecks the ot
   expect(window.location.hash).toBe("#/partners");
   const signal = new AbortController().signal;
   await act(async () => {
+    app.assertPartnerTransfer!(intent, signal);
+    expect(() => app.assertPartnerTransfer!({ ...intent, connectionGeneration: intent.connectionGeneration + 1 }, signal)).toThrow("changed");
+    expect(() => app.assertPartnerTransfer!({ ...intent, targetKey: sourceKey }, signal)).toThrow("changed");
     await expect(app.readPartnerTransfer!(intent, signal)).resolves.toMatchObject({ homeTargetId: "home-" + origin.serverId });
     await expect(app.readPartnerTransferSkills!(intent, signal)).resolves.toMatchObject({
       owner: { homeTargetId: "home-" + origin.serverId, canonicalSessionId: intent.sessionId }, items: [] });

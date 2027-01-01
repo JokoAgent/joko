@@ -467,7 +467,9 @@ export interface AppController extends OperationApi {
   refreshPartnerSource?(sourceKey: string): Promise<void>;
   openSourcePartner?(sourceKey: string, partnerId: string, destination: PartnerDestination): Promise<void>;
   readPartnerTransferSkills?(selection: PartnerTransferSelection, signal: AbortSignal): Promise<import("./partner-skill-transfer.js").TransferSkills>;
+  readPartnerTransferCapabilities?(selection: PartnerTransferSelection, signal: AbortSignal): Promise<import("./partner-capability-transfer.js").TransferCapabilities>;
   readPartnerTransfer?(selection: PartnerTransferSelection, signal: AbortSignal): Promise<PartnerProfileView>;
+  assertPartnerTransfer?(selection: PartnerTransferSelection, signal: AbortSignal): void;
   readSourcePartnerTasks?(sourceKey: string, partnerId: string, revision: bigint, signal: AbortSignal, assistant?: PartnerTaskGroup): Promise<PartnerSourceTaskView>;
   openSourcePartnerTask?(sourceKey: string, partnerId: string, revision: bigint, row: PartnerGlanceRow, signal: AbortSignal): Promise<void>;
   readSourcePartnerAvatar?(sourceKey: string, partnerId: string, revision: bigint, image: import("./partner-avatar.js").PartnerAvatarImageView, signal: AbortSignal): Promise<string>;
@@ -5892,6 +5894,7 @@ export function useAppController(): AppController {
     finishSetupSshHost,
     memoryTidy,
     openSourcePartner,
+    assertPartnerTransfer: (selection, signal) => { transferChecks(selection, signal); },
     readPartnerTransfer: async (selection, signal) => {
       const { verify } = transferChecks(selection, signal);
       const result = await partnerDirectoryRef.current!.resolve(selection.sourceKey, selection.partnerId, signal);
@@ -5903,6 +5906,12 @@ export function useAppController(): AppController {
       const skills = await partnerDirectoryRef.current!.readSkills(selection.sourceKey, selection.partnerId, signal, verify);
       check();
       return skills;
+    },
+    readPartnerTransferCapabilities: async (selection, signal) => {
+      const { check, verify } = transferChecks(selection, signal);
+      const result = await partnerDirectoryRef.current!.readCapabilities(selection.sourceKey, selection.partnerId, signal, verify);
+      check();
+      return result;
     },
     pinSourcePartner: (key, epoch, partner) => partnerDirectoryRef.current!.pin(key, epoch, partner),
     refreshPartnerSource: (sourceKey) => partnerDirectoryRef.current!.refresh(sourceKey),

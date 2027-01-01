@@ -898,6 +898,12 @@ describe("PartnersPage", () => {
       items: [{ summary: remoteSkill.summary, detail: remoteSkill }] }));
     const skills: PartnerSkillsApi = { ownerKey: "here", importSkill: vi.fn(), save: vi.fn(), remove: vi.fn(),
       list: async () => ({ owner: localSkill.owner, skills: [localSkill.summary], total: 1 }), read: async () => localSkill };
+    const connections: ConnectionsDetail = { owner: localSkill.owner, catalogRevision: "catalog", revision: 1n,
+      skills: { mode: "allowlist", ids: [] }, mcp: { mode: "inherit", ids: [] }, toolsets: { mode: "inherit", ids: [] },
+      entries: [{ kind: "mcp", id: "local", name: "Destination tools", available: true, inherited: true }] };
+    const readPartnerTransferCapabilities = vi.fn(async () => ({ memory: { enabled: true }, inputHandoff: true,
+      connections: { ...connections, owner: remoteSkill.owner, mcp: { mode: "allowlist" as const, ids: ["local", "missing"] } } }));
+    const save = vi.fn(async () => ({ ...connections, revision: 2n, mcp: { mode: "allowlist" as const, ids: ["local"] } }));
     if (mode === "prior receipt") {
       const previous = await mount({ partners: [], createPartner: vi.fn(async () => { throw new Error("Unconfirmed"); }) });
       await fillInvite("Earlier request");
@@ -907,7 +913,10 @@ describe("PartnersPage", () => {
     }
     const view = await mount({ partners: [target], updatePartner, createPartner,
       getPartner: vi.fn(async () => mode === "target changed" ? { ...target, revision: 21n } : target),
-      controllerOverrides: { readPartnerTransfer, readPartnerTransferSkills, partnerSkillsApi: () => skills,
+      controllerOverrides: { readPartnerTransfer, readPartnerTransferSkills, assertPartnerTransfer: vi.fn(), partnerSkillsApi: () => skills,
+        readPartnerTransferCapabilities, partnerConnectionsApi: () => ({ ownerKey: "target", read: async () => connections, save }),
+        partnerMemoryApi: () => ({ ownerKey: "target", list: vi.fn(), read: vi.fn(), remove: vi.fn(), save: vi.fn(), savePreferences: vi.fn(),
+          preferences: async () => ({ owner: { ...localSkill.owner, memoryEnabled: true }, enabled: true, userContext: "Private text" }) }),
         getPartnerCreation: vi.fn(async () => ({ partner: partner({ id: "earlier" }), directory: directory() })),
         state: { ...base.state, profiles: [active, peer], route: { kind: "partners", rosterSelection } } } });
     const modal = () => required(document.querySelector<HTMLElement>('[role="dialog"]'));
@@ -949,6 +958,18 @@ describe("PartnersPage", () => {
     expect(modal().textContent).toContain(mode === "unknown" ? "partners.transferUnknown" : mode.endsWith("changed") ? "partners.transferChanged" : "partners.transferSaved");
     expect(readPartnerTransferSkills).not.toHaveBeenCalled();
     if (mode === "create" || mode === "update") {
+      expect(readPartnerTransferCapabilities).not.toHaveBeenCalled();
+      await act(async () => { button(modal(), "partners.transferCapabilities").click(); await settle(); });
+      expect(modal().textContent).toContain("Destination tools");
+      expect(modal().textContent).toContain("missing");
+      expect(modal().textContent).not.toContain("Private text");
+      expect(save).not.toHaveBeenCalled();
+      const approve = vi.spyOn(window, "confirm").mockReturnValueOnce(true);
+      await act(async () => { button(modal(), "partners.transferApply").click(); await settle(); });
+      expect(approve.mock.calls.at(-1)?.[0]).toContain("Destination tools");
+      approve.mockRestore();
+      expect(save).toHaveBeenCalledExactlyOnceWith(connections, expect.objectContaining({ mcp: { mode: "allowlist", ids: ["local"] } }), expect.any(AbortSignal));
+      expect(modal().textContent).toContain("partners.transferApplied");
       await act(async () => { button(modal(), "partners.skillTransferReview").click(); await settle(); });
       expect(modal().textContent).toContain(remoteSkill.body);
       expect(modal().textContent).toContain("common.off");
