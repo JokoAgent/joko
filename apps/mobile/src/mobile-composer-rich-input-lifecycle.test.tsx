@@ -16,6 +16,7 @@ const bridge = vi.hoisted((): {
   instanceId: string;
   inject: ReturnType<typeof vi.fn<(script: string) => void>>;
   mounts: number;
+  keyboard: Map<string, (event: { endCoordinates: { height: number } }) => void>;
   onAppStateChange: (state: string) => void;
   onContentProcessDidTerminate: () => void;
   onMessage: (event: { nativeEvent: { data: string } }) => void;
@@ -25,6 +26,7 @@ const bridge = vi.hoisted((): {
   instanceId: "",
   inject: vi.fn<(script: string) => void>(),
   mounts: 0,
+  keyboard: new Map(),
   onAppStateChange: () => undefined,
   onContentProcessDidTerminate: () => undefined,
   onMessage: (_event: { nativeEvent: { data: string } }) => undefined,
@@ -38,6 +40,12 @@ vi.mock("react-native", () => ({
     addEventListener: (_type: string, listener: (state: string) => void) => {
       bridge.onAppStateChange = listener;
       return { remove: () => { bridge.onAppStateChange = () => undefined; } };
+    }
+  },
+  Keyboard: {
+    addListener(event: string, handler: (event: { endCoordinates: { height: number } }) => void) {
+      bridge.keyboard.set(event, handler);
+      return { remove() { bridge.keyboard.delete(event); } };
     }
   },
   Platform: { OS: "ios", isPad: false },
@@ -81,6 +89,8 @@ interface Page {
   readonly applyDocument: ReturnType<typeof vi.fn>;
   readonly blur: ReturnType<typeof vi.fn>;
   readonly focus: ReturnType<typeof vi.fn>;
+  readonly keyboard: ReturnType<typeof vi.fn>;
+  readonly resetKeyboard: ReturnType<typeof vi.fn>;
   readonly ping: ReturnType<typeof vi.fn>;
   readonly setConfig: ReturnType<typeof vi.fn>;
 }
@@ -118,6 +128,7 @@ function mount(initialDraft: MobileComposerDraft) {
     }),
     blur: vi.fn(),
     focus: vi.fn(),
+    keyboard: vi.fn(), resetKeyboard: vi.fn(),
     ping: vi.fn(),
     setConfig: vi.fn()
   };
@@ -383,6 +394,31 @@ describe("mobile composer rich input lifecycle", () => {
     act(() => vi.advanceTimersByTime(15_000));
     expect(mounted.onPasteImagesCancel).toHaveBeenCalledTimes(2);
     expect(mounted.onError).toHaveBeenCalledWith(expect.stringMatching(/too long/u));
+  });
+
+  it("binds interrupted iOS keyboard notifications to the active editor until its backgrounding or replacement", () => {
+    const mounted = mount(plainTextMobileComposerDraft("draft")), owner = bridge.instanceId;
+    const show = bridge.keyboard.get("keyboardWillShow")!;
+    const event = (height: number) => ({ endCoordinates: { height } });
+    show(event(301));
+    expect(mounted.page.keyboard).not.toHaveBeenCalled();
+    mounted.ready();
+    show(event(301));
+    bridge.keyboard.get("keyboardDidShow")!(event(0));
+    bridge.keyboard.get("keyboardDidHide")!(event(0));
+    expect(mounted.page.keyboard.mock.calls).toEqual([[owner, "willShow", 301], [owner, "didShow", 0], [owner, "didHide", 0]]);
+    act(() => { bridge.state = "background"; bridge.onAppStateChange("background"); });
+    expect(mounted.page.resetKeyboard).toHaveBeenCalledOnce();
+    show(event(200));
+    act(() => { bridge.state = "active"; bridge.onAppStateChange("active"); bridge.onContentProcessDidTerminate(); });
+    mounted.ready();
+    expect(bridge.instanceId).not.toBe(owner);
+    show(event(299));
+    expect(mounted.page.keyboard).toHaveBeenCalledTimes(3);
+    bridge.keyboard.get("keyboardWillShow")!(event(300));
+    expect(mounted.page.keyboard).toHaveBeenLastCalledWith(bridge.instanceId, "willShow", 300);
+    act(() => { root!.unmount(); root = undefined; });
+    expect(bridge.keyboard.size).toBe(0);
   });
 
   it("defers a background process recovery until the app becomes active", () => {

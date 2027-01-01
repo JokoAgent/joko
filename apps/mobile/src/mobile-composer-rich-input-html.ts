@@ -127,6 +127,7 @@ html,body{margin:0;padding:0;background:transparent;overflow:hidden}
     root.dataset.placeholder = String(runtime.placeholder || '');
     root.setAttribute('aria-label', String(runtime.accessibilityLabel || runtime.labels.taskMessage));
     root.setAttribute('aria-disabled', runtime.editable ? 'false' : 'true');
+    if (!runtime.editable) resetKeyboard();
     const editable = runtime.editable ? 'true' : 'false';
     if (root.contentEditable !== editable) root.contentEditable = editable;
     const maxHeight = safeInteger(runtime.maxHeight) ? Math.max(${singleLineHeight}, Math.min(4096, runtime.maxHeight)) : 260;
@@ -168,6 +169,7 @@ html,body{margin:0;padding:0;background:transparent;overflow:hidden}
   const render = (richDocument, nextDocumentId, selection, focusAfter) => {
     if (!richDocument || richDocument.version !== 1 || !Array.isArray(richDocument.nodes)
       || !Number.isSafeInteger(nextDocumentId) || nextDocumentId < 1) return;
+    if (restoring) resetKeyboard();
     applying = true;
     setComposing(false);
     documentId = nextDocumentId;
@@ -180,7 +182,7 @@ html,body{margin:0;padding:0;background:transparent;overflow:hidden}
     // Adding a Range inside an inactive editable also focuses it in WebKit
     // and Chromium. Only an explicit focus request may restore that range.
     pendingSelection = selection && safeInteger(selection.start) && safeInteger(selection.end) ? selection : null;
-    if (runtime.editable && (focusAfter || document.activeElement === root)) focusEditor();
+    if (runtime.editable && (focusAfter || document.activeElement === root)) focusEditor(focusAfter);
     reportHeight();
   };
   const cleanText = (node) => {
@@ -338,8 +340,55 @@ html,body{margin:0;padding:0;background:transparent;overflow:hidden}
       selection.addRange(range);
     } catch (_) {}
   };
-  const focusEditor = () => {
-    if (!runtime.editable) return;
+  // A hardware accessory bar does not imply a software keyboard. Reacquire
+  // WebKit's first responder only after an interrupted software keyboard.
+  let softwareExpected = false, softwareVisible = false, interrupted = false;
+  let restoring = null;
+  const resetKeyboard = () => {
+    softwareExpected = softwareVisible = interrupted = false;
+    if (restoring && document.activeElement !== root) post({ type: 'blur' });
+    restoring = null;
+  };
+  const keyboard = (owner, phase, height) => {
+    if (owner !== instanceId || !runtime.editable || document.hidden || !Number.isFinite(height)
+      || document.activeElement !== root || restoring) return;
+    if (phase === 'didHide') {
+      if (softwareVisible) interrupted = true;
+      softwareVisible = false;
+    } else if (height >= 100) {
+      softwareExpected = true;
+      interrupted = false;
+      if (phase === 'didShow') softwareVisible = true;
+    } else if (phase === 'didShow') {
+      softwareVisible = false;
+      if (height !== 0) softwareExpected = false;
+      interrupted = softwareExpected;
+    }
+  };
+  const recoverKeyboard = () => {
+    if (!interrupted || restoring || !runtime.editable || composing || document.hidden || document.activeElement !== root) return false;
+    const request = { selection: pendingSelection || currentSelection(), documentId };
+    restoring = request;
+    interrupted = softwareVisible = softwareExpected = false;
+    root.blur();
+    if (document.activeElement === root) {
+      restoring = null;
+      interrupted = true;
+      return false;
+    }
+    requestAnimationFrame(() => {
+      if (restoring !== request) return;
+      if (!runtime.editable || document.hidden || documentId !== request.documentId || !root.isConnected
+        || document.activeElement !== document.body) { resetKeyboard(); return; }
+      root.focus();
+      if (document.activeElement !== root) { resetKeyboard(); return; }
+      restoring = null;
+      if (request.selection) setSelection(request.selection.start, request.selection.end);
+    });
+    return true;
+  };
+  const focusEditor = (explicit = true) => {
+    if (!runtime.editable || restoring || (explicit && recoverKeyboard())) return;
     const saved = pendingSelection;
     pendingSelection = null;
     root.focus();
@@ -428,9 +477,21 @@ html,body{margin:0;padding:0;background:transparent;overflow:hidden}
   root.addEventListener('focus', () => {
     // A user tap places its own caret, even after a draft has been restored.
     pendingSelection = null;
-    post({ type: 'focus' });
+    if (!restoring) {
+      resetKeyboard();
+      post({ type: 'focus' });
+    }
   });
-  root.addEventListener('blur', () => { finishComposition(); post({ type: 'blur' }); });
+  root.addEventListener('blur', () => {
+    finishComposition();
+    if (restoring) return;
+    resetKeyboard();
+    post({ type: 'blur' });
+  });
+  document.addEventListener('visibilitychange', () => { if (document.hidden) resetKeyboard(); });
+  root.addEventListener('click', event => {
+    if (event.isTrusted && event.detail === 1 && !event.target.closest('.occurrence')) recoverKeyboard();
+  });
   root.addEventListener('keydown', (event) => {
     if (!runtime.editable) return;
     if (runtime.commandPaletteOpen === true && !composing && event.isComposing !== true
@@ -540,7 +601,9 @@ html,body{margin:0;padding:0;background:transparent;overflow:hidden}
   document.addEventListener('selectionchange', reportSelection);
   window.jokoComposer = {
     applyDocument(value, nextDocumentId, selection, focusAfter) { render(value, nextDocumentId, selection, focusAfter === true); },
-    blur() { root.blur(); },
+    keyboard,
+    resetKeyboard,
+    blur() { resetKeyboard(); root.blur(); },
     focus: focusEditor,
     ping(id) { post({ type: 'pong', id: String(id || '') }); },
     setConfig(value) { setConfig(value || {}); },

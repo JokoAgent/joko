@@ -9,7 +9,7 @@ import {
   type ForwardRefExoticComponent,
   type RefAttributes
 } from "react";
-import { Platform, StyleSheet, View } from "react-native";
+import { Keyboard, Platform, StyleSheet, View } from "react-native";
 import { AppState } from "./mobile-app-state";
 import { WebView, type WebViewMessageEvent, type WebViewProps } from "react-native-webview";
 import {
@@ -367,8 +367,25 @@ export const MobileComposerRichInput = forwardRef<MobileComposerRichInputHandle,
     }, [cancelPendingImagePaste, clearHeartbeat]);
 
     useEffect(() => {
+      if (Platform.OS !== "ios" || !editable) return;
+      const instance = surface.instanceId;
+      const notify = (phase: "willShow" | "didShow" | "didHide", height: number) => {
+        if (!mountedRef.current || AppState.currentState !== "active" || !readyRef.current || !editableRef.current
+          || activeInstanceIdRef.current !== instance || ownerKeyRef.current !== ownerKey || !Number.isFinite(height)) return;
+        inject(`window.jokoComposer.keyboard(${JSON.stringify(instance)},"${phase}",${height});`);
+      };
+      const listeners = [
+        Keyboard.addListener("keyboardWillShow", event => notify("willShow", event.endCoordinates.height)),
+        Keyboard.addListener("keyboardDidShow", event => notify("didShow", event.endCoordinates.height)),
+        Keyboard.addListener("keyboardDidHide", () => notify("didHide", 0))
+      ];
+      return () => { for (const listener of listeners) listener.remove(); };
+    }, [editable, inject, ownerKey, surface.instanceId]);
+
+    useEffect(() => {
       const subscription = AppState.addEventListener("change", (nextState) => {
         if (nextState !== "active") {
+          if (Platform.OS === "ios" && readyRef.current) inject("window.jokoComposer.resetKeyboard();");
           clearHeartbeat();
           cancelPendingImagePaste();
           return;
@@ -380,7 +397,7 @@ export const MobileComposerRichInput = forwardRef<MobileComposerRichInputHandle,
         if (readyRef.current) startHeartbeat();
       });
       return () => subscription.remove();
-    }, [cancelPendingImagePaste, clearHeartbeat, rebuildSurface, startHeartbeat]);
+    }, [cancelPendingImagePaste, clearHeartbeat, inject, rebuildSurface, startHeartbeat]);
 
     const handleMessage = useCallback((event: WebViewMessageEvent) => {
       const message = parseMobileComposerRichWebMessage(event.nativeEvent.data);
