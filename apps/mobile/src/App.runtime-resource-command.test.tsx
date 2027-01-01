@@ -594,17 +594,23 @@ it("shows the original file share failure in the open preview and retires it whe
   expect(host.textContent).not.toContain("Previous file revision could not be shared");
 });
 
+const groupOrigin = { senderSessionId: "", groupReply: {
+  hostServerId: "private-host", roomId: "private-group", joinId: "private-join", groupName: "Review room",
+  speakerId: "private-speaker", speakerName: "Visitor", messageId: "private-answer", threadRootId: "private-question"
+} };
 it("shows the original sender of a queued task letter and withholds paired identifiers", async () => {
   const queued = { sessionId: session.sessionId, state: QueueItemState.ACCEPTED, sourceKind: QueueSourceKind.BACKEND };
   sharedQueue = [
     create(QueueItemSchema, { ...queued, queueItemId: "local", taskMessageOrigin: { senderSessionId: "private-task", senderSessionTitle: "Draft review" } }),
     create(QueueItemSchema, { ...queued, queueItemId: "report", taskMessageOrigin: { senderSessionId: "private-task", senderSessionTitle: "Review", dispatchReceipt: "blocked" } }),
     create(QueueItemSchema, { ...queued, queueItemId: "remote", taskMessageOrigin: { senderSessionId: "private-task", senderDeviceId: "private-device", replyUnavailable: true } }),
+    create(QueueItemSchema, { ...queued, queueItemId: "group", taskMessageOrigin: groupOrigin }),
     create(QueueItemSchema, { ...queued, queueItemId: "wrong", sourceKind: QueueSourceKind.UI, taskMessageOrigin: { senderSessionId: "private-task", senderSessionTitle: "Forged sender" } })
   ];
   await act(async () => root.render(taskScreen()));
   expect(host.textContent).toContain("From task Draft review");
   expect(host.textContent).toContain("From task Review · Task blocked");
+  expect(host.textContent).toContain("From group Review room · Visitor");
   expect(host.textContent).toContain("Task on another computer");
   expect(host.textContent).not.toMatch(/private-|Forged sender/u);
 });
@@ -636,7 +642,7 @@ it("folds an accepted task letter only in its Partner conversation and opens onl
   const event = (eventId: string, paired = false) => create(EventSchema, { eventId,
     identity: { sessionId: "session" }, cursor: { generation: 1n, sequence: 1n, opaqueToken: "cursor" },
     payload: { kind: { case: "messageStarted", value: { messageId: "same-message", role: MessageRole.USER,
-      userInputAccepted: true, taskMessageOrigin: paired
+      userInputAccepted: true, taskMessageOrigin: eventId === "group" ? groupOrigin : paired
         ? { senderSessionId: "private-task", senderDeviceId: "private-device", replyUnavailable: false }
         : { senderSessionId: "source", senderSessionTitle: "Draft review", ...(eventId === "report" && { dispatchReceipt: "done" }) },
       userInput: { parts: [{ content: { case: "text", value: "First line\nExpanded details" } }] } } } } });
@@ -670,6 +676,13 @@ it("folds an accepted task letter only in its Partner conversation and opens onl
   await act(async () => host.querySelector<HTMLButtonElement>('[aria-label="Task on another computer"]')!.click());
   expect(host.textContent).toContain("Expanded details");
   expect(open()).toBeNull();
+  renderedState = { ...renderedState, live: [event("group")] };
+  await render(false);
+  expect(host.textContent).toContain("From group Review room · Visitor");
+  expect(host.textContent).toContain("Expanded details");
+  expect(host.textContent).not.toContain("private-");
+  expect(open()).toBeNull();
+  expect(host.querySelector('[aria-label="From group Review room · Visitor"]')).toBeNull();
   expect(select).toHaveBeenCalledOnce();
 });
 it("distinguishes a missing work directory from an unavailable attachment and retries only the original input", async () => {

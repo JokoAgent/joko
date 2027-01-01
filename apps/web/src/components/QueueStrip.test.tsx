@@ -56,6 +56,16 @@ it("attributes a queued task letter without turning a paired sender into a local
   expect(f.host.textContent).not.toContain("private-");
   expect(f.row("second").querySelector("a")).toBeNull();
 });
+it("keeps a group reply visible beside a queued task letter without assigning a source task", async () => {
+  const f = await fixture(true);
+  const groupReply = { hostServerId: "private-host", roomId: "private-group", joinId: "private-join", groupName: "Review room",
+    speakerId: "private-speaker", speakerName: "Visitor", messageId: "private-answer", threadRootId: "private-question" };
+  await f.render([{ ...initial[0]!, source: "backend", text: "First line\nUse plan B.", taskMessageSource: { senderSessionId: "", groupReply } }]);
+  expect(f.row().textContent).toContain("From group Review room · Visitor");
+  expect(f.row().textContent).toContain("Use plan B.");
+  expect(f.row().textContent).not.toContain("private-");
+  expect(f.row().querySelector("a, button[aria-expanded]")).toBeNull();
+});
 it("folds a queued task letter only in a Partner conversation and retains its attachments", async () => {
   const f = await fixture(true);
   const letter = { ...initial[0]!, source: "backend" as const, text: "\n First line \nDetails on the next line",

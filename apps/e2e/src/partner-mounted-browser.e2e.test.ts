@@ -488,6 +488,73 @@ describe("mounted Partner collaboration product chain", () => {
     });
   }
 
+  mountedIt("follows a group question from an ordinary Pi task and labels the original reply without a task link", { timeout: 120_000 }, async () => {
+    const name = "Review room", question = "Which plan?", answer = "Use plan B.";
+    const results: unknown[] = [];
+    let groupId = "", guestId = "";
+    fixture = await RealPiSystemFixture.start({
+      webDirectory: requiredEnvironment("JOKO_MOUNTED_WEB_DIR"), enableInternalServer: true, taskSharing: true, workspaceTrusted: true,
+      providerResponder: async ({ request, requestNumber }) => {
+        if (JSON.stringify(request.body).includes("You are a permission reviewer for one tool call"))
+          return { kind: "text", text: JSON.stringify({ verdict: "allow", reason: "The owner asked this group once." }) };
+        if (lastMessageRole(request) === "tool") {
+          results.push(JSON.parse((request.body["messages"] as { content: string }[]).at(-1)!.content));
+          return { kind: "text", text: "Question sent." };
+        }
+        if (latestUserText(request).includes(answer)) return { kind: "text", text: "Received the group reply." };
+        return { kind: "tool", name: "mcp__joko_session_helper__call_tool", callId: `question-${requestNumber}`,
+          arguments: { name: "send_group_message", args: { group_id: groupId, text: question, mention_actor_ids: [guestId], follow_replies: true } } };
+      }
+    });
+    const node = fixture, owner = await node.pair("Question owner"), api = owner.clients.partnerNetwork;
+    const guest = await RealPiSystemFixture.start({ taskSharing: true });
+    try {
+      const peer = (await guest.pair("Guest")).clients.partnerNetwork;
+      const room = required((await api.createPartnerNetwork({ operationId: crypto.randomUUID(), name, displayName: "Host" })).room, "group");
+      groupId = room.id;
+      const { invitation } = await api.invitePartnerNetwork({ operationId: crypto.randomUUID(), roomId: room.id, expectedRevision: room.revision });
+      const joined = required((await peer.joinPartnerNetwork({ operationId: crypto.randomUUID(), invitation, displayName: "Visitor" })).room, "membership");
+      guestId = joined.selfId;
+      const sessionId = sessionIdFrom(await submit(owner.clients.operation, owner.connectionId, createSessionMutation({
+        backendId: "pi", targetId: "workspace-real-pi", displayName: "Question owner", permissionMode: PermissionMode.AUTO,
+        providerId: REAL_PI_PROVIDER_ID, modelId: REAL_PI_MODEL_ID
+      })));
+      await sendPartnerPrompt(node, owner, sessionId, `Ask Visitor in ${name} once and follow replies. ${question}`);
+      expect(results).toMatchObject([{ ok: true, data: { group_id: room.id, author_actor_id: room.selfId,
+        follow_replies: { status: "following", max_deliveries: 5 } } }]);
+      const questions = async () => (await api.getPartnerNetwork({ roomId: room.id })).snapshot!.messages.filter(row => row.text === question);
+      const sent = await questions();
+      expect(sent).toMatchObject([{ authorId: room.selfId, mentions: [guestId] }]);
+      await peer.sendPartnerNetwork({ operationId: crypto.randomUUID(), roomId: room.id, joinId: joined.joinId,
+        threadRootId: sent[0]!.id, text: answer });
+      const deliveries = () => node.application.store.listQueueItems({ sessionId }).filter(row => row.operationId.startsWith("group-reply-"));
+      await waitFor(async () => deliveries(), rows => rows[0]?.state === "completed", "original task consumes the group reply", 30_000);
+      expect(deliveries()).toHaveLength(1);
+      expect(deliveries()[0]!.body.text).toContain(answer);
+      expect(await questions()).toHaveLength(1);
+      await createPartner(node, owner, "Sasha", "mint-crane");
+      browser = await chromium.launch({ executablePath: requiredEnvironment("JOKO_BROWSER_EXECUTABLE"), headless: true });
+      const page = await browser.newPage({ locale: "en-US", viewport: { width: 1440, height: 900 } });
+      await pairPartnerBrowser(page, node, "Question reader");
+      const view = page.locator(".sidebar-partners").getByRole("button", { name: "Partner list view" });
+      const compact = page.locator(".partner-groups-navigation.partner-compact .partner-group-directory-row").filter({ hasText: name });
+      await view.click();
+      await page.getByRole("menuitemradio", { name: "Compact list" }).click();
+      await compact.locator("small").filter({ hasText: "Visitor" }).waitFor();
+      await view.click();
+      await page.getByRole("menuitemradio", { name: "Avatars" }).click();
+      await page.locator(`.partner-strip .partner-group-directory-row[title="${name}"]`).waitFor();
+      await page.getByRole("button", { name: "Show all conversations", exact: true }).click();
+      await compact.waitFor();
+      await page.goto(node.baseUrl + "/#/tasks/" + sessionId);
+      const timeline = page.locator(`main[data-input-session-id="${sessionId}"] .timeline`);
+      const reply = timeline.locator("[data-user-msg-id]").filter({ hasText: answer });
+      await reply.getByText("From group Review room · Visitor", { exact: true }).waitFor();
+      expect(await reply.locator("button.message-user__participant").count()).toBe(0);
+      await timeline.getByText("Received the group reply.", { exact: true }).waitFor();
+    } finally { await guest.close({ removeRoot: true }); }
+  });
+
   mountedIt("restores a hidden group from the mounted directory only after reviewing a concurrent rename", { timeout: 90_000 }, async () => {
     fixture = await RealPiSystemFixture.start({ webDirectory: requiredEnvironment("JOKO_MOUNTED_WEB_DIR"), enableInternalServer: true });
     const owner = (await fixture.pair("Group owner")).clients.partnerNetwork;
