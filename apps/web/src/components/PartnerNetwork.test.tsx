@@ -1201,6 +1201,12 @@ describe("Shared conversation UI receipts", () => {
     expect(field("Group background").readOnly).toBe(true);
   });
 
+  const issuedInvitationFields = () => [...document.querySelectorAll<HTMLInputElement>("input[readonly]")]
+    .filter(field => field.labels?.[0]?.textContent === wire.partnerNetworkMessages("en").invitation);
+  const expectNoInvitation = () => {
+    expect(issuedInvitationFields()).toEqual([]);
+    expect([...document.querySelectorAll("input")].some(field => field.value.startsWith("joko://conversation/"))).toBe(false);
+  };
   const openInvitations = async (f: ReturnType<typeof setup>) => {
     const view = await mount(<PartnerNetworkPage controller={f.controller} route="network:host:room" t={t} onOpenNavigation={() => {}} />);
     await act(async () => { button("Group settings", view.element).click(); await settle(); });
@@ -1316,7 +1322,7 @@ describe("Shared conversation UI receipts", () => {
       invitation, link: { roomId: room.id, id: "original", publicAddress: "project-team", state: "active", reusable: true } }));
     const invite = await openInvitations(f); await invite();
     expect(f.api.invitePartnerNetwork.mock.calls[0]?.[0]).toMatchObject({ publicAddress: "project-team", reusable: true, lifetimeMs: 0n });
-    expect(document.querySelector<HTMLInputElement>("input[readonly]")?.value).toBe(invitation);
+    expect(issuedInvitationFields().map(field => field.value)).toEqual([invitation]);
     expect(document.body.textContent).not.toContain(m.revoke);
     expect(document.body.textContent).not.toContain(m.publishGroupAddress);
   });
@@ -1391,7 +1397,7 @@ describe("Shared conversation UI receipts", () => {
     f.api.invitePartnerNetwork.mockResolvedValueOnce(result);
     const invite = await openInvitations(f);
     await invite();
-    expect(document.querySelector('input[readonly]')).toBeNull();
+    expectNoInvitation();
     expect(document.querySelector('[role="alert"]')?.textContent).toContain("invalid");
     await invite();
     expect(button("Copy").disabled).toBe(false);
@@ -1420,10 +1426,11 @@ describe("Shared conversation UI receipts", () => {
     };
     await changeRole("member", 2n);
     expect(document.body.textContent).not.toContain("Invite people");
-    expect(document.querySelector('input[readonly]')).toBeNull();
+    expect(document.querySelector<HTMLInputElement>("input[readonly][maxlength='40']")?.value).toBe(room.name);
+    expectNoInvitation();
     await changeRole("owner", 3n);
     if (pending) await act(async () => { resolve(issuedLink()); await settle(); });
-    expect(document.querySelector('input[readonly]')).toBeNull();
+    expectNoInvitation();
     await invite();
     expect(f.api.invitePartnerNetwork.mock.calls[1]![0].expectedRevision).toBe(3n);
     expect(button("Copy").disabled).toBe(false);
