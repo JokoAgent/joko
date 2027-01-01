@@ -725,8 +725,10 @@ final class JokoConnectionUITests: XCTestCase {
         func openReferencePdf(firstOpen: Bool) {
             let link = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Reference PDF")).firstMatch
             XCTAssertTrue(link.waitForExistence(timeout: 25), "The original task must display its Workspace PDF link.")
-            wait(link, "exists == true AND hittable == true")
-            XCTAssertTrue(link.isHittable)
+            // Returning from another document can move the paragraph while
+            // the task restores its history. Tap once at the settled glyphs.
+            waitForStableLayout(link, requireButton: true)
+            XCTAssertTrue(title.exists && link.isHittable)
             if firstOpen { reportCheckpoint("11-pdf-task-link-visible") }
             let leadingEdge = link.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0.5))
             leadingEdge.withOffset(CGVector(dx: min(24, link.frame.width / 2), dy: 0)).tap()
