@@ -4,6 +4,9 @@ import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
+import expo.modules.kotlin.functions.Queues
 import com.facebook.react.bridge.Arguments
 import com.facebook.react.bridge.ReactContext
 import com.facebook.react.jstasks.HeadlessJsTaskConfig
@@ -20,10 +23,32 @@ internal fun preferences(context: Context) = context.getSharedPreferences(PREFS,
 class JokoNotificationConnectionModule : Module() {
   private val context get() = requireNotNull(appContext.reactContext).applicationContext
   private var owner: String? = null
+  private var renderer: NotificationRenderer? = null
 
   override fun definition() = ModuleDefinition {
     Name("JokoNotificationConnection")
-    Events("onPaused")
+    Events("onPaused", "onTransportFrame")
+    AsyncFunction("prepareRenderer") { occurrence: Int, html: String ->
+      renderer?.close()
+      val next = NotificationRenderer(context, occurrence) { frame ->
+        if (renderer?.occurrence == occurrence) sendEvent("onTransportFrame", mapOf("occurrence" to occurrence, "frame" to frame))
+      }
+      renderer = next
+      try { next.load(html) } catch (error: Exception) {
+        renderer = null
+        next.close()
+        throw error
+      }
+    }.runOnQueue(Queues.MAIN)
+    AsyncFunction("writeRenderer") { occurrence: Int, frame: String ->
+      checkNotNull(renderer?.takeIf { it.occurrence == occurrence }).send(frame)
+    }.runOnQueue(Queues.MAIN)
+    AsyncFunction("closeRenderer") { occurrence: Int ->
+      if (renderer?.occurrence == occurrence) {
+        renderer?.close()
+        renderer = null
+      }
+    }.runOnQueue(Queues.MAIN)
     Function("permitted") { session: String ->
       NotificationConnectionService.owns(session) &&
         context.getSystemService(NotificationManager::class.java)?.areNotificationsEnabled() == true
@@ -77,6 +102,10 @@ class JokoNotificationConnectionModule : Module() {
       if (owner == session) owner = null
     }
     OnDestroy {
+      Handler(Looper.getMainLooper()).post {
+        renderer?.close()
+        renderer = null
+      }
       val session = owner
       if (session != null && NotificationConnectionService.release(session)) {
         appContext.reactContext?.let { it.stopService(Intent(it, NotificationConnectionService::class.java)) }

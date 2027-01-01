@@ -9,6 +9,54 @@ vi.mock('@joko/connection-transport/webrtc', () => ({
 }));
 import { androidNotificationClients, MobileLinkspanRuntime, mobileLinkspanRuntime, notificationRuntime, prepareAndroidNotificationRenderer } from './mobile-linkspan-runtime';
 
+import { observeNotificationRenderer, type NotificationRenderer } from './android-notification-renderer';
+
+it('sends and retires notification frames through the private Android port while the foreground renderer is paused', async () => {
+  const listener = new AbortController(), remove = vi.fn();
+  const writeRenderer = vi.fn(async (_id: number, _frame: string) => {}), closeRenderer = vi.fn(async () => {});
+  let emit!: Parameters<NotificationRenderer['addListener']>[1];
+  const prepareRenderer = vi.fn(async () => {});
+  const stop = observeNotificationRenderer(notificationRuntime, () => ({
+    addListener: (_, callback) => { emit = callback; return { remove }; }, prepareRenderer, writeRenderer, closeRenderer
+  }), async surface => 'bundled:' + surface.kind);
+  try {
+    const preparing = prepareAndroidNotificationRenderer('webrtc', listener.signal);
+    await vi.waitFor(() => expect(prepareRenderer).toHaveBeenCalledOnce());
+    const occurrence = notificationRuntime.snapshot()[0]!.occurrence;
+    expect(prepareRenderer).toHaveBeenCalledWith(occurrence, 'bundled:webrtc');
+    emit({ occurrence, frame: JSON.stringify({ type: 'ready' }) });
+    await preparing;
+    mobileLinkspanRuntime.suspend();
+    const read = androidNotificationClients(listener.signal).webRtc.connect('https://paired.example', 'pinned', { signal: listener.signal });
+    await vi.waitFor(() => expect(writeRenderer).toHaveBeenCalledOnce());
+    const [owner, frame] = writeRenderer.mock.calls[0]!;
+    expect(owner).toBe(occurrence);
+    const { id, request } = JSON.parse(frame);
+    expect(request).toMatchObject({ method: 'connect', streamId: 'original-stream' });
+    const result = (value: string) => JSON.stringify({ type: 'result', id, success: true, result: value });
+    emit({ occurrence: occurrence + 1, frame: result('wrong') });
+    emit({ occurrence, frame: result('right') });
+    await expect(read).resolves.toBe('right');
+    listener.abort();
+    expect(remove).toHaveBeenCalledOnce();
+    expect(closeRenderer).toHaveBeenCalledExactlyOnceWith(occurrence);
+    emit({ occurrence, frame: result('late') });
+    expect(notificationRuntime.snapshot()).toEqual([]);
+  } finally { listener.abort(); stop(); mobileLinkspanRuntime.resume(); }
+});
+
+it('does not open a stale notification port after a delayed asset read', async () => {
+  const listener = new AbortController(), open = vi.fn(), load = Promise.withResolvers<string>();
+  const stop = observeNotificationRenderer(notificationRuntime, open, () => load.promise);
+  try {
+    const pending = prepareAndroidNotificationRenderer('webrtc', listener.signal);
+    listener.abort();
+    load.resolve('retired');
+    await expect(pending).rejects.toThrow();
+    expect(open).not.toHaveBeenCalled();
+  } finally { listener.abort(); stop(); }
+});
+
 it('prepares just the selected listener renderer before Home and uses it for the first background stream', async () => {
   const listener = new AbortController(), send = vi.fn(), started = vi.fn();
   const preparing = prepareAndroidNotificationRenderer('webrtc', listener.signal).then(started);
