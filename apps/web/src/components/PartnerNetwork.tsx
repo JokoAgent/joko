@@ -9,6 +9,8 @@ import { createPartnerMemberSearch } from "@joko/contracts";
 import * as pinyinSearch from "pinyin-pro";
 import { Plus, Users, Settings, Send, Square, ArrowLeft, BellOff } from "lucide-react";
 import type { AppController } from "../controller.js";
+import { translate } from "../i18n.js";
+import { LocalHiddenGroups, useGroupVisibility } from "./LocalHiddenGroups.js";
 import { withLocalReceiptLock } from "../local-state.js";
 import { GroupConversationRow, latestPartnerPin, orderedGroups, setGroupPinned, useGroupPins } from "./PartnerGroupPins.js";
 import { networkNoticeMatches } from "../partner-network-notifications.js";
@@ -122,6 +124,7 @@ export function PartnerNetworkNavigation({ controller, onClose, children }: {
   const { icons } = useGroupListView();
   const api = controller.partnerNetwork, { rooms, refresh, error, denied } = useDirectory(api), m = wire.partnerNetworkMessages(controller.state.effectiveLocale);
   const pins = useGroupPins(controller.state.activeProfile);
+  const visibility = useGroupVisibility(controller);
   const partnerPin = latestPartnerPin(controller.state.partnerSources);
   const hidden = error === undefined && rooms?.some(wire.isHiddenPartnerNetworkGroup);
   const route = controller.state.route;
@@ -131,13 +134,14 @@ export function PartnerNetworkNavigation({ controller, onClose, children }: {
     const id = networkPinId(room), indicator = wire.partnerNetworkIndicator(room);
     return {
       key: "network:" + id, name: room.name, count: indicator?.kind === "ordinary" ? indicator.count : 0n,
+      hiddenHere: room.availability !== "denied" ? visibility.hidden(id, room.name, "network", !!profile && error === undefined) : undefined,
       activityAt: Number(room.updatedAtMs), pinnedAt: pins.get(id), active: partnerNetworkRoute(room) === active,
       confirmedPin: error === undefined && room.availability !== "denied" && pins.has(id),
       mentioned: indicator?.kind === "mention" ? m.mentionedYou : undefined,
       node: <GroupConversationRow profile={error === undefined && room.availability !== "denied" ? profile : undefined}
         scope={controller.state.connectionGeneration + ":" + room.revision} id={id} route={partnerNetworkRoute(room)}
         name={room.name} pinnedAt={pins.get(id)} locale={controller.state.effectiveLocale} partnerPin={partnerPin}
-        icons={icons} active={active === partnerNetworkRoute(room)}
+        icons={icons} active={active === partnerNetworkRoute(room)} hide={visibility.hide}
         activate={() => { controller.navigate({ kind: "partners", groupId: partnerNetworkRoute(room) }); onClose(); }}>
         <NetworkAvatar api={api} room={room} /><span className={icons ? "sr-only" : undefined}><strong>{room.name}</strong><small>{room.availability === "denied" ? m.denied : room.members.filter(member => member.state === "joined").map(member => wire.partnerNetworkActorName(member, room)).join(" · ")}</small></span>
         <NetworkIndicator room={room} m={m} icons={icons} />
@@ -155,6 +159,7 @@ export function PartnerNetworkNavigation({ controller, onClose, children }: {
 export function PartnerNetworkSection({ controller, partners }: { controller: AppController; partners: readonly PartnerProfileView[] }): JSX.Element | null {
   const api = controller.partnerNetwork, m = wire.partnerNetworkMessages(controller.state.effectiveLocale), directory = useDirectory(api);
   const pins = useGroupPins(controller.state.activeProfile);
+  const visibility = useGroupVisibility(controller);
   const owner = JSON.stringify([controller.state.activeProfile?.serverId, controller.state.activeProfile?.id, controller.state.activeProfile?.deviceId]);
   const [dialog, setDialog] = useState<{ kind: "create" | "join"; owner: string; api: PartnerNetworkApi }>(), [search, setSearch] = useState(""), [history, setHistory] = useState(false);
   const denied = directory.denied;
@@ -165,7 +170,10 @@ export function PartnerNetworkSection({ controller, partners }: { controller: Ap
   </section>;
   const profile = controller.state.connectionState === "connected" && directory.error === undefined ? controller.state.activeProfile : undefined;
   const partnerPin = latestPartnerPin(controller.state.partnerSources, partners);
-  const filteredRooms = directory.rooms?.filter(room => !room.removedFromList && (history || room.state === "active") && [room.name, room.topic, room.description, ...room.members.map(member => wire.partnerNetworkActorName(member, room))].some(value => value.toLocaleLowerCase().includes(search.toLocaleLowerCase())));
+  const hidden = (directory.rooms ?? []).flatMap(room => !room.removedFromList && room.state === "active" && room.availability !== "denied"
+    ? visibility.hidden(networkPinId(room), room.name, "network", !!profile) ?? [] : []);
+  const filteredRooms = directory.rooms?.filter(room => !room.removedFromList && !hidden.some(row => row.id === networkPinId(room))
+    && (history || room.state === "active") && [room.name, room.topic, room.description, ...room.members.map(member => wire.partnerNetworkActorName(member, room))].some(value => value.toLocaleLowerCase().includes(search.toLocaleLowerCase())));
   const rooms = filteredRooms === undefined ? undefined : orderedGroups(filteredRooms, pins, networkPinId);
   return <section className="partner-groups-section partner-network-section" aria-label={m.title}>
     <header><h2><Users aria-hidden="true" />{m.title}</h2>{directory.rooms !== undefined && <div>
@@ -173,6 +181,7 @@ export function PartnerNetworkSection({ controller, partners }: { controller: Ap
       <Button onClick={() => setDialog({ kind: "create", owner, api })}><Plus aria-hidden="true" />{m.create}</Button><Button onClick={() => setDialog({ kind: "join", owner, api })}>{m.join}</Button></div>}</header>
     <input aria-label={m.search} placeholder={m.search} value={search} onChange={event => setSearch(event.target.value)} />
     <label className="partner-group-check"><input type="checkbox" checked={history} onChange={event => setHistory(event.target.checked)} />{m.showArchived}</label>
+    <LocalHiddenGroups groups={hidden} t={(key, values) => translate(controller.state.effectiveLocale, key, values)} />
     {directory.error !== undefined && <p role="alert">{errorText(directory.error, m)} <Button onClick={directory.refresh}>{m.refresh}</Button></p>}
     {!directory.rooms && !directory.error && <Spinner />}
     {directory.rooms?.map(room => wire.partnerNetworkApplication(room) && <NetworkApplication key={networkPinId(room)}
@@ -183,6 +192,7 @@ export function PartnerNetworkSection({ controller, partners }: { controller: Ap
         scope={controller.state.connectionGeneration + ":" + room.revision} id={networkPinId(room)} route={partnerNetworkRoute(room)}
         name={room.name} pinnedAt={pins.get(networkPinId(room))} locale={controller.state.effectiveLocale} partnerPin={partnerPin}
         canPin={room.state === "active" || pins.has(networkPinId(room))}
+        hide={room.state === "active" ? visibility.hide : undefined}
         activate={() => controller.navigate({ kind: "partners", groupId: partnerNetworkRoute(room) })}>
         <NetworkAvatar api={api} room={room} /><span><strong>{room.name}</strong><small>{room.availability === "denied" ? m.denied : room.state === "archived" ? m.archived : room.state === "dissolved" ? m.dissolved : room.members.filter(member => member.state === "joined").map(member => wire.partnerNetworkActorName(member, room)).join(" · ")}</small></span><NetworkIndicator room={room} m={m} />
       </GroupConversationRow>)}</div>

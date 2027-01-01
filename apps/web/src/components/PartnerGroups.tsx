@@ -9,6 +9,7 @@ import * as pinyinSearch from "pinyin-pro";
 import type { AppController } from "../controller.js";
 import { observePartnerTimelineExposure, partnerTimelineExposed } from "../partner-group-visibility.js";
 import { GroupConversationRow, latestPartnerPin, orderedGroups, setGroupPinned, useGroupPins } from "./PartnerGroupPins.js";
+import { LocalHiddenGroups, useGroupVisibility } from "./LocalHiddenGroups.js";
 import type { ArtifactView, AttachmentDraft, PartnerProfileView } from "../model.js";
 import type { Translator } from "./types.js";
 import { PartnerAvatar, PartnerAvatarProvider } from "./PartnerAvatar.js";
@@ -90,6 +91,7 @@ export function PartnerGroupsNavigation({ controller, onClose, children }: {
   const { icons } = useGroupListView();
   const { root, view, state, key, m } = useGroups(controller), [partners, setPartners] = useState<readonly PartnerProfileView[]>([]), [creating, setCreating] = useState(false);
   const profile = controller.state.activeProfile, pins = useGroupPins(profile);
+  const visibility = useGroupVisibility(controller);
   useEffect(() => { const abort = new AbortController(); if (view) void controller.listPartners(undefined, abort.signal).then(result => { if (!abort.signal.aborted) setPartners(result.partners); }).catch(() => undefined); return () => abort.abort(); }, [controller, view]);
   const partnerPin = latestPartnerPin(controller.state.partnerSources);
   const catalog = view ? state.catalog?.groups : undefined;
@@ -102,12 +104,14 @@ export function PartnerGroupsNavigation({ controller, onClose, children }: {
     const updated = group.updatedAt;
     return {
       key: id, name: group.name, count: group.unreadCount, active: group.id === active,
+      hiddenHere: visibility.hidden(id, group.name, "local", online),
       activityAt: updated ? Number(updated.seconds) * 1000 + Math.floor(updated.nanos / 1e6) : 0,
       pinnedAt: pins.get(id), confirmedPin: online && pins.has(id),
       node: <PartnerAvatarProvider controller={controller} ownerKey={key}>
         <GroupConversationRow profile={dragProfile} scope={key + ":" + group.revision?.value} id={id} route={group.id}
           name={group.name} pinnedAt={pins.get(id)} locale={controller.state.effectiveLocale} partnerPin={partnerPin}
-          icons={icons} active={active === group.id} activate={() => { controller.navigate({ kind: "partners", groupId: group.id }); onClose(); }}>
+          icons={icons} active={active === group.id} hide={visibility.hide}
+          activate={() => { controller.navigate({ kind: "partners", groupId: group.id }); onClose(); }}>
           <AvatarPile group={group} partners={partners} api={view.api} />
           <span className={icons ? "sr-only" : undefined}><strong>{group.name}</strong><small>{group.speakers.length ? m.replying : group.openPlan ? m.plan : group.lastMessage?.content || group.members.map(member => member.name).join(" · ")}</small></span>{!icons && <GroupReplyCount count={group.unreadCount} label={m.unread} />}
         </GroupConversationRow>
@@ -125,20 +129,26 @@ export function PartnerGroupsNavigation({ controller, onClose, children }: {
     </PartnerAvatarProvider>}
   </SidebarGroups>;
 }
-export function PartnerGroupsSection({ controller, partners }: { controller: AppController; partners: readonly PartnerProfileView[]; t: Translator }): JSX.Element {
+export function PartnerGroupsSection({ controller, partners, t }: { controller: AppController; partners: readonly PartnerProfileView[]; t: Translator }): JSX.Element {
   const { root, view, state, key, m } = useGroups(controller), [creating, setCreating] = useState(false);
   const pins = useGroupPins(controller.state.activeProfile);
+  const visibility = useGroupVisibility(controller);
   const partnerPin = latestPartnerPin(controller.state.partnerSources, partners);
   if (!view) return <section className="partner-groups-section" ref={root}><h2>{m.groups}</h2><p>{m.unavailable}</p></section>;
   const dragProfile = state.status === "ready" && controller.state.connectionState === "connected" ? controller.state.activeProfile : undefined;
+  const groups = state.catalog?.groups ?? [];
+  const hidden = groups.flatMap(group => visibility.hidden("group:" + group.id, group.name, "local", !!dragProfile) ?? []);
+  const visible = groups.filter(group => !hidden.some(row => row.id === "group:" + group.id));
   return <section className="partner-groups-section" ref={root} aria-label={m.groups}>
     <header><h2><Users aria-hidden="true" />{m.groups}</h2><Button disabled={state.status !== "ready"} onClick={() => setCreating(true)}><Plus aria-hidden="true" />{m.create}</Button></header>
     {state.error && <p role="alert">{state.unsupported ? m.unsupported : state.error}<Button onClick={() => view.setActive(true)}>{m.refresh}</Button></p>}
     {state.status === "loading" && <Spinner />}
-    <div className="partner-group-directory">{orderedGroups(state.catalog?.groups ?? [], pins, group => "group:" + group.id).map(group =>
+    <LocalHiddenGroups groups={hidden} t={t} />
+    <div className="partner-group-directory">{orderedGroups(visible, pins, group => "group:" + group.id).map(group =>
       <GroupConversationRow key={group.id} profile={dragProfile} scope={key + ":" + group.revision?.value}
         id={"group:" + group.id} route={group.id} name={group.name} pinnedAt={pins.get("group:" + group.id)}
-        locale={controller.state.effectiveLocale} partnerPin={partnerPin} activate={() => controller.navigate({ kind: "partners", groupId: group.id })}>
+        locale={controller.state.effectiveLocale} partnerPin={partnerPin} hide={visibility.hide}
+        activate={() => controller.navigate({ kind: "partners", groupId: group.id })}>
         <AvatarPile group={group} partners={partners} api={view.api} /><span><strong>{group.name}</strong><small>{group.speakers.length ? m.replying : group.openPlan ? m.plan : group.lastMessage?.content || group.members.map(member => member.name).join(" · ")}</small></span>
         <GroupReplyCount count={group.unreadCount} label={m.unread} />
       </GroupConversationRow>)}</div>

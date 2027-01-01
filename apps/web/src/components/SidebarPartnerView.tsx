@@ -2,6 +2,7 @@ import { Check, ChevronDown, ChevronRight, CircleUserRound, LayoutList, List } f
 import { createContext, Fragment, useContext, useLayoutEffect, useRef, useState, type JSX, type ReactNode } from "react";
 import { DEFAULT_SIDEBAR_PARTNER_LIST, type SidebarPartnerList } from "../sidebar-layout.js";
 import { TimelineLinkMenu } from "./TimelineLinkMenu.js";
+import { LocalHiddenGroups, type LocallyHiddenGroup } from "./LocalHiddenGroups.js";
 import type { Translator } from "./types.js";
 import { IconButton } from "./ui.js";
 
@@ -23,6 +24,7 @@ export interface SidebarConversation {
 interface SidebarGroup extends SidebarConversation {
   count: bigint;
   confirmedPin: boolean;
+  hiddenHere?: LocallyHiddenGroup;
 }
 
 const GroupRows = createContext<readonly SidebarGroup[]>([]);
@@ -99,14 +101,15 @@ export function SidebarConversationList({ t, partners = [], header, unfolded, to
   const groups = useContext(GroupRows);
   const list = useContext(SidebarPartnerView);
   const { icons, className, attentionOnly } = useGroupListView();
-  const rows = [...partners, ...groups.filter(group => !attentionOnly || group.active || group.mentioned)]
+  const locallyHidden = groups.flatMap(group => group.hiddenHere ?? []);
+  const rows = [...partners, ...groups.filter(group => !group.hiddenHere && (!attentionOnly || group.active || group.mentioned))]
     .sort((a, b) => (b.pinnedAt ?? 0) - (a.pinnedAt ?? 0)
       || (a.pinnedAt ? a.key.localeCompare(b.key) : b.activityAt - a.activityAt));
   const { strip, slots } = useStripSpace(icons && !!showAll, rows);
   const preview = !icons && !list.collapsed && !!toggle && rows.length > previewLimit;
   const shown = keepCurrent(rows, preview && !unfolded ? previewLimit : slots);
   const hidden = icons && shown.length < rows.length ? rows.filter(row => !shown.includes(row)) : [];
-  if (!header && !rows.length) return null;
+  if (!header && !rows.length && !locallyHidden.length) return null;
   return <section className={`partner-groups-navigation sidebar-partners ${className}`} aria-label={t("nav.partners")}>
     {header}
     <div ref={strip} className="partner-group-strip-rows">
@@ -115,6 +118,7 @@ export function SidebarConversationList({ t, partners = [], header, unfolded, to
     </div>
     {preview && <button type="button" className="session-list-show-all" aria-expanded={unfolded}
       onClick={toggle.click}>{toggle.label}</button>}
+    <LocalHiddenGroups groups={locallyHidden} t={t} />
   </section>;
 }
 
@@ -164,7 +168,7 @@ export function SidebarPartnerHeader({ list, t, change, showAll, pinnedPartner }
   showAll: () => void;
 }): JSX.Element {
   const [menu, setMenu] = useState<{ trigger: HTMLButtonElement; position: { x: number; y: number } }>();
-  const groups = useContext(GroupRows);
+  const groups = useContext(GroupRows).filter(group => !group.hiddenHere);
   const pinned = pinnedPartner || groups.some(row => row.confirmedPin);
   // This header is keyed by the authenticated owner. An explicit choice, including
   // turning avatars off, always wins over a later directory refresh or another pin.

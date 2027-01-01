@@ -69,23 +69,28 @@ export function orderedGroups<T>(groups: readonly T[], pins: ReadonlyMap<string,
   return [...groups].sort((a, b) => (pins.get(key(b)) ?? 0) - (pins.get(key(a)) ?? 0));
 }
 export function GroupConversationRow({ profile, scope, id, route, name, pinnedAt, locale, partnerPin, active = false,
-  icons, activate, canPin = true, children }: {
+  icons, activate, canPin = true, hide, children }: {
   profile?: Owner; scope: string; id: string; route: string; name: string; pinnedAt?: number; locale: Locale;
-  partnerPin: number; active?: boolean; icons?: boolean; activate: () => void; canPin?: boolean; children: ReactNode;
+  partnerPin: number; active?: boolean; icons?: boolean; activate: () => void; canPin?: boolean;
+  hide?: (id: string, route: string) => Promise<void>; children: ReactNode;
 }) {
   const t: Translator = (key, values) => translate(locale, key, values);
   const owner = JSON.stringify([profile && storageKey(profile), scope, id, pinnedAt]);
-  const [failed, setFailed] = useState<string>();
+  const [failed, setFailed] = useState<{ owner: string; message: "partnerGroup.pinFailed" | "partnerGroup.visibilityFailed" }>();
   const pin = () => {
     setFailed(undefined);
-    void setGroupPinned(profile, id, !pinnedAt, { partnerPin }).catch(() => setFailed(owner));
+    void setGroupPinned(profile, id, !pinnedAt, { partnerPin }).catch(() => setFailed({ owner, message: "partnerGroup.pinFailed" }));
   };
   return <div className="partner-group-pin-row">
     <PartnerConversationButton owner={owner} name={name} title={icons ? name : undefined} active={active} t={t}
       activation={partnerConversationButton(profile, "group", route, name, t("session.openNewWindow"), activate)}
+      onHide={profile && hide ? () => {
+        setFailed(undefined);
+        void hide(id, route).catch(() => setFailed({ owner, message: "partnerGroup.visibilityFailed" }));
+      } : undefined}
       pinned={!!pinnedAt} onPin={profile && canPin ? pin : undefined}>{children}</PartnerConversationButton>
     {canPin && <IconButton label={t(pinnedAt ? "partnerGroup.unpin" : "partnerGroup.pin", { name })}
       aria-pressed={!!pinnedAt} disabled={!profile} onClick={pin}>{pinnedAt ? <PinOff /> : <Pin />}</IconButton>}
-    {failed === owner && <small role="alert">{t("partnerGroup.pinFailed")}</small>}
+    {failed?.owner === owner && <small role="alert">{t(failed.message)}</small>}
   </div>;
 }

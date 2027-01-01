@@ -8,6 +8,7 @@ import { act, StrictMode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { AppController } from "../controller.js";
+import { translate } from "../i18n.js";
 import { emptySnapshot, type PartnerProfileView } from "../model.js";
 import { DEFAULT_UI_PREFERENCES } from "../local-state.js";
 import { PartnerGroupPage, PartnerGroupsNavigation, PartnerGroupsSection } from "./PartnerGroups.js";
@@ -231,6 +232,73 @@ it("pins a group from the browser menu and retires the menu on a connection chan
   await render();
   expect(document.querySelector('[role="menu"]')).toBeNull();
   expect(f.controller.navigate).not.toHaveBeenCalled();
+});
+
+it("hides only the selected local group on this device and restores it without dropping its pin or hiding another membership", async () => {
+  vi.stubGlobal("navigator", Object.create(navigator, { locks: { value: locks } }));
+  const f = fixture();
+  const peer = create(wire.PartnerNetworkRoomSchema, { id: f.group.id, name: "Original membership", hostServerId: "authority",
+    state: "active", availability: "available", joinId: "first", updatedAtMs: 2000n, unreadCount: 2n });
+  const other = create(wire.PartnerNetworkRoomSchema, { ...peer, name: "Other membership", joinId: "second" });
+  const network = { listPartnerNetwork: vi.fn(async () => create(wire.ListPartnerNetworkResponseSchema, { rooms: [peer, other] })),
+    managePartnerNetwork: vi.fn() };
+  const controller = { ...f.controller, partnerNetwork: network } as unknown as AppController;
+  Object.assign(controller.state, { route: { kind: "partners", groupId: f.group.id } });
+  const render = () => act(async () => {
+    root.render(<PartnerGroupsNavigation controller={controller} t={t} onClose={vi.fn()}>
+      <PartnerNetworkNavigation controller={controller} onClose={vi.fn()}>
+        <SidebarConversationList t={(key, values) => translate("en", key, values)} />
+      </PartnerNetworkNavigation>
+    </PartnerGroupsNavigation>);
+    await settle();
+  });
+  const row = (name: string) => [...host.querySelectorAll<HTMLButtonElement>(".partner-group-directory-row")]
+    .find(button => button.querySelector("strong")?.textContent === name);
+  const hide = async (name: string) => {
+    await act(async () => { row(name)!.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true })); });
+    const action = [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find(item => item.textContent === "Hide on this device");
+    await act(async () => { action!.click(); await settle(); });
+    expect(row(name)).toBeUndefined();
+  };
+  await render();
+  await act(async () => { host.querySelector<HTMLButtonElement>('[aria-label="Pin Shared project"]')!.click(); await settle(); });
+  await hide(f.group.name);
+  expect(controller.navigate).toHaveBeenCalledExactlyOnceWith({ kind: "partners" });
+  expect(row(peer.name)).toBeDefined();
+  await hide(peer.name);
+  expect(row(other.name)).toBeDefined();
+  expect(controller.navigate).toHaveBeenCalledTimes(1);
+  const key = Object.keys(localStorage).find(value => value.startsWith("joko.hidden-groups.v1:"))!;
+  const stored = localStorage.getItem(key)!;
+  expect(JSON.parse(stored)).toEqual(["group:" + f.group.id, JSON.stringify(["authority", peer.id, "first"])]);
+  const hidden = () => [...host.querySelectorAll("button")].find(button => button.textContent === "Groups hidden on this device");
+  await act(async () => hidden()!.click());
+  expect(document.querySelector('[role="dialog"]')?.textContent).toContain(peer.name);
+  Object.assign(controller.state, { activeProfile: { ...controller.state.activeProfile!, deviceId: "device-two" } });
+  await render();
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+  expect(row(f.group.name)).toBeDefined();
+  expect(row(peer.name)).toBeDefined();
+  expect(hidden()).toBeUndefined();
+  Object.assign(controller.state, { activeProfile: { ...controller.state.activeProfile!, deviceId: "device-one" } });
+  await render();
+  expect(row(f.group.name)).toBeUndefined();
+  await act(async () => hidden()!.click());
+  await act(async () => {
+    document.querySelector<HTMLButtonElement>('[aria-label="Show Shared project on this device"]')!.click();
+    await settle();
+  });
+  expect(row(f.group.name)).toBeDefined();
+  expect(host.querySelector('[aria-label="Unpin Shared project"]')).not.toBeNull();
+  expect(row(peer.name)).toBeUndefined();
+  await act(async () => {
+    localStorage.removeItem(key);
+    window.dispatchEvent(new StorageEvent("storage", { key }));
+  });
+  expect(row(peer.name)).toBeDefined();
+  expect(hidden()).toBeUndefined();
+  expect(network.managePartnerNetwork).not.toHaveBeenCalled();
+  expect(f.api.remove).not.toHaveBeenCalled();
 });
 
 it("enables collapsed avatars once for a current group pin and respects an explicit opt-out", async () => {
