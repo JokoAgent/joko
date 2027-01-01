@@ -58,16 +58,29 @@ export function visiblePairingRequest(nodes: readonly AndroidUiNode[]): AndroidU
   return button;
 }
 
-// A group name is also present in the system alert and in the model search
-// results. Only use the expanded chooser's row for the next long press.
-export function visibleGroupChoice(nodes: readonly AndroidUiNode[], group: string): AndroidUiNode | undefined {
-  const controls = (label: string) => nodes.filter(node => node.clickable && node.enabled
-    && (node.contentDescription === label || node.text === label));
-  const [form] = nodes.filter(node => node.scrollable && node.resourceId?.endsWith("newTask.form"));
+// While a favorite write is in flight both buttons can be disabled. Their
+// geometry still tells the scroll driver to stop, never where to long press.
+export function groupChoiceFrame(nodes: readonly AndroidUiNode[], group: string) {
+  const [form, other] = nodes.filter(node => node.scrollable && node.resourceId?.endsWith("newTask.form"));
+  if (!form || other) return;
+  const { y1, y2 } = form.bounds;
+  const controls = (label: string) => nodes.filter(node => (node.clickable || !node.enabled)
+    && (node.contentDescription === label || node.text === label)
+    && node.bounds.x2 > node.bounds.x1 && node.bounds.y2 > node.bounds.y1);
   const [row, duplicate] = controls(group);
   const [exact, extra] = controls("Use a specific model");
-  if (!form || !row || duplicate || !exact || extra || !(exact.selected || exact.checked) || row.selected || row.checked) return;
-  const { y1, y2 } = form.bounds;
-  if (exact.bounds.y1 <= y1 || exact.bounds.y2 > row.bounds.y1 || row.bounds.y2 >= y2) return;
+  if (!row || duplicate || !exact || extra || exact.bounds.y1 <= y1
+    || exact.bounds.y2 > row.bounds.y1 || row.bounds.y2 >= y2) return;
+  return { exact, row };
+}
+
+// A group name is also present in the system alert and in the model search
+// results. Only use the expanded chooser's enabled row for the next long press.
+export function visibleGroupChoice(nodes: readonly AndroidUiNode[], group: string): AndroidUiNode | undefined {
+  const frame = groupChoiceFrame(nodes, group);
+  if (!frame) return;
+  const { row, exact } = frame;
+  if (!row.clickable || !row.enabled || !exact.clickable || !exact.enabled
+    || !(exact.selected || exact.checked) || row.selected || row.checked) return;
   return row;
 }

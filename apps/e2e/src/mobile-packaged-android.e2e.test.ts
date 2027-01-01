@@ -30,7 +30,7 @@ import { nativeWallpaperPrompt, nativeWallpaperReply } from "./native-mobile-wal
 import { assertMobileUsageComparison, diagnosticsPrompt, diagnosticsPurpose, interruptMobileCatalog, provisionMobileComputer } from "./native-mobile-computer-fixture.js";
 import { provisionNativeMobileDeviceTerminal } from "./native-mobile-device-terminal-fixture.js";
 import { confirmDeviceTerminal, protectedPdfControl, readDeviceTerminal } from "./android-terminal-reader.js";
-import { checkMobileHome, normalizeNativeXmlAttributes, parseAndroidHierarchy, readMobileWindow, visibleGroupChoice, visiblePairingRequest } from "./android-window.js";
+import { checkMobileHome, groupChoiceFrame, normalizeNativeXmlAttributes, parseAndroidHierarchy, readMobileWindow, visibleGroupChoice, visiblePairingRequest } from "./android-window.js";
 import { qrChooserAction } from "./android-qr-chooser.js";
 import { createSessionMutation, pauseQueueMutation, queueRunIdFrom, resumeQueueMutation, sendInputMutation, sessionIdFrom, submit } from "./operations.js";
 
@@ -1781,12 +1781,14 @@ async function verifyAndroidGroupFavorite(second: Awaited<ReturnType<typeof prov
     // Closing an alert can return focus to the first field. Short gutter
     // swipes keep the two adjacent choices in view without touching a row.
     // Do not reopen the chooser or change the selection to obtain a match.
-    await view.scroll(item => action("Phone review")(item) && visibleGroupChoice(view.current() ?? [], "Phone review") === item,
+    await view.scroll(item => shows(item, "Phone review") && groupChoiceFrame(view.current() ?? [], "Phone review")?.row === item,
       "the full original group and exact choice", "later", "newTask.form", true, true);
     const bounds = await waitFor(async () => {
       const items = await view.refresh();
-      if (items.some(item => action(label)(item) && selected(item) === saved))
-        return visibleGroupChoice(items, "Phone review")?.bounds;
+      const row = visibleGroupChoice(items, "Phone review");
+      const [star, duplicate] = items.filter(action(label));
+      if (row && star && !duplicate && selected(star) === saved && star.bounds.y1 < row.bounds.y2 && star.bounds.y2 > row.bounds.y1)
+        return row.bounds;
     }, value => !!value, "the original exact choice and " + label);
     if (!bounds) throw new Error("Missing original model group bounds.");
     return bounds;

@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { checkMobileHome, parseAndroidHierarchy, readMobileWindow, visibleGroupChoice, visiblePairingRequest } from "./android-window.js";
+import { checkMobileHome, groupChoiceFrame, parseAndroidHierarchy, readMobileWindow, visibleGroupChoice, visiblePairingRequest } from "./android-window.js";
 
 const start = '<hierarchy><node package="app.joko.mobile" bounds="[5,8][123,92]" clickable="true" ';
 const first = 'content-desc="Open menu" resource-id="open" class="android.widget.Button"/>';
@@ -24,6 +24,14 @@ it("reacquires the full original group and selected specific model together afte
   const row = '<node package="app.joko.mobile" content-desc="Phone review" clickable="true" bounds="[52,465][780,606]"/>';
   const choose = (xml: string) => visibleGroupChoice(readMobileWindow(report("<hierarchy>" + xml + "</hierarchy>")), "Phone review");
   expect(choose(form + exact + row)?.bounds).toEqual({ x1: 52, y1: 465, x2: 780, y2: 606 });
+  const disabled = (exact + row).replaceAll('clickable="true"', 'clickable="false" enabled="false"');
+  const pending = readMobileWindow(report("<hierarchy>" + form + disabled + "</hierarchy>"));
+  expect(groupChoiceFrame(pending, "Phone review")?.row).toBe(pending[2]);
+  expect(visibleGroupChoice(pending, "Phone review")).toBeUndefined();
+  for (const xml of [form + form + disabled, form + disabled + row, form + disabled.replace("606", "1800"),
+    form + disabled.replace("300", "63"), form + disabled.replace("780", "52")]) {
+    expect(groupChoiceFrame(readMobileWindow(report("<hierarchy>" + xml + "</hierarchy>")), "Phone review")).toBeUndefined();
+  }
   for (const xml of [form, form + row, exact + row, form + exact + row + row,
     form + exact.replace("true", "false") + row, form + exact + row.replace("606", "1800"),
     form + exact.replace("300", "63") + row, form + exact + row.replace("clickable", 'selected="true" clickable')]) {
