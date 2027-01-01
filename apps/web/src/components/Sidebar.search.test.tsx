@@ -1024,6 +1024,14 @@ describe("Sidebar search syntax and result interactions", () => {
     const onRenameRemoteSession = vi.fn(async () => undefined);
     const onPinRemoteSession = vi.fn(async () => undefined);
     const onDeleteRemoteSession = vi.fn(async () => undefined);
+    const onArchiveRemoteSession = vi.fn(async () => undefined);
+    let operation = false;
+    const beginSessionRemoval = vi.fn<NonNullable<NonNullable<SidebarProps["machineControl"]>["beginSessionRemoval"]>>(
+      (_source, session, action) => async () => ({ session,
+        preflight: { clean: 0, dirty: 1, unknown: 0, gitOperationCount: operation ? 1 : 0,
+          activeLeadSessionIds: [session.id], activeBoundScheduleCount: 1, activeBoundScheduleNames: ["Nightly"] },
+        apply: action === "delete" ? onDeleteRemoteSession : onArchiveRemoteSession
+      }));
     let readAttempt = 0;
     const firstRead = deferred<SidebarProps["snapshot"]["sessions"][number]>();
     const onReadRemoteSession = vi.fn<NonNullable<NonNullable<SidebarProps["machineControl"]>["onReadSession"]>>((_profileId, sessionId) => {
@@ -1056,7 +1064,8 @@ describe("Sidebar search syntax and result interactions", () => {
         onReadSession: onReadRemoteSession,
         onRenameSession: onRenameRemoteSession,
         onPinSession: onPinRemoteSession,
-        onDeleteSession: onDeleteRemoteSession
+        liveProjectSources: [{ profile: control.profiles[1]!, epoch: 5, snapshot: emptySnapshot() }],
+        beginSessionRemoval
       },
       onSearchRemoteMessages: async () => [remoteSearchPage("east", [{ ...hit("out of window needle", "ev-oow"), sessionId: "oow-session" }])]
     });
@@ -1178,14 +1187,39 @@ describe("Sidebar search syntax and result interactions", () => {
     expect(onPinRemoteSession).toHaveBeenCalledWith("remote-east", "oow-session", true);
     expect(remoteCard.querySelector(".conversation-search-result__pin")).not.toBeNull();
 
-    // Deleting remote session removes it immediately from search results.
-    await act(async () => {
-      remoteCard.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 100, clientY: 160 }));
-    });
-    menu = document.body.querySelector<HTMLElement>(".session-menu-popover")!;
-    const deleteItem = [...menu.querySelectorAll<HTMLButtonElement>("[role='menuitem']")].find((item) => item.textContent?.includes("session.delete"))!;
-    await act(async () => deleteItem.click());
-    expect(onDeleteRemoteSession).toHaveBeenCalledWith("remote-east", "oow-session");
+    const choose = async (label: string) => {
+      await act(async () => {
+        remoteCard.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 100, clientY: 160 }));
+      });
+      const action = [...document.body.querySelectorAll<HTMLButtonElement>(".session-menu-popover [role='menuitem']")]
+        .find(item => item.textContent?.includes(label))!;
+      await act(async () => action.click());
+    };
+    const respond = async (label: string) => {
+      const button = [...document.body.querySelectorAll<HTMLButtonElement>(".delete-dialog .modal__actions button")]
+        .find(item => item.textContent === label)!;
+      await act(async () => button.click());
+    };
+    await choose("session.archive");
+    expect(document.body.querySelector(".delete-dialog")?.textContent).toContain("Nightly");
+    await respond("common.cancel");
+    expect(onArchiveRemoteSession).not.toHaveBeenCalled();
+
+    await choose("session.delete");
+    expect(beginSessionRemoval).toHaveBeenLastCalledWith(expect.objectContaining({ profile: control.profiles[1], epoch: 5 }),
+      expect.objectContaining({ id: "oow-session", generation: 2n }), "delete");
+    expect(document.body.querySelector(".delete-dialog")?.textContent).toContain("session.deleteActiveLeadWarning");
+    expect(onDeleteRemoteSession).not.toHaveBeenCalled();
+    await respond("common.cancel");
+    expect(remoteCard.isConnected).toBe(true);
+    await choose("session.delete");
+    operation = true;
+    await respond("common.delete");
+    expect(onDeleteRemoteSession).not.toHaveBeenCalled();
+    expect(document.body.querySelector(".delete-dialog")?.textContent).toContain("session.deleteGitOperationWarning");
+    expect(remoteCard.isConnected).toBe(true);
+    await respond("common.delete");
+    expect(onDeleteRemoteSession).toHaveBeenCalledExactlyOnceWith(false);
     expect([...rendered.container.querySelectorAll(".conversation-search-result--remote")].some((card) => card.textContent?.includes("Hydrated remote needle"))).toBe(false);
   });
 

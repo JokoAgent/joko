@@ -4014,11 +4014,7 @@ function ApplicationWorkspace({ controller, initialInspectorSubagentFocusRequest
               await controller.pinRemoteSession!(profileId, sessionId, pinned);
             }
           }),
-          ...(controller.archiveRemoteSession === undefined ? {} : {
-            onArchiveSession: async (profileId: string, sessionId: string, archived: boolean) => {
-              await controller.archiveRemoteSession!(profileId, sessionId, archived);
-            }
-          }),
+          beginSessionRemoval: controller.beginRemoteSessionRemoval,
           ...(controller.applyRemoteInboxChoice === undefined && controller.remoteInboxOperation === undefined ? {} : {
             onInboxChoice: (profile: ConnectionProfile, source: InboxTaskSource, choice: RemoteInboxChoice) =>
               runAction(`remote-inbox:${profile.id}:${source.session.id}`, async () => {
@@ -4033,11 +4029,6 @@ function ApplicationWorkspace({ controller, initialInspectorSubagentFocusRequest
             onCancelInboxChoice: (profile: ConnectionProfile, id: string) =>
               runAction(`remote-inbox-cancel:${id}`, () => pairedInbox.cancel(profile, id))
           }),
-          ...(controller.deleteRemoteSession === undefined ? {} : {
-            onDeleteSession: async (profileId: string, sessionId: string, deleteNative?: boolean) => {
-              await controller.deleteRemoteSession!(profileId, sessionId, deleteNative);
-            }
-          })
         }}
         onNotice={setLayoutNotice}
         onNavigate={(route) => {

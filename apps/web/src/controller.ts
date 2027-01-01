@@ -144,6 +144,7 @@ import { summarizeWorktreeRemovalPreflights, withActiveLeadWarnings } from "./wo
 import { readHostSystemLocale, resolveLocalePreference } from "./system-locale.js";
 import { appendTextToComposerDocument, composerDocumentKeepingQuotes } from "./composer-quote-document.js";
 import { restoreRejectedComposerDraft } from "./composer-draft-recovery.js";
+import { reviewRemoteSessionRemoval, type BeginRemoteSessionRemoval } from "./remote-session-removal.js";
 import { bindTaskDeletions, confirmedScheduleDraftDeletions } from "./task-deletion-receipt.js";
 import { bindTaskInputRecovery, offlineTaskInputSessionKey, replayOfflineTaskInputs, type TaskInputRecoveryApi } from "./task-input-admission.js";
 import { offlineCreationTargetKey, offlineDialogueBackendKey, offlineDialogueDestination, queuedCreationDraft, queuedTaskCreationView, replayQueuedTaskCreations, type QueuedTaskCreationPresentation, type QueuedTaskCreationView } from "./offline-task-creation.js";
@@ -480,11 +481,10 @@ export interface AppController extends OperationApi {
   renameRemoteSession?(profileId: string, sessionId: string, name: string): Promise<void>;
   markRemoteSessionUnread?(profileId: string, session: SessionView): Promise<void>;
   pinRemoteSession?(profileId: string, sessionId: string, pinned: boolean): Promise<void>;
-  archiveRemoteSession?(profileId: string, sessionId: string, archived: boolean): Promise<void>;
+  readonly beginRemoteSessionRemoval?: BeginRemoteSessionRemoval;
   applyRemoteInboxChoice?(profile: ConnectionProfile, source: InboxTaskSource, choice: RemoteInboxChoice): Promise<void>;
   remoteInboxOperation?(profile: ConnectionProfile, operationId: string, intent: import("@joko/contracts").ApplyOfflineInboxIntentMutation | undefined,
     signal: AbortSignal): Promise<import("@joko/contracts").Operation | undefined>;
-  deleteRemoteSession?(profileId: string, sessionId: string, deleteNative?: boolean): Promise<void>;
   readonly taskCopy?: TaskCopyApi;
   readonly pairedSsh?: import("./paired-device-ssh.js").PairedSshApi;
   readonly setupMigration?: SetupMigrationApi;
@@ -3409,15 +3409,21 @@ export function useAppController(pane?: RemotePartnerPaneInput): AppController {
     syncRemoteMachineSessionState(profile, binding, liveEpoch, sessionId, { kind: "patch", patch: { pinned } });
   }, [requireRemoteMachineGateway, syncRemoteMachineSessionState]);
 
-  const archiveRemoteSession = useCallback(async (
-    profileId: string,
-    sessionId: string,
-    archived: boolean
-  ): Promise<void> => {
-    const { profile, binding, remoteGateway, liveEpoch, isCurrent } = requireRemoteMachineGateway(profileId, sessionId);
-    await remoteGateway.archiveSession(sessionId, archived);
-    if (!isCurrent()) return;
-    syncRemoteMachineSessionState(profile, binding, liveEpoch, sessionId, { kind: "patch", patch: { archived } });
+  const beginRemoteSessionRemoval = useCallback<BeginRemoteSessionRemoval>((original, task, action) => {
+    const { profile, binding, remoteGateway, liveEpoch, isCurrent } = requireRemoteMachineGateway(original.profile.id, task.id);
+    if (remoteMachineProfileKey(profile) !== remoteMachineProfileKey(original.profile)
+      || profile.deviceId !== original.profile.deviceId || liveEpoch !== original.epoch) {
+      throw new Error("The original task connection changed. Review it again.");
+    }
+    const current = () => isCurrent() ? binding.snapshot : undefined;
+    return reviewRemoteSessionRemoval(original, task, action, remoteGateway, current, async (deleteNative, confirmation) => {
+      const archived = action === "archive";
+      if (action === "delete") await remoteGateway.deleteSession(task.id, deleteNative);
+      else await remoteGateway.archiveSession(task.id, archived, confirmation);
+      if (!current()) throw new Error("The original task connection changed. Review it again.");
+      syncRemoteMachineSessionState(profile, binding, liveEpoch, task.id, action === "delete"
+        ? { kind: "delete" } : { kind: "patch", patch: { archived } });
+    });
   }, [requireRemoteMachineGateway, syncRemoteMachineSessionState]);
 
   const pendingRemoteInboxChoices = useRef(new Set<string>());
@@ -3443,17 +3449,6 @@ export function useAppController(pane?: RemotePartnerPaneInput): AppController {
     if (!isCurrent()) throw new DOMException("The original inbox pairing changed.", "AbortError");
     return receipt;
   }, [requireRemoteMachineGateway]);
-
-  const deleteRemoteSession = useCallback(async (
-    profileId: string,
-    sessionId: string,
-    deleteNative = false
-  ): Promise<void> => {
-    const { profile, binding, remoteGateway, liveEpoch, isCurrent } = requireRemoteMachineGateway(profileId, sessionId);
-    await remoteGateway.deleteSession(sessionId, deleteNative);
-    if (!isCurrent()) return;
-    syncRemoteMachineSessionState(profile, binding, liveEpoch, sessionId, { kind: "delete" });
-  }, [requireRemoteMachineGateway, syncRemoteMachineSessionState]);
 
   useEffect(() => {
     if (pane) return;
@@ -6122,10 +6117,9 @@ export function useAppController(pane?: RemotePartnerPaneInput): AppController {
       await remoteGateway.markSessionUnread(session);
     },
     pinRemoteSession,
-    archiveRemoteSession,
+    beginRemoteSessionRemoval,
     applyRemoteInboxChoice,
     remoteInboxOperation,
-    deleteRemoteSession,
     taskCopy,
     pairedSsh,
     setupMigration,
@@ -7230,7 +7224,7 @@ export function useAppController(pane?: RemotePartnerPaneInput): AppController {
     openArtifactFile,
     openArtifactFileWithApplication,
     revealArtifactSource
-}), [multiDeviceSchedules, portableImportApi, taskCopy, taskDeletion, pairedSsh, setupMigration, setupSshSelection, finishSetupSshHost, linkGatewayGeneration, memoryTidy, catalogGateway, taskGateway, modelPriceApi, openMachineCatalog, openMachineSchedules, skillReadApi, skillMarketReadApi, deviceNameApi, saveProvider, reviewProviderRemoval, reviewProviderUpdate, previewProviderModels, testProviderDraftConnection, testProviderConnection, localProviderImport, getCollaborationDirectory, getMessagingSettings, openHttpLink, openWorkspaceHtml, readWorkspaceHtmlSnapshot, remoteHostApi, newTaskDraftApi, inputApi, mcpApi, terminalApi, readDraftSnapshot, saveDraftIfRevision, readPendingMessageFork, forkMessage, messageEditDrafts, historyRewindReceipts, restoreFirstInputDraft, listWorkspaceChangeSets, previewWorkspaceRewind, executeWorkspaceRewind, readDraft, saveDraft, navigateSessionBranch, copyArtifactFile, openArtifactFile, openArtifactFileWithApplication, revealArtifactSource, voiceApi, downloadArtifact, downloadWorkspaceDirectory, downloadWorkspaceFile, exportSession, exportPortableSession, getArtifactUrl, acquireArtifactUrl, readWorkspaceFile, readWorkspaceSpreadsheetPreview, releaseArtifactUrl, updateAuxiliaryTextSettings, predictNextPrompt, cancelAutomaticConnectionAttempt, connect, disconnect, forgetProfile, gateway, readTaskProviderGroupUsage, logoutConnection, logoutProfile, mutatePreferences, navigate, openMachineSession, openSourcePartnerTask, readRemoteSession, renameRemoteSession, requireRemoteMachineGateway, pinRemoteSession, archiveRemoteSession, applyRemoteInboxChoice, remoteInboxOperation, deleteRemoteSession, pair, probeRuntimeActivity, refreshDiscoveredNodes, refreshMachines, retryManagedOrchestrator, revokeDevice, searchRemoteSessionMessages, setAutomaticConnectionEnabled, setCodeFamily, setCodeSize, setComposerSendShortcut, setLocale, setMachineSelection, setSessionNotificationsEnabled, setTerminalFamily, setTerminalSize, runPluginAppearance, setUiFamily, setUiSize, state, switchMachine, updatePreferences]);
+}), [multiDeviceSchedules, portableImportApi, taskCopy, taskDeletion, pairedSsh, setupMigration, setupSshSelection, finishSetupSshHost, linkGatewayGeneration, memoryTidy, catalogGateway, taskGateway, modelPriceApi, openMachineCatalog, openMachineSchedules, skillReadApi, skillMarketReadApi, deviceNameApi, saveProvider, reviewProviderRemoval, reviewProviderUpdate, previewProviderModels, testProviderDraftConnection, testProviderConnection, localProviderImport, getCollaborationDirectory, getMessagingSettings, openHttpLink, openWorkspaceHtml, readWorkspaceHtmlSnapshot, remoteHostApi, newTaskDraftApi, inputApi, mcpApi, terminalApi, readDraftSnapshot, saveDraftIfRevision, readPendingMessageFork, forkMessage, messageEditDrafts, historyRewindReceipts, restoreFirstInputDraft, listWorkspaceChangeSets, previewWorkspaceRewind, executeWorkspaceRewind, readDraft, saveDraft, navigateSessionBranch, copyArtifactFile, openArtifactFile, openArtifactFileWithApplication, revealArtifactSource, voiceApi, downloadArtifact, downloadWorkspaceDirectory, downloadWorkspaceFile, exportSession, exportPortableSession, getArtifactUrl, acquireArtifactUrl, readWorkspaceFile, readWorkspaceSpreadsheetPreview, releaseArtifactUrl, updateAuxiliaryTextSettings, predictNextPrompt, cancelAutomaticConnectionAttempt, connect, disconnect, forgetProfile, gateway, readTaskProviderGroupUsage, logoutConnection, logoutProfile, mutatePreferences, navigate, openMachineSession, openSourcePartnerTask, readRemoteSession, renameRemoteSession, requireRemoteMachineGateway, pinRemoteSession, beginRemoteSessionRemoval, applyRemoteInboxChoice, remoteInboxOperation, pair, probeRuntimeActivity, refreshDiscoveredNodes, refreshMachines, retryManagedOrchestrator, revokeDevice, searchRemoteSessionMessages, setAutomaticConnectionEnabled, setCodeFamily, setCodeSize, setComposerSendShortcut, setLocale, setMachineSelection, setSessionNotificationsEnabled, setTerminalFamily, setTerminalSize, runPluginAppearance, setUiFamily, setUiSize, state, switchMachine, updatePreferences]);
 }
 
 function omitRecordKey<T>(record: Readonly<Record<string, T>> | undefined, key: string): Readonly<Record<string, T>> | undefined {

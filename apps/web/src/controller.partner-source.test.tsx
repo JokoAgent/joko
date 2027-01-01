@@ -119,6 +119,50 @@ it("adopts the original node, revalidates its Partner and commits an explicit Pa
   expect(window.location.hash).toContain("partner=same-partner"); expect(view.app()!.state.activeProfile?.id).toBe(second.id);
   expect(view.reads.filter(value => value === "active:node-b")).toHaveLength(1);
 });
+it("binds search deletion and archive confirmations to the reviewed task and its original live stream", async () => {
+  const view = await mount(false, undefined, second, undefined, false, true);
+  await vi.waitFor(() => expect(view.app()!.state.machinePresenceByProfile[second.id]).toBe("online"));
+  const app = view.app()!, source = app.state.remoteMachineSnapshots![second.id]!;
+  const task = source.snapshot.sessions.at(-1)!;
+  const begin = app.beginRemoteSessionRemoval!;
+  expect(() => begin({ ...source, epoch: source.epoch + 1 }, task, "delete")).toThrow("connection changed");
+  expect(() => begin({ ...source, profile: { ...second, deviceId: "other" } }, task, "delete")).toThrow("connection changed");
+  await expect(begin(source, { ...task, generation: 19n }, "delete")()).rejects.toThrow("task changed");
+  const outside = { ...task, id: "outside", activeCollaborationLead: true };
+  const reread = begin(source, outside, "delete");
+  view.remoteLookup.mockResolvedValueOnce(outside);
+  expect((await reread()).preflight.activeLeadSessionIds).toEqual(["outside"]);
+  expect(view.remoteLookup).toHaveBeenCalledWith(second.id, "outside");
+  view.remoteLookup.mockResolvedValueOnce({ ...outside, generation: 7n });
+  await expect(reread()).rejects.toThrow("task changed");
+  const unavailable = await begin(source, task, "archive")();
+  expect(unavailable.preflight.archiveUnavailable).toBe(true);
+  await expect(unavailable.apply(false)).rejects.toThrow();
+  expect(view.archiveRemote).not.toHaveBeenCalled();
+  const confirmation = "d".repeat(64);
+  view.removal.mockResolvedValueOnce({ hasWorktree: true, dirty: true, gitOperation: true, activeBoundScheduleCount: 1,
+    activeBoundScheduleNames: ["Nightly"], archiveConfirmation: confirmation });
+  const archived = await begin(source, task, "archive")();
+  expect(archived.preflight).toMatchObject({ activeBoundScheduleNames: ["Nightly"], gitOperationCount: 1 });
+  await act(async () => { await archived.apply(false); });
+  expect(view.archiveRemote).toHaveBeenCalledExactlyOnceWith(second.id, task.id, true, confirmation);
+  const publish = view.remoteStreams.get(second.id)!;
+  const next = { ...source.snapshot, sessions: [{ ...task, activeCollaborationLead: true }] };
+  await act(async () => { publish(next); await settle(); });
+  const review = begin(source, task, "delete");
+  const old = await review(), checked = await review();
+  expect(checked.preflight).toMatchObject({ activeLeadSessionIds: [task.id], gitOperationCount: 1 });
+  await expect(old.apply(false)).rejects.toThrow();
+  await act(async () => { publish(undefined); publish(next); await settle(); });
+  await expect(checked.apply(false)).rejects.toThrow();
+  expect(view.deleteRemote).not.toHaveBeenCalled();
+  const fresh = view.app()!.state.remoteMachineSnapshots![second.id]!;
+  const final = await begin(fresh, task, "delete")();
+  await act(async () => { await final.apply(false); });
+  await expect(final.apply(false)).rejects.toThrow();
+  expect(view.deleteRemote).toHaveBeenCalledExactlyOnceWith(second.id, task.id, false);
+});
+
 it("reviews generated checkouts on the original schedule computer and drops a replaced stream before deletion", async () => {
   const view = await mount(false, undefined, second, undefined, false, true);
   await vi.waitFor(() => expect(view.app()!.state.machinePresenceByProfile[second.id]).toBe("online"));
@@ -433,7 +477,11 @@ async function mount(drift = false, initializationState?: "pending" | "error", r
   const network = vi.fn<(owner: ConnectionProfile, active: boolean) => unknown>();
   const linkReads = vi.fn();
   const around = vi.fn();
-  const removal = vi.fn(async (_profile: string, _task: string) => ({ hasWorktree: true, dirty: true, gitOperation: true }));
+  const remoteLookup = vi.fn(async (_profile: string, _task: string): Promise<AppSnapshot["sessions"][number] | undefined> => undefined);
+  const deleteRemote = vi.fn(async (_profile: string, _id: string, _native: boolean) => undefined);
+  const archiveRemote = vi.fn(async (_profile: string, _id: string, _archived: boolean, _confirmation?: string) => undefined);
+  const removal = vi.fn(async (_profile: string, _task: string): Promise<{ hasWorktree: boolean; dirty: boolean; gitOperation: boolean;
+    activeBoundScheduleCount?: number; activeBoundScheduleNames?: string[]; archiveConfirmation?: string }> => ({ hasWorktree: true, dirty: true, gitOperation: true }));
   const deleteSchedule = vi.fn(async (_profile: string, scheduleId: string, disposition: string) =>
     ({ scheduleId, disposition, generatedSessionIds: ["same-independent"], completedSessionIds: ["same-independent"], failures: [], inflightCount: 0 }));
   const readDraft = vi.fn(async () => undefined);
@@ -460,6 +508,9 @@ async function mount(drift = false, initializationState?: "pending" | "error", r
         callbacks.onLiveSnapshot(snapshot);
       }
     }, disconnect: () => undefined,
+      getSession: (id: string) => remoteLookup(value.id, id),
+      archiveSession: (id: string, archived: boolean, confirmation?: string) => archiveRemote(value.id, id, archived, confirmation),
+      deleteSession: (id: string, native: boolean) => deleteRemote(value.id, id, native),
       getSessionWorktreeRemovalPreview: (id: string) => removal(value.id, id),
       getSchedulerRuntime: async () => ({ runs: [] }),
       deleteSchedule: (scheduleId: string, disposition: string) => deleteSchedule(value.id, scheduleId, disposition),
@@ -502,7 +553,7 @@ async function mount(drift = false, initializationState?: "pending" | "error", r
   await vi.waitFor(() => expect(app?.state.ready).toBe(true));
   await act(async () => { await app!.connect(first); await settle(); });
   await vi.waitFor(() => expect(app?.state.connectionState).toBe("connected"));
-  return { app: () => app, reads, network, linkReads, taskReads, readDraft, remoteStreams, around, removal, deleteSchedule };
+  return { app: () => app, reads, network, linkReads, taskReads, readDraft, remoteStreams, around, removal, deleteSchedule, archiveRemote, deleteRemote, remoteLookup };
 }
 function partner(owner: ConnectionProfile): PartnerProfileView { return { id: "same-partner", revision: 1n, profileVersion: 1n, displayName: "Partner", description: "", avatar: "mint-crane", identitySource: "private identity", templateId: "general", lifecycle: "active", initializationState: "ready", invitationStage: "ready", homeTargetId: "home-" + owner.serverId, canonicalSessionId: "session-" + owner.serverId,
   capabilities: { permissionMode: "ask", planMode: false, modelChain: [] }, usesDirectoryDefaults: true, createdAt: 1, updatedAt: 1,

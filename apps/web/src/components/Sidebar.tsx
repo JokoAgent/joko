@@ -169,6 +169,7 @@ import { sidebarDiagnosticOwner } from "../sidebar-diagnostics.js";
 import { SidebarErrorBoundary, type SidebarRecovery } from "./SidebarErrorBoundary.js";
 import { SidebarFrameBody, SidebarFrameShell, type SidebarFrameProps } from "./SidebarFrame.js";
 import { sidebarSessionInfoPieces } from "./sidebar-session-info.js";
+import { useRemoteSessionRemoval } from "./useRemoteSessionRemoval.js";
 import { peerWorktreeArchiveBlocker } from "../worktree-removal-preflight.js";
 import { SortableList } from "./SortableList.js";
 import { Button, IconButton, Modal, TipSummary, cx, formatRelativeTime, CheckboxControl, SelectControl } from "./ui.js";
@@ -531,11 +532,10 @@ export interface SidebarProps {
     readonly onRenameSession?: (profileId: string, sessionId: string, name: string) => Promise<void>;
     readonly onMarkSessionUnread?: (profileId: string, session: SessionView) => Promise<void>;
     readonly onPinSession?: (profileId: string, sessionId: string, pinned: boolean) => Promise<void>;
-    readonly onArchiveSession?: (profileId: string, sessionId: string, archived: boolean) => Promise<void>;
+    readonly beginSessionRemoval?: AppController["beginRemoteSessionRemoval"];
     readonly onInboxChoice?: (profile: ConnectionProfile, source: InboxTaskSource, choice: RemoteInboxChoice) => void;
     readonly inboxEntries?: (profile: ConnectionProfile) => readonly OfflineInboxEntry[] | undefined;
     readonly onCancelInboxChoice?: (profile: ConnectionProfile, operationId: string) => void;
-    readonly onDeleteSession?: (profileId: string, sessionId: string, deleteNative?: boolean) => Promise<void>;
   };
 }
 
@@ -2034,6 +2034,12 @@ function SidebarContent(props: SidebarProps & { readonly recovery: SidebarRecove
     setRemoteDeletedKeys((current) => new Set(current).add(key));
   }, []);
 
+  const remoteRemoval = useRemoteSessionRemoval(props.machineControl?.beginSessionRemoval, props.t, notifySidebar,
+    (profileId, sessionId, action) => {
+      if (action === "delete") markRemoteSearchSessionDeleted(profileId, sessionId);
+      else applyRemoteSearchSessionPatch(profileId, sessionId, { archived: action === "archive" });
+    });
+
   const handleRailSearchDragStart = useCallback((): void => {
     if (!railSearchOpen) return;
     if (railDragFrameRef.current !== undefined) cancelAnimationFrame(railDragFrameRef.current);
@@ -2654,10 +2660,8 @@ function SidebarContent(props: SidebarProps & { readonly recovery: SidebarRecove
           onRenameRemoteSession={props.machineControl?.onRenameSession}
           onMarkRemoteUnread={props.machineControl?.onMarkSessionUnread}
           onPinRemoteSession={props.machineControl?.onPinSession}
-          onArchiveRemoteSession={props.machineControl?.onArchiveSession}
-          onDeleteRemoteSession={props.machineControl?.onDeleteSession}
+          onRemoteRemoval={props.machineControl?.beginSessionRemoval && remoteRemoval.request}
           onPatchRemoteSession={applyRemoteSearchSessionPatch}
-          onDeleteRemoteSessionConfirmed={markRemoteSearchSessionDeleted}
           onNotice={notifySidebar}
           onDragSessionStart={inRailPopover ? handleRailSearchDragStart : undefined}
           onDragSessionEnd={inRailPopover ? handleRailSearchDragEnd : undefined}
@@ -3257,6 +3261,7 @@ function SidebarContent(props: SidebarProps & { readonly recovery: SidebarRecove
         {searchPopupOpen && renderSearchPopup(true, true)}
       </>}
     />}
+    {remoteRemoval.dialog}
     <ScheduleDeleteDialog
       schedule={deleteSchedule?.schedule}
       disposition={deleteScheduleDisposition}
@@ -4052,10 +4057,8 @@ function RemoteMachineSearchResults({
   onRenameRemoteSession,
   onMarkRemoteUnread,
   onPinRemoteSession,
-  onArchiveRemoteSession,
-  onDeleteRemoteSession,
+  onRemoteRemoval,
   onPatchRemoteSession,
-  onDeleteRemoteSessionConfirmed,
   onNotice,
   onDragSessionStart,
   onDragSessionEnd
@@ -4079,10 +4082,8 @@ function RemoteMachineSearchResults({
   readonly onRenameRemoteSession?: (profileId: string, sessionId: string, name: string) => Promise<void>;
   readonly onMarkRemoteUnread?: (profileId: string, session: SessionView) => Promise<void>;
   readonly onPinRemoteSession?: (profileId: string, sessionId: string, pinned: boolean) => Promise<void>;
-  readonly onArchiveRemoteSession?: (profileId: string, sessionId: string, archived: boolean) => Promise<void>;
-  readonly onDeleteRemoteSession?: (profileId: string, sessionId: string, deleteNative?: boolean) => Promise<void>;
+  readonly onRemoteRemoval?: ReturnType<typeof useRemoteSessionRemoval>["request"];
   readonly onPatchRemoteSession: (profileId: string, sessionId: string, patch: Partial<MachineSessionCacheView>) => void;
-  readonly onDeleteRemoteSessionConfirmed: (profileId: string, sessionId: string) => void;
   readonly onNotice: (message: string) => void;
   readonly onDragSessionStart?: () => void;
   readonly onDragSessionEnd?: (droppedInWindow: boolean) => void;
@@ -4108,13 +4109,14 @@ function RemoteMachineSearchResults({
   }>();
   const [retrySeq, setRetrySeq] = useState(0);
 
-  const identityKey = federatedSessionSearchKey(result.profileId, result.session.id);
   const owners = profiles?.filter(profile => profile.id === result.profileId);
   const sourceProfile = owners?.length === 1 ? owners[0] : undefined;
   const expectedServerId = sourceProfile?.serverId;
   const liveSource = result.presence === "online"
     ? liveProjectSources?.find((source) => source.profile.id === result.profileId && (expectedServerId === undefined || source.profile.serverId === expectedServerId))
     : undefined;
+  const identityKey = JSON.stringify([result.profileId, result.session.id, sourceProfile && remoteMachineProfileKey(sourceProfile),
+    sourceProfile?.deviceId, liveSource?.epoch, liveSource?.snapshot.generation.toString()]);
   const liveSession = liveSource?.snapshot.sessions.find((candidate) => candidate.id === result.session.id && !candidate.hidden);
   const hydratedSession = hydrationState?.key === identityKey && hydrationState.status === "ready"
     ? hydrationState.session
@@ -4459,24 +4461,10 @@ function RemoteMachineSearchResults({
           onNotice(error instanceof Error && error.message !== "" ? error.message : t("session.remoteActionsUnavailable"));
         });
       }}
-      onArchive={() => {
-        if (writeDisabled || onArchiveRemoteSession === undefined) return;
-        const nextArchived = !effectiveMenuSession.archived;
-        void onArchiveRemoteSession(result.profileId, result.session.id, nextArchived).then(() => {
-          onPatchRemoteSession(result.profileId, result.session.id, { archived: nextArchived });
-        }).catch((error: unknown) => {
-          onNotice(error instanceof Error && error.message !== "" ? error.message : t("session.remoteActionsUnavailable"));
-        });
-      }}
+      removalDisabled={!liveSource || !onRemoteRemoval}
+      onArchive={() => onRemoteRemoval?.(liveSource, effectiveMenuSession, effectiveMenuSession.archived ? "restore" : "archive")}
       onPrefetchRemoval={() => undefined}
-      onDelete={() => {
-        if (writeDisabled || onDeleteRemoteSession === undefined) return;
-        void onDeleteRemoteSession(result.profileId, result.session.id).then(() => {
-          onDeleteRemoteSessionConfirmed(result.profileId, result.session.id);
-        }).catch((error: unknown) => {
-          onNotice(error instanceof Error && error.message !== "" ? error.message : t("session.remoteActionsUnavailable"));
-        });
-      }}
+      onDelete={() => onRemoteRemoval?.(liveSource, effectiveMenuSession, "delete")}
       onCopyTaskLink={() => onCopyTaskLink(result.profileId, result.session.id)}
       onSplitSession={() => undefined}
       onOpenSessionWindow={() => onOpenNewWindow(result.profileId, result.session, result.presence)}
@@ -7296,11 +7284,12 @@ function SessionSnoozeLabel({ deadline, ownerDocument, t }: {
   return <>{t(deadline > now ? "inbox.wake" : "inbox.snooze")}</>;
 }
 
-function SessionActionsMenu({ session, t, triggerHidden = false, remoteMode = false, writeActionsDisabled = false, statusHeader, restoreFocusRef, onOpenChange, onStartRename, taskTags, onToggleTaskTag, onManageTaskTags, onPin, onArchive, onMarkUnread, onSnooze, onPrefetchRemoval, onDelete, onCopyTaskLink, onExportPortableSession, onSplitSession, onOpenSessionWindow, projectMenuTargets, moving, onMoveSessionProject, onCopyToAnotherNode, onOpenProjectSettings, contextMenuRequest, onContextMenuRequestHandled }: {
+function SessionActionsMenu({ session, t, triggerHidden = false, remoteMode = false, writeActionsDisabled = false, removalDisabled = false, statusHeader, restoreFocusRef, onOpenChange, onStartRename, taskTags, onToggleTaskTag, onManageTaskTags, onPin, onArchive, onMarkUnread, onSnooze, onPrefetchRemoval, onDelete, onCopyTaskLink, onExportPortableSession, onSplitSession, onOpenSessionWindow, projectMenuTargets, moving, onMoveSessionProject, onCopyToAnotherNode, onOpenProjectSettings, contextMenuRequest, onContextMenuRequestHandled }: {
   readonly session: SessionView;
   readonly t: Translator;
   readonly triggerHidden?: boolean;
   readonly remoteMode?: boolean;
+  readonly removalDisabled?: boolean;
   readonly writeActionsDisabled?: boolean;
   readonly statusHeader?: ReactNode;
   readonly restoreFocusRef?: RefObject<HTMLElement | null>;
@@ -7632,12 +7621,12 @@ function SessionActionsMenu({ session, t, triggerHidden = false, remoteMode = fa
           <button type="button" role="menuitem" onClick={() => { close(false); onOpenProjectSettings(session.projectId!); }}><Settings aria-hidden="true" />{t("session.projectSettings")}</button>
           <div className="menu-separator" role="separator" />
         </>}
-        <button type="button" role="menuitem" disabled={writeActionsDisabled || archiveBlocker !== undefined}
+        <button type="button" role="menuitem" disabled={writeActionsDisabled || removalDisabled || archiveBlocker !== undefined}
           title={archiveBlocker === undefined ? undefined : t(archiveBlocker)} onClick={() => run(onArchive)}>
           {session.archived ? t("session.unarchive") : t("session.archive")}
           {archiveBlocker !== undefined && <small>{t("common.unavailable")}</small>}
         </button>
-        <button type="button" role="menuitem" className="danger-text" disabled={writeActionsDisabled} onClick={() => run(onDelete)}>{t("session.delete")}</button>
+        <button type="button" role="menuitem" className="danger-text" disabled={writeActionsDisabled || removalDisabled} onClick={() => run(onDelete)}>{t("session.delete")}</button>
       </div>
       {projectMenuPosition !== undefined && <div
         ref={projectMenuRef}
