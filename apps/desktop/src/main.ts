@@ -2392,24 +2392,46 @@ async function verifyPackagedSmokeNativeTaskStatus(owner: BrowserWindow): Promis
   if (ready !== true) throw new Error("Native Task Status bridge was unavailable in the product renderer.");
   const deadline = Date.now() + 5_000;
   let ambient: BrowserWindow | undefined;
+  let compactHeight = 0;
+  let idleShape: { idle: boolean; compact: boolean; expanded: boolean; toggle: boolean; ready: string } | undefined;
+  let settled = false;
   while (Date.now() < deadline) {
-    ambient = BrowserWindow.getAllWindows().find((candidate) => candidate.getTitle() === "Joko task status");
-    if (ambient !== undefined && !ambient.isDestroyed() && ambient.isVisible()) break;
+    ambient ??= BrowserWindow.getAllWindows().find(candidate => candidate.getTitle() === "Joko task status");
+    if (ambient && (ambient.isDestroyed() || ambient.webContents.isDestroyed())) break;
+    if (ambient?.isVisible()) {
+      // Enabling the host and publishing the smoke snapshot can start separate
+      // loads on the same window. Visibility alone may belong to the first one.
+      const contents = ambient.webContents;
+      const lifecycle = packagedSmokeNativeTaskStatusLifecycle.get(ambient);
+      const load = lifecycle?.findLast(entry => entry.event === "load-started");
+      const loaded = lifecycle?.findLast(entry => entry.event === "load-completed" && entry.current);
+      const url = contents.getURL();
+      if (load && loaded?.load === load.load && !contents.isLoadingMainFrame()
+        && url.startsWith(`${NATIVE_TASK_STATUS_DOCUMENT_SCHEME}://panel/`)) {
+        idleShape = await contents.executeJavaScript(`({
+          idle: Boolean(document.querySelector('.compact-row--idle')),
+          compact: Boolean(document.querySelector('.compact-row')),
+          expanded: Boolean(document.querySelector('.expanded-shell')),
+          toggle: Boolean(document.querySelector('.compact-row--idle a[href="joko-task-status://toggle"]')),
+          ready: document.readyState
+        })`, true);
+        if (ambient.isDestroyed() || contents.isDestroyed()) break;
+        compactHeight = ambient.getBounds().height;
+        if (idleShape?.ready === "complete" && idleShape.idle && idleShape.compact && !idleShape.expanded
+          && idleShape.toggle && compactHeight > 0 && compactHeight <= 64 && ambient.isVisible()
+          && !contents.isLoadingMainFrame() && contents.getURL() === url
+          && lifecycle?.findLast(entry => entry.event === "load-started") === load) {
+          settled = true;
+          break;
+        }
+      }
+    }
     await waitForPackagedSmokePoll();
   }
-  if (ambient === undefined || ambient.isDestroyed() || !ambient.isVisible()) {
-    throw new Error("Native Task Status did not create a visible ambient window.");
-  }
-  const idleShape = await ambient.webContents.executeJavaScript(`({
-    idle: Boolean(document.querySelector('.compact-row--idle')),
-    compact: Boolean(document.querySelector('.compact-row')),
-    expanded: Boolean(document.querySelector('.expanded-shell')),
-    ready: document.readyState
-  })`, true) as { readonly idle: boolean; readonly compact: boolean; readonly expanded: boolean; readonly ready: string };
-  const compactHeight = ambient.getBounds().height;
-  if (!idleShape.idle || compactHeight > 64) {
+  if (!ambient || !settled || ambient.isDestroyed() || !ambient.isVisible()) {
     throw new Error(`Native Task Status did not render its idle compact state (${JSON.stringify({
-      ...idleShape, height: compactHeight
+      ...idleShape, height: compactHeight, surface: macNativeTaskStatusHost?.surface()?.mode,
+      lifecycle: ambient && packagedSmokeNativeTaskStatusLifecycle.get(ambient)
     })}).`);
   }
   const focusedBefore = BrowserWindow.getFocusedWindow();
