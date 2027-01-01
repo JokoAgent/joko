@@ -3,6 +3,7 @@ import { useEffect, useMemo, useRef, useState, type JSX, type ReactNode } from "
 import { confirmPartnerGlanceTask, partnerAutonomyMessages, partnerTaskGroups, readPartnerGlance, readPartnerTaskRows,
   samePartnerGlanceTask, type PartnerGlanceRow, type PartnerTaskMember } from "@joko/contracts";
 import { authenticatedConnectionKey } from "../connection-owner.js";
+import type { SidebarPartnerList } from "../sidebar-layout.js";
 import type { AppController } from "../controller.js";
 import type { MachineSelection } from "../machine-federation.js";
 import type { AppSnapshot, ConnectionProfile, SessionView } from "../model.js";
@@ -12,6 +13,7 @@ import { matchesPartnerSourceTask, partnerSourceKey, type PartnerSourceTaskView 
 import { PartnerChannelDetail } from "./PartnerChannelDetail.js";
 import { partnerConversationDragProps } from "../partner-window-navigation.js";
 import { PartnerAvatar, PartnerAvatarProvider } from "./PartnerAvatar.js";
+import { partnerListAttentionOnly, partnerListShowsIcons, SidebarPartnerHeader, useGroupListView } from "./SidebarPartnerView.js";
 import type { Translator } from "./types.js";
 import { IconButton } from "./ui.js";
 import { usePartnerDocumentForeground } from "./use-partner-working-status.js";
@@ -19,7 +21,7 @@ import { usePartnerDocumentForeground } from "./use-partner-working-status.js";
 const COLLAPSED_TASKS = 4;
 const PARTNER_PREVIEW_LIMIT = 5;
 
-export function useSidebarPartners(controller: AppController | undefined, enabled: boolean, sessions: readonly SessionView[],
+export function useSidebarPartners(controller: AppController | undefined, list: SidebarPartnerList, enabled: boolean, sessions: readonly SessionView[],
   selection: MachineSelection = "all",
   sourceMatcher?: (profile: ConnectionProfile, snapshot: AppSnapshot) => (session: SessionView) => boolean,
   channelMatcher?: (profile: ConnectionProfile, row: PartnerGlanceRow) => boolean) {
@@ -61,7 +63,12 @@ export function useSidebarPartners(controller: AppController | undefined, enable
   const [channel, setChannel] = useState<string>();
   const [failed, setFailed] = useState<string>();
   const [retry, setRetry] = useState(0);
-  const selected = owner && expansion?.owner === owner ? entries.find(entry => entry.key === expansion.entryKey) : undefined;
+  const active = entries.find(entry => entry.local && entry.row && state?.route.kind === "session" && state.route.partnerId === entry.row.id);
+  const visible = partnerListAttentionOnly(list)
+    ? entries.filter(entry => entry === active || (entry.row && (entry.row.unreadReplyCount > 0 || entry.source.attention?.has(entry.row.id)))) : entries;
+  // Only a visible nested task list takes ownership of rows from the main sidebar.
+  const selected = owner && expansion?.owner === owner && !partnerListShowsIcons(list)
+    ? visible.find(entry => entry.key === expansion.entryKey) : undefined;
   const sourceKey = selected?.source.key, local = selected?.local;
   const key = selected && JSON.stringify([owner, selected.key, selected.source.epoch, selected.members.map(member =>
     [member.partnerId, String(member.revision), member.group?.actorId, member.group?.accessRevision.toString()])]);
@@ -154,7 +161,7 @@ export function useSidebarPartners(controller: AppController | undefined, enable
     setPage(undefined); setFailed(undefined);
     setExpansion(selected?.key === entryKey ? undefined : { owner, entryKey, showAll: false });
   };
-  return { owner, entries, localAvailable: api !== undefined, selected, displayed, preview, confirm, toggle,
+  return { owner, entries, active, visible, localAvailable: api !== undefined, selected, displayed, preview, confirm, toggle,
     channel, channelApi: local ? api : page?.channels,
     toggleChannel: (id: string) => { opening.current?.abort(); setChannel(current => current === id ? undefined : id); },
     remoteGeneration: page?.key === key ? page?.remote?.generation : undefined,
@@ -164,20 +171,30 @@ export function useSidebarPartners(controller: AppController | undefined, enable
     retry: () => { setFailed(undefined); setRetry(current => current + 1); } };
 }
 
-export function SidebarPartners({ controller, navigation, t, onClose, renderTasks }: {
+export function SidebarPartners({ controller, navigation, list, change, t, onClose, renderTasks }: {
   readonly controller: AppController;
+  readonly list: SidebarPartnerList;
+  readonly change: (list: SidebarPartnerList) => void;
   readonly navigation: ReturnType<typeof useSidebarPartners>;
   readonly t: Translator;
   readonly onClose: () => void;
   readonly renderTasks: (sessions: readonly SessionView[]) => ReactNode;
 }): JSX.Element | null {
-  const { owner, entries, localAvailable, selected, preview: taskPreview, displayed, channelApi } = navigation;
+  const { owner, entries, active, visible, localAvailable, selected, preview: taskPreview, displayed, channelApi } = navigation;
+  const { icons, className } = useGroupListView();
   const [failure, setFailure] = useState<{ owner: string; entryKey: string }>();
   const [unfoldedOwner, setUnfoldedOwner] = useState<string>();
   if (!owner || entries.length === 0) return null;
   const unfolded = unfoldedOwner === owner;
-  const preview = entries.slice(0, PARTNER_PREVIEW_LIMIT);
-  if (selected && !preview.includes(selected)) preview[preview.length - 1] = selected;
+  const preview = visible.slice(0, PARTNER_PREVIEW_LIMIT);
+  const kept = new Set([active, selected]);
+  for (const entry of kept) {
+    if (entry && !preview.includes(entry)) preview[preview.findLastIndex(item => !kept.has(item))] = entry;
+  }
+  const showAll = () => {
+    setUnfoldedOwner(owner);
+    change({ ...list, icons: false, collapsed: false });
+  };
   const m = partnerAutonomyMessages(controller.state.effectiveLocale);
   const openPartner = async (sourceKey: string, id: string, entryKey: string) => {
     setFailure(undefined);
@@ -185,20 +202,27 @@ export function SidebarPartners({ controller, navigation, t, onClose, renderTask
     catch { setFailure({ owner, entryKey }); }
   };
   const title = t("nav.partners");
-  return <section className="partner-groups-navigation sidebar-partners" aria-label={title}>
-      <header>{title}</header>
-      {(unfolded ? entries : preview).map(({ key, source, row, profile, local, name }) => <PartnerAvatarProvider key={key} controller={controller}
+  return <section className={`partner-groups-navigation sidebar-partners ${className}`} aria-label={title}>
+      <SidebarPartnerHeader key={owner} list={list} change={change} showAll={showAll} t={t} />
+      {(unfolded || list.collapsed || icons ? visible : preview).map(({ key, source, row, profile, local, name }) => <PartnerAvatarProvider key={key} controller={controller}
         sourceKey={source.key} ownerKey={`${owner}:${source.epoch}`}><div data-sidebar-partner-id={row?.id} data-machine-profile={profile.id}>
         <div className="partner-group-pin-row">
-          {row ? <button type="button" className={`partner-group-directory-row${local && controller.state.route.kind === "session" && controller.state.route.partnerId === row.id ? " is-active" : ""}`}
+          {row ? <button type="button" className={`partner-group-directory-row${active?.key === key ? " is-active" : ""}`}
+            title={icons ? [name, ...(!local ? [source.name] : []), row.latestReplyPreview].filter(Boolean).join(" · ") : undefined}
             {...partnerConversationDragProps(profile, "private", row.id, row.displayName, t("session.openNewWindow"))}
             onClick={() => void openPartner(source.key, row.id, key)}><PartnerAvatar closeUp preset={row.avatar} partner={row} />
-            <span><strong>{row.displayName}</strong>{!local && <small>{source.name}</small>}</span></button>
+            <span className={icons ? "sr-only" : undefined}><strong>{row.displayName}{!local && <small> · {source.name}</small>}</strong>
+              {row.latestReplyPreview && <small>{row.latestReplyPreview}</small>}</span>
+            {source.attention?.has(row.id) && <span className="partner-group-unread partner-group-unread--attention"
+              aria-label={t(source.attention.get(row.id) === "waiting" ? "workbench.state.waiting" : "partners.state.error")} />}
+            {row.unreadReplyCount > 0 && <span className="partner-group-unread" aria-label={t("partners.unreadReplies", { count: row.unreadReplyCount })} />}
+          </button>
             : <button type="button" className="partner-group-directory-row" aria-expanded={selected?.key === key}
-              disabled={local && !localAvailable} onClick={() => navigation.toggle(key)}>
-              <Users aria-hidden="true" /><span><strong>{name}</strong>{!local && <small>{source.name}</small>}</span>
-              {selected?.key === key ? <ChevronDown aria-hidden="true" /> : <ChevronRight aria-hidden="true" />}</button>}
-          {row && (!local || localAvailable) && <IconButton label={[name, ...(!local ? [source.name] : []), t("projects.tasks")].join(" · ")}
+              title={icons ? [name, ...(!local ? [source.name] : [])].join(" · ") : undefined}
+              disabled={local && !localAvailable} onClick={() => { if (icons) showAll(); navigation.toggle(key); }}>
+              <Users aria-hidden="true" /><span className={icons ? "sr-only" : undefined}><strong>{name}</strong>{!local && <small>{source.name}</small>}</span>
+              {!icons && (selected?.key === key ? <ChevronDown aria-hidden="true" /> : <ChevronRight aria-hidden="true" />)}</button>}
+          {!icons && row && (!local || localAvailable) && <IconButton label={[name, ...(!local ? [source.name] : []), t("projects.tasks")].join(" · ")}
             aria-expanded={selected?.key === key} onClick={() => navigation.toggle(key)}>{selected?.key === key ? <ChevronDown aria-hidden="true" /> : <ChevronRight aria-hidden="true" />}</IconButton>}
         </div>
         {failure?.owner === owner && failure.entryKey === key && <p role="alert">{t("partners.actionFailed")}</p>}
@@ -226,7 +250,7 @@ export function SidebarPartners({ controller, navigation, t, onClose, renderTask
           {navigation.hasMore && <button type="button" className="session-list-show-all" onClick={navigation.toggleAll}>{navigation.showAll ? m.less : m.more}</button>}
         </div>}
       </div></PartnerAvatarProvider>)}
-      {entries.length > PARTNER_PREVIEW_LIMIT && <button type="button" className="session-list-show-all" aria-expanded={unfolded}
+      {!icons && !list.collapsed && entries.length > PARTNER_PREVIEW_LIMIT && <button type="button" className="session-list-show-all" aria-expanded={unfolded}
         onClick={() => setUnfoldedOwner(unfolded ? undefined : owner)}>{unfolded ? m.less : m.more}</button>}
     </section>;
 }

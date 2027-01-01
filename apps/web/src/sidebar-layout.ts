@@ -54,9 +54,22 @@ export interface SidebarListSourceFilters {
   readonly creators?: TaskCreatorFilter | undefined;
 }
 
+/** Icons leave the last text layout intact for "show all". */
+export interface SidebarPartnerList {
+  readonly compact: boolean;
+  readonly icons: boolean;
+  readonly collapsed: boolean;
+  readonly collapsedAvatars: boolean;
+}
+
+export const DEFAULT_SIDEBAR_PARTNER_LIST: SidebarPartnerList = {
+  compact: false, icons: false, collapsed: false, collapsedAvatars: false
+};
+
 /** Orders and collapse state are data-owner scoped. IDs are opaque service
  * identities; names and paths never enter this browser-owned record. */
 export interface SidebarOwnerLayout extends SidebarListSourceFilters {
+  readonly partnerList?: SidebarPartnerList;
   readonly inboxSourceFilters?: Partial<SidebarListSourceFilters>;
   readonly collapsedPinned?: boolean;
   readonly collapsedInboxSections?: readonly TaskInboxSection[];
@@ -296,8 +309,15 @@ export function normalizeSidebarOwnerLayout(value: unknown): SidebarOwnerLayout 
     : {};
   const inbox = record["inboxSourceFilters"];
   const collapsed = record["collapsedInboxSections"];
+  const partners = record["partnerList"];
+  const list = partners !== null && typeof partners === "object" && !Array.isArray(partners)
+    ? partners as Record<string, unknown> : undefined;
   return {
     ...normalizeSidebarListSourceFilters(record),
+    ...(list ? { partnerList: {
+      compact: list["compact"] === true, icons: list["icons"] === true,
+      collapsed: list["collapsed"] === true, collapsedAvatars: list["collapsedAvatars"] === true
+    } } : {}),
     ...(inbox !== null && typeof inbox === "object" && !Array.isArray(inbox)
       ? { inboxSourceFilters: normalizeSidebarListSourceFilters(inbox as Record<string, unknown>) } : {}),
     ...(record["collapsedPinned"] === true ? { collapsedPinned: true } : {}),

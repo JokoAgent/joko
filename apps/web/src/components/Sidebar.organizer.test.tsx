@@ -14,7 +14,8 @@ import { machineCacheFromSnapshot, remoteMachineProfileKey } from "../machine-fe
 import { emptySnapshot, type ExtensionCatalogEntryView, type ScheduleView, type SessionTitleSuggestionView, type SessionView } from "../model.js";
 import { savedConnectionProfileKey } from "../connection-owner.js";
 import { partnerSourceKey } from "../partner-sources.js";
-import { DEFAULT_SIDEBAR_OWNER_LAYOUT, SIDEBAR_DIALOGUE_FILTER_ID, type SidebarDisplayPreferences } from "../sidebar-layout.js";
+import { DEFAULT_SIDEBAR_OWNER_LAYOUT, DEFAULT_SIDEBAR_PARTNER_LIST, SIDEBAR_DIALOGUE_FILTER_ID, withSidebarOwnerLayout,
+  type SidebarDisplayPreferences, type SidebarOwnerLayout } from "../sidebar-layout.js";
 import { CONVERSATION_HYBRID_DEBOUNCE_MS, CONVERSATION_KEYWORD_DEBOUNCE_MS, Sidebar, type SidebarProps, visibleSidebarSessionIds, sessionsForSidebarStatus } from "./Sidebar.js";
 import { SIDEBAR_HOVER_CARD_CLOSE_DELAY_MS, SIDEBAR_HOVER_CARD_OPEN_DELAY_MS } from "./SidebarHoverCard.js";
 import type { Translator } from "./types.js";
@@ -35,6 +36,76 @@ afterEach(async () => {
 });
 
 describe("Sidebar organizer display controls", () => {
+  it("keeps Partner reply previews, unread and selected rows and restores the original owner's compact list from avatars", async () => {
+    const machineControl = activeProfileMachineControl("local"), activeProfile = machineControl.activeProfile;
+    const snapshot = { ...scheduleSnapshot([]), generation: 1n };
+    const rows = Array.from({ length: 7 }, (_, index) => ({
+      id: `partner-${index}`, revision: 1n, displayName: `Name ${index}`, description: "", avatar: "mint-crane",
+      lifecycle: "active", initializationState: "ready", unreadReplyCount: index === 5 ? 2 : 0,
+      latestReplyPreview: `Private reply ${index}`
+    }));
+    const source = partnerSourceKey(activeProfile), openSourcePartner = vi.fn(async () => undefined);
+    const controller = { state: { ready: true, connectionState: "connected", connectionGeneration: 1,
+      activeProfile, snapshot, route: { kind: "session", partnerId: "partner-6" }, partnerSources: [
+        { key: source, profileId: activeProfile.id, name: "Local", epoch: 1, status: "online", rows,
+          attention: new Map([["partner-1", "waiting"], ["partner-3", "error"]]) }
+      ] }, openSourcePartner } as unknown as AppController;
+    const changed = vi.fn<(patch: Partial<SidebarOwnerLayout>) => void>();
+    const view = await renderSidebar(DEFAULT_UI_PREFERENCES.sidebarDisplayPreferences, vi.fn(), {
+      snapshot, machineControl, partnerController: controller, onSidebarOwnerLayoutChange: changed
+    });
+    const section = () => required(view.container.querySelector<HTMLElement>(".sidebar-partners"));
+    const entries = () => [...section().querySelectorAll<HTMLElement>("[data-sidebar-partner-id]")].map(el => el.dataset["sidebarPartnerId"]);
+    const press = async (label: string) => act(async () => {
+      required(section().querySelector<HTMLButtonElement>(`[aria-label="${label}"]`)).click();
+    });
+    let layouts: SidebarProps["sidebarOwnerLayouts"] = {};
+    const commit = async () => {
+      const patch = changed.mock.lastCall?.[0];
+      expect(patch?.partnerList).toBeDefined();
+      layouts = withSidebarOwnerLayout(layouts, "owner", patch!);
+      changed.mockClear();
+      await view.rerenderOwnerLayouts(layouts);
+    };
+    const choose = async (label: string) => {
+      await press("partners.sidebarView");
+      const menu = required(document.querySelector<HTMLElement>('[role="menu"][aria-label="partners.sidebarView"]'));
+      const choices = [...menu.querySelectorAll<HTMLButtonElement>("button")];
+      expect(document.activeElement).toBe(choices[0]);
+      await act(async () => { menu.dispatchEvent(new KeyboardEvent("keydown", { key: "End", bubbles: true })); });
+      expect(document.activeElement).toBe(choices.at(-1));
+      await act(async () => required(choices.find(item => item.textContent === label) ?? null).click());
+      await commit();
+    };
+    expect(entries()).toEqual(["partner-0", "partner-1", "partner-2", "partner-3", "partner-6"]);
+    expect(section().querySelector(".is-active small")?.textContent).toBe("Private reply 6");
+    await choose("partners.compact");
+    expect(section().classList.contains("partner-compact")).toBe(true);
+    expect(section().textContent).toContain("Private reply 0");
+    await press("partners.collapse"); await commit();
+    expect(entries()).toEqual(["partner-1", "partner-3", "partner-5", "partner-6"]);
+    expect([...section().querySelectorAll(".partner-group-unread")].map(node => node.getAttribute("aria-label")))
+      .toEqual(["workbench.state.waiting", "partners.state.error", "partners.unreadReplies"]);
+    await choose("partners.collapsedAvatars");
+    expect(entries()).toHaveLength(7);
+    expect(section().classList.contains("partner-strip")).toBe(true);
+    await press("partners.expand"); await commit();
+    expect(section().classList.contains("partner-compact")).toBe(true);
+    await choose("partners.icons");
+    expect(section().classList.contains("partner-strip")).toBe(true);
+    await act(async () => required(section().querySelector<HTMLButtonElement>('[data-sidebar-partner-id="partner-5"] button')).click());
+    expect(openSourcePartner).toHaveBeenCalledExactlyOnceWith(source, "partner-5", "session");
+    await view.rerenderOwnerId("other");
+    expect(section().classList.contains("partner-strip")).toBe(false);
+    await view.rerenderOwnerId("owner");
+    expect(section().classList.contains("partner-strip")).toBe(true);
+    await press("partners.showAll"); await commit();
+    expect(entries()).toHaveLength(7);
+    expect(section().classList.contains("partner-compact")).toBe(true);
+    expect(section().textContent).toContain("Private reply 5");
+    expect(JSON.stringify(layouts)).not.toMatch(/Private reply|Name 5|partner-5/);
+  });
+
   it("only moves matching visible Partner tasks into the active sidebar and rechecks their original owner before opening", async () => {
     const machineControl = activeProfileMachineControl("local");
     const activeProfile = machineControl.activeProfile;
@@ -81,6 +152,14 @@ describe("Sidebar organizer display controls", () => {
     expect(nested(wrongGeneration.id)).toBeNull();
     expect(view.container.querySelector(task(wrongGeneration.id))).not.toBeNull();
     expect(view.container.querySelector(`.session-section--pinned ${task(pinned.id)}`)).not.toBeNull();
+
+    await view.rerenderOwnerLayouts({ owner: { ...DEFAULT_SIDEBAR_OWNER_LAYOUT,
+      partnerList: { ...DEFAULT_SIDEBAR_PARTNER_LIST, icons: true } } });
+    expect(nested(original.id)).toBeNull();
+    expect(view.container.querySelectorAll(task(original.id))).toHaveLength(1);
+    await view.rerenderOwnerLayouts({});
+    expect(nested(original.id)?.textContent).toContain("Original Partner task");
+    expect(view.container.querySelectorAll(task(original.id))).toHaveLength(1);
 
     glance.mockResolvedValueOnce(page(4n));
     await act(async () => required(nested(original.id)).click());

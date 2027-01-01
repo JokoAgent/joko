@@ -25,6 +25,7 @@ import { TimelineTextAttachmentLightbox } from "./TimelineTextAttachmentLightbox
 import { timelineArtifactSupportsTextPreview } from "./timeline-text-attachment.js";
 import { NativeArtifactFileActionsMenu, NativeFileActionsContext } from "./NativeFileCopyMenu.js";
 import { TimelineLinkMenu } from "./TimelineLinkMenu.js";
+import { useGroupListView } from "./SidebarPartnerView.js";
 import { localProjectPickerOwner, sameProjectPickerOwner } from "./ProjectEditor.js";
 import { InteractionDialog } from "./InteractionDialog.js";
 import { interactionDecision, mapInteraction } from "../gateway.js";
@@ -78,16 +79,22 @@ function AvatarPile({ group, partners, api }: { group: groupWire.PartnerGroupSum
     read={signal => api.readAvatar(group.id, group.avatarSha256!, signal)} fallback={fallback} />;
 }
 export function PartnerGroupsNavigation({ controller, t, onClose }: { controller: AppController; t: Translator; onClose(): void }): JSX.Element | null {
+  const { icons, className, attentionOnly } = useGroupListView();
   const { root, view, state, key, m } = useGroups(controller), [partners, setPartners] = useState<readonly PartnerProfileView[]>([]), [creating, setCreating] = useState(false);
   const profile = controller.state.activeProfile, pins = useGroupPins(profile);
   useEffect(() => { const abort = new AbortController(); if (view) void controller.listPartners(undefined, abort.signal).then(result => { if (!abort.signal.aborted) setPartners(result.partners); }).catch(() => undefined); return () => abort.abort(); }, [controller, view]);
   if (!view) return null;
   const dragProfile = state.status === "ready" && controller.state.connectionState === "connected" ? controller.state.activeProfile : undefined;
-  return <PartnerAvatarProvider controller={controller} ownerKey={key}><section className="partner-groups-navigation" ref={root} aria-label={m.groups}>
+  const route = controller.state.route;
+  const active = route.kind === "partners" ? route.groupId : undefined;
+  const groups = (state.catalog?.groups ?? []).filter(group => !attentionOnly || group.unread || group.id === active);
+  return <PartnerAvatarProvider controller={controller} ownerKey={key}><section className={`partner-groups-navigation ${className}`} ref={root} aria-label={m.groups}>
     <header><span>{m.groups}</span><IconButton label={m.create} disabled={state.status !== "ready"} onClick={() => setCreating(true)}><Plus /></IconButton></header>
-    {orderedGroups(state.catalog?.groups ?? [], pins, group => "group:" + group.id).map(group => <div className="partner-group-pin-row" key={group.id}><button type="button" className={`partner-group-directory-row${controller.state.route.kind === "partners" && controller.state.route.groupId === group.id ? " is-active" : ""}`}
+    {orderedGroups(groups, pins, group => "group:" + group.id).map(group => <div className="partner-group-pin-row" key={group.id}><button type="button"
+      title={icons ? group.name : undefined} className={`partner-group-directory-row${active === group.id ? " is-active" : ""}`}
       {...partnerConversationDragProps(dragProfile, "group", group.id, group.name, t("session.openNewWindow"))}
-      onClick={() => { controller.navigate({ kind: "partners", groupId: group.id }); onClose(); }}><AvatarPile group={group} partners={partners} api={view.api} /><span><strong>{group.name}</strong><small>{group.speakers.length ? m.replying : group.openPlan ? m.plan : group.lastMessage?.content || group.members.map(member => member.name).join(" · ")}</small></span>{group.unread && <span className="partner-group-unread" aria-label={m.unread} />}</button>
+      onClick={() => { controller.navigate({ kind: "partners", groupId: group.id }); onClose(); }}><AvatarPile group={group} partners={partners} api={view.api} />
+      <span className={icons ? "sr-only" : undefined}><strong>{group.name}</strong><small>{group.speakers.length ? m.replying : group.openPlan ? m.plan : group.lastMessage?.content || group.members.map(member => member.name).join(" · ")}</small></span>{group.unread && <span className="partner-group-unread" aria-label={m.unread} />}</button>
       <GroupPinButton profile={profile} id={"group:" + group.id} name={group.name} pinned={pins.has("group:" + group.id)} locale={controller.state.effectiveLocale} /></div>)}
     {state.error && <p role="alert">{state.unsupported ? m.unsupported : state.error}<Button onClick={() => view.setActive(true)}>{m.refresh}</Button></p>}
     {creating && <GroupCreate key={key} view={view} controller={controller} partners={partners} m={m} onClose={() => setCreating(false)} onCreated={group => { setCreating(false); controller.navigate({ kind: "partners", groupId: group.id }); onClose(); }} ownerDocument={root.current?.ownerDocument} />}

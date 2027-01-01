@@ -31,6 +31,24 @@ describe("independent Partner source directory", () => {
     expect(resolved.session.id).toBe("session-node-b");
     view.directory.dispose();
   });
+  it("isolates live canonical attention for same-ID Partners and drops it on owner retirement without caching task state", async () => {
+    const view = fixture();
+    view.states.set(first.id, "waiting"); view.states.set(second.id, "error");
+    view.directory.sync([first, second]);
+    await view.directory.refreshAll();
+    const attention = () => view.directory.getSources().map(source => source.attention?.get("same-partner"));
+    expect(attention()).toEqual(["waiting", "error"]);
+    expect(localStorage.length).toBe(2);
+    for (let i = 0; i < localStorage.length; i++) {
+      expect(localStorage.getItem(localStorage.key(i)!)).not.toMatch(/waiting|error|session-node|attention/);
+    }
+    view.directory.invalidate(first.id);
+    expect(attention()).toEqual([undefined, "error"]);
+    view.states.clear();
+    await view.directory.refreshAll();
+    expect(attention()).toEqual([undefined, undefined]);
+    view.directory.dispose();
+  });
   it("clears a source's cached cards and leaves its credential unread when endpoint proof fails", async () => {
     const view = fixture();
     const saved = { ...first, origin: "http://192.168.10.2:3030", endpointPublicKey: `ed25519:${"a".repeat(64)}` };
@@ -189,6 +207,7 @@ describe("fresh Partner canonical navigation", () => {
 });
 
 function fixture() {
+  const states = new Map<string, "waiting" | "error">();
   const order: string[] = [], names = new Map<string, string>(), failedReads = new Set<string>(), revoked = new Set<string>(), identityMismatch = new Set<string>(), large = new Set<string>(), images = new Set<string>(), pendingReads = new Map<string, Promise<void>>();
   const revokedOwners = new Set<string>(), failedSnapshots = new Set<string>(), pendingSnapshots = new Map<string, Promise<void>>(), ownerReads: string[] = [];
   const connections: { profileId: string; options: unknown }[] = [], partnerReads = vi.fn(), avatarReads = vi.fn();
@@ -200,7 +219,8 @@ function fixture() {
   const directory = new PartnerSourceDirectory({ storage: localStorage, publish: vi.fn(), readAuthKey,
     probe,
     createGateway: (owner, _secret, callbacks: GatewayCallbacks) => {
-      const snapshot = ownerSnapshot(owner);
+      const base = ownerSnapshot(owner);
+      const snapshot = { ...base, sessions: base.sessions.map(session => ({ ...session, state: states.get(owner.id) ?? session.state })) };
       const partner = () => ({ ...profile(owner), displayName: names.get(owner.id) ?? "Partner on " + owner.name,
         ...(images.has(owner.id) ? { avatar: { sha256: "a".repeat(64), mimeType: "image/png" as const, byteLength: 8 } } : {}) });
       return { connect: async (options: unknown) => { connections.push({ profileId: owner.id, options }); if (revoked.has(owner.id)) { await callbacks.onAuthenticationInvalidated?.(new Error("revoked") as never); throw new Error("revoked"); } callbacks.onSnapshot?.(snapshot); },
@@ -211,7 +231,7 @@ function fixture() {
           return { partners: large.has(owner.id) ? Array.from({ length: 201 }, (_, index) => ({ ...partner(), id: "partner-" + index })) : [partner()], directory: {} }; }
       } as unknown as OrchestratorGateway;
     } });
-  return { directory, order, probe, readAuthKey, names, failedReads, revoked, identityMismatch, large, images, pendingReads, connections, ownerReads, revokedOwners, failedSnapshots, pendingSnapshots, partnerReads, avatarReads };
+  return { directory, states, order, probe, readAuthKey, names, failedReads, revoked, identityMismatch, large, images, pendingReads, connections, ownerReads, revokedOwners, failedSnapshots, pendingSnapshots, partnerReads, avatarReads };
 }
 function profile(owner: ConnectionProfile): PartnerProfileView { return { id: "same-partner", revision: 1n, profileVersion: 1n, displayName: "Partner", description: "", avatar: "mint-crane", identitySource: "private identity", templateId: "general", lifecycle: "active", initializationState: "ready", invitationStage: "ready", homeTargetId: "home-" + owner.serverId, canonicalSessionId: "session-" + owner.serverId,
   capabilities: { permissionMode: "ask", planMode: false, modelChain: [] }, usesDirectoryDefaults: true, createdAt: 1, updatedAt: 1,

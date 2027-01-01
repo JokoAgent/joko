@@ -11,6 +11,8 @@ import * as wire from "@joko/contracts";
 import type { AppController } from "../controller.js";
 import type { PartnerNetworkApi } from "../partner-network-api.js";
 import { PartnerNetworkNavigation, PartnerNetworkPage, PartnerNetworkSection } from "./PartnerNetwork.js";
+import { DEFAULT_SIDEBAR_PARTNER_LIST } from "../sidebar-layout.js";
+import { SidebarPartnerView } from "./SidebarPartnerView.js";
 import type { Translator } from "./types.js";
 import * as imageAttachments from "../image-attachment.js";
 
@@ -34,7 +36,7 @@ function setup() {
     previewPartnerNetwork: vi.fn(async () => create(wire.PreviewPartnerNetworkResponseSchema, {
       room: { ...room, selfId: "" }, link: { id: "link", roomId: "room", state: "active" } })),
     joinPartnerNetwork: vi.fn(async (_request: Partial<wire.JoinPartnerNetworkRequest>) => create(wire.JoinPartnerNetworkResponseSchema, { room: { ...room, joinId: "joined" } })) };
-  const controller = { partnerNetwork: api as unknown as PartnerNetworkApi, state: { effectiveLocale: "en", activeProfile: { id: crypto.randomUUID(), deviceId: "browser", serverId: "authority" }, connectionGeneration: 1 },
+  const controller = { partnerNetwork: api as unknown as PartnerNetworkApi, state: { route: { kind: "session" }, effectiveLocale: "en", activeProfile: { id: crypto.randomUUID(), deviceId: "browser", serverId: "authority" }, connectionGeneration: 1 },
     listPartners: vi.fn(async () => ({ partners: [] })), navigate: vi.fn() } as unknown as AppController;
   return { api, controller, rows };
 }
@@ -85,6 +87,29 @@ describe("Shared conversation UI receipts", () => {
     expect(f.controller.navigate).not.toHaveBeenCalled();
     expect(f.api.getPartnerNetwork).not.toHaveBeenCalled();
     expect(f.api.joinPartnerNetwork).not.toHaveBeenCalled();
+  });
+
+  it("keeps Partner reply previews scoped to visible network rooms and never fetches denied conversations for avatars", async () => {
+    const f = setup();
+    f.api.listPartnerNetwork.mockResolvedValue(create(wire.ListPartnerNetworkResponseSchema, { rooms: [
+      { ...room, unread: true }, { ...room, id: "denied", name: "Restricted", availability: "denied", unread: true },
+      { ...room, id: "hidden", name: "Removed room", removedFromList: true, unread: true }
+    ] }));
+    const render = (collapsedAvatars: boolean) => <SidebarPartnerView.Provider value={{
+      ...DEFAULT_SIDEBAR_PARTNER_LIST, compact: true, collapsed: true, collapsedAvatars
+    }}><PartnerNetworkNavigation controller={f.controller} onClose={vi.fn()} /></SidebarPartnerView.Provider>;
+    const view = await mount(render(false));
+    const labels = () => [...view.element.querySelectorAll(".partner-group-directory-row strong")].map(node => node.textContent);
+    expect(labels()).toEqual(["Shared room"]);
+    expect(view.element.querySelector(".partner-compact small")?.textContent).toContain("Nova");
+    await act(async () => view.root.render(render(true)));
+    expect(labels().sort()).toEqual(["Restricted", "Shared room"]);
+    expect(view.element.querySelectorAll(".partner-strip .partner-group-directory-row[title]")).toHaveLength(2);
+    const restricted = view.element.querySelector('[title="Restricted"]')!;
+    expect(restricted.textContent).not.toContain("Nova");
+    expect(restricted.querySelector(".partner-group-unread")).toBeNull();
+    expect(f.api.getPartnerNetwork).not.toHaveBeenCalled();
+    expect(f.api.managePartnerNetwork).not.toHaveBeenCalled();
   });
 
   it("keeps the sidebar recovery action when every room is hidden and retires it with the original API", async () => {

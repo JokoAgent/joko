@@ -52,6 +52,7 @@ describe("durable UI preferences", () => {
       },
       sidebarOwnerLayouts: {
         "orchestrator-a": {
+          partnerList: { compact: true, icons: true, collapsed: true, collapsedAvatars: false },
           projectFilter: ["target-a"],
           manualProjectOrder: ["target-b", "target-a"],
           manualPinnedOrder: ["session-b", "session-a"],

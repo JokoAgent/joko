@@ -9,6 +9,8 @@ import type { AppController } from "../controller.js";
 import { emptySnapshot, type PartnerProfileView } from "../model.js";
 import { DEFAULT_UI_PREFERENCES } from "../local-state.js";
 import { PartnerGroupPage, PartnerGroupsNavigation, PartnerGroupsSection } from "./PartnerGroups.js";
+import { DEFAULT_SIDEBAR_PARTNER_LIST } from "../sidebar-layout.js";
+import { SidebarPartnerView } from "./SidebarPartnerView.js";
 import * as imageAttachments from "../image-attachment.js";
 import * as partnerAvatar from "../partner-avatar.js";
 import { sha256HexSync } from "../web-crypto.js";
@@ -169,6 +171,25 @@ it("identifies a node without group support and rechecks on explicit refresh", a
   expect(f.api.list).toHaveBeenCalledTimes(2);
   expect(host.textContent).toContain(f.group.name);
   expect(host.querySelector('[role="alert"]')).toBeNull();
+});
+
+it("keeps Partner reply previews in the compact group list, includes unread groups when collapsed and opens the original avatar", async () => {
+  const f = fixture();
+  f.setGroups([create(wire.PartnerGroupSummarySchema, { ...f.group, lastMessage: { content: "Reply in the group" } }),
+    create(wire.PartnerGroupSummarySchema, { ...f.group, id: "quiet", name: "Quiet group", unread: false })]);
+  const render = async (collapsedAvatars: boolean) => act(async () => {
+    root.render(<SidebarPartnerView.Provider value={{ ...DEFAULT_SIDEBAR_PARTNER_LIST, compact: true, collapsed: true, collapsedAvatars }}>
+      <PartnerGroupsNavigation controller={f.controller} t={t} onClose={() => undefined} />
+    </SidebarPartnerView.Provider>);
+    await settle();
+  });
+  await render(false);
+  expect(host.querySelector(".partner-compact small")?.textContent).toBe("Reply in the group");
+  expect(host.textContent).not.toContain("Quiet group");
+  await render(true);
+  expect(host.querySelectorAll(".partner-strip .partner-group-directory-row")).toHaveLength(2);
+  await act(async () => host.querySelector<HTMLButtonElement>('.partner-group-directory-row[title="Quiet group"]')!.click());
+  expect(f.controller.navigate).toHaveBeenCalledExactlyOnceWith({ kind: "partners", groupId: "quiet" });
 });
 
 it("keeps the ordinary task navigation current from an empty directory and retires finite reads when hidden", async () => {

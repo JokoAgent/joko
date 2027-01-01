@@ -32,7 +32,7 @@ export function TimelineLinkMenu({ trigger, position, label, onClose, children }
     const Resize = (ownerWindow as Window & { ResizeObserver?: typeof ResizeObserver }).ResizeObserver;
     const resize = Resize === undefined ? undefined : new Resize(measure);
     resize?.observe(menu);
-    const items = (): HTMLButtonElement[] => [...menu.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled)')];
+    const items = (): HTMLButtonElement[] => [...menu.querySelectorAll<HTMLButtonElement>('[role^="menuitem"]:not(:disabled)')];
     (items()[0] ?? menu).focus();
     const outside = (event: Event): void => {
       if (!menu.contains(event.target as Node)) closeRef.current(false);
