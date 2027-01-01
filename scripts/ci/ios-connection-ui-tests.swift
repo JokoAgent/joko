@@ -863,18 +863,31 @@ final class JokoConnectionUITests: XCTestCase {
         let backToTask = app.buttons["Back to Task"].firstMatch
         tapPresentedButton(backToTask)
         reportCheckpoint("12-native-pdf-back-to-task")
-        let composer = taskMessageEditors.firstMatch
-        waitForTaskRead("Original workspace PDF task", composer: composer, timeout: 25)
+        waitForTaskRead("Original workspace PDF task", timeout: 25)
+        // Focus the original task's measured native editor surface. WebKit
+        // can expose the textbox only after focus following a PDF selection.
+        let taskWindows = app.windows.containing(.button, identifier: "task.header.back")
+        let taskWindow = taskWindows.firstMatch
+        let surfaces = taskWindow.descendants(matching: .any).matching(identifier: "task.composer.editor")
+        let surface = surfaces.firstMatch
+        wait(surface, "exists == true AND enabled == true AND hittable == true", timeout: 25)
+        dismissDevelopmentNotice(overlapping: surface.frame, beforeConnectionInput: false)
+        waitForStableLayout(surface, in: taskWindow, requireButton: true)
+        XCTAssertEqual(taskWindows.count, 1)
+        XCTAssertEqual(surfaces.count, 1)
+        XCTAssertEqual(taskWindow.descendants(matching: .any).matching(identifier: "task.header.title").element.label,
+                       "Original workspace PDF task")
         XCTAssertTrue(title.exists, "The original task must still own the PDF paste target.")
         XCTAssertFalse(app.staticTexts["Input requests are temporarily unavailable."].firstMatch.exists)
         reportCheckpoint("12-native-pdf-task-ready")
-        dismissDevelopmentNotice(overlapping: composer.frame, beforeConnectionInput: false)
-        waitForStableLayout(composer, requireButton: true)
-        XCTAssertTrue(title.exists && composer.isEnabled && composer.isHittable,
-                      "The original task must have an active and exposed message editor.")
-        composer.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        surface.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
         reportCheckpoint("12-native-pdf-editor-tapped")
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 10), "The task composer must enter text editing before the paste gesture.")
+        let composer = taskMessageEditors(in: taskWindow).firstMatch
+        waitForTaskRead("Original workspace PDF task", composer: composer, timeout: 25)
+        waitForStableLayout(composer, in: taskWindow, requireButton: true)
+        XCTAssertTrue(title.exists && surface.frame.intersects(composer.frame) && composer.isEnabled && composer.isHittable,
+                      "The original task must have an active and exposed message editor.")
         composer.press(forDuration: 0.8)
         let paste = try XCTUnwrap(visibleTextMenuAction("Paste"), "The system text menu must offer Paste.")
         paste.tap()

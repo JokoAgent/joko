@@ -95,6 +95,7 @@ export interface MobileComposerRichInputProps {
   readonly ownerKey: string;
   readonly placeholder: string;
   readonly selection: MobileComposerSelection;
+  readonly testID?: string;
   readonly theme: MobileComposerRichInputTheme;
 }
 
@@ -167,6 +168,7 @@ export const MobileComposerRichInput = forwardRef<MobileComposerRichInputHandle,
     ownerKey,
     placeholder: defaultPlaceholder,
     selection,
+    testID,
     theme
   }, forwardedRef) {
     const [holdAvailable, setHoldAvailable] = useState(false);
@@ -552,7 +554,7 @@ export const MobileComposerRichInput = forwardRef<MobileComposerRichInputHandle,
       }
     }, [applyAcceptedDocument, cancelPendingImagePaste, inject, locale, maxHeight, ownerKey, runtimeConfig, startHeartbeat]);
 
-    return <View collapsable={false} style={[
+    return <View collapsable={false} testID={testID} style={[
       styles.frame,
       bordered && styles.bordered,
       { backgroundColor: theme.background, borderColor: theme.border, height }

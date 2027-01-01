@@ -9951,6 +9951,7 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
           style={[styles.composerInput, { color: colors.ink, height: composerHeight.visibleHeight }]} />
           : <MobileComposerRichInput key={`task-rich-${draftIdentityKey ?? "none"}`}
             ref={composerInputRef} accessibilityLabel={mobileMessage(locale, "composer.taskMessage")}
+            testID={composerOwnerReady && composerPasteEditable ? "task.composer.editor" : undefined}
             commandPaletteOpen={runtimeCommandPaletteVisible}
             holdToTalk={{
               enabled: voiceSurfaceActive && composerPasteEditable && !workerReadOnly && !partnerCall?.active
