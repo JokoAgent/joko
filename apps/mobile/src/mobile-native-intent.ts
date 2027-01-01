@@ -1,4 +1,4 @@
-import type { MobileTaskLinkNavigation } from "./mobile-task-link-navigation";
+import type { MobileConversationNavigation } from "./mobile-task-link-navigation";
 import type { MobileState } from "./mobile-client";
 import type { MobileHomeSearchMatch } from "./home-navigation";
 import { timelineRows } from "./timeline";
@@ -27,7 +27,8 @@ export interface MobileNativeIntentClaim {
   readonly sequence: number;
   readonly fingerprint: string;
   readonly intent: MobileNativeIntent;
-  readonly taskLink?: MobileTaskLinkNavigation;
+  readonly taskLink?: MobileConversationNavigation;
+  readonly notification?: true;
 }
 
 export type MobileNativeIntentRecovery =
@@ -201,11 +202,20 @@ export class MobileNativeIntentDelivery {
   #pending: MobileNativeIntentClaim | undefined;
   #sequence = 0;
 
-  offer(value: unknown, now = Date.now(), taskLink?: MobileTaskLinkNavigation): boolean {
-    const intent = parseMobileNativeIntent(value);
+  offer(value: unknown, now = Date.now(), source?: MobileConversationNavigation | "notification"): boolean {
+    let intent = parseMobileNativeIntent(value);
     if (intent === undefined) return false;
-    if (taskLink && (intent.kind !== "session" || taskLink.url !== value || intent.profileId !== taskLink.destination.profileId
-      || intent.sessionId !== taskLink.destination.sessionId || intent.serverId !== taskLink.destination.serverId)) return false;
+    const taskLink = source === "notification" ? undefined : source;
+    if (taskLink) {
+      const { destination } = taskLink;
+      if (taskLink.url !== value) return false;
+      if ("groupId" in destination) {
+        if (intent.kind !== "group" || !intent.position || intent.groupId !== destination.groupId || intent.serverId !== destination.serverId) return false;
+        // The local profile is captured at the tap, never supplied by a public group address.
+        intent = { ...intent, profileId: destination.profileId };
+      } else if (intent.kind !== "session" || intent.profileId !== destination.profileId
+        || intent.sessionId !== destination.sessionId || intent.serverId !== destination.serverId) return false;
+    }
     const fingerprint = mobileNativeIntentFingerprint(intent);
     if (intent.kind === "focus" && (this.#active !== undefined || this.#pending !== undefined)) return false;
     const latest = this.#pending ?? this.#active;
@@ -213,7 +223,8 @@ export class MobileNativeIntentDelivery {
     if (!taskLink && latest === undefined && this.#lastCompleted?.fingerprint === fingerprint
       && now - this.#lastCompleted.at >= 0
       && now - this.#lastCompleted.at <= mobileNativeIntentDuplicateWindowMilliseconds) return false;
-    const claim = Object.freeze({ sequence: ++this.#sequence, fingerprint, intent, ...(taskLink ? { taskLink } : {}) });
+    const claim = Object.freeze({ sequence: ++this.#sequence, fingerprint, intent, ...(taskLink ? { taskLink } : {}),
+      ...(source === "notification" ? { notification: true as const } : {}) });
     this.#latestSequence = claim.sequence;
     this.#pending = claim;
     return true;

@@ -3,7 +3,6 @@ import { Code, ConnectError } from "@connectrpc/connect";
 import * as wire from "@joko/contracts";
 import { expect, it, vi } from "vitest";
 import { sha256HexSync } from "./web-crypto.js";
-import { verifyNetworkMessageLink } from "./network-message-link.js";
 import { networkNoticeMatches, PartnerNetworkNotices } from "./partner-network-notifications.js";
 import type { ControllerState } from "./controller.js";
 
@@ -49,10 +48,10 @@ it("resolves a read reply by its exact membership, root and position without usi
   const link = { serverId: "original", groupId: "network:join:room", position: {
     messageId: reply.id, threadRootId: reply.threadRootId, sequence: reply.sequence
   } };
-  const open = () => verifyNetworkMessageLink(api, "original", link, scope.signal);
-  await expect(verifyNetworkMessageLink(api, "other", link, scope.signal)).resolves.toBe(false);
+  const open = () => wire.readNetworkMessageLink(api, "original", link, scope.signal);
+  await expect(wire.readNetworkMessageLink(api, "other", link, scope.signal)).resolves.toBeUndefined();
   expect(api.listPartnerNetwork).not.toHaveBeenCalled();
-  await expect(open()).resolves.toBe(true);
+  await expect(open()).resolves.toEqual(room);
   expect(api.getPartnerNetwork).toHaveBeenCalledWith({ roomId: "room", joinId: "join", history: { selection: {
     case: "window", value: { threadRootId: "thread", aroundMessageId: reply.id, limit: 1 }
   } } }, { signal: scope.signal });
@@ -66,10 +65,10 @@ it("resolves a read reply by its exact membership, root and position without usi
     if (change === "deleted") page.entries[0]!.message!.deleted = true;
     if (change === "reader") next.snapshot!.room!.selfId = "elsewhere";
     api.getPartnerNetwork.mockResolvedValueOnce(next);
-    await expect(open()).resolves.toBe(false);
+    await expect(open()).resolves.toBeUndefined();
   }
   api.getPartnerNetwork.mockImplementationOnce(async () => { scope.abort(); return response(); });
-  await expect(open()).resolves.toBe(false);
+  await expect(open()).resolves.toBeUndefined();
 });
 
 it("baselines existing messages, suppresses the visible main timeline and opens a followed original thread once", async () => {

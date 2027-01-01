@@ -5,7 +5,7 @@ import {
   useWindowDimensions, View, type FlatListProps, type NativeScrollEvent
 } from "react-native";
 import { AppState } from "./mobile-app-state";
-import { resolveSparseProfile, pairedTaskMessageLabel, taskMessageSourceLabel, readTaskMessageSource } from "@joko/contracts";
+import { resolveSparseProfile, pairedTaskMessageLabel, taskMessageSourceLabel, readTaskMessageSource, readNetworkMessageLink } from "@joko/contracts";
 import { SafeAreaProvider, SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
 import { MobileAdaptiveWindowProvider, useMobileAdaptiveWindow } from "./MobileAdaptiveWindow";
 import { MobileNavigationFrame } from "./MobileNavigationFrame";
@@ -440,8 +440,8 @@ import { MobileDeviceAuthorizationReview } from './MobileDeviceAuthorizationRevi
 import { DevicePeerWakeStatus, QueueDeliveryMode } from "@joko/contracts";
 import { useMobileDeviceWake } from "./mobile-device-wake";
 import { MobileRemoteDesktopScreen, type MobileRemoteDesktopLifecycleHandler } from "./MobileRemoteDesktopScreen";
-import { planMobileTaskLink, taskLocationAvailable, taskLocationSelected, type MobileTaskPath,
-  type MobileTaskLinkNavigation } from "./mobile-task-link-navigation";
+import { planMobileGroupLink, planMobileTaskLink, taskLocationAvailable, taskLocationSelected, type MobileTaskPath,
+  type MobileConversationNavigation } from "./mobile-task-link-navigation";
 import { MobileConversationLinksProvider } from "./MobileConversationLinks";
 import { MobileTaskSettingsLink } from "./mobile-task-settings-link";
 import { parseTaskSettingsLink } from "@joko/contracts";
@@ -865,7 +865,7 @@ export function App() {
   const externalNavigationRevisionRef = useRef(0);
   if (nativeIntentDeliveryRef.current === null) nativeIntentDeliveryRef.current = new MobileNativeIntentDelivery();
   if (externalIntentFenceRef.current === null) externalIntentFenceRef.current = new MobileExternalIntentFence();
-  const offerNativeUrl = useCallback((url: string, taskLink?: MobileTaskLinkNavigation): boolean => {
+  const offerNativeUrl = useCallback((url: string, source?: MobileConversationNavigation | "notification"): boolean => {
     try {
       const incoming = parseDeviceLink(url);
       externalNavigationRevisionRef.current++;
@@ -908,7 +908,7 @@ export function App() {
       return false;
     }
     const intent = parseMobileNativeIntent(url);
-    if (intent !== undefined && nativeIntentDeliveryRef.current!.offer(url, Date.now(), taskLink)) {
+    if (intent !== undefined && nativeIntentDeliveryRef.current!.offer(url, Date.now(), source)) {
       setDeviceReview(undefined);
       externalNavigationRevisionRef.current++;
       externalIntentFenceRef.current!.offerNative(intent);
@@ -1037,7 +1037,7 @@ export function App() {
       if (mobileDiagnostics.snapshot.enabled) void mobileDiagnostics.flush().catch(() => undefined);
     }, 2_000);
     const removeLinking = installMobileNativeIntentLinking(Linking, offerNativeUrl);
-    void mobilePush.start(offerNativeUrl, lifecycle.transportForeground);
+    void mobilePush.start(url => offerNativeUrl(url, "notification"), lifecycle.transportForeground);
     mobilePush.handleAppStateChange(AppState.currentState);
     return () => {
       appMountedRef.current = false;
@@ -1074,7 +1074,8 @@ export function App() {
       return;
     }
     nativeIntentExecutingRef.current = true;
-    const history = claim.intent.kind === "session" && claim.intent.messageId !== undefined
+    const history = (claim.intent.kind === "session" && claim.intent.messageId !== undefined)
+      || (claim.intent.kind === "group" && claim.intent.position !== undefined)
       ? new AbortController() : undefined;
     let messagePage: { readonly profileId: string | undefined; readonly sessionId: string | undefined } | undefined;
     let groupSelection: MobilePartnerGroupSelection | undefined;
@@ -1097,7 +1098,17 @@ export function App() {
         if (position) {
           const api = client.partnerNetworkApi();
           if (!api) throw new Error("The group owner is unavailable.");
-          groupNotice = await loadNetworkNotice(api, groupId, position);
+          if (claim.notification) {
+            groupNotice = await loadNetworkNotice(api, groupId, position);
+            return;
+          }
+          const serverId = claim.intent.kind === "group" ? claim.intent.serverId : undefined;
+          const activeServer = client.state.node?.serverId;
+          if (!serverId || !activeServer || !history) throw new Error("Missing group link source.");
+          nativeIntentHistoryRef.current = history;
+          const room = await readNetworkMessageLink(api, activeServer, { serverId, groupId, position }, history.signal);
+          if (!room || client.partnerNetworkApi()?.ownerKey !== api.ownerKey) throw new Error("Group message unavailable.");
+          groupNotice = { ownerKey: api.ownerKey, room, position };
           return;
         }
         const profileId = client.state.activeProfileId; if (!profileId) throw new Error("The group owner is unavailable.");
@@ -1119,7 +1130,8 @@ export function App() {
       showPage: next => {
         if (next === "task") {
           const destination = claim.taskLink?.destination;
-          setTaskPath(destination?.previous && taskLocationSelected(client.state, destination) ? destination : undefined);
+          setTaskPath(destination && "previous" in destination && destination.previous && taskLocationSelected(client.state, destination)
+            ? destination : undefined);
         }
         if (next === "task" && history && !messagePage) {
           nativeIntentHistoryRef.current = history;
@@ -1269,7 +1281,7 @@ export function App() {
   const cardSourceKey = page === "task" ? client.taskHeaderSourceKey() : undefined;
   const backLink = page === "task" && taskPath?.previous && !remoteDesktopEntry && foreground && !updates.prompt && !updates.forced
     ? planMobileTaskLink(state, taskPath) : undefined;
-  const visitLink = (link: MobileTaskLinkNavigation): boolean => {
+  const visitLink = (link: MobileConversationNavigation): boolean => {
     if (!cardSourceKey || client.taskHeaderSourceKey() !== cardSourceKey || !taskLocationSelected(client.state, link.source)
       || !taskLocationAvailable(client.state, link.destination) || AppState.currentState !== "active") return false;
     if (link.destination === link.source) return offerNativeUrl(link.url, link);
@@ -1285,8 +1297,9 @@ export function App() {
     return true;
   };
   const openConversation = (href: string): boolean => {
-    if (href.startsWith("joko://partner-group/")) return offerNativeUrl(href);
-    const plan = planMobileTaskLink(client.state, taskPath, href);
+    const plan = href.startsWith("joko://partner-group/")
+      ? planMobileGroupLink(client.state, taskPath, href)
+      : planMobileTaskLink(client.state, taskPath, href);
     return plan !== undefined && visitLink(plan);
   };
   const taskSettings = page === "task" && foreground && !updates.forced && !updates.prompt && !remoteDesktopEntry
@@ -1348,7 +1361,7 @@ export function App() {
             || !cardSourceKey || client.taskHeaderSourceKey() !== cardSourceKey || latest.activeProfileId !== state.activeProfileId
             || !latest.owner?.sessions.some(row => row.sessionId === source)) return false;
           if (target.kind === "settings") return taskSettings?.open(value) === true;
-          if (target.kind === "groupMessage") return latest.node?.serverId === target.link.serverId && offerNativeUrl(value);
+          if (target.kind === "groupMessage") return latest.node?.serverId === target.link.serverId && openConversation(value);
           const link = mobileCardTaskLink(target, latest.activeProfileId, latest.saved);
           return link !== undefined && offerNativeUrl(link);
         }}>

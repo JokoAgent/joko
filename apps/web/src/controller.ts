@@ -11,7 +11,7 @@ import { DeviceKind, equalSetupProviderReview, SetupMcpCredentialOfferSchema, Se
   SetupBuiltinCredentialOfferSchema, SetupBuiltinCredentialSchema, SetupBuiltinCredentialTransferState,
   SetupPluginCredentialOfferSchema, SetupPluginCredentialSchema, SetupPluginCredentialTransferState, setupPluginCredentialId,
   SetupProviderCredentialOfferSchema, SetupProviderCredentialTransferState,
-  SetupSshEnrollmentState, SetupSshHostSchema, parseConversationLink, parseNetworkMessageLink, taskLinkSourceProfileId } from '@joko/contracts';
+  SetupSshEnrollmentState, SetupSshHostSchema, parseConversationLink, parseNetworkMessageLink, readNetworkMessageLink, taskLinkSourceProfileId } from '@joko/contracts';
 import { translate } from "./i18n.js";
 import { currentHistoryForkTarget } from "./message-history-fork.js";
 import { createConnectTransport } from '@joko/connection-transport';
@@ -149,7 +149,7 @@ import { offlineCreationTargetKey, offlineDialogueBackendKey, offlineDialogueDes
 import type { DelayedNewSessionDraft } from "./new-session-flow.js";
 import { sessionDraftSurface } from "./session-draft-surface.js";
 import { isSessionApplicationWindow, openSessionWindowFallback, validSessionWindowId } from "./session-window-navigation.js";
-import { networkLinkRoute, verifyNetworkMessageLink } from "./network-message-link.js";
+import { networkLinkRoute } from "./network-message-link.js";
 import { partnerApplicationWindowIdentity, partnerWindowMatchesProfile } from "./partner-window-navigation.js";
 import { emptySnapshot } from "./model.js";
 import { visionBridgeToastStore } from "./vision-bridge-toast-store.js";
@@ -2044,7 +2044,7 @@ export function useAppController(pane?: RemotePartnerPaneInput): AppController {
       else if (owner.messageLink !== undefined) {
         const link = parseNetworkMessageLink(owner.messageLink);
         if (!link || link.groupId !== owner.conversationId
-          || !await verifyNetworkMessageLink(gateway.partnerNetworkApi(), profile.serverId, link, abort.signal)) {
+          || !await readNetworkMessageLink(gateway.partnerNetworkApi(), profile.serverId, link, abort.signal)) {
           throw new Error(translate(resolveLocalePreference(preferencesRef.current.locale, systemLocale), "timeline.referenceUnavailable"));
         }
         if (!current()) return;
@@ -6053,7 +6053,7 @@ export function useAppController(pane?: RemotePartnerPaneInput): AppController {
       const verify = async (gateway: OrchestratorGateway, snapshot: AppSnapshot) => {
         if (!available()) throw unavailable();
         validatePartnerSourceOwner(profile, snapshot);
-        if (!await verifyNetworkMessageLink(gateway.partnerNetworkApi(), profile.serverId, link, scope) || !available()) throw unavailable();
+        if (!await readNetworkMessageLink(gateway.partnerNetworkApi(), profile.serverId, link, scope) || !available()) throw unavailable();
       };
       if (fixed || newWindow) {
         const desktop = window.jokoDesktop, generation = gatewayGenerationRef.current;

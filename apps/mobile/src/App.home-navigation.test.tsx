@@ -2,7 +2,7 @@
 import { act, createElement, forwardRef, useContext, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type ComponentProps, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { create } from "@bufbuild/protobuf";
-import { ExtraDirectoryAccess, ListProjectDirectoriesResponseSchema, projectSymbols } from "@joko/contracts";
+import { ExtraDirectoryAccess, GetPartnerNetworkResponseSchema, ListProjectDirectoriesResponseSchema, projectSymbols } from "@joko/contracts";
 import { GetProjectCreationReviewResponseSchema, ProjectClonePhase, ProjectCreationDraftSchema, ProjectImportFailure,
   ProjectImportJobSchema, ProjectImportState } from "@joko/contracts";
 import type { MobileProjectApi, MobileProjectCreationApi } from "./mobile-projects";
@@ -3278,6 +3278,52 @@ describe("actual Task Home navigation composition", () => {
     expect(host.querySelector('[data-testid="home-list"]')).not.toBeNull();
     expect(replayPairedNewTaskDraft).toHaveBeenCalledTimes(2);
     expect(replayPairedNewTaskDraft.mock.calls[1]![0].aborted).toBe(false);
+  });
+
+  it("saves the original draft before following a read group reply and keeps a failed save on the task", async () => {
+    const url = "joko://partner-group/network%3Ajoin%3Aroom?server=node&message=reply&sequence=301&thread=thread";
+    state = { ...state, node: { serverId: "node", displayName: "Node", version: "1", apiVersion: "v1", health: 1, pairingEnabled: true },
+      saved: [{ profileId: "profile", origin: "http://localhost:4318", serverId: "node", connectionId: homeConnectionId,
+        deviceId: "phone", displayName: "Node", credentialState: "available", automatic: false, pendingOperations: [] }] };
+    const room = create(PartnerNetworkRoomSchema, { id: "room", joinId: "join", selfId: "me", hostServerId: "host", name: "Team",
+      state: "active", availability: "available", latestSequence: 301n, readSequence: 301n, revision: 1n,
+      members: [{ id: "me", kind: "human", state: "joined" }] });
+    const reply = { id: "reply", sequence: 301n, threadRootId: "thread", authorId: "me", text: "My original reply" };
+    const thread = { id: "thread", sequence: 27n, threadRootId: "", text: "Project room" };
+    const get = vi.fn(async (request: { history?: unknown; afterSequence?: bigint }) => create(GetPartnerNetworkResponseSchema,
+      { snapshot: request.history ? { room, history: { anchorSequence: 301n, threadRoot: thread, entries: [{ message: reply }] } }
+        : { room, readingAfterSequence: request.afterSequence, messages: [thread, reply] } }));
+    const list = vi.fn(async () => ({ rooms: [room] }));
+    client.partnerNetworkApi.mockReturnValue({ ownerKey: "profile", listPartnerNetwork: list,
+      getPartnerNetwork: get } as unknown as import("./mobile-partner-network").MobilePartnerNetworkApi);
+    onTestFinished(() => { client.partnerNetworkApi.mockReset(); });
+    select.mockImplementation(async sessionId => {
+      state = { ...state, selectedId: sessionId, detail: create(SnapshotSchema, { ...state.owner!, timeline: [
+        create(EventSchema, { eventId: "event", identity: { sessionId }, cursor: { generation: 1n, sequence: 1n }, payload: { kind: {
+          case: "messageCompleted", value: { messageId: "sent", role: MessageRole.ASSISTANT,
+            blocks: [{ content: { case: "text", value: url } }] } } } })
+      ] }) };
+    });
+    await act(async () => root.render(createElement(App)));
+    await press("Open task Alpha");
+    const follow = () => press("Follow " + message("markdown.messageLink"));
+    draftFlush.mockClear().mockRejectedValueOnce(new Error("Draft storage failed"));
+    await follow();
+    expect(draftFlush).toHaveBeenCalledWith(expect.objectContaining({ profileId: "profile", sessionId: "current" }));
+    expect(host.textContent).toContain("Draft storage failed");
+    expect(get).not.toHaveBeenCalled();
+    let release!: () => void;
+    draftFlush.mockImplementationOnce(() => new Promise<void>(resolve => { release = resolve; }));
+    newTaskFlush.mockClear();
+    await follow();
+    expect(get).not.toHaveBeenCalled();
+    await act(async () => release());
+    expect(newTaskFlush.mock.invocationCallOrder[0]).toBeLessThan(get.mock.invocationCallOrder[0]!);
+    expect(get).toHaveBeenCalledWith({ roomId: "room", joinId: "join", history: { selection: { case: "window",
+      value: { aroundMessageId: "reply", threadRootId: "thread", limit: 1 } } } }, expect.anything());
+    expect(get).toHaveBeenCalledWith(expect.objectContaining({ threadRootId: "thread", afterSequence: 300n }), expect.anything());
+    expect(host.textContent).toContain("My original reply");
+    expect(connectSaved).not.toHaveBeenCalled();
   });
 
   it("returns through nested body links after flushing each draft and retires the path on Home", async () => {

@@ -1,6 +1,6 @@
 import { create } from "@bufbuild/protobuf";
 import { EventSchema, MessageRole } from "@joko/contracts";
-import { planMobileTaskLink, taskLocationAvailable, taskLocationSelected } from "./mobile-task-link-navigation";
+import { planMobileGroupLink, planMobileTaskLink, taskLocationAvailable, taskLocationSelected } from "./mobile-task-link-navigation";
 import type { MobileState } from "./mobile-client";
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
@@ -502,6 +502,29 @@ describe("mobile native-intent execution", () => {
       messageId: "message-1",
       messageEventId: "event-1"
     });
+  });
+
+  it("keeps a copied group reply separate from a tapped system alert and pins both ends of a task visit", () => {
+    const url = "joko://partner-group/network%3Ajoin%3Aroom?server=B&message=reply&sequence=301&thread=thread";
+    const saved = ["A", "B"].map(key => ({ profileId: "p" + key, serverId: key, connectionId: "c" + key,
+      deviceId: "d" + key, credentialState: "available" }));
+    const current = { saved, activeProfileId: "pA", selectedId: "task", status: "connected",
+      owner: { sessions: [{ sessionId: "task" }] }, node: { serverId: "A" } } as unknown as MobileState;
+    const planned = planMobileGroupLink(current, undefined, url)!;
+    const copied = new MobileNativeIntentDelivery();
+    expect(copied.offer(url.replace("reply", "different"), 1, planned)).toBe(false);
+    expect(copied.offer(url, 2, planned)).toBe(true);
+    const claim = copied.take()!;
+    expect(claim.notification).toBeUndefined();
+    expect(claim.intent).toMatchObject({ kind: "group", serverId: "B", profileId: "pB", groupId: "network:join:room" });
+    expect(taskLocationSelected(current, planned.source)).toBe(true);
+    const changed = { ...current, saved: current.saved.map(profile => ({ ...profile, connectionId: "replacement" })) };
+    expect(taskLocationSelected(changed, planned.source)).toBe(false);
+    expect(taskLocationAvailable(changed, planned.destination)).toBe(false);
+    expect(planMobileGroupLink({ ...current, saved: current.saved.slice(0, 1) }, undefined, url)).toBeUndefined();
+    const alert = new MobileNativeIntentDelivery();
+    expect(alert.offer(url, 1, "notification")).toBe(true);
+    expect(alert.take()?.notification).toBe(true);
   });
 
   it("binds task drill-down to the original pairing on both computers and ignores a replaced return target", async () => {
