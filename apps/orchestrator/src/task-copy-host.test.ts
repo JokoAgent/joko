@@ -111,14 +111,14 @@ async function startSourceServer(input: {
           authorization,
           signal: context.signal
         })) {
+          // The source renews its lease per host chunk. Delay between those
+          // chunks, never several times while holding a single source yield.
+          if (chunk.offset > 0n && input.chunkDelayMs) await delay(input.chunkDelayMs, context.signal);
           const sliceSize = 32 * 1024;
           for (let offset = 0; offset < chunk.content.length; offset += sliceSize) {
             context.signal.throwIfAborted();
             if (input.stallAfterChunk !== undefined && chunkCounter === input.stallAfterChunk.chunkIndex) {
               await waitWithSignal(input.stallAfterChunk.gate, context.signal);
-            }
-            if (input.chunkDelayMs && input.chunkDelayMs > 0) {
-              await delay(input.chunkDelayMs, context.signal);
             }
             const slice = chunk.content.subarray(offset, offset + sliceSize);
             chunkCounter += 1;
@@ -136,13 +136,17 @@ async function startSourceServer(input: {
   await new Promise<void>(resolve => server.listen(0, "127.0.0.1", () => resolve()));
   const address = server.address();
   if (!address || typeof address === "string") throw new Error("Failed to bind test source server.");
-  const close = () => new Promise<void>(resolve => server.close(() => resolve()));
+  const close = () => new Promise<void>(resolve => {
+    server.close(() => resolve());
+    server.closeAllConnections();
+  });
   cleanups.push(close);
   return { origin: `http://127.0.0.1:${address.port}`, close };
 }
 
 function createFakeSessionHost(input: {
   readonly source: NodeHarness;
+  readonly sessionBytes?: number;
   readonly destination?: NodeHarness;
   readonly onImport?: (operationId: string, targetId: string, signal?: () => void) => Promise<void>;
 }): SessionHost {
@@ -157,7 +161,7 @@ function createFakeSessionHost(input: {
       assertWorkspaceIdle: async () => undefined
     }),
     exportPortableSession: async ({ expiresAt }: { readonly expiresAt?: number }) => {
-      const payload = Buffer.alloc(96 * 1024, 0x61);
+      const payload = Buffer.alloc(input.sessionBytes ?? 96 * 1024, 0x61);
       const blob = await source.artifacts.ingestBytes(payload, {
         mimeType: "application/vnd.joko.session",
         fileName: "session.jshare",
@@ -215,7 +219,9 @@ describe("TaskCopyHost progress, liveness, and cancellation settlement", () => {
     const destination = await createNodeHarness("dst-progress");
     await writeFile(join(source.workspaceDir, "notes.txt"), "progressing workspace payload\n".repeat(400));
 
-    const sourceSessionHost = createFakeSessionHost({ source });
+    // At least four 256 KiB host chunks, even when the file stream coalesces
+    // reads. Three 90 ms intervals exceed the original 240 ms idle budget.
+    const sourceSessionHost = createFakeSessionHost({ source, sessionBytes: 4 * 256 * 1024 });
     const destSessionHost = createFakeSessionHost({ source, destination });
     const idleTimeoutMs = 240;
     const sourceHost = new TaskCopyHost({
@@ -259,7 +265,9 @@ describe("TaskCopyHost progress, liveness, and cancellation settlement", () => {
     expect(elapsedMs).toBeGreaterThan(idleTimeoutMs);
     expect(receipt.operationId).toBe(operationId);
     expect(receipt.task.sessionId).toBe(`imported-${operationId}`);
-    expect(observedProgress.some(item => item.state === "transferring" && item.bytesTransferred > 0 && item.bytesTransferred < item.totalBytes)).toBe(true);
+    const partials = observedProgress.filter(item => item.state === "transferring"
+      && item.bytesTransferred > 0 && item.bytesTransferred < item.totalBytes);
+    expect(new Set(partials.map(item => item.bytesTransferred)).size).toBeGreaterThanOrEqual(2);
     const finalStatus = destHost.status(operationId, destination.owner);
     expect(finalStatus.receipt?.operationId).toBe(operationId);
     expect(finalStatus.progress).toMatchObject({
