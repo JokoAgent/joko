@@ -497,11 +497,17 @@ describe("mounted Partner collaboration product chain", () => {
     });
   }
 
-  mountedIt("reviews settings between two paired computers and returns to the original partner for deletion", { timeout: 120_000 }, async () => {
+  mountedIt.each(["create", "update"] as const)("reviews settings between two paired computers and returns to the original partner for deletion (%s)", { timeout: 120_000 }, async mode => {
     fixture = await RealPiSystemFixture.start({ webDirectory: requiredEnvironment("JOKO_MOUNTED_WEB_DIR"), enableInternalServer: true });
     const destination = fixture;
     const prepareTarget = async () => {
       const second = await destination.pair("Destination owner");
+      if (mode === "create") {
+        const { directory } = await second.clients.partner.getPartnerDirectory({});
+        await second.clients.partner.updatePartnerDefaults({ expectedDirectoryRevision: directory!.revision, capabilities: {
+          modelChain: [{ backendId: "pi", providerId: REAL_PI_PROVIDER_ID, modelId: REAL_PI_MODEL_ID, fastMode: false }],
+          permissionMode: PermissionMode.ASK, planMode: false } });
+      }
       const other = await createPartner(destination, second, "Morgan", "mint-crane");
       return { second, other };
     };
@@ -528,13 +534,16 @@ describe("mounted Partner collaboration product chain", () => {
         name: "Reports", description: "Summarize weekly results", body: "Read the totals.", enabled: false })
     ]);
     await page.goto(`${destination.baseUrl}/#/partners`, { waitUntil: "domcontentloaded" });
-    await pairMountedNode(page, destination, "Workstation");
+    const pair = async (node: RealPiSystemFixture) => {
+      const local = node === destination;
+      await pairMountedNode(page, node, local ? "Workstation" : "Studio");
+      await page.locator(partnerCard(local ? other.partnerId : original.partnerId)).waitFor();
+    };
     const entry = (id: string) => page.locator(`.sidebar-partners [data-sidebar-partner-id="${id}"] .partner-group-directory-row`);
-    await page.locator(partnerCard(other.partnerId)).waitFor();
-    await entry(other.partnerId).waitFor();
+    await pair(mode === "create" ? source : destination);
+    await entry(mode === "create" ? original.partnerId : other.partnerId).waitFor();
     await page.reload({ waitUntil: "domcontentloaded" });
-    await pairMountedNode(page, source, "Studio");
-    await page.locator(partnerCard(original.partnerId)).waitFor();
+    await pair(mode === "create" ? destination : source);
     await entry(other.partnerId).waitFor();
     await entry(original.partnerId).click({ button: "right" });
     const transfer = "Copy settings to another computer";
@@ -553,37 +562,58 @@ describe("mounted Partner collaboration product chain", () => {
       });
       await Promise.all([accepted, press(name)]);
     };
-    await review.getByRole("combobox").click();
-    await page.getByRole("option", { name: "Morgan · " + other.partnerId, exact: true }).click();
-    await confirm("Save", "Morgan");
-    await review.getByText(/^Settings saved on /u).waitFor();
-    const updated = await targetProfile();
-    expect(updated).toMatchObject({ partnerId: target.partnerId, canonicalSessionId: target.canonicalSessionId, homeTargetId: target.homeTargetId,
-      displayName: "Morgan", identitySource: current.identitySource, description: "Cross-node review", gender: PartnerGender.FEMALE,
-      allowSchedulerFollow: false, capabilities: target.capabilities });
-    const context = async () => (await to.getPartnerMemoryPreferences({ partnerId: other.partnerId })).preferences!;
-    const skills = async () => (await to.listPartnerSkills({ partnerId: other.partnerId, limit: 50 })).skills;
+    let recipientId = other.partnerId;
+    if (mode === "create") {
+      await press("Create a partner");
+      const draft = page.getByRole("dialog", { name: "Create a partner", exact: true });
+      expect(await draft.locator("input[required]").inputValue()).toBe("Aster");
+      await draft.getByRole("button", { name: "Invite partner", exact: true }).click();
+      await review.getByText(/^Settings saved on /u).waitFor();
+      const recipients = (await to.listPartners({})).partners.filter(row => row.displayName === "Aster");
+      expect(recipients).toHaveLength(1);
+      const recipient = recipients[0]!;
+      expect(recipient).toMatchObject({ description: current.description, identitySource: current.identitySource,
+        gender: PartnerGender.FEMALE, allowSchedulerFollow: false, usesDirectoryDefaults: true,
+        capabilities: { permissionMode: PermissionMode.ASK } });
+      expect(recipient.partnerId).not.toBe(current.partnerId);
+      expect(required(recipient.canonicalSessionId, "new task")).not.toBe(current.canonicalSessionId);
+      expect(required(recipient.homeTargetId, "new Home")).not.toBe(current.homeTargetId);
+      recipientId = recipient.partnerId;
+    } else {
+      await review.getByRole("combobox").click();
+      await page.getByRole("option", { name: "Morgan · " + other.partnerId, exact: true }).click();
+      await confirm("Save", "Morgan");
+      await review.getByText(/^Settings saved on /u).waitFor();
+      const updated = await targetProfile();
+      expect(updated).toMatchObject({ partnerId: target.partnerId, canonicalSessionId: target.canonicalSessionId, homeTargetId: target.homeTargetId,
+        displayName: "Morgan", identitySource: current.identitySource, description: "Cross-node review", gender: PartnerGender.FEMALE,
+        allowSchedulerFollow: false, capabilities: target.capabilities });
+    }
+    const context = async () => (await to.getPartnerMemoryPreferences({ partnerId: recipientId })).preferences!;
+    const skills = async () => (await to.listPartnerSkills({ partnerId: recipientId, limit: 50 })).skills;
     const [initialContext, initialSkills] = await Promise.all([context(), skills()]);
     expect(initialContext.userContext).toBe("");
     expect(initialSkills).toHaveLength(0);
-    await press("Review connections and switches");
-    await review.getByText(/Prefer follow-up on scheduled tasks/u).waitFor();
-    await confirm("Apply these settings", other.partnerId);
-    await review.getByText("Connection and switch changes saved.", { exact: true }).waitFor();
-    expect(await targetProfile()).toMatchObject({ allowSchedulerFollow: true, capabilities: target.capabilities });
-    await press("Review user context");
-    await review.getByText("Review the weekly release together.", { exact: true }).waitFor();
-    await confirm("Replace user context", other.partnerId);
-    await review.getByText("User context saved for the destination partner.", { exact: true }).waitFor();
-    expect((await context()).userContext).toBe("Review the weekly release together.");
+    if (mode === "update") {
+      await press("Review connections and switches");
+      await review.getByText(/Prefer follow-up on scheduled tasks/u).waitFor();
+      await confirm("Apply these settings", other.partnerId);
+      await review.getByText("Connection and switch changes saved.", { exact: true }).waitFor();
+      expect(await targetProfile()).toMatchObject({ allowSchedulerFollow: true, capabilities: target.capabilities });
+      await press("Review user context");
+      await review.getByText("Review the weekly release together.", { exact: true }).waitFor();
+      await confirm("Replace user context", other.partnerId);
+      await review.getByText("User context saved for the destination partner.", { exact: true }).waitFor();
+      expect((await context()).userContext).toBe("Review the weekly release together.");
+    }
     await press("Review personal skills");
     await review.locator("summary").filter({ hasText: "Reports (reports)" }).click();
     await review.getByText("Read the totals.", { exact: true }).waitFor();
-    await confirm("Apply skill changes", other.partnerId);
+    await confirm("Apply skill changes", recipientId);
     await review.getByText(/^Confirmed changes/u).waitFor();
     const [copied] = await skills();
     expect(copied).toMatchObject({ slug: "reports", enabled: false });
-    expect((await to.readPartnerSkill({ partnerId: other.partnerId, skillId: copied!.id })).skill!.body.trim()).toBe("Read the totals.");
+    expect((await to.readPartnerSkill({ partnerId: recipientId, skillId: copied!.id })).skill!.body.trim()).toBe("Read the totals.");
     await review.getByRole("button", { name: "Close", exact: true }).click();
     await review.waitFor({ state: "detached" });
     await entry(original.partnerId).click({ button: "right" });
@@ -596,6 +626,10 @@ describe("mounted Partner collaboration product chain", () => {
     const [remainingSource, remainingDestination] = await Promise.all([sourceProfile(), targetProfile()]);
     expect(remainingSource.canonicalSessionId).toBe(original.canonicalSessionId);
     expect(remainingDestination.canonicalSessionId).toBe(other.canonicalSessionId);
+    if (mode === "create") {
+      expect(remainingDestination.revision).toEqual(target.revision);
+      expect((await context()).userContext).toBe("");
+    }
   });
 
   mountedIt("follows a group question from an ordinary Pi task and labels the original reply without a task link", { timeout: 120_000 }, async () => {
