@@ -937,7 +937,8 @@ it("drops a late preview on link edits and on backgrounding, and refuses an expi
 
 it("refreshes hidden mobile groups on conflict and restores the selected revision without opening or reading the room", async () => {
   const f = fixture();
-  const hidden = create(contract.PartnerNetworkRoomSchema, { ...f.room, availability: "available", joinId: "home", removedFromList: true, unread: true });
+  const hidden = create(contract.PartnerNetworkRoomSchema, { ...f.room, availability: "available", joinId: "home", removedFromList: true,
+    unread: true, notifications: create(contract.PartnerNetworkNotificationsSchema, { mode: "all", inherited: true }) });
   let current = hidden;
   const list = async () => create(contract.ListPartnerNetworkResponseSchema, { rooms: [
     current, { ...hidden, id: "left", name: "No access", availability: "denied" },
@@ -971,6 +972,8 @@ it("refreshes hidden mobile groups on conflict and restores the selected revisio
   expect(dialog.textContent).toContain("No hidden groups");
   await click("Close", dialog);
   expect(document.body.textContent).toContain("Renamed · Unread");
+  expect(current.notifications).toMatchObject({ mode: "all", inherited: true });
+  expect(current.unread).toBe(true);
   expect(read).not.toHaveBeenCalled();
   expect(f.send).not.toHaveBeenCalled();
 });
