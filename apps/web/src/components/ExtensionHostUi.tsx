@@ -578,19 +578,19 @@ export function ExtensionBodyDisplay({ children, t, presentation, disabled, plug
   const clientId = isMessage ? presentation.message.clientId : presentation.tool.clientId;
   const enabled = !!scope?.session && !disabled && scope.entries.length > 0;
   useEffect(() => { setPicked(undefined); }, [scope?.owner, enabled, clientId, position]);
-  if (!scope?.session || !enabled) return <>{children}</>;
-  const choices = scope.entries.flatMap(extension => extension.hostUi.contributions
+  const choices = enabled ? scope.entries.flatMap(extension => extension.hostUi.contributions
     .filter(item => item.position === position && !item.status && !item.invokesTool && matches(item, target))
-    .map(item => ({ extension, item, key: JSON.stringify([scope.owner, clientId, extension.id, extension.revision.toString(), item.contributionId]) })));
-  if (!choices.length) return <>{children}</>;
+    .map(item => ({ extension, item, key: JSON.stringify([scope.owner, clientId, extension.id, extension.revision.toString(), item.contributionId]) }))) : [];
   const active = choices.find(choice => choice.key === picked?.key);
+  // Keep the original body in the same React slot as display choices arrive
+  // or are withdrawn. Remounting it would discard a native text selection.
   return <>
-    <select className="extension-host-display" aria-label={t("extensions.hostUi.display")} value={active?.key ?? ""}
+    {choices.length > 0 && <select className="extension-host-display" aria-label={t("extensions.hostUi.display")} value={active?.key ?? ""}
       onChange={event => setPicked(event.target.value ? { key: event.target.value, document: event.currentTarget.ownerDocument } : undefined)}>
       <option value="">{t("extensions.hostUi.original")}</option>
       {choices.map(({ extension, item, key }) => <option key={key} value={key}>{item.title} · {extension.name}</option>)}
-    </select>
-    {active && picked ? <HostPage key={active.key} ownerDocument={picked.document} placement={{ kind: "contribution", id: active.item.contributionId }}
+    </select>}
+    {active && picked && scope?.session ? <HostPage key={active.key} ownerDocument={picked.document} placement={{ kind: "contribution", id: active.item.contributionId }}
       controller={scope.controller} extension={active.extension} session={scope.session} presentation={presentation} dismiss={() => setPicked(undefined)} t={t} />
       : children}
   </>;

@@ -1389,7 +1389,14 @@ describe("mounted Extension Library main-view bridge", () => {
         await reply.hover();
         // Hover can reveal controls while the original timeline is still restoring.
         // Confirm both visible carets on the same text node before one real drag.
-        const ready = await page.waitForFunction(async ({ selector, answer, text }) => {
+        // The installed Playwright polls truthiness synchronously. An async
+        // predicate would hand it a truthy Promise even for an unstable frame.
+        const frames = await page.evaluateHandle(() => ({
+          previous: undefined as { node: Node; start: number; end: number; y: number } | undefined
+        }));
+        const ready = await page.waitForFunction(({ selector, answer, text, frames }) => {
+          const previous = frames.previous;
+          frames.previous = undefined;
           const replies = document.querySelectorAll(selector);
           const body = replies[0];
           if (replies.length !== 1 || !body?.isConnected || body.textContent !== answer) return false;
@@ -1409,11 +1416,10 @@ describe("mounted Extension Library main-view bridge", () => {
             };
             if (start < end && hits(start, left) && hits(end, right)) return { start, end, y };
           };
-          const first = measure();
-          if (!first) return false;
-          await new Promise(requestAnimationFrame);
           const next = measure();
-          if (!next || next.start !== first.start || next.end !== first.end || next.y !== first.y) return false;
+          if (!next) return false;
+          frames.previous = { node, ...next };
+          if (previous?.node !== node || next.start !== previous.start || next.end !== previous.end || next.y !== previous.y) return false;
           window.getSelection()!.removeAllRanges();
           // Keep the original text node alive in the handle. Re-querying after a
           // task transition could silently inspect a replacement at identical bounds.
@@ -1428,7 +1434,7 @@ describe("mounted Extension Library main-view bridge", () => {
             };
           };
           return { position: next, sample };
-        }, { selector, answer, text: " Pi plugin " });
+        }, { selector, answer, text: " Pi plugin ", frames }).finally(() => frames.dispose());
         try {
           const drag = await ready.evaluate(value => value && value.position);
           if (!drag) throw new Error("Missing the exact original Pi reply carets.");
@@ -1447,6 +1453,7 @@ describe("mounted Extension Library main-view bridge", () => {
           await page.mouse.up();
           const released = await sampleFrame();
           const trace = JSON.stringify({ drag, pressed: pressed.state, extended: extended.state, released: released.state });
+          expect(pressed.state, trace).toMatchObject({ connected: true, inReply: true, collapsed: true, from: 8, to: 8 });
           expect(extended.text, trace).toBe(" Pi plugin ");
           expect(released.text, trace).toBe(" Pi plugin ");
         } finally { await ready.dispose(); }

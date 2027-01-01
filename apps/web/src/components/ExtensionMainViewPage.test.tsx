@@ -153,7 +153,7 @@ describe("Extension main view", () => {
     const render = async (generation: bigint, enabled = true) => {
       await act(async () => root.render(<ExtensionHostUiScope controller={controller} t={t} enabled={enabled}
         session={{ id: "owner", generation } as SessionView}>
-        <ExtensionBodyDisplay t={t} presentation={{ message }}>Original answer</ExtensionBodyDisplay>
+        <ExtensionBodyDisplay t={t} presentation={{ message }}><p data-reply="">Original answer</p></ExtensionBodyDisplay>
         <ExtensionBodyDisplay t={t} presentation={{ message: { ...message, role: "user" } }}>User</ExtensionBodyDisplay>
         <ExtensionBodyDisplay t={t} presentation={{ tool }} plugin="other">Other tool</ExtensionBodyDisplay>
         <ExtensionBodyDisplay t={t} presentation={{ tool }} plugin="sample">Correct tool</ExtensionBodyDisplay>
@@ -163,7 +163,18 @@ describe("Extension main view", () => {
       </ExtensionHostUiScope>));
       await settle();
     };
-    await render(4n);
+    await render(4n, false);
+    const original = document.querySelector("[data-reply]")!.firstChild!;
+    const selection = document.getSelection()!;
+    selection.setBaseAndExtent(original, 8, original, 15);
+    for (const enabled of [true, false, true]) {
+      await render(4n, enabled);
+      expect(document.querySelectorAll("select")).toHaveLength(enabled ? 2 : 0);
+      expect(document.querySelector("[data-reply]")!.firstChild).toBe(original);
+      expect(selection.anchorNode).toBe(original);
+      expect(selection.toString()).toBe(" answer");
+    }
+    selection.removeAllRanges();
     expect(document.body.textContent).toContain("Original answer");
     expect(document.querySelectorAll("select")).toHaveLength(2);
     expect(document.body.textContent?.match(/Only assistant/g)).toHaveLength(1);
