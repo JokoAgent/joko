@@ -1375,9 +1375,9 @@ describe("mounted Extension Library main-view bridge", () => {
         const reply = page.locator(selector);
         await page.evaluate(() => document.fonts.ready.then(() => undefined));
         await reply.click({ trial: true });
-        // After navigation the virtual row can be replaced between resolving a
-        // Playwright element handle and using it. Resolve and select in one turn.
-        expect(await page.evaluate(({ selector, answer, text }) => {
+        // A programmatic range leaves the contenteditable focused. Start the
+        // actual selection in the reply so Chromium transfers focus as usual.
+        const drag = await page.evaluate(({ selector, answer, text }) => {
           const replies = document.querySelectorAll(selector);
           const body = replies[0];
           if (replies.length !== 1 || !body?.isConnected || body.textContent !== answer) {
@@ -1388,13 +1388,20 @@ describe("mounted Extension Library main-view bridge", () => {
           const range = document.createRange();
           range.setStart(node, left);
           range.setEnd(node, left + text.length);
-          if (!range.getBoundingClientRect().width) throw new Error("Original Pi reply is not rendered.");
-          const selection = window.getSelection()!;
-          selection.removeAllRanges();
-          selection.addRange(range);
-          body.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
-          return selection.toString();
-        }, { selector, answer, text: " Pi plugin " })).toBe(" Pi plugin ");
+          const box = range.getBoundingClientRect();
+          if (!box.width || range.getClientRects().length !== 1) throw new Error("Original Pi reply is not rendered on one line.");
+          window.getSelection()!.removeAllRanges();
+          return { start: box.left, end: box.right, y: box.top + box.height / 2 };
+        }, { selector, answer, text: " Pi plugin " });
+        await page.mouse.move(drag.start, drag.y);
+        await page.mouse.down();
+        await page.mouse.move(drag.end, drag.y, { steps: 6 });
+        await page.mouse.up();
+        expect(await reply.evaluate(body => {
+          const selection = body.ownerDocument.getSelection();
+          return selection?.rangeCount === 1 && body.contains(selection.getRangeAt(0).commonAncestorContainer)
+            ? selection.toString() : undefined;
+        })).toBe(" Pi plugin ");
       };
       await selectSnippet();
       const inspect = page.getByRole("button", { name: "Inspect selected reply" });
