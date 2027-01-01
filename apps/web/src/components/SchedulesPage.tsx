@@ -1,3 +1,4 @@
+import { sameWorktreeRemovalSummary } from "../worktree-removal-preflight.js";
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { resolveModelSpeed } from "../model-speed.js";
 import { extraDirectoryAccessChoices } from "../extra-directory-access.js";
@@ -1755,9 +1756,7 @@ export function sameScheduleDeletionPreview(left: ScheduleDeletionPreview, right
   return left.inflightCount === right.inflightCount
     && left.generatedSessionIds.length === right.generatedSessionIds.length
     && left.generatedSessionIds.every((sessionId, index) => sessionId === right.generatedSessionIds[index])
-    && left.worktreeRemoval.clean === right.worktreeRemoval.clean
-    && left.worktreeRemoval.dirty === right.worktreeRemoval.dirty
-    && left.worktreeRemoval.unknown === right.worktreeRemoval.unknown;
+    && sameWorktreeRemovalSummary(left.worktreeRemoval, right.worktreeRemoval);
 }
 
 export function runScheduleAction(runAction: RunAction, key: string, action: () => Promise<void>): Promise<void> {

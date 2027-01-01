@@ -19,6 +19,7 @@ export interface WorktreeRemovalPreflightSummary {
   /** Includes checkouts with a pending Git operation. */
   readonly dirty: number;
   readonly gitOperationCount?: number;
+  readonly checkoutStates?: Readonly<Record<string, WorktreeRemovalPreflight>>;
   readonly unknown: number;
   readonly activeBoundScheduleCount?: number;
   readonly activeBoundScheduleNames?: readonly string[];
@@ -88,18 +89,34 @@ export function prefetchWorktreeRemovalPreflight(
 export async function summarizeWorktreeRemovalPreflights(
   ownerId: string,
   sessionIds: readonly string[],
-  readPreview: WorktreeRemovalPreviewReader
+  readPreview: WorktreeRemovalPreviewReader,
+  review: "initial" | "fresh" = "fresh"
 ): Promise<WorktreeRemovalPreflightSummary> {
   const uniqueSessionIds = [...new Set(sessionIds)];
+  // A dirty checkout may enter a merge before the user confirms deletion.
+  if (review === "fresh") for (const id of uniqueSessionIds) preflightCache.delete(cacheKey(ownerId, id));
   const results = await Promise.all(uniqueSessionIds.map((sessionId) =>
     resolveWorktreeRemovalPreflight(ownerId, sessionId, readPreview)
   ));
   return Object.freeze({
+    checkoutStates: Object.freeze(Object.fromEntries(uniqueSessionIds.map((id, i) => [id, results[i]!]))),
     clean: results.filter((result) => result === "clean").length,
     dirty: results.filter((result) => result === "dirty" || result === "git-operation").length,
     gitOperationCount: results.filter((result) => result === "git-operation").length,
     unknown: results.filter((result) => result === "unknown").length
   });
+}
+
+export function sameWorktreeRemovalSummary(
+  left: WorktreeRemovalPreflightSummary,
+  right: WorktreeRemovalPreflightSummary
+): boolean {
+  const previous = left.checkoutStates ?? {};
+  const next = right.checkoutStates ?? {};
+  return left.clean === right.clean && left.dirty === right.dirty && left.unknown === right.unknown
+    && (left.gitOperationCount ?? 0) === (right.gitOperationCount ?? 0)
+    && Object.keys(previous).length === Object.keys(next).length
+    && Object.entries(previous).every(([id, state]) => next[id] === state);
 }
 
 export function resetWorktreeRemovalPreflightCache(): void {

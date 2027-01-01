@@ -4,6 +4,7 @@ import {
   peerWorktreeArchiveBlocker,
   prefetchWorktreeRemovalPreflight,
   resetWorktreeRemovalPreflightCache,
+  sameWorktreeRemovalSummary,
   resolveWorktreeRemovalPreflight,
   summarizeWorktreeRemovalPreflights,
   summarizeSessionArchivePreflights
@@ -31,7 +32,25 @@ describe("worktree removal preflight", () => {
     const selection = ["dirty", "merge", "merge", "clean"];
     const expected = { dirty: 2, clean: 1, gitOperationCount: 1, unknown: 0 };
     expect(await summarizeSessionArchivePreflights(selection, read)).toMatchObject(expected);
-    expect(await summarizeWorktreeRemovalPreflights("owner", selection, read)).toEqual(expected);
+    expect(await summarizeWorktreeRemovalPreflights("owner", selection, read)).toEqual({
+      ...expected, checkoutStates: { dirty: "dirty", merge: "git-operation", clean: "clean" }
+    });
+  });
+
+  test("rechecks the original checkouts before deletion even inside the dirty prefetch interval", async () => {
+    let merging = "";
+    const read = vi.fn(async (id: string) => ({ hasWorktree: true, dirty: true, gitOperation: id === merging }));
+    await resolveWorktreeRemovalPreflight("owner", "a", read);
+    const initial = await summarizeWorktreeRemovalPreflights("owner", ["a", "b"], read, "initial");
+    expect(read).toHaveBeenCalledTimes(2);
+    merging = "a";
+    const first = await summarizeWorktreeRemovalPreflights("owner", ["a", "b"], read);
+    expect(read).toHaveBeenCalledTimes(4);
+    expect(sameWorktreeRemovalSummary(initial, first)).toBe(false);
+    merging = "b";
+    const second = await summarizeWorktreeRemovalPreflights("owner", ["a", "b"], read);
+    expect(sameWorktreeRemovalSummary(first, second)).toBe(false);
+    expect(sameWorktreeRemovalSummary(second, await summarizeWorktreeRemovalPreflights("owner", ["b", "a"], read))).toBe(true);
   });
 
   test("bounds stalled archive queries and aborts their original reader", async () => {
@@ -81,7 +100,8 @@ describe("worktree removal preflight", () => {
       "owner",
       ["clean", "dirty", "unknown", "dirty"],
       read
-    )).toEqual({ clean: 1, dirty: 1, gitOperationCount: 0, unknown: 1 });
+    )).toEqual({ clean: 1, dirty: 1, gitOperationCount: 0, unknown: 1,
+      checkoutStates: { clean: "clean", dirty: "dirty", unknown: "unknown" } });
     expect(read).toHaveBeenCalledTimes(3);
     expect(await resolveWorktreeRemovalPreflight("owner", "unknown", read)).toBe("unknown");
     expect(read).toHaveBeenCalledTimes(4);

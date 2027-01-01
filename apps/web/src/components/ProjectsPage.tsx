@@ -4,7 +4,7 @@ import { Code, ConnectError } from "@connectrpc/connect";
 import { Archive, FileInput, FolderKanban, FolderPlus, Menu, Pencil, Pin, Plus, ScanSearch, Shield, ShieldAlert, Trash2 } from "lucide-react";
 import type { AppController } from "../controller.js";
 import type { AppSnapshot, ExtraDirectoryView, SessionView, TargetDraft, TargetView, WorkspaceView } from "../model.js";
-import type { WorktreeRemovalPreflightSummary } from "../worktree-removal-preflight.js";
+import { sameWorktreeRemovalSummary, type WorktreeRemovalPreflightSummary } from "../worktree-removal-preflight.js";
 import { sidebarOwnerLayoutFor } from "../sidebar-layout.js";
 import { projectSupportsResourceDiscovery } from "../resource-capabilities.js";
 import { extraDirectoryAccessChoices, validExtraDirectoryPath } from "../extra-directory-access.js";
@@ -375,7 +375,7 @@ function DeleteProjectDialog({ target, workspace, sessions, prepareSessionRemova
     const displayed = preflight;
     if (displayed === undefined) return;
     const refreshed = await loadPreflight();
-    if (refreshed === undefined || !sameRemovalSummary(displayed, refreshed)) return;
+    if (refreshed === undefined || !sameWorktreeRemovalSummary(displayed, refreshed)) return;
     onDelete(deleteWorkspace, true);
   };
   return <Modal danger open={target !== undefined} title={t("projects.deleteTitle", { name: target?.name ?? "" })} description={t("projects.deleteBody")} size="small" onClose={close}><div className="delete-dialog">
@@ -420,8 +420,4 @@ function ExtraDirectoryDialog({ accessChoices, t, onClose, onSave }: { readonly 
       </div>
     </form>
   </Modal>;
-}
-
-function sameRemovalSummary(left: WorktreeRemovalPreflightSummary, right: WorktreeRemovalPreflightSummary): boolean {
-  return left.clean === right.clean && left.dirty === right.dirty && left.unknown === right.unknown;
 }

@@ -207,6 +207,7 @@ import { useDedicatedHardwareCollaborationCatalog,
 import {
   peerWorktreeArchiveBlocker,
   prefetchWorktreeRemovalPreflight,
+  sameWorktreeRemovalSummary,
   summarizeWorktreeRemovalPreflights,
   summarizeSessionArchivePreflights,
   type WorktreeRemovalPreflightSummary
@@ -3355,19 +3356,20 @@ function ApplicationWorkspace({ controller, initialInspectorSubagentFocusRequest
   };
   const prepareWorktreeRemoval = async (
     sessions: readonly SessionView[],
-    archive = false
+    review: "archive" | "initial" | "fresh" = "fresh"
   ): Promise<WorktreeRemovalPreflightSummary | undefined> => {
     const ownerId = removalOwnerId;
     const current = (): boolean => authenticatedConnectionKey(controllerRef.current.state) === connectionOwner;
     if (ownerId === undefined || !current()) return undefined;
     const requestGeneration = ++removalRequestGenerationRef.current;
-    const preflight = archive ? await summarizeSessionArchivePreflights(
+    const preflight = review === "archive" ? await summarizeSessionArchivePreflights(
       sessions.map((session) => session.id),
       controller.getSessionWorktreeRemovalPreview
     ) : await summarizeWorktreeRemovalPreflights(
       ownerId,
       sessions.map((session) => session.id),
-      controller.getSessionWorktreeRemovalPreview
+      controller.getSessionWorktreeRemovalPreview,
+      review
     );
     if (removalRequestGenerationRef.current !== requestGeneration || !current()) return undefined;
     return preflight;
@@ -3427,7 +3429,7 @@ function ApplicationWorkspace({ controller, initialInspectorSubagentFocusRequest
         });
         if (!allowed) return;
       }
-      const preflight = await prepareWorktreeRemoval(batch, true);
+      const preflight = await prepareWorktreeRemoval(batch, "archive");
       if (preflight === undefined) return;
       if (taskBatch !== undefined || preflight.dirty > 0 || preflight.unknown > 0 || (preflight.activeBoundScheduleCount ?? 0) > 0) {
         setArchiveRemoval({
@@ -3504,7 +3506,7 @@ function ApplicationWorkspace({ controller, initialInspectorSubagentFocusRequest
     const batch = uniqueSessions(sessions);
     if (!batch.length || !connectionOwner || onSettled && selectionFlight) return;
     runAction(`delete-preflight:${batch.map(session => session.id).join(",")}`, async () => {
-      const preflight = await prepareWorktreeRemoval(batch);
+      const preflight = await prepareWorktreeRemoval(batch, "initial");
       if (preflight !== undefined) setDeleteRemoval({ sessions: batch, preflight, owner: connectionOwner, onSettled });
     });
   };
@@ -4771,13 +4773,6 @@ function uniqueSessions(sessions: readonly SessionView[]): readonly SessionView[
     seen.add(session.id);
     return true;
   });
-}
-
-function sameWorktreeRemovalSummary(
-  left: WorktreeRemovalPreflightSummary,
-  right: WorktreeRemovalPreflightSummary
-): boolean {
-  return left.clean === right.clean && left.dirty === right.dirty && left.unknown === right.unknown;
 }
 
 function messageOf(error: unknown, fallback: string): string {

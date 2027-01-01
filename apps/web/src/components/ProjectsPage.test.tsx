@@ -544,6 +544,27 @@ it("deletes each selected project task through its lifecycle operation before de
   expect(view.errors).toEqual([]);
 });
 
+it("requires a fresh project deletion choice when a dirty task enters a Git operation", async () => {
+  const deleteSession = vi.fn(async () => undefined);
+  const deleteTarget = vi.fn(async () => undefined);
+  let gitOperationCount = 0;
+  const prepareSessionRemoval = vi.fn(async () => ({ clean: 0, dirty: 1, gitOperationCount, unknown: 0 }));
+  const view = await mountProjectDeletion({ sessions: [projectTask("task")], deleteSession, deleteTarget, prepareSessionRemoval });
+  await chooseProjectTaskDeletion(view.host, prepareSessionRemoval);
+  gitOperationCount = 1;
+  const confirm = async () => act(async () => {
+    button(required(view.host.querySelector<HTMLElement>("[role='dialog']")), "common.delete").click();
+    await view.settled();
+  });
+  await confirm();
+  expect(deleteSession).not.toHaveBeenCalled();
+  expect(deleteTarget).not.toHaveBeenCalled();
+  expect(view.host.textContent).toContain("session.deleteGitOperationWarning");
+  await confirm();
+  expect(deleteSession).toHaveBeenCalledExactlyOnceWith("task", false);
+  expect(deleteTarget).toHaveBeenCalledOnce();
+});
+
 it("keeps the project when one task lifecycle deletion fails", async () => {
   const first = projectTask("first-task");
   const second = projectTask("second-task");

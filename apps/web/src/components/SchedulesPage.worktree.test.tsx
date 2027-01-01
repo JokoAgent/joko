@@ -167,6 +167,21 @@ describe("Schedule deletion worktree preview", () => {
     expect(dialog.textContent).toContain("Workspace states that could not be verified: 1. Review them before continuing.");
   });
 
+  it("requires another choice when a generated task enters a merge with the same dirty count", async () => {
+    const prepareSessionRemoval = vi.fn()
+      .mockResolvedValueOnce({ clean: 1, dirty: 1, unknown: 0, gitOperationCount: 0 })
+      .mockResolvedValue({ clean: 1, dirty: 1, unknown: 0, gitOperationCount: 1 });
+    const view = await renderDeletion(prepareSessionRemoval);
+    const dialog = await view.openDeleteDialog();
+    await act(async () => radioWithText(dialog, "Delete tasks").click());
+    await act(async () => findButton(dialog, "Delete schedule").click());
+    await vi.waitFor(() => expect(dialog.textContent).toContain("Git operations or unresolved conflicts"));
+    expect(view.deleteSchedule).not.toHaveBeenCalled();
+    await act(async () => findButton(dialog, "Delete schedule").click());
+    await vi.waitFor(() => expect(view.deleteSchedule).toHaveBeenCalledExactlyOnceWith("schedule-one", "delete"));
+    expect(prepareSessionRemoval).toHaveBeenCalledTimes(3);
+  });
+
   it("stops deletion when the confirmation preview changes and requires confirmation of the new state", async () => {
     const initial = { clean: 2, dirty: 0, unknown: 0 } as const;
     const changed = { clean: 1, dirty: 1, unknown: 0 } as const;
