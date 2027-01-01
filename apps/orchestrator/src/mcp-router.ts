@@ -386,10 +386,19 @@ interface StoredMcpCatalog {
   readonly servers: readonly StoredMcpServer[];
 }
 
+class ExpiredMcpSession extends Error {
+  constructor(status: number) {
+    super(`MCP session expired (HTTP ${status}). The request was not replayed. Check whether the operation completed before retrying.`);
+  }
+}
+
 interface Runtime {
   readonly serverId: string;
   readonly generation: number;
-  readonly connection: McpClientConnection;
+  connection: McpClientConnection;
+  readonly assertCredentialsCurrent?: () => void;
+  expired?: boolean;
+  recovery?: Promise<void>;
   readonly tools: readonly McpToolDescriptor[];
   latestAppTools?: AppToolCatalog;
   state: McpServerState;
@@ -1249,9 +1258,10 @@ export class McpRouter {
     // A deleted or replaced catalog entry must not invalidate an immutable
     // bridge snapshot that is still referenced by a live Pi runtime.
     const generation = input.expectedGeneration ?? this.#requireServer(input.serverId).generation;
+    await this.#recoverIfExpired(input.serverId, generation, input.signal);
     const runtime = this.#requireRuntime(input.serverId, generation);
     if (!runtime.tools.some((tool) => tool.name === input.toolName)) throw new Error("MCP tool is not part of the fenced discovery snapshot.");
-    const result = await runtime.connection.callTool(input.toolName, input.arguments ?? {}, input.signal);
+    const result = await this.#callRuntimeTool(runtime, input.toolName, input.arguments ?? {}, input.signal);
     return this.#normalizeResult(result, "MCP tool result").value;
   }
 
@@ -1664,8 +1674,9 @@ export class McpRouter {
       let adoptDispatchedImages: (() => void) | undefined;
       let confirmMemoryRead: ((output: unknown) => void) | undefined;
       if (bridgeProvider === undefined) {
-        const runtime = this.#requireRuntime(input.serverId, serverGeneration);
         const targetRevision = this.#store.getTarget(session.targetId).revision;
+        if (!input.appCall) await this.#recoverIfExpired(input.serverId, serverGeneration, input.signal);
+        const runtime = this.#requireRuntime(input.serverId, serverGeneration);
         const context = { sessionId: session.id, targetId: session.targetId, generation: input.generation, requestIdentity, requestBodyHash };
         const guard = (): SessionDescriptor => {
           assertDelegated?.();
@@ -1717,7 +1728,7 @@ export class McpRouter {
               const response = await client.request(request, CallToolResultSchema, requestOptions); guard();
               raw = { ...response, isError: response.isError ?? false };
             }
-          } else { guard(); raw = await runtime.connection.callTool(input.toolName, input.arguments ?? {}, input.signal); }
+          } else { guard(); raw = await this.#callRuntimeTool(runtime, input.toolName, input.arguments ?? {}, input.signal); }
           guard();
           if (appCapture !== undefined) {
             await appCapture.complete({ ...raw, content: [...raw.content] }).catch(() => undefined);
@@ -3051,7 +3062,47 @@ export class McpRouter {
     };
   }
 
-  async #start(server: StoredMcpServer, assertCurrent?: () => void): Promise<void> {
+  async #callRuntimeTool(runtime: Runtime, name: string, args: Readonly<Record<string, unknown>>, signal?: AbortSignal): Promise<McpCallResult> {
+    const connection = runtime.connection;
+    try {
+      return await connection.callTool(name, args, signal);
+    } catch (error) {
+      if (error instanceof ExpiredMcpSession && !signal?.aborted && runtime.connection === connection)
+        await this.#recoverExpired(runtime);
+      // Only a new, independently authorized call may use the new session.
+      throw error;
+    }
+  }
+
+  async #recoverIfExpired(serverId: string, generation: number, signal?: AbortSignal): Promise<void> {
+    signal?.throwIfAborted();
+    const runtime = this.#runtime(serverId, generation);
+    if (!runtime?.expired) return;
+    await this.#recoverExpired(runtime);
+    signal?.throwIfAborted();
+  }
+
+  async #recoverExpired(runtime: Runtime): Promise<void> {
+    const { serverId, generation, connection } = runtime;
+    const server = this.#servers.get(serverId);
+    if (!server?.input.enabled || server.generation !== generation || this.#runtime(serverId, generation) !== runtime) return;
+    if (runtime.recovery) return runtime.recovery;
+    const assertCurrent = () => {
+      if (this.#servers.get(serverId) !== server || this.#runtime(serverId, generation) !== runtime)
+        throw new Error("The expired MCP session was retired.");
+      runtime.assertCredentialsCurrent?.();
+    };
+    runtime.expired = true;
+    const recovery = this.#start(server, assertCurrent, runtime).catch(() => {
+      // The descriptor retains the startup failure. The caller receives the original tool error.
+    });
+    runtime.recovery = recovery;
+    await recovery;
+    runtime.recovery = undefined;
+    if (runtime.connection !== connection) await connection.close().catch(() => undefined);
+  }
+
+  async #start(server: StoredMcpServer, assertCurrent?: () => void, replacing?: Runtime): Promise<void> {
     this.#states.set(server.input.id, { state: "starting", generation: server.generation });
     const credentials: Record<string, string> = {};
     let connection: McpClientConnection | undefined;
@@ -3070,8 +3121,14 @@ export class McpRouter {
         ...(assertCurrent === undefined && assertCredentialsCurrent === undefined ? {} : {
           assertCurrent: () => { startupAuthority?.(); assertCredentialsCurrent?.(); }
         }),
-        onClose: () => this.#runtimeClosed(server.input.id, server.generation),
-        onError: (error) => this.#runtimeErrored(server.input.id, server.generation, error)
+        onClose: () => {
+          if (runtime && this.#runtime(runtime.serverId, runtime.generation)?.connection === connection)
+            this.#runtimeClosed(runtime.serverId, runtime.generation);
+        },
+        onError: (error) => {
+          if (runtime && this.#runtime(runtime.serverId, runtime.generation)?.connection === connection && !runtime.recovery)
+            this.#runtimeErrored(runtime.serverId, runtime.generation, error);
+        }
       });
       const app = connection.appConnection?.config.transport === "stdio" ? undefined : connection.appConnection;
       let appToolsChanged = false;
@@ -3090,7 +3147,21 @@ export class McpRouter {
       assertCurrent?.();
       const duplicate = duplicateToolName(tools);
       if (duplicate !== undefined) throw new Error(`MCP server advertised duplicate tool '${duplicate}'.`);
-      runtime = { serverId: server.input.id, generation: server.generation, connection, tools, state: "connected" };
+      if (replacing && appToolCatalogDigest(tools) !== appToolCatalogDigest(replacing.tools))
+        throw new Error("The MCP tool catalog changed while reconnecting. Restart the server to accept the new catalog.");
+      // Other model channels have independent transports bound to this same
+      // grant and catalog. Only replace the expired service connection.
+      if (replacing) {
+        runtime = replacing;
+        runtime.connection = connection;
+        runtime.state = "connected";
+        runtime.expired = false;
+        runtime.error = undefined;
+        runtime.latestAppTools = undefined;
+      } else {
+        runtime = { serverId: server.input.id, generation: server.generation, connection, tools, state: "connected",
+          ...(assertCredentialsCurrent && { assertCredentialsCurrent }) };
+      }
       let group = this.#runtimes.get(server.input.id);
       if (group === undefined) {
         group = new Map();
@@ -3108,7 +3179,8 @@ export class McpRouter {
       await connection?.close().catch(() => undefined);
       const message = this.#redactedError(error);
       const errorCode = error instanceof McpToolDiscoveryError ? error.code : undefined;
-      if (this.#servers.get(server.input.id)?.generation === server.generation) {
+      if (this.#servers.get(server.input.id)?.generation === server.generation
+        && (!replacing || this.#runtime(server.input.id, server.generation) === replacing)) {
         this.#states.set(server.input.id, {
           state: "error",
           generation: server.generation,
@@ -3127,7 +3199,7 @@ export class McpRouter {
   #createAppToolRefresh(runtime: Runtime, app: AppConnection, assertCredentialsCurrent?: () => void): () => void {
     const { serverId, generation } = runtime;
     const isCurrent = () => this.#servers.get(serverId)?.generation === generation
-      && this.#runtime(serverId, generation) === runtime && runtime.state === "connected";
+      && this.#runtime(serverId, generation) === runtime && runtime.connection.appConnection === app && runtime.state === "connected";
     const assertCurrent = () => {
       if (!isCurrent()) throw new Error("The MCP tool catalog runtime retired.");
       assertCredentialsCurrent?.();
@@ -3262,7 +3334,7 @@ export class McpRouter {
 
   #requireRuntime(serverId: string, generation: number): Runtime {
     const runtime = this.#runtime(serverId, generation);
-    if (runtime === undefined || runtime.state !== "connected") throw new Error("MCP server runtime generation is unavailable or fenced.");
+    if (runtime === undefined || runtime.expired || runtime.state !== "connected") throw new Error("MCP server runtime generation is unavailable or fenced.");
     return runtime;
   }
 
@@ -3434,7 +3506,15 @@ export class SdkMcpClientFactory implements McpClientFactory {
           throw new Error("MCP request destination is outside its configured origin.");
         }
         input.assertCurrent?.();
-        return attempt.request(redirect => nativeFetch(url, { ...init, redirect }));
+        const response = await attempt.request(redirect => nativeFetch(url, { ...init, redirect }));
+        // A missing endpoint or an optional GET stream is not a lost session.
+        // The SDK otherwise embeds the response body in its transport error.
+        if (connected && input.config.transport === "streamable_http" && init?.method === "POST"
+          && (response.status === 404 || response.status === 410) && new Headers(init.headers).get("mcp-session-id")) {
+          await response.body?.cancel().catch(() => undefined);
+          throw new ExpiredMcpSession(response.status);
+        }
+        return response;
       };
       const options = { requestInit: { headers, redirect: "error" as const }, fetch };
       transport = input.config.transport === "sse"

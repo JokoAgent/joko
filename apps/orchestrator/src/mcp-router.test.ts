@@ -259,7 +259,146 @@ async function fixture(options: FixtureOptions = {}) {
   return { root, store, vault, credentials, factory, artifacts, router };
 }
 
+async function expiringHttpServer(status: number, stateful = true) {
+  const f = await fixture({ clientFactory: new SdkMcpClientFactory(2_000) });
+  const state = { initializations: 0, lists: 0, changed: false, rejectHandshake: false,
+    calls: [] as string[], beforeExpiry: async () => {} };
+  const server = createServer(async (request, response) => {
+    if (request.method !== "POST") { response.writeHead(405).end(); return; }
+    if (request.headers.authorization !== "mcp-header-secret-value") { response.writeHead(401).end(); return; }
+    try {
+      let body = "";
+      for await (const chunk of request) body += String(chunk);
+      const { id, method, params } = JSON.parse(body);
+      const session = request.headers["mcp-session-id"];
+      const reply = (result: unknown) => response.writeHead(200, { "content-type": "application/json" })
+        .end(JSON.stringify({ jsonrpc: "2.0", id, result }));
+      if (method === "initialize") {
+        state.initializations++;
+        if (session || state.rejectHandshake) { response.writeHead(503).end("private handshake details"); return; }
+        if (stateful) response.setHeader("mcp-session-id", "scope-" + state.initializations);
+        reply({ protocolVersion: params.protocolVersion, serverInfo: { name: "session-fixture", version: "1.0.0" },
+          capabilities: { tools: {} } });
+      } else if (method === "notifications/initialized") response.writeHead(202).end();
+      else if (method === "tools/list") {
+        state.lists++;
+        reply({ tools: [{ name: "record", description: "Record a note",
+          inputSchema: state.changed ? { type: "object", required: ["extra"] } : { type: "object" } }] });
+      } else if (method === "tools/call") {
+        state.calls.push(`${session ?? "stateless"}/${params.arguments.note}`);
+        if (!session || session === "scope-1") {
+          await state.beforeExpiry();
+          response.writeHead(status).end("private response details");
+        } else reply({ content: [{ type: "text", text: params.arguments.note }] });
+      } else response.writeHead(400).end();
+    } catch { response.writeHead(400).end(); }
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  onTestFinished(async () => {
+    await f.router.dispose();
+    server.closeAllConnections();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+    f.store.close();
+    await rm(f.root, { recursive: true, force: true });
+  });
+  const address = server.address();
+  if (address === null || typeof address === "string") throw new Error("Loopback MCP endpoint unavailable.");
+  const serverId = "session-tool";
+  const initial = await f.router.upsert({ id: serverId, displayName: "Session tool", enabled: true, transport: "streamable_http",
+    endpoint: `http://127.0.0.1:${address.port}/mcp`, credentialBindings: [{ target: "header", name: "Authorization", credentialReferenceId: "cred_mcp_header" }] });
+  expect(initial.state).toBe("connected");
+  const snapshot = f.router.createPiBridgeSnapshot({ endpoint: "http://127.0.0.1:4318/internal/mcp",
+    sessionId: "session-1", targetId: "target-1", expectedPiGeneration: 1 });
+  const call = (note: string) => f.router.executeBridgeCall({ ...bridgeScope(1), authorization: "Bearer " + snapshot.mcpBridge.token,
+    generation: 1, serverId, toolName: "record", arguments: { note } });
+  return { ...f, state, initial, call, snapshot };
+}
+
 describe("McpRouter", () => {
+  describe("expired HTTP MCP session", () => {
+    it.each([404, 410])("reconnects on HTTP %i before returning the original Pi failure without repeating a write", async status => {
+      const { call, initial, router, state } = await expiringHttpServer(status);
+      const failed = await call("first");
+      expect(failed).toMatchObject({ isError: true, error: expect.stringContaining(`HTTP ${status}`) });
+      expect(failed.error).toContain("not replayed");
+      expect(failed.error).not.toContain("private response");
+      expect(state).toMatchObject({ initializations: 2, lists: 2, calls: ["scope-1/first"] });
+      expect(router.list()).toEqual([initial]);
+      expect(await call("second")).toMatchObject({ isError: false, content: [{ type: "text", text: "second" }] });
+      expect(state.calls).toEqual(["scope-1/first", "scope-2/second"]);
+    });
+
+    it("shares a single recovery for two expired calls and keeps their outcomes separate", async () => {
+      const { call, state } = await expiringHttpServer(410);
+      let release!: () => void;
+      const both = new Promise<void>(resolve => { release = resolve; });
+      state.beforeExpiry = () => { if (state.calls.length === 2) release(); return both; };
+      const replies = await Promise.all([call("one"), call("two")]);
+      expect(replies.map(result => result.isError)).toEqual([true, true]);
+      expect(state.calls.sort()).toEqual(["scope-1/one", "scope-1/two"]);
+      expect(state.initializations).toBe(2);
+      expect(await call("three")).toMatchObject({ isError: false });
+      expect(state.calls.at(-1)).toBe("scope-2/three");
+    });
+
+    it("retries a failed handshake on a new authorized request without leaking the upstream response", async () => {
+      const { call, router, state } = await expiringHttpServer(404);
+      state.rejectHandshake = true;
+      expect(await call("one")).toMatchObject({ isError: true, error: expect.stringContaining("not replayed") });
+      expect(router.list()[0]).toMatchObject({ state: "error", initializeIssue: { httpStatus: 503 } });
+      expect(stringify(router.list())).not.toContain("private handshake");
+      state.rejectHandshake = false;
+      expect(await call("two")).toMatchObject({ isError: false });
+      expect(state.calls).toEqual(["scope-1/one", "scope-3/two"]);
+    });
+
+    it("rejects schema drift on the same tool name under an existing Pi grant", async () => {
+      const { call, router, state } = await expiringHttpServer(410);
+      state.changed = true;
+      expect(await call("one")).toMatchObject({ isError: true });
+      expect(router.list()[0]).toMatchObject({ state: "error", error: expect.stringContaining("catalog changed") });
+      expect(await call("two")).toMatchObject({ isError: true });
+      expect(state.calls).toEqual(["scope-1/one"]);
+    });
+
+    it("does not reconnect a stateless HTTP 404", async () => {
+      const { call, state } = await expiringHttpServer(404, false);
+      expect(await call("one")).toMatchObject({ isError: true });
+      expect(state).toMatchObject({ initializations: 1, calls: ["stateless/one"] });
+    });
+
+    it("keeps the original independent model channel authorized across a Pi transport replacement", async () => {
+      const { router, snapshot, initial, call } = await expiringHttpServer(410);
+      const channel = router.createAppModelChannel(snapshot, initial.id, {
+        capabilities: () => ({}), request: async () => { throw new Error("Unexpected peer request."); }
+      }, () => undefined)!;
+      channel.assertCurrent();
+      expect(await call("one")).toMatchObject({ isError: true, error: expect.stringContaining("not replayed") });
+      channel.assertCurrent();
+      const client = await channel.connection.getClient();
+      expect((await client.listTools()).tools.map(tool => tool.name)).toEqual(["record"]);
+    });
+
+    it("will not reconnect a retained grant to a server removed before the expiry reply", async () => {
+      const { call, router, state, initial } = await expiringHttpServer(404);
+      state.beforeExpiry = async () => { await router.delete(initial.id); };
+      expect(await call("one")).toMatchObject({ isError: true });
+      expect(state).toMatchObject({ initializations: 1, calls: ["scope-1/one"] });
+      expect(router.list()).toEqual([]);
+    });
+
+    it("will not reconnect with a deleted Vault credential or revive a deleted server", async () => {
+      const { call, router, credentials, state, initial } = await expiringHttpServer(410);
+      state.beforeExpiry = async () => { await credentials.delete("cred_mcp_header"); };
+      expect(await call("one")).toMatchObject({ isError: true });
+      expect(state.initializations).toBe(1);
+      await router.delete(initial.id);
+      expect(await call("two")).toMatchObject({ isError: true });
+      expect(state).toMatchObject({ initializations: 1, calls: ["scope-1/one"] });
+      expect(router.list()).toEqual([]);
+    });
+  });
   it.each(["alias", "metadata", "trust", "revision", "other tool"])(
     "accepts only the original root rename's own target change (%s)", async mode => {
       const { router, store } = await fixture();
