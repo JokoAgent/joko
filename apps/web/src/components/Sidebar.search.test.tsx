@@ -586,13 +586,14 @@ describe("Sidebar progressive conversation search", () => {
     const rendered = await renderSidebar(local, { onSearchRemoteMessages: remote, machineControl: machine });
     const template = rendered.snapshot;
     const base = template.sessions[0]!;
-    const workspace = (id: string) => ({ id: `workspace-${id}`, targetId: id, name: id, kind: "userProject" as const,
-      serverPath: `/${id}`, trusted: true, dirty: false, entries: [] });
+    const first = template.targets[0]!, second = { ...first, id: "target-b", name: "Project B", workspaceId: "workspace-b" };
+    const workspace = (target: typeof first) => ({ id: target.workspaceId, targetId: target.id, name: target.name, kind: "userProject" as const,
+      serverPath: `/${target.id}`, trusted: true, dirty: false, entries: [] });
     const eastSnapshot: AppSnapshot = { ...template,
-      targets: [template.targets[0]!, { ...template.targets[0]!, id: "target-b", name: "Project B" }],
-      workspaces: [workspace("target-a"), workspace("target-b")],
+      targets: [first, second],
+      workspaces: [workspace(first), workspace(second)],
       sessions: [{ ...base, targetId: "target-b" }, { ...base, id: "session-b", projectId: "target-b", name: "Other task" }] };
-    const westSnapshot: AppSnapshot = { ...template, workspaces: [workspace("target-a")] };
+    const westSnapshot: AppSnapshot = { ...template, workspaces: [workspace(first)] };
     const westSource = { profile: west, epoch: remoteSearchEpochs.west, snapshot: westSnapshot };
     await rendered.rerender({ machineControl: { ...machine, liveProjectSources: [
       { profile: east, epoch: remoteSearchEpochs.east, snapshot: eastSnapshot }, westSource
