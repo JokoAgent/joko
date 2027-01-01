@@ -51,7 +51,16 @@ describe("mobile composer rich input HTML", () => {
     });
     expect(html).toContain("default-src 'none'");
     expect(html).toContain("connect-src 'none'");
-    expect(html).toContain("contentEditable = runtime.editable");
+    const { JSDOM } = createRequire(import.meta.url)("jsdom");
+    const page = new JSDOM(html, { runScripts: "dangerously" });
+    try {
+      const editor = page.window.document.getElementById("root");
+      for (const editable of [true, false, true]) {
+        page.window.jokoComposer.setConfig({ editable });
+        expect(editor.contentEditable).toBe(String(editable));
+        expect(editor.getAttribute("aria-disabled")).toBe(String(!editable));
+      }
+    } finally { page.window.close(); }
     expect(html).toContain("compositionstart");
     expect(html).toContain("type: 'composition'");
     expect(html).toContain("root.addEventListener('compositionend', finishComposition)");

@@ -90,6 +90,7 @@ html,body{margin:0;padding:0;background:transparent;overflow:hidden}
   let documentId = initial.documentId;
   let runtime = initial;
   let applying = false;
+  let pendingSelection = null;
   let composing = false;
   let pasteRequestSequence = 0;
   let lastSignature = '';
@@ -126,7 +127,8 @@ html,body{margin:0;padding:0;background:transparent;overflow:hidden}
     root.dataset.placeholder = String(runtime.placeholder || '');
     root.setAttribute('aria-label', String(runtime.accessibilityLabel || runtime.labels.taskMessage));
     root.setAttribute('aria-disabled', runtime.editable ? 'false' : 'true');
-    root.contentEditable = runtime.editable ? 'true' : 'false';
+    const editable = runtime.editable ? 'true' : 'false';
+    if (root.contentEditable !== editable) root.contentEditable = editable;
     const maxHeight = safeInteger(runtime.maxHeight) ? Math.max(${singleLineHeight}, Math.min(4096, runtime.maxHeight)) : 260;
     root.style.maxHeight = maxHeight + 'px';
     reportHeight();
@@ -175,8 +177,10 @@ html,body{margin:0;padding:0;background:transparent;overflow:hidden}
     root.appendChild(fragment);
     lastSignature = JSON.stringify(readSegments());
     applying = false;
-    if (selection && safeInteger(selection.start) && safeInteger(selection.end)) setSelection(selection.start, selection.end);
-    if (focusAfter && runtime.editable) root.focus();
+    // Adding a Range inside an inactive editable also focuses it in WebKit
+    // and Chromium. Only an explicit focus request may restore that range.
+    pendingSelection = selection && safeInteger(selection.start) && safeInteger(selection.end) ? selection : null;
+    if (runtime.editable && (focusAfter || document.activeElement === root)) focusEditor();
     reportHeight();
   };
   const cleanText = (node) => {
@@ -334,8 +338,16 @@ html,body{margin:0;padding:0;background:transparent;overflow:hidden}
       selection.addRange(range);
     } catch (_) {}
   };
+  const focusEditor = () => {
+    if (!runtime.editable) return;
+    const saved = pendingSelection;
+    pendingSelection = null;
+    root.focus();
+    if (saved) setSelection(saved.start, saved.end);
+    else if (!currentSelection()) setSelection(logicalLength(root), logicalLength(root));
+  };
   const reportSelection = () => {
-    if (applying || composing) return;
+    if (applying || composing || document.activeElement !== root) return;
     const selection = currentSelection();
     if (selection) post(Object.assign({ type: 'selection', documentId }, selection));
   };
@@ -413,7 +425,11 @@ html,body{margin:0;padding:0;background:transparent;overflow:hidden}
   root.addEventListener('compositionstart', () => { setComposing(true); });
   root.addEventListener('compositionend', finishComposition);
   root.addEventListener('compositioncancel', finishComposition);
-  root.addEventListener('focus', () => post({ type: 'focus' }));
+  root.addEventListener('focus', () => {
+    // A user tap places its own caret, even after a draft has been restored.
+    pendingSelection = null;
+    post({ type: 'focus' });
+  });
   root.addEventListener('blur', () => { finishComposition(); post({ type: 'blur' }); });
   root.addEventListener('keydown', (event) => {
     if (!runtime.editable) return;
@@ -525,7 +541,7 @@ html,body{margin:0;padding:0;background:transparent;overflow:hidden}
   window.jokoComposer = {
     applyDocument(value, nextDocumentId, selection, focusAfter) { render(value, nextDocumentId, selection, focusAfter === true); },
     blur() { root.blur(); },
-    focus() { if (runtime.editable) { root.focus(); const selection = currentSelection(); if (!selection) setSelection(logicalLength(root), logicalLength(root)); } },
+    focus: focusEditor,
     ping(id) { post({ type: 'pong', id: String(id || '') }); },
     setConfig(value) { setConfig(value || {}); },
   };
