@@ -3192,7 +3192,7 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
         expanded={queueExpanded} onExpandedChange={(expanded) => setQueueExpandedSessionId(expanded ? session.id : undefined)} actionsRef={queueActionsRef} />}
       <div
         className={cx("composer", dragging && "is-dragging", effectiveBashMode && "composer--bash")}
-        aria-busy={submissionKind !== undefined}
+        aria-busy={submissionKind !== undefined || hydratedSession === undefined || !!runtimeCatalogPending && !offline}
         aria-disabled={readOnly}
         onMouseDown={(event) => {
           if (event.button !== 0) return;

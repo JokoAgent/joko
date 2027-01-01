@@ -23,9 +23,13 @@ function readWallpaper(page: Page) {
 
 async function openControls(page: Page, sessionId: string) {
   await page.evaluate(id => { location.hash = "/tasks/" + encodeURIComponent(id); }, sessionId);
+  await page.locator('.timeline[data-timeline-session-id="' + sessionId + '"]').waitFor();
+  // Loading the cold runtime can change the session generation. An inline
+  // control opened against the previous generation is deliberately retired.
   const composer = page.locator(".composer");
   const button = composer.getByRole("button", { name: "Inspect this task", exact: true });
-  await button.click();
+  await page.locator('.composer[aria-busy="false"]').getByRole("button", { name: "Inspect this task", exact: true }).click();
+  await waitFor(() => button.getAttribute("aria-expanded"), value => value === "true", "the original inline task controls");
   const task = composer.frameLocator("iframe[title='Task controls']").locator("#original-task");
   await waitFor(() => task.textContent(), text => text === sessionId, "the original installed plugin task");
   const appearance = (request: Record<string, unknown> = {}) => task.evaluate((_, input) =>
