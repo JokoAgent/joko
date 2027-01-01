@@ -2183,9 +2183,11 @@ describe("Desktop system handoff App boundary", () => {
       hostOrigin: "http://127.0.0.1", state: "active", availability: "available", notifications: { mode: "all" }, revision: 1n,
       members: [{ id: "me", name: "Me", kind: "human", role: "owner", state: "joined" }] });
     const listPartnerNetwork = vi.fn(async () => create(wire.ListPartnerNetworkResponseSchema, { rooms: [room] }));
+    const message = { id: "message", sequence: 311n, text: "Original words", authorName: "Peer", authorId: "peer" };
     const getPartnerNetwork = vi.fn(async (request: MessageInitShape<typeof wire.GetPartnerNetworkRequestSchema>) =>
-      create(wire.GetPartnerNetworkResponseSchema, { snapshot: { room, readingAfterSequence: request.afterSequence,
-        messages: [{ id: "message", sequence: 311n, text: "Original words", authorName: "Peer", authorId: "peer" }] } }));
+      create(wire.GetPartnerNetworkResponseSchema, { snapshot: request.history
+        ? { room, history: { anchorSequence: 311n, entries: [{ message }] } }
+        : { room, readingAfterSequence: request.afterSequence, messages: [message] } }));
     const partnerNetwork = { listPartnerNetwork, getPartnerNetwork, recordViewedRoom: vi.fn(async () => {}) } as unknown as AppController["partnerNetwork"];
     const groupMessage = { kind: "groupMessage", groupId: "network:host:room", profileId: "profile-a", serverId: "server-a",
       deviceId: "device-a", connectionGeneration: 7, messageId: "message", sequence: "311", threadRootId: "" } as const;

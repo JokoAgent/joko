@@ -1,3 +1,5 @@
+import { partnerGroupAvatarPhoto } from "@joko/contracts";
+import { desktopJpegSize } from "./desktop-jpeg.js";
 import type { DesktopNotification } from "./channels.js";
 
 export const MAXIMUM_DESKTOP_NOTIFICATION_TITLE_CHARACTERS = 160;
@@ -13,7 +15,7 @@ export interface NativeDesktopNotification {
 
 export interface DesktopNotificationCoordinatorOptions<TOwner> {
   readonly isSupported: () => boolean;
-  readonly createNotification: (value: Pick<DesktopNotification, "title" | "body">) => NativeDesktopNotification;
+  readonly createNotification: (value: Pick<DesktopNotification, "title" | "body" | "iconJpeg">) => NativeDesktopNotification;
   readonly isApplicationForeground: () => boolean;
   readonly isPrivateScreen: () => boolean;
   readonly isCurrentOwner: (owner: TOwner, documentOccurrence: string) => boolean;
@@ -51,7 +53,8 @@ export class DesktopNotificationCoordinator<TOwner> {
       || (value.navigation?.kind === "groupMessage" ? this.#options.isPrivateScreen() : this.#options.isApplicationForeground())
       || !this.#options.isSupported()) return false;
 
-    const notification = this.#options.createNotification({ title: value.title, body: value.body });
+    const notification = this.#options.createNotification({ title: value.title, body: value.body,
+      ...(value.iconJpeg ? { iconJpeg: value.iconJpeg } : {}) });
     let released = false;
     let entry: ActiveDesktopNotification<TOwner>;
     const release = (): void => {
@@ -107,18 +110,30 @@ export class DesktopNotificationCoordinator<TOwner> {
 export function parseDesktopNotification(value: unknown): DesktopNotification {
   if (!exactRecord(value)) throw new TypeError("Desktop notification must be an exact object.");
   const keys = Object.keys(value).sort().join(",");
-  if (keys !== "body,title" && keys !== "body,navigation,title") {
-    throw new TypeError("Desktop notification must contain only title, body, and optional navigation.");
+  const hasIcon = keys === "body,iconJpeg,navigation,title";
+  if (keys !== "body,title" && keys !== "body,navigation,title" && !hasIcon) {
+    throw new TypeError("Desktop notification must contain only title, body, optional navigation and a group sender photo.");
   }
   if (!notificationText(value["title"], 1, MAXIMUM_DESKTOP_NOTIFICATION_TITLE_CHARACTERS, true)
     || !notificationText(value["body"], 0, MAXIMUM_DESKTOP_NOTIFICATION_BODY_CHARACTERS, false)) {
     throw new TypeError("Desktop notification text is invalid.");
   }
-  const navigation = keys === "body,navigation,title"
+  const navigation = hasIcon || keys === "body,navigation,title"
     ? parseDesktopNotificationNavigation(value["navigation"])
     : undefined;
+  let iconJpeg: Buffer | undefined;
+  if (hasIcon) {
+    const input = value["iconJpeg"];
+    if (navigation?.kind !== "groupMessage" || !(input instanceof Uint8Array) || input.length > partnerGroupAvatarPhoto.maxBytes) {
+      throw new TypeError("Invalid group sender photo.");
+    }
+    iconJpeg = Buffer.from(input);
+    const size = desktopJpegSize(iconJpeg, partnerGroupAvatarPhoto.maxBytes);
+    if (!size || size.width !== size.height || size.width > partnerGroupAvatarPhoto.edge) throw new TypeError("Invalid group sender photo.");
+  }
   return Object.freeze({
     title: value["title"],
+    ...(iconJpeg ? { iconJpeg } : {}),
     body: value["body"],
     ...(navigation === undefined ? {} : { navigation })
   });

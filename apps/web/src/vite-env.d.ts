@@ -772,6 +772,7 @@ interface JokoDesktopApi {
   notify(value: {
     readonly title: string;
     readonly body: string;
+    readonly iconJpeg?: Uint8Array;
     readonly navigation?: { readonly kind: "session"; readonly profileId: string; readonly sessionId: string }
       | import("@joko/contracts").PartnerNetworkAlertDestination
       | { readonly kind: "nativeTask"; readonly sessionId: string; readonly entryToken: string }

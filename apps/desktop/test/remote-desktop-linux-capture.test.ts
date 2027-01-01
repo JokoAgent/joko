@@ -1,9 +1,10 @@
+import { desktopJpegSize } from "../src/desktop-jpeg.js";
 import { ChildProcess } from "node:child_process";
 import { PassThrough } from "node:stream";
 import { describe, expect, it, vi } from "vitest";
 vi.mock("electron", () => ({ app: {}, nativeImage: {} }));
 import {
-  DesktopRemoteDesktopLinuxCapture, desktopRemoteDesktopLinuxJpegSize,
+  DesktopRemoteDesktopLinuxCapture,
   type DesktopRemoteDesktopLinuxCaptureRuntime
 } from "../src/remote-desktop-linux-capture.js";
 import { DesktopRemoteDesktopNativeCapture } from "../src/remote-desktop-native-capture.js";
@@ -22,7 +23,7 @@ function runtime(native = child()): DesktopRemoteDesktopLinuxCaptureRuntime {
     supported: () => true, session: vi.fn(async () => "unlocked" as const),
     monitor: vi.fn(async () => ({ name: "DP-1", width: 100, height: 80, x: 0, y: 0, scale: 2, transform: 0 })),
     resolveBinary: vi.fn(async () => "/trusted/capture"), spawn: vi.fn(() => native.process),
-    grim: vi.fn(async () => jpeg()), image: (bytes) => ({ jpeg: bytes, width: desktopRemoteDesktopLinuxJpegSize(bytes)!.width, height: desktopRemoteDesktopLinuxJpegSize(bytes)!.height })
+    grim: vi.fn(async () => jpeg()), image: (bytes) => ({ jpeg: bytes, width: desktopJpegSize(bytes, 8 * 1_024 * 1_024)!.width, height: desktopJpegSize(bytes, 8 * 1_024 * 1_024)!.height })
   };
 }
 describe("Linux native and fallback capture ownership", () => {
@@ -108,9 +109,9 @@ describe("Linux native and fallback capture ownership", () => {
     await release;
   });
   it("bounds JPEG raster metadata before native decoding and rejects mismatched decoded dimensions", async () => {
-    expect(desktopRemoteDesktopLinuxJpegSize(jpeg(8192, 8192))).toBeNull();
-    expect(desktopRemoteDesktopLinuxJpegSize(Buffer.alloc(20))).toBeNull();
-    expect(desktopRemoteDesktopLinuxJpegSize(jpeg())).toEqual({ width: 100, height: 80 });
+    expect(desktopJpegSize(jpeg(8192, 8192), 8 * 1_024 * 1_024)).toBeNull();
+    expect(desktopJpegSize(Buffer.alloc(20), 8 * 1_024 * 1_024)).toBeNull();
+    expect(desktopJpegSize(jpeg(), 8 * 1_024 * 1_024)).toEqual({ width: 100, height: 80 });
     const deps = runtime(); vi.mocked(deps.resolveBinary).mockRejectedValue(new Error("unavailable"));
     deps.image = () => ({ jpeg: jpeg(), width: 101, height: 80 });
     await expect(new DesktopRemoteDesktopLinuxCapture(deps).frame("hyprland:DP-1", true, false)).resolves.toBeNull();

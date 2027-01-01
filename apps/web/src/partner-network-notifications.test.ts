@@ -2,6 +2,7 @@ import { clone, create } from "@bufbuild/protobuf";
 import { Code, ConnectError } from "@connectrpc/connect";
 import * as wire from "@joko/contracts";
 import { expect, it, vi } from "vitest";
+import { sha256HexSync } from "./web-crypto.js";
 import { networkNoticeMatches, PartnerNetworkNotices } from "./partner-network-notifications.js";
 import type { ControllerState } from "./controller.js";
 
@@ -24,15 +25,17 @@ function setup() {
   };
   const notices = new PartnerNetworkNotices(), scope = new AbortController();
   const response = () => create(wire.GetPartnerNetworkResponseSchema, { snapshot: {
-    room, messages, threads: [{ rootId: "thread", rootText: "The topic" }]
+    room, history: { entries: [{ message: messages.at(-1)! }], anchorSequence: messages.at(-1)!.sequence,
+      threadRoot: messages.at(-1)!.threadRootId ? { id: "thread", text: "The topic" } : undefined }
   } });
   const api = {
     listPartnerNetwork: vi.fn(async () => create(wire.ListPartnerNetworkResponseSchema, { rooms: [room] })),
-    getPartnerNetwork: vi.fn(async () => response())
+    getPartnerNetwork: vi.fn(async () => response()),
+    readPartnerNetworkAvatar: vi.fn(async () => create(wire.ReadPartnerNetworkAvatarResponseSchema))
   };
   const output = {
     current: vi.fn(() => true), enabled: vi.fn(() => true), locale: () => "en", badge: vi.fn(),
-    focusedGroup: vi.fn((): string | undefined => undefined), notify: vi.fn(async () => {})
+    focusedGroup: vi.fn((): string | undefined => undefined), notify: vi.fn(async (_value: { title: string; body: string; iconJpeg?: Uint8Array }) => {})
   };
   return { room, api, output, send, response, scope, poll: () => notices.poll(api, owner, scope.signal, output) };
 }
@@ -45,13 +48,96 @@ it("baselines existing messages, suppresses the visible main timeline and opens 
   send(); send("thread"); await poll(); await poll();
   expect(output.badge).toHaveBeenLastCalledWith(["network:join:room"]);
   expect(api.getPartnerNetwork).toHaveBeenCalledExactlyOnceWith(
-    { roomId: "room", joinId: "join", threadRootId: "thread", afterSequence: 2n }, expect.anything());
-  expect(output.notify).toHaveBeenCalledExactlyOnceWith({ title: "Joko · Team A · The topic", body: "Peer: New message",
+    { roomId: "room", joinId: "join", history: { selection: { case: "window",
+      value: { threadRootId: "thread", aroundMessageId: "message-3", limit: 1 } } } }, expect.anything());
+  expect(output.notify).toHaveBeenCalledExactlyOnceWith({ title: "Joko · Team A · The topic", body: "Peer: Thread reply: New message",
     navigation: { kind: "groupMessage", ...owner, groupId: "network:join:room", messageId: "message-3", threadRootId: "thread", sequence: "3" } });
   room.notifications!.mode = "none"; room.notifications!.revision++; send(); await poll();
   expect(output.badge).toHaveBeenLastCalledWith([]);
   room.notifications!.mode = "all"; room.notifications!.revision++; await poll();
   expect(output.notify).toHaveBeenCalledTimes(1);
+});
+
+it("uses the current original quote, mention priority, companion name and media labels without leaking deleted words", async () => {
+  const { poll, send, output, room, response, api } = setup();
+  room.members.push(create(wire.PartnerNetworkActorSchema, { id: "peer", state: "joined", kind: "partner", nickname: "Nova" }));
+  await poll();
+  for (const [i, reason] of ["Mentioned you", "Replied to you", "Thread reply"].entries()) {
+    const message = send("thread");
+    message.text = "Ready";
+    message.quoteId = "quote";
+    if (!i) message.mentions.push("me");
+    message.attachments = ["image/jpeg", "audio/mp3", "video/mp4", "application/pdf"].map(mediaType =>
+      create(wire.PartnerNetworkAttachmentSchema, { mediaType, name: "notes.pdf" }));
+    api.getPartnerNetwork.mockImplementationOnce(async () => {
+      const result = response(), page = result.snapshot!.history!;
+      page.threadRoot!.text = "**" + "甲".repeat(52) + "**";
+      page.entries[0]!.quote = create(wire.PartnerNetworkMessageSchema, { id: "quote", threadRootId: "thread",
+        authorId: "me", deleted: i === 2, text: "private original" });
+      return result;
+    });
+    await poll();
+    expect(output.notify).toHaveBeenLastCalledWith(expect.objectContaining({
+      title: "Joko · Team A · " + "甲".repeat(47) + "…",
+      body: "Nova (Companion): " + reason + ": Ready Image Audio Video File: notes.pdf"
+    }));
+  }
+  expect(output.notify).toHaveBeenCalledTimes(3);
+});
+
+const jpeg = new Uint8Array([255, 216, 255, 192, 0, 11, 8, 0, 2, 0, 2, 1, 1, 17, 0, 255, 217]);
+function setupPhoto() {
+  const fixture = setup();
+  const actor = create(wire.PartnerNetworkActorSchema, { id: "peer", state: "joined", kind: "human",
+    accessRevision: 7n, avatarSha256: sha256HexSync(jpeg) });
+  fixture.room.members.push(actor);
+  fixture.room.supportsMemberAvatar = true;
+  return { ...fixture, actor };
+}
+
+it.each(["ok", "mismatch", "replaced photo", "denied", "already read", "aborted", "different thread", "changed membership"])(
+  "revalidates the page after the scoped photo read (%s)", async mode => {
+    const { api, output, poll, send, actor, room, scope, response } = setupPhoto();
+    await poll(); send("thread");
+    api.readPartnerNetworkAvatar.mockImplementationOnce(async () => {
+      if (mode === "replaced photo") actor.avatarSha256 = "a".repeat(64);
+      if (mode === "denied") api.getPartnerNetwork.mockRejectedValueOnce(new ConnectError("revoked", Code.PermissionDenied));
+      if (mode === "already read") room.notifications!.alerts = [];
+      if (mode === "aborted") scope.abort();
+      if (mode === "changed membership") room.selfId = "other";
+      if (mode === "different thread") api.getPartnerNetwork.mockImplementationOnce(async () => {
+        const result = response();
+        result.snapshot!.history!.threadRoot!.id = "elsewhere";
+        return result;
+      });
+      return create(wire.ReadPartnerNetworkAvatarResponseSchema, { jpeg: mode === "mismatch" ? jpeg.slice(0, -2) : jpeg });
+    });
+    await poll(); await poll();
+    expect(api.readPartnerNetworkAvatar).toHaveBeenCalledExactlyOnceWith({
+      roomId: "room", joinId: "join", actorId: "peer", sha256: sha256HexSync(jpeg)
+    }, expect.anything());
+    if (mode === "ok") expect(output.notify).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ iconJpeg: jpeg }));
+    else if (mode === "mismatch" || mode === "replaced photo") {
+      expect(output.notify).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ body: "Peer: Thread reply: New message" }));
+      expect(output.notify.mock.calls[0]![0]).not.toHaveProperty("iconJpeg");
+    } else expect(output.notify).not.toHaveBeenCalled();
+  });
+
+it("stops a hanging portrait at 600 ms, rechecks the exact location and keeps the text notification", async () => {
+  vi.useFakeTimers();
+  try {
+    const { api, output, poll, send } = setupPhoto();
+    await poll(); send();
+    api.readPartnerNetworkAvatar.mockImplementationOnce(() => new Promise(() => {}));
+    const pending = poll();
+    await vi.advanceTimersByTimeAsync(599);
+    expect(output.notify).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    await pending;
+    expect(api.getPartnerNetwork).toHaveBeenCalledTimes(2);
+    expect(output.notify).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ body: "Peer: New message" }));
+    expect(output.notify.mock.calls[0]![0]).not.toHaveProperty("iconJpeg");
+  } finally { vi.useRealTimers(); }
 });
 
 it.each(["revoked", "read", "deleted", "disabled", "hidden", "replaced", "aborted", "different room"])(
@@ -62,7 +148,7 @@ it.each(["revoked", "read", "deleted", "disabled", "hidden", "replaced", "aborte
       const result = clone(wire.GetPartnerNetworkResponseSchema, response()), snapshot = result.snapshot!;
       if (reason === "revoked") throw new ConnectError("denied", Code.PermissionDenied);
       if (reason === "read") snapshot.room!.unread = false;
-      if (reason === "deleted") snapshot.messages[0]!.deleted = true;
+      if (reason === "deleted") snapshot.history!.entries[0]!.message!.deleted = true;
       if (reason === "disabled") output.enabled.mockReturnValue(false);
       if (reason === "hidden") snapshot.room!.removedFromList = true;
       if (reason === "replaced") output.current.mockReturnValue(false);

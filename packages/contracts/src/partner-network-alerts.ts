@@ -57,7 +57,7 @@ export class PartnerNetworkAlertTracker {
   }
 }
 
-export function resolveNetworkAlert(original: PartnerNetworkRoom, position: NetworkMessagePosition, snapshot?: PartnerNetworkSnapshot) {
+export function resolveNetworkAlert(original: PartnerNetworkRoom, position: NetworkMessagePosition, snapshot?: Pick<PartnerNetworkSnapshot, "room" | "messages">) {
   const room = snapshot?.room;
   if (!room || room.id !== original.id || room.joinId !== original.joinId || room.hostServerId !== original.hostServerId
     || room.selfId !== original.selfId || olderPartnerRoom(room, original) || room.notifications?.revision !== original.notifications?.revision

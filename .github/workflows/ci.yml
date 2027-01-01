@@ -145,7 +145,7 @@ jobs:
           pnpm --filter @joko/tool-computer exec vitest run --reporter=verbose src/provider.test.ts src/snapshot-tracker.test.ts src/driver-validation.test.ts src/runtime.test.ts src/process-runner.test.ts src/install-activity.test.ts src/recovery.test.ts src/process-snapshot.test.ts src/windows-fallback.test.ts
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/input-handoff/native-host.test.ts src/input-handoff/native-input-ownership.test.ts src/input-handoff-connect-service.test.ts src/computer-tool-bridge.test.ts src/computer-automation-settings.test.ts
           pnpm --filter @joko/desktop exec vitest run --reporter=verbose test/managed-orchestrator.test.ts -t 'authorizes driver maintenance|forwards only explicit bounded Desktop sleep mode|allowlists child'
-          pnpm --filter @joko/desktop exec vitest run --reporter=verbose test/desktop-notification.test.ts
+          pnpm --filter @joko/desktop exec vitest run --reporter=verbose test/desktop-notification.test.ts test/remote-desktop-linux-capture.test.ts
       - name: Check portable settings owners and previews
         if: ${{ !cancelled() && steps.portable_browser.outcome == 'success' }}
         env: &mounted_env

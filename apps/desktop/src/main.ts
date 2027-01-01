@@ -776,7 +776,11 @@ const desktopInboundOpenIntentFence = new DesktopInboundOpenIntentFence();
 const desktopTaskSharingInvitations = new DesktopTaskSharingInvitationBuffer();
 const desktopNotifications = new DesktopNotificationCoordinator<WebContents>({
   isSupported: () => !packagedSmoke && Notification.isSupported(),
-  createNotification: (value) => new Notification(value),
+  createNotification: ({ title, body, iconJpeg }) => {
+    const image = iconJpeg && nativeImage.createFromBuffer(Buffer.from(iconJpeg));
+    const icon = image && !image.isEmpty() ? image.resize({ width: 64, height: 64 }) : undefined;
+    return new Notification({ title, body, ...(icon ? { icon } : {}) });
+  },
   isApplicationForeground: () => isDesktopApplicationForeground(),
   isPrivateScreen: () => desktopKeepAwakeController?.isPrivacyScreenActive() === true
     || [...capturedDesktopRemoteDesktopHosts].some(host => host.privacyRequested),

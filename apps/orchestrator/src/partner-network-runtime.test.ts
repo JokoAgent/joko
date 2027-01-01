@@ -2269,6 +2269,15 @@ describe("Built-in conversation authority and execution", () => {
     const focus = async () => foreign.snapshot(create(contract.GetPartnerNetworkRequestSchema,
       { ...target, threadRootId: main.id, afterSequence: mention.sequence - 1n }), authority());
     expect(contract.resolveNetworkAlert(fresh, pending[1]!.position, await focus())?.text).toBe("Everyone here");
+    const context = await foreign.snapshot(create(contract.GetPartnerNetworkRequestSchema, { ...target,
+      history: { selection: { case: "window", value: { aroundMessageId: mention.id, threadRootId: main.id, limit: 1 } } }
+    }), authority());
+    expect(context.history?.anchorSequence).toBe(mention.sequence);
+    expect(context.history?.threadRoot?.id).toBe(main.id);
+    expect(context.history?.entries.map(item => item.message?.id)).toEqual([mention.id]);
+    expect(contract.resolveNetworkAlert(fresh, pending[1]!.position, {
+      room: context.room, messages: [context.history!.entries[0]!.message!]
+    })?.text).toBe("Everyone here");
     const follow = (following: boolean) => foreign.manage(create(contract.ManagePartnerNetworkRequestSchema,
       { ...target, operationId: crypto.randomUUID(), action: "follow-thread", threadRootId: main.id, throughSequence: mention.sequence, following }), authority());
     await follow(true);

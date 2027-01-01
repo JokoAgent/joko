@@ -65,6 +65,26 @@ describe("Desktop notifications", () => {
     })).toThrow(/exact machine task/u);
   });
 
+  it("accepts only a bounded square group sender photo and copies the validated bytes before showing it", () => {
+    const f = coordinatorFixture();
+    const navigation = { kind: "groupMessage", groupId: "network:host:room", profileId: "home", deviceId: "desktop",
+      serverId: "server", connectionGeneration: 3, messageId: "answer", threadRootId: "", sequence: "521" };
+    const value = { title: "Joko · Group", body: "Peer", navigation };
+    const jpeg = (w: number, h: number) => new Uint8Array([255, 216, 255, 192, 0, 11, 8, h >> 8, h, w >> 8, w, 1, 1, 17, 0, 255, 217]);
+    for (const iconJpeg of ["file:///tmp/icon", "https://example.org/icon", new Uint8Array(512 * 1024 + 1),
+      jpeg(513, 513), jpeg(1, 2), jpeg(0, 0), jpeg(4, 4).subarray(0, 14), undefined]) {
+      expect(() => parseDesktopNotification({ ...value, iconJpeg })).toThrow();
+    }
+    const input = jpeg(512, 512);
+    expect(() => parseDesktopNotification({ ...value, iconJpeg: input, navigation: {
+      kind: "session", sessionId: "task", profileId: "home"
+    } })).toThrow();
+    const parsed = parseDesktopNotification({ ...value, iconJpeg: input });
+    input.fill(0);
+    expect(f.coordinator.show(f.owner, "document-one", parsed)).toBe(true);
+    expect(f.createNotification).toHaveBeenCalledExactlyOnceWith({ title: value.title, body: value.body, iconJpeg: Buffer.from(jpeg(512, 512)) });
+  });
+
   it("binds a foreground group click to the original message and suppresses it behind the privacy screen", async () => {
     const f = coordinatorFixture();
     f.setForeground(true);
