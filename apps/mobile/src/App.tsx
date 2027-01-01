@@ -440,6 +440,8 @@ import { MobileDeviceAuthorizationReview } from './MobileDeviceAuthorizationRevi
 import { DevicePeerWakeStatus, QueueDeliveryMode } from "@joko/contracts";
 import { useMobileDeviceWake } from "./mobile-device-wake";
 import { MobileRemoteDesktopScreen, type MobileRemoteDesktopLifecycleHandler } from "./MobileRemoteDesktopScreen";
+import { planMobileTaskLink, taskLocationAvailable, taskLocationSelected, type MobileTaskPath,
+  type MobileTaskLinkNavigation } from "./mobile-task-link-navigation";
 import { MobileConversationLinksProvider } from "./MobileConversationLinks";
 import { MobileTaskSettingsLink } from "./mobile-task-settings-link";
 import { parseTaskSettingsLink } from "@joko/contracts";
@@ -731,6 +733,7 @@ export function App() {
     () => mobilePush.snapshot
   );
   const [page, setPageState] = useState<Page>("home");
+  const [taskPath, setTaskPath] = useState<MobileTaskPath>();
   const nativeIntentHistoryRef = useRef<AbortController | undefined>(undefined);
   const retireNativeIntentHistory = useCallback(() => {
     const history = nativeIntentHistoryRef.current;
@@ -740,6 +743,7 @@ export function App() {
   const [connectionReturn, setConnectionReturn] = useState<"home" | "extensions">("home");
   const setPage = useCallback((next: Page, returnTo: "home" | "extensions" = "home") => {
     if (next !== "task") retireNativeIntentHistory();
+    if (next !== "task" && next !== "files" && next !== "remote-desktop") setTaskPath(undefined);
     setConnectionReturn(next === "connection" ? returnTo : "home");
     setPageState(next);
   }, [retireNativeIntentHistory]);
@@ -861,7 +865,7 @@ export function App() {
   const externalNavigationRevisionRef = useRef(0);
   if (nativeIntentDeliveryRef.current === null) nativeIntentDeliveryRef.current = new MobileNativeIntentDelivery();
   if (externalIntentFenceRef.current === null) externalIntentFenceRef.current = new MobileExternalIntentFence();
-  const offerNativeUrl = useCallback((url: string): boolean => {
+  const offerNativeUrl = useCallback((url: string, taskLink?: MobileTaskLinkNavigation): boolean => {
     try {
       const incoming = parseDeviceLink(url);
       externalNavigationRevisionRef.current++;
@@ -904,7 +908,7 @@ export function App() {
       return false;
     }
     const intent = parseMobileNativeIntent(url);
-    if (intent !== undefined && nativeIntentDeliveryRef.current!.offer(url)) {
+    if (intent !== undefined && nativeIntentDeliveryRef.current!.offer(url, Date.now(), taskLink)) {
       setDeviceReview(undefined);
       externalNavigationRevisionRef.current++;
       externalIntentFenceRef.current!.offerNative(intent);
@@ -1065,6 +1069,10 @@ export function App() {
     const delivery = nativeIntentDeliveryRef.current!;
     const claim = delivery.take(true);
     if (!claim) return;
+    if (claim.taskLink && !taskLocationSelected(client.state, claim.taskLink.source)) {
+      delivery.complete(claim);
+      return;
+    }
     nativeIntentExecutingRef.current = true;
     const history = claim.intent.kind === "session" && claim.intent.messageId !== undefined
       ? new AbortController() : undefined;
@@ -1074,6 +1082,7 @@ export function App() {
     const navigationRevision = externalNavigationRevisionRef.current;
     void executeMobileNativeIntent(claim, {
       isCurrent: candidate => delivery.isCurrent(candidate) && history?.signal.aborted !== true
+        && (!candidate.taskLink || taskLocationAvailable(client.state, candidate.taskLink.destination))
         && (messagePage === undefined || (nativeIntentHistoryRef.current === history && AppState.currentState === "active"
           && client.state.activeProfileId === messagePage.profileId && client.state.selectedId === messagePage.sessionId))
     }, {
@@ -1108,6 +1117,10 @@ export function App() {
       loadOlder: () => client.older(history?.signal),
       returnLatest: () => client.latest(),
       showPage: next => {
+        if (next === "task") {
+          const destination = claim.taskLink?.destination;
+          setTaskPath(destination?.previous && taskLocationSelected(client.state, destination) ? destination : undefined);
+        }
         if (next === "task" && history && !messagePage) {
           nativeIntentHistoryRef.current = history;
           messagePage = { profileId: client.state.activeProfileId, sessionId: client.state.selectedId };
@@ -1254,6 +1267,28 @@ export function App() {
     setHomeReadingPosition(restoreReading && match === undefined ? client.taskReadingPosition() : undefined);
   };
   const cardSourceKey = page === "task" ? client.taskHeaderSourceKey() : undefined;
+  const backLink = page === "task" && taskPath?.previous && !remoteDesktopEntry && foreground && !updates.prompt && !updates.forced
+    ? planMobileTaskLink(state, taskPath) : undefined;
+  const visitLink = (link: MobileTaskLinkNavigation): boolean => {
+    if (!cardSourceKey || client.taskHeaderSourceKey() !== cardSourceKey || !taskLocationSelected(client.state, link.source)
+      || !taskLocationAvailable(client.state, link.destination) || AppState.currentState !== "active") return false;
+    if (link.destination === link.source) return offerNativeUrl(link.url, link);
+    const port = taskHomeNavigationRef.current;
+    if (!port) return false;
+    const revision = externalNavigationRevisionRef.current;
+    port({ kind: "page", action: () => {
+      if (revision === externalNavigationRevisionRef.current && appMountedRef.current && AppState.currentState === "active"
+        && taskLocationSelected(client.state, link.source) && taskLocationAvailable(client.state, link.destination)) {
+        offerNativeUrl(link.url, link);
+      }
+    } });
+    return true;
+  };
+  const openConversation = (href: string): boolean => {
+    if (href.startsWith("joko://partner-group/")) return offerNativeUrl(href);
+    const plan = planMobileTaskLink(client.state, taskPath, href);
+    return plan !== undefined && visitLink(plan);
+  };
   const taskSettings = page === "task" && foreground && !updates.forced && !updates.prompt && !remoteDesktopEntry
     && cardSourceKey && state.node?.serverId && state.status === "connected" && state.taskSource?.kind !== "joined"
     && state.selectedId && state.owner?.sessions.some(row => row.sessionId === state.selectedId) && remoteDesktopTransport
@@ -1273,6 +1308,7 @@ export function App() {
       <MobileAdaptiveWindowProvider>
       <MobileNavigationFrame dark={dark} onBack={() => {
         if (!foreground || updates.forced || updates.prompt) return false;
+        if (backLink) return visitLink(backLink);
         if (page === "task-sharing") {
           setSharingSessionId(undefined); void client.select().then(() => setPage("settings")); return true;
         }
@@ -1400,7 +1436,7 @@ export function App() {
                   setPage("partner-directory");
                 }} /> :
                 page === "task" ? <MobileTaskSettingsLink.Provider value={taskSettings}>
-                  <MobileConversationLinksProvider client={client} state={state} locale={locale.effectiveLocale} navigate={offerNativeUrl}
+                  <MobileConversationLinksProvider client={client} state={state} locale={locale.effectiveLocale} navigate={openConversation}
                     sourceKey={foreground && !updates.forced && !updates.prompt && !remoteDesktopEntry ? cardSourceKey : undefined}>
                   <TaskScreen {...common} voiceSurfaceActive={foreground && !updates.prompt && !updates.forced}
                   allowScreenPresentation={!updates.prompt && !updates.forced}
@@ -1414,6 +1450,7 @@ export function App() {
                     menuButtonRef: homeMenuButtonRef, searchFocusRequest: homeSearchFocusRequest,
                     onSearchFocus: () => setHomeSearchFocusRequest((value) => value + 1),
                     onNavigated: match => {
+                      setTaskPath(undefined);
                       retireNativeIntentHistory();
                       focusHomeSearchMatch(match);
                       setFocusTaskComposer(false);
@@ -1423,6 +1460,7 @@ export function App() {
                     onOpenShare: () => setPage("new"), onPartners: entry => { setHomePartnerEntry(entry); setPage("partner-directory"); }, registerNavigation: registerTaskHomeNavigation }}
                   onWallpaperFocus={partnerWallpapers.supported ? setPartnerFocus : undefined}
                   partnerSettingsEntry={partnerSettingsEntry} onPartnerSettingsEntryConsumed={() => setPartnerSettingsEntry(undefined)}
+                  onTaskLinkBack={backLink ? () => { visitLink(backLink); } : undefined}
                   onBack={() => { setNativeIntentMessageFocus(undefined); setPage("home"); }}
                   onHome={() => { setNativeIntentMessageFocus(undefined); setPage("home"); }}
                   onNew={() => { setNativeIntentMessageFocus(undefined); setPage("new"); }}
@@ -5461,9 +5499,10 @@ interface MobileTaskTimelineFollow {
   tail?: { readonly row: TimelineRow; readonly older: MobileClient["state"]["older"] };
 }
 
-export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFiles, onOpenPartnerThread, onRemoteDesktop, focusComposer, onComposerFocused, onTaskSharing,
+export function TaskScreen({ colors, state, locale, onBack, onTaskLinkBack, onHome, onNew, onFiles, onOpenPartnerThread, onRemoteDesktop, focusComposer, onComposerFocused, onTaskSharing,
   messageFocus, onMessageFocusConsumed, readingPosition, onReadingPositionHandled, onOpenDerivationOrigin, partnerSettingsEntry, onPartnerSettingsEntryConsumed, homeNavigation, onWallpaperFocus,
   voiceSurfaceActive = true, allowScreenPresentation = false }: ScreenProps & {
+  onTaskLinkBack?: () => void;
   onBack: () => void; onHome: () => void; onNew: () => void; onFiles: (source?: MobileFilesComposerSource) => void;
   onOpenPartnerThread: (preview: NonNullable<TimelineRow["partnerPrivatePreview"]>) => void;
   onRemoteDesktop: (targetDeviceId: string, inputWindow?: MobileInputHandoffWindow) => void;
@@ -9303,8 +9342,9 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
       shortcutScope={headerSourceKey}
       titleAccessory={<MobileTaskTagDots tags={session?.taskTags} locale={locale} maximum={7} dark={colors.dark} />}
       subtitle={session ? sessionState(session.state, locale) : mobileMessage(locale, "task.loading")}
-      navigationLabel={mobileMessage(locale, "common.backTo", { label: mobileMessage(locale, "common.tasks") })}
-      onNavigate={() => { requestTaskHomeNavigation({ kind: "home" }, drawerMounted); }}
+      navigationLabel={onTaskLinkBack ? mobileMessage(locale, "task.backToPreviousTask")
+        : mobileMessage(locale, "common.backTo", { label: mobileMessage(locale, "common.tasks") })}
+      onNavigate={onTaskLinkBack ?? (() => { requestTaskHomeNavigation({ kind: "home" }, drawerMounted); })}
       persistentNavigation={homeLayout.mode === "persistent"}
       drawerMounted={drawerMounted}
       pinned={session?.pinned}

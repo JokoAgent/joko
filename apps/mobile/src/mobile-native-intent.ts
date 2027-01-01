@@ -1,3 +1,4 @@
+import type { MobileTaskLinkNavigation } from "./mobile-task-link-navigation";
 import type { MobileState } from "./mobile-client";
 import type { MobileHomeSearchMatch } from "./home-navigation";
 import { timelineRows } from "./timeline";
@@ -26,6 +27,7 @@ export interface MobileNativeIntentClaim {
   readonly sequence: number;
   readonly fingerprint: string;
   readonly intent: MobileNativeIntent;
+  readonly taskLink?: MobileTaskLinkNavigation;
 }
 
 export type MobileNativeIntentRecovery =
@@ -199,17 +201,19 @@ export class MobileNativeIntentDelivery {
   #pending: MobileNativeIntentClaim | undefined;
   #sequence = 0;
 
-  offer(value: unknown, now = Date.now()): boolean {
+  offer(value: unknown, now = Date.now(), taskLink?: MobileTaskLinkNavigation): boolean {
     const intent = parseMobileNativeIntent(value);
     if (intent === undefined) return false;
+    if (taskLink && (intent.kind !== "session" || taskLink.url !== value || intent.profileId !== taskLink.destination.profileId
+      || intent.sessionId !== taskLink.destination.sessionId || intent.serverId !== taskLink.destination.serverId)) return false;
     const fingerprint = mobileNativeIntentFingerprint(intent);
     if (intent.kind === "focus" && (this.#active !== undefined || this.#pending !== undefined)) return false;
     const latest = this.#pending ?? this.#active;
     if (latest?.fingerprint === fingerprint) return false;
-    if (latest === undefined && this.#lastCompleted?.fingerprint === fingerprint
+    if (!taskLink && latest === undefined && this.#lastCompleted?.fingerprint === fingerprint
       && now - this.#lastCompleted.at >= 0
       && now - this.#lastCompleted.at <= mobileNativeIntentDuplicateWindowMilliseconds) return false;
-    const claim = Object.freeze({ sequence: ++this.#sequence, fingerprint, intent });
+    const claim = Object.freeze({ sequence: ++this.#sequence, fingerprint, intent, ...(taskLink ? { taskLink } : {}) });
     this.#latestSequence = claim.sequence;
     this.#pending = claim;
     return true;

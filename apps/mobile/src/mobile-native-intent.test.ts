@@ -1,5 +1,6 @@
 import { create } from "@bufbuild/protobuf";
 import { EventSchema, MessageRole } from "@joko/contracts";
+import { planMobileTaskLink, taskLocationAvailable, taskLocationSelected } from "./mobile-task-link-navigation";
 import type { MobileState } from "./mobile-client";
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
@@ -501,6 +502,44 @@ describe("mobile native-intent execution", () => {
       messageId: "message-1",
       messageEventId: "event-1"
     });
+  });
+
+  it("binds task drill-down to the original pairing on both computers and ignores a replaced return target", async () => {
+    const saved = ["A", "B"].map(key => ({ profileId: "profile-" + key, serverId: "server-" + key,
+      deviceId: "phone-" + key, connectionId: "pair-" + key, credentialState: "available" }));
+    const current = (key: string) => ({ status: "connected", activeProfileId: "profile-" + key, selectedId: "same",
+      node: { serverId: "server-" + key }, owner: { sessions: [{ sessionId: "same" }] }, saved }) as unknown as MobileState;
+    const a = current("A"), b = current("B");
+    const plan = planMobileTaskLink(a, undefined, "joko://task/same?server=server-B&message=one&event=sent")!;
+    expect(taskLocationSelected(a, plan.destination)).toBe(false);
+    expect(taskLocationSelected(b, plan.destination)).toBe(true);
+    expect(plan.destination.previous).toBe(plan.source);
+    const delivery = new MobileNativeIntentDelivery();
+    expect(delivery.offer(plan.url.replace("server-B", "server-A"), 1, plan)).toBe(false);
+    expect(delivery.offer(plan.url, 2, plan)).toBe(true);
+    const claim = delivery.take()!;
+    const fake = new FakeRuntime(snapshot({ status: "connected", activeProfileId: "profile-A", savedSources: saved,
+      savedProfileIds: saved.map(row => row.profileId), sessionIds: ["same"], selectedSessionId: "same" }));
+    fake.onConnect = profileId => { fake.state = snapshot({ ...fake.state, activeProfileId: profileId,
+      messages: [{ messageId: "one", eventId: "sent" }] }); };
+    await expect(executeMobileNativeIntent(claim, delivery, fake)).resolves.toBe("message");
+    expect(fake.connectProfile).toHaveBeenCalledExactlyOnceWith("profile-B");
+    expect(fake.selectSession).toHaveBeenCalledExactlyOnceWith("same");
+    expect(delivery.complete(claim, 3)).toBe(true);
+    expect(delivery.offer(plan.url, 4)).toBe(false);
+    expect(delivery.offer(plan.url, 4, plan)).toBe(true);
+    const back = planMobileTaskLink(b, plan.destination)!;
+    expect(parseMobileNativeIntent(back.url)).toEqual({ kind: "session", sessionId: "same", profileId: "profile-A", serverId: "server-A" });
+    expect(back.destination.previous).toBeUndefined();
+    const refocus = planMobileTaskLink(b, plan.destination, "joko://task/same?message=two")!;
+    expect(refocus.destination).toBe(refocus.source);
+    expect(planMobileTaskLink(b, refocus.destination)?.url).toBe(back.url);
+    const replaced = { ...b, saved: b.saved.map(row => row.profileId === "profile-A" ? { ...row, connectionId: "replacement" } : row) };
+    expect(taskLocationAvailable(replaced, plan.source)).toBe(false);
+    expect(planMobileTaskLink(replaced, plan.destination)).toBeUndefined();
+    expect(planMobileTaskLink({ ...b, saved: b.saved.slice(1) }, plan.destination)).toBeUndefined();
+    expect(planMobileTaskLink({ ...b, selectedId: "unrelated" }, plan.destination)).toBeUndefined();
+    expect(planMobileTaskLink({ ...b, status: "revoked" }, plan.destination)).toBeUndefined();
   });
 
   it("focuses a message already in the current owner task without replacing its selection, history or draft", async () => {

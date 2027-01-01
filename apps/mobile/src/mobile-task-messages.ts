@@ -1208,6 +1208,7 @@ const mobileTaskMessageRows = [
   ["markdown.copying", "Copying…", "正在复制…", "正在複製…", "コピー中…", "복사 중…"],
   ["markdown.copied", "Source copied.", "已复制原文。", "已複製原文。", "ソースをコピーしました。", "원본을 복사했습니다."],
   ["markdown.copyFailed", "Could not copy. Try again.", "复制失败，请重试。", "複製失敗，請重試。", "コピーできませんでした。再試行してください。", "복사하지 못했습니다. 다시 시도하세요."],
+  ["task.backToPreviousTask", "Back to previous task", "返回上一任务", "返回上一個任務", "前のタスクに戻る", "이전 작업으로 돌아가기"],
   ["markdown.taskLink", "Task", "任务", "任務", "タスク", "작업"],
   ["markdown.messageLink", "Message", "消息", "訊息", "メッセージ", "메시지"],
   ["markdown.linkFailed", "Could not open the link.", "无法打开链接。", "無法開啟連結。", "リンクを開けませんでした。", "링크를 열 수 없습니다."],

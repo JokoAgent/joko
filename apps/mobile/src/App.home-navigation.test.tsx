@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, createElement, forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type ComponentProps, type ReactNode } from "react";
+import { act, createElement, forwardRef, useContext, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type ComponentProps, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { create } from "@bufbuild/protobuf";
 import { ExtraDirectoryAccess, ListProjectDirectoriesResponseSchema, projectSymbols } from "@joko/contracts";
@@ -158,6 +158,7 @@ let finishDrawerClose: (() => void) | undefined;
 let taskNavigationPort: import("./App").TaskHomeNavigationPort | undefined;
 let TaskScreen: typeof import("./App").TaskScreen;
 let App: typeof import("./App").App;
+let ConversationLinks: typeof import("./MobileConversationLinks").MobileConversationLinks;
 let messageActionsProps: ComponentProps<typeof import("./MobileActionSheet").MobileActionSheet> | undefined;
 type TaskProps = ComponentProps<typeof import("./App").TaskScreen>;
 let taskProps: TaskProps;
@@ -406,6 +407,8 @@ beforeAll(async () => {
   vi.doMock("./MobileMarkdownMessage", () => ({
     MobileMarkdownMessage: ({ text, onSendRichAnswer }: { readonly text: string; readonly onSendRichAnswer?: typeof richAnswerBinding }) => {
       if (text === richAnswerText) richAnswerBinding = onSendRichAnswer;
+      const link = useContext(ConversationLinks)?.(text, text);
+      if (link) return createElement("button", { onClick: link.open }, "Follow " + link.title);
       return createElement("span", null, text);
     }
   }));
@@ -449,6 +452,7 @@ beforeAll(async () => {
   vi.doMock("./use-mobile-conversation-share", () => ({ useMobileConversationShare: () => ({ active: shareSelectionActive, busy: false, allSelected: false, toggleAll() {},
     selectedIds: [], enterVisible() {}, rowTouchHandlers() {} }) }));
   vi.doMock("./use-mobile-screenshot-selection", () => ({ useMobileScreenshotSelection() {} }));
+  ConversationLinks = (await import("./MobileConversationLinks")).MobileConversationLinks;
   ({ App, SessionsScreen, TaskScreen, NewTaskScreen } = await import("./App"));
   expect(registerHeadlessTask).toHaveBeenCalledExactlyOnceWith("JokoReadNotification", expect.any(Function));
 });
@@ -3274,6 +3278,40 @@ describe("actual Task Home navigation composition", () => {
     expect(host.querySelector('[data-testid="home-list"]')).not.toBeNull();
     expect(replayPairedNewTaskDraft).toHaveBeenCalledTimes(2);
     expect(replayPairedNewTaskDraft.mock.calls[1]![0].aborted).toBe(false);
+  });
+
+  it("returns through nested body links after flushing each draft and retires the path on Home", async () => {
+    const owner = create(SnapshotSchema, { ...state.owner!, sessions: [...state.owner!.sessions,
+      create(SessionSchema, { sessionId: "third", targetId: "dialogue", backendId: "backend", displayName: "Gamma", state: SessionState.IDLE })] });
+    state = { ...state, owner, node: { serverId: "node", displayName: "Node", version: "1", apiVersion: "v1", health: 1, pairingEnabled: true },
+      saved: [{ profileId: "profile", origin: "http://localhost:4318", serverId: "node", connectionId: homeConnectionId,
+        deviceId: "phone", displayName: "Node", credentialState: "available", automatic: false, pendingOperations: [] }] };
+    select.mockImplementation(async sessionId => {
+      const timeline = !sessionId || sessionId === "third" ? [] : [create(EventSchema, { eventId: "sent-" + sessionId,
+        identity: { sessionId }, cursor: { generation: 1n, sequence: 10n }, payload: { kind: { case: "messageCompleted",
+          value: { messageId: "message-" + sessionId, role: MessageRole.ASSISTANT,
+            blocks: [{ content: { case: "text", value: "joko://task/" + (sessionId === "current" ? "other" : "third") + "?server=node" } }] } } } })];
+      state = { ...state, selectedId: sessionId, detail: create(SnapshotSchema, { ...owner, timeline }) };
+    });
+    await act(async () => root.render(createElement(App)));
+    await press("Open task Alpha");
+    draftFlush.mockClear();
+    await press("Follow Beta");
+    expect(state.selectedId).toBe("other");
+    expect(draftFlush).toHaveBeenCalledWith(expect.objectContaining({ profileId: "profile", sessionId: "current" }));
+    expect(headerProps?.navigationLabel).toBe("Back to previous task");
+    await press("Follow Gamma");
+    expect(state.selectedId).toBe("third");
+    await press("Task back");
+    expect(state.selectedId).toBe("other");
+    await press("Task back");
+    expect(state.selectedId).toBe("current");
+    expect(select.mock.calls.map(args => args[0])).toEqual(["current", "other", "third", "other", "current"]);
+    await press("Task back");
+    expect(host.querySelector('[data-testid="home-list"]')).not.toBeNull();
+    await press("Open task Beta");
+    expect(headerProps?.navigationLabel).toBe(mobileMessage("en", "common.backTo", { label: message("common.tasks") }));
+    expect(connectSaved).not.toHaveBeenCalled();
   });
 
   it("restores the original visible message offset on a normal Home reopen without highlighting it", async () => {
