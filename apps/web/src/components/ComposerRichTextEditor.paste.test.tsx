@@ -186,6 +186,47 @@ describe("rich composer paste integration", () => {
     expect(editor.state.doc.textContent).toBe("- ");
   });
 
+  it("shows paired task titles and messages only in the live editor without copying peer content into a draft", async () => {
+    const local = { id: "local", serverId: "node", deviceId: "desktop", origin: "https://local.test" };
+    const peer = { id: "peer", serverId: "remote", deviceId: "other", origin: "https://peer.test" };
+    const task = "joko://task/current?server=remote";
+    const original = task + "&message=m&event=e";
+    const late = task + "&message=late&event=late-event";
+    const input = task + " " + original + " " + late + " [Authored](" + task + ")";
+    let finish!: (text: string) => void;
+    const history = vi.fn(() => new Promise<string>(resolve => { finish = resolve; }));
+    const connection = (online: boolean) => ({ readRemoteMessageLabel: history,
+      state: { ready: true, connectionState: "connected", connectionGeneration: 1,
+        activeProfile: local, profiles: [local, peer], machinePresenceByProfile: { peer: online ? "online" : "accessDenied" },
+        snapshot: { sessions: [{ id: "current", name: "Local task" }], timelineBySession: new Map() },
+        remoteMachineSnapshots: { peer: { profile: peer, epoch: 5, snapshot: {
+          sessions: [{ id: "current", name: "Remote report", generation: 3n }],
+          timelineBySession: new Map([["current", [{ kind: "assistant", id: "m", sourceEventId: "e", text: "Peer answer" }]]])
+        } } }
+      } } as unknown as AppController);
+    const controller = connection(true);
+    const mounted = await mount({ routeController: controller, resolveRouteReference: target =>
+      resolveComposerRouteReferenceFromRuntime(() => controller, target, "Untitled") });
+    const editor = (mounted.editor as HTMLElement & { editor: Editor }).editor;
+    await act(async () => paste(mounted.editor, input));
+    const document = editor.getJSON();
+    expect(mounted.editor.querySelectorAll("p > [data-composer-mention=true]")).toHaveLength(4);
+    expect(mounted.editor.textContent).toContain("Remote report");
+    expect(mounted.editor.textContent).toContain("Peer answer");
+    expect(mounted.editor.textContent).toContain("Authored");
+    expect(mounted.editor.textContent).not.toContain("Local task");
+    expect(history).toHaveBeenCalledExactlyOnceWith("peer", 5, { sessionId: "current", messageId: "late", eventId: "late-event" });
+    expect(serializeComposerDocument(document).text).toBe(input);
+    for (const draft of [JSON.stringify(document), editor.getHTML(), JSON.stringify(mounted.changes)]) {
+      expect(draft).not.toMatch(/Peer answer|Remote report/u);
+    }
+    await mounted.render({ document, routeController: connection(false) });
+    await act(async () => finish("No longer allowed"));
+    expect(mounted.editor.textContent).not.toMatch(/Peer answer|Remote report|No longer allowed/u);
+    expect(mounted.editor.textContent).toContain("Authored");
+    expect(editor.getJSON()).toEqual(document);
+  });
+
   it("pastes public task and message links, submitting a body reference only for the current ordinary task", async () => {
     const messageOwner = { sessionId: "current", serverId: "node", profileId: "profile" };
     const task = "joko://task/other?server=node";
@@ -200,10 +241,12 @@ describe("rich composer paste integration", () => {
     const mounted = await mount({ messageOwner, resolveRouteReference: target =>
       resolveComposerRouteReferenceFromRuntime(() => controller, target, "Untitled") });
     const editor = (mounted.editor as HTMLElement & { editor: Editor }).editor;
-    act(() => paste(mounted.editor, "📚 " + task + "， [text](" + original + ") " + foreign + "。"));
+    await act(async () => paste(mounted.editor, "📚 " + task + "， [text](" + original + ") " + foreign + "。"));
     await vi.waitFor(() => {
       const nodes = editor.state.doc.firstChild!.content.content.filter(node => node.type.name === "composerRouteReference");
       expect(nodes.map(node => node.attrs["display"])).toEqual(["Other task", "Original answer", "m"]);
+      expect(Array.from(mounted.editor.querySelectorAll<HTMLElement>("p > [data-composer-mention=true]"),
+        node => node.dataset.display)).toEqual(["Other task", "Original answer", "m"]);
     });
     const text = "📚 [Other task](" + task + ")， " + reference + " " + foreign + "。";
     const start = text.indexOf(reference);

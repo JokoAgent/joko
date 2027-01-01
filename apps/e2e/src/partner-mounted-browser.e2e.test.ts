@@ -9,6 +9,7 @@ import { promisify } from "node:util";
 import { Code, ConnectError } from "@connectrpc/connect";
 import { isExtensionUiRequest, PiAdapterError, PiRpcTransport } from "@joko/adapter-pi";
 import {
+  buildPublicTaskLink,
   CreatePartnerRequestSchema,
   decodePartnerPortrait,
   partnerPortraitSvg,
@@ -537,6 +538,12 @@ describe("mounted Partner collaboration product chain", () => {
     await waitFor(() => submit.isEnabled(), value => value, "original remote editor ready to submit");
     await editor.press("Enter");
     await other.locator(".timeline").getByText(answer, { exact: true }).waitFor({ timeout: 20_000 });
+    const assistant = other.locator(".message-assistant").filter({ hasText: answer });
+    const address = buildPublicTaskLink({
+      serverId: node.application.serverId, sessionId: remote.canonicalSessionId,
+      messageId: required(await assistant.getAttribute("data-message-client-id"), "message"),
+      messageEventId: required(await assistant.getAttribute("data-selection-quote-source-event-id"), "completion")
+    });
     expect(node.providerRequests.some(request => latestUserText(request).includes(text))).toBe(true);
     expect(node.application.store.listRuns({ sessionId: remote.canonicalSessionId }).filter(run => run.descriptor.source === "user")).toHaveLength(1);
     expect(local.providerRequests).toHaveLength(0);
@@ -545,6 +552,20 @@ describe("mounted Partner collaboration product chain", () => {
     await other.locator(".session-split-pane__header .icon-button").click();
     await other.waitFor({ state: "detached" });
     expect(await localDraft.innerText()).toContain("Local private draft");
+
+    // The source is still paired. Only the original address belongs in the
+    // local draft, even when the editor resolves the answer across machines.
+    await page.context().grantPermissions(["clipboard-read", "clipboard-write"], { origin: local.baseUrl });
+    await localDraft.press("ControlOrMeta+End");
+    await page.evaluate(value => navigator.clipboard.writeText(value), " " + address);
+    await localDraft.press("ControlOrMeta+V");
+    const chip = localDraft.locator(".composer-route-reference-chip");
+    await chip.getByText(answer, { exact: true }).waitFor({ timeout: 10_000 });
+    expect(await chip.getAttribute("data-serialized")).toBe(address);
+    expect(await chip.getAttribute("data-semantic-text")).toBeNull();
+    expect(await localDraft.innerText()).toContain("Local private draft");
+    expect(local.providerRequests).toHaveLength(0);
+    expect(page.url()).toBe(original);
   });
 
   mountedIt.each(["create", "update"] as const)("reviews settings between two paired computers and returns to the original partner for deletion (%s)", { timeout: 120_000 }, async mode => {

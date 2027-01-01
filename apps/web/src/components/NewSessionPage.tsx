@@ -3942,6 +3942,7 @@ export function NewSessionPage({ controller, snapshot, initialTargetId, initialD
                 workingDirectory={usableWorkspace?.serverPath}
                 knownWorkspacePaths={knownWorkspacePaths}
                 directoryPaste={directoryPaste}
+                routeController={controller}
                 resolveRouteReference={(target) => resolveComposerRouteReferenceFromRuntime(() => controllerRef.current, target, t("session.unnamed"))}
               />
               {preview && <NewTaskPromptPreview text={preview} />}

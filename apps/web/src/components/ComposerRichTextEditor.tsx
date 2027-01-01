@@ -35,6 +35,8 @@ import {
   standaloneComposerWorkspacePath,
   type ComposerPasteSegment
 } from "./composer-paste-pipeline.js";
+import { ComposerRouteContext, LiveComposerRouteReference } from "./ComposerRouteReferenceView.js";
+import type { AppController } from "../controller.js";
 import { ComposerRouteReferenceNode, type ComposerRouteReferenceAttrs } from "./ComposerRouteReferenceNode.js";
 import {
   resolveComposerRouteReferences,
@@ -112,10 +114,11 @@ export const ComposerRichTextEditor = forwardRef<ComposerRichTextEditorHandle, {
   readonly workingDirectory?: string;
   readonly knownWorkspacePaths?: readonly string[];
   readonly directoryPaste?: ComposerDirectoryPaste;
+  readonly routeController?: AppController;
   readonly resolveRouteReference?: ComposerRouteReferenceResolver;
   readonly messageOwner?: TaskMessageReferenceOwner;
   readonly vim?: { readonly scope: string; readonly suspended: boolean; readonly label: (mode: ComposerVimMode) => string };
-}>(function ComposerRichTextEditor({ document, draftOwner, editable, disabled, placeholder, onDocumentChange, onKeyDown, onClipboardFiles, pastedTextLabel, onPastedTextOpen, workingDirectory, knownWorkspacePaths = [], directoryPaste, messageOwner, resolveRouteReference, vim }, forwardedRef): JSX.Element {
+}>(function ComposerRichTextEditor({ document, draftOwner, editable, disabled, placeholder, onDocumentChange, onKeyDown, onClipboardFiles, pastedTextLabel, onPastedTextOpen, workingDirectory, knownWorkspacePaths = [], directoryPaste, messageOwner, routeController, resolveRouteReference, vim }, forwardedRef): JSX.Element {
   const pasteRuntimeRef = useRef({ editable, disabled, onClipboardFiles, pastedTextLabel, workingDirectory, knownWorkspacePaths, directoryPaste, messageOwner, resolveRouteReference });
   const vimPreference = useVimMode();
   const vimEnabled = vim !== undefined && vimPreference && editable && !disabled;
@@ -136,7 +139,7 @@ export const ComposerRichTextEditor = forwardRef<ComposerRichTextEditorHandle, {
     shouldRerenderOnTransaction: false,
     editable: editable && !disabled,
     content: normalizeComposerDocument(document),
-    extensions: [Document, Paragraph, Text, ComposerListItem, ComposerBulletList, ComposerOrderedList, HardBreak, History, ComposerQuoteNode, ComposerPastedTextNode, ComposerRouteReferenceNode, ComposerCjkPunctuationDecoration, ComposerInternalDropCaret],
+    extensions: [Document, Paragraph, Text, ComposerListItem, ComposerBulletList, ComposerOrderedList, HardBreak, History, ComposerQuoteNode, ComposerPastedTextNode, LiveComposerRouteReference, ComposerCjkPunctuationDecoration, ComposerInternalDropCaret],
     editorProps: {
       attributes: {
         class: "composer-rich-editor__content",
@@ -404,7 +407,7 @@ export const ComposerRichTextEditor = forwardRef<ComposerRichTextEditorHandle, {
     if (!editable || disabled) clearComposerInternalDropCaret(editor.view);
   }, [disabled, editable, editor]);
 
-  return <>
+  return <ComposerRouteContext.Provider value={routeController ? { controller: routeController, ownerKey: draftOwner ?? "" } : undefined}>
     <EditorContent
       editor={editor}
       className="composer-rich-editor"
@@ -415,7 +418,7 @@ export const ComposerRichTextEditor = forwardRef<ComposerRichTextEditorHandle, {
     {vimEnabled && !vim?.suspended && <span className="composer-vim-status" role="status" aria-live="polite">
       {vim?.label(vimMode)}{vimPending && <> <kbd aria-hidden="true">{vimPending}</kbd></>}
     </span>}
-  </>;
+  </ComposerRouteContext.Provider>;
 });
 
 function moveComposerCaretVertically(view: EditorView, direction: -1 | 1): boolean {

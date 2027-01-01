@@ -3379,6 +3379,7 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
             messageOwner={canAddWholeMessageReference && !effectiveBashMode && !composerLocked && !beforeCheckout
               && hydratedSession === session.id && controller.state.activeProfile && controller.state.connectionState === "connected"
               ? { sessionId: session.id, profileId: controller.state.activeProfile.id, serverId: controller.state.activeProfile.serverId } : undefined}
+            routeController={controller}
             resolveRouteReference={(target) => resolveComposerRouteReferenceFromRuntime(() => controllerRef.current, target, t("session.unnamed"))}
           />
         </PromptRecommendationEditorFrame>
