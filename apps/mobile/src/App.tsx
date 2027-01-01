@@ -440,6 +440,7 @@ import { MobileDeviceAuthorizationReview } from './MobileDeviceAuthorizationRevi
 import { DevicePeerWakeStatus, QueueDeliveryMode } from "@joko/contracts";
 import { useMobileDeviceWake } from "./mobile-device-wake";
 import { MobileRemoteDesktopScreen, type MobileRemoteDesktopLifecycleHandler } from "./MobileRemoteDesktopScreen";
+import { MobileConversationLinksProvider } from "./MobileConversationLinks";
 import { MobileTaskSettingsLink } from "./mobile-task-settings-link";
 import { parseTaskSettingsLink } from "@joko/contracts";
 import { mobileRemoteDesktopCopy, mobileRemoteDesktopSessionDeviceId } from "./remote-desktop-presentation";
@@ -1398,7 +1399,10 @@ export function App() {
                   }
                   setPage("partner-directory");
                 }} /> :
-                page === "task" ? <MobileTaskSettingsLink.Provider value={taskSettings}><TaskScreen {...common} voiceSurfaceActive={foreground && !updates.prompt && !updates.forced}
+                page === "task" ? <MobileTaskSettingsLink.Provider value={taskSettings}>
+                  <MobileConversationLinksProvider client={client} state={state} locale={locale.effectiveLocale} navigate={offerNativeUrl}
+                    sourceKey={foreground && !updates.forced && !updates.prompt && !remoteDesktopEntry ? cardSourceKey : undefined}>
+                  <TaskScreen {...common} voiceSurfaceActive={foreground && !updates.prompt && !updates.forced}
                   allowScreenPresentation={!updates.prompt && !updates.forced}
                   readingPosition={homeReadingPosition} onReadingPositionHandled={handleReadingPosition}
                   onTaskSharing={() => {
@@ -1434,7 +1438,7 @@ export function App() {
                   onRemoteDesktop={(targetDeviceId, inputWindow) => openRemoteDesktop("task", targetDeviceId, inputWindow)}
                   onMessageFocusConsumed={(focus) => setNativeIntentMessageFocus((current) => current === focus ? undefined : current)}
                   messageFocus={nativeIntentMessageFocus?.homeSourceKey === undefined || nativeIntentMessageFocus.homeSourceKey === homeSourceKey
-                    ? nativeIntentMessageFocus : undefined} /></MobileTaskSettingsLink.Provider> :
+                    ? nativeIntentMessageFocus : undefined} /></MobileConversationLinksProvider></MobileTaskSettingsLink.Provider> :
                 page === "remote-desktop" && remoteDesktopEntry ? <View style={styles.fill} /> :
                 page === "files" ? <FilesScreen {...common} initialSource={filesInitialSource} onBack={returnFromFiles}
                   onAdded={() => {

@@ -1208,6 +1208,8 @@ const mobileTaskMessageRows = [
   ["markdown.copying", "Copying…", "正在复制…", "正在複製…", "コピー中…", "복사 중…"],
   ["markdown.copied", "Source copied.", "已复制原文。", "已複製原文。", "ソースをコピーしました。", "원본을 복사했습니다."],
   ["markdown.copyFailed", "Could not copy. Try again.", "复制失败，请重试。", "複製失敗，請重試。", "コピーできませんでした。再試行してください。", "복사하지 못했습니다. 다시 시도하세요."],
+  ["markdown.taskLink", "Task", "任务", "任務", "タスク", "작업"],
+  ["markdown.messageLink", "Message", "消息", "訊息", "メッセージ", "메시지"],
   ["markdown.linkFailed", "Could not open the link.", "无法打开链接。", "無法開啟連結。", "リンクを開けませんでした。", "링크를 열 수 없습니다."],
   ["markdown.sourceFallback", "Showing source. Open again to retry rendering.", "正在显示源码，可重新打开以重试渲染。", "正在顯示原始碼，可重新開啟以重試呈現。", "ソースを表示しています。再度開くと描画を再試行します。", "원본을 표시합니다. 다시 열면 렌더링을 재시도합니다."]
 ] as const satisfies readonly MobileTaskMessageRow[];

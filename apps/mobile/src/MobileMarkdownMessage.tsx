@@ -1,5 +1,6 @@
 import { memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useMobileMailLink } from "./MobileExtensionMailReader";
+import { MobileConversationLinks, MobileSelectableConversationLinks } from "./MobileConversationLinks";
 import { MobileTaskSettingsLink } from "./mobile-task-settings-link";
 import { Linking, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from "react-native";
 import { AppState } from "./mobile-app-state";
@@ -76,7 +77,8 @@ export const MobileMarkdownMessage = memo(function MobileMarkdownMessage(props: 
     messageId, text: resourceText });
   const parts = useMemo(() => props.answerStateKey === undefined ? [] : splitRichAnswer(props.text), [props.answerStateKey, props.text]);
   if (props.quoteAction !== undefined && !props.streaming && props.selectable !== false) {
-    return <MobileSelectableMessageText text={props.text} ink={props.colors.ink} lineHeight={23} action={props.quoteAction} />;
+    return <><MobileSelectableMessageText text={props.text} ink={props.colors.ink} lineHeight={23} action={props.quoteAction} />
+      {props.text.includes("joko://") && <MobileSelectableConversationLinks text={props.text} accent={props.colors.accent} />}</>;
   }
   const retryPath = onRetryPath && messageId && resourceClient && resourceOwnerKey ? (key: string) => {
     if (resourceClient.markdownResourceOwnerKey() === resourceOwnerKey) onRetryPath(messageId, resourceText, key);
@@ -100,6 +102,7 @@ const MobilePlainMarkdownMessage = memo(function MobilePlainMarkdownMessage({ te
   }) {
   const previewMail = useMobileMailLink();
   const taskSettings = useContext(MobileTaskSettingsLink);
+  const conversationLinks = useContext(MobileConversationLinks);
   const previous = useRef<MobileMarkdownParseResult | null>(null);
   const parsed = useMemo(() => parseMobileMarkdownIncremental(text, previous.current), [text]);
   useEffect(() => { previous.current = parsed; }, [parsed]);
@@ -189,11 +192,13 @@ const MobilePlainMarkdownMessage = memo(function MobilePlainMarkdownMessage({ te
       onOpen={onOpenImage ? () => onOpenImage(resources.leaseId, key) : undefined} />;
     const value = inline.type === "image" ? inline.alt || mobileMessage(locale, "markdown.image")
       : inline.type === "math" ? latexToUnicodeApproximation(inline.text) : inline.text;
-    const external = inline.type === "link" && /^(?:https?:\/\/|joko:\/\/(?:task|session|project)\/)/iu.test(inline.url);
+    const conversation = inline.type === "link" && /^joko:\/\/(?:task|partner-group)\//iu.test(inline.url);
+    const destination = conversation ? conversationLinks?.(inline.url, inline.text) : undefined;
+    const external = inline.type === "link" && /^(?:https?:\/\/|joko:\/\/(?:session|project)\/)/iu.test(inline.url);
     const pathCandidate = inline.type === "link" && !inline.bare && (openPath || retryPath) ? classifyChatPathLinkTarget(inline.url) : undefined;
     const attachment = inline.type === "link" && inline.url.startsWith("#joko-attachment-");
     const settings = inline.type === "link" && inline.url.startsWith("joko://settings-link/");
-    const actionablePath = settings
+    const actionablePath = conversation ? destination?.open : settings
       ? taskSettings && parseTaskSettingsLink(inline.url)?.deviceId === taskSettings.serverId ? () => taskSettings.open(inline.url) : undefined
       : attachment ? resolveGroupAttachment?.(inline.url) : inline.type !== "image"
       ? openPath ?? (key && pathCandidate && retryPath ? () => retryPath(key) : undefined)
@@ -213,11 +218,11 @@ const MobilePlainMarkdownMessage = memo(function MobilePlainMarkdownMessage({ te
         mobileMarkdownInlineHasMark(inline, "strong") && styles.strong,
         mobileMarkdownInlineHasMark(inline, "emphasis") && styles.emphasis,
         codeReference && [styles.inlineCode, { backgroundColor: colors.wallpaper?.raisedBackground ?? colors.background }],
-        external && { color: colors.accent },
+        (external || destination) && { color: colors.accent },
         linked && { textDecorationLine: struck ? "underline line-through" : "underline" },
         struck && !linked && styles.strike,
         inline.type === "image" && { color: colors.muted }
-      ]}>{value}</Text>;
+      ]}>{destination?.title ?? value}</Text>;
   });
   const toolbar = (source: MarkdownCopySource, kind: string, onExpand?: () => void) => <View style={styles.toolbar}>
     <Text style={[styles.caption, styles.fill, { color: colors.muted }]}>{kind}</Text>

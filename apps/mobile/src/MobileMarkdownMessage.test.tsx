@@ -5,6 +5,9 @@ import { create } from "@bufbuild/protobuf";
 import { EventSchema, MessageRole } from "@joko/contracts";
 import { describe, expect, it, vi } from "vitest";
 import { MobileMarkdownMessage } from "./MobileMarkdownMessage";
+import { MobileConversationLinksProvider } from "./MobileConversationLinks";
+import { MobileUserMessageContent } from "./MobileUserMessageContent";
+import type { MobileState } from "./mobile-client";
 import { MobileTaskSettingsLink } from "./mobile-task-settings-link";
 import { MobilePartnerOfflineConversationScreen } from "./MobilePartnerOfflineConversation";
 import type { MobileMarkdownResourceClient } from "./use-mobile-markdown-resources";
@@ -96,6 +99,61 @@ vi.mock("react-native", () => {
 });
 
 describe("native message Markdown", () => {
+  it("opens exact task, message and group addresses in the owner app and preserves selectable source offsets", async () => {
+    const container = document.createElement("div"), root = createRoot(container);
+    const colors = { surface: "#fff", background: "#fafafa", ink: "#111", muted: "#666", border: "#ccc", accent: "#f90", negative: "#c33" };
+    const task = "joko://task/target", message = "joko://task/current?server=node&message=m&event=e";
+    const remote = message.replace("server=node", "server=other");
+    const group = "joko://partner-group/network%3Ajoin%3Aroom?server=node&message=reply&sequence=301&thread=thread";
+    const event = create(EventSchema, { eventId: "e", identity: { sessionId: "current" },
+      cursor: { opaqueToken: "cursor", sequence: 1n, generation: 1n },
+      payload: { kind: { case: "messageCompleted", value: { messageId: "m", role: MessageRole.ASSISTANT,
+        blocks: [{ content: { case: "text", value: "  Cached   reply  " } }] } } } });
+    const state = { status: "connected", activeProfileId: "local", node: { serverId: "node" }, selectedId: "current",
+      saved: [{ profileId: "local", serverId: "node" }, { profileId: "remote", serverId: "other" }],
+      owner: { sessions: [{ sessionId: "current" }, { sessionId: "target", displayName: "Original task" }] }, window: [event]
+    } as unknown as MobileState;
+    const client = { state, taskHeaderSourceKey: vi.fn(() => "lease") };
+    const navigate = vi.fn((_href: string) => true), retry = vi.fn();
+    const text = task + "， [custom](" + task + ") " + message + "。 " + remote + " [reply](" + group + ")"
+      + " `joko://task/code` [bad](" + message + "&event=dup) " + task + "?server=unknown";
+    const body = <MobileMarkdownMessage colors={colors} locale="en" ownerKey="task" onRetryPath={retry} text={text} />;
+    const links = () => Array.from(container.querySelectorAll<HTMLElement>('[role="link"]'));
+    const show = async (children: ReactNode) => {
+      await act(async () => root.render(<MobileConversationLinksProvider client={client} state={client.state} sourceKey="lease"
+        navigate={navigate} locale="en">{children}</MobileConversationLinksProvider>));
+    };
+    openUrl.mockClear();
+    try {
+      await act(async () => root.render(body));
+      expect(links()).toHaveLength(0);
+      await show(body);
+      expect(links().map(item => item.textContent)).toEqual(["Original task", "custom", "Cached reply", "Message", "reply"]);
+      for (const link of links()) await act(async () => link.click());
+      expect(navigate.mock.calls.map(args => args[0])).toEqual([task, task, message, remote, group]);
+      client.taskHeaderSourceKey.mockReturnValue("reconnected");
+      await act(async () => links()[0]!.click());
+      client.taskHeaderSourceKey.mockReturnValue("lease");
+      client.state = { ...state, saved: state.saved.slice(0, 1) };
+      await act(async () => links()[3]!.click());
+      expect(navigate).toHaveBeenCalledTimes(5);
+      const original = "原文 " + task + " " + message + " `" + group + "`";
+      await show(<MobileUserMessageContent text={original} colors={colors} locale="en" ownerKey="user" selectable automation={false} />);
+      expect(container.textContent).toContain(original);
+      expect(links().map(item => item.textContent)).toEqual(["Original task", "Cached reply"]);
+      await act(async () => links()[1]!.click());
+      expect(navigate).toHaveBeenLastCalledWith(message);
+      await show(<MobileMarkdownMessage colors={colors} locale="en" ownerKey="task" text={message}
+        quoteAction={{ label: "Quote", source: "id", onQuote: vi.fn() }} />);
+      expect(links()[0]?.textContent).toBe("Cached reply");
+      client.state = { ...state, taskSource: { kind: "joined" } } as MobileState;
+      await show(body);
+      expect(links()).toHaveLength(0);
+      expect(openUrl).not.toHaveBeenCalled();
+      expect(retry).not.toHaveBeenCalled();
+    } finally { await act(async () => root.unmount()); }
+  });
+
   it("opens only the owner task settings link and never sends it to external URLs or path resolvers", async () => {
     const container = document.createElement("div"), root = createRoot(container);
     const colors = { surface: "#fff", background: "#fafafa", ink: "#111", muted: "#666", border: "#ccc", accent: "#f90", negative: "#c33" };

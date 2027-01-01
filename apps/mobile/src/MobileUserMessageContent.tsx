@@ -3,6 +3,7 @@ import { StyleSheet, Text, View } from "react-native";
 import type { MobileSupportedLocale } from "./mobile-locale-preference";
 import { mobileMessage } from "./mobile-messages";
 import { MobileSelectableMessageText, type MobileMessageQuoteAction } from "./MobileSelectableMessageText";
+import { MobileSelectableConversationLinks } from "./MobileConversationLinks";
 import { MobileMarkdownMessage } from "./MobileMarkdownMessage";
 import type { MobileMarkdownColors } from "./mobile-markdown-rich-html";
 import { completeMobileCodeFences } from "./mobile-markdown";
@@ -63,6 +64,8 @@ function UserMessageBody({ ownerKey, text, automation, selectable, formatExpande
   return <View style={styles.body}>
     {code.length === 0 ? originalText(0, text.length, collapsible && !expanded ? collapsedLines : undefined)
       : <>{rendered}{position < text.length && originalText(position, text.length)}</>}
+    {selectable && (!collapsible || expanded) && text.includes("joko://") &&
+      <MobileSelectableConversationLinks text={text} accent={colors.accent} />}
     {measure && <View pointerEvents="none" accessible={false} accessibilityElementsHidden
       importantForAccessibility="no-hide-descendants" style={styles.measure}>
       <Text testID="message.userMeasure" numberOfLines={threshold + 1}

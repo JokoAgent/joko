@@ -577,11 +577,15 @@ const MARKDOWN_IMAGE_HINT_RE = /!\[|<img/i;
 export function collectMobileMarkdownImages(input: string): MobileMarkdownImageInline[] {
   if (!MARKDOWN_IMAGE_HINT_RE.test(input)) return [];
   const images: MobileMarkdownImageInline[] = [];
-  const visitInlines = (inlines: readonly MobileMarkdownInline[]) => {
+  visitMobileMarkdownInlines(input, (inlines) => {
     for (const inline of inlines) {
       if (inline.type === 'image') images.push(inline);
     }
-  };
+  });
+  return images;
+}
+
+export function visitMobileMarkdownInlines(input: string, visitInlines: (inlines: readonly MobileMarkdownInline[]) => void) {
   for (const block of parseMobileMarkdown(input)) {
     switch (block.type) {
       case 'paragraph':
@@ -599,7 +603,6 @@ export function collectMobileMarkdownImages(input: string): MobileMarkdownImageI
         break;
     }
   }
-  return images;
 }
 
 // 流式(native)路径下正文图片的缩略图尺寸:默认宽 150,宽高都封顶 220。有声明宽高时按比例
@@ -1100,11 +1103,11 @@ function findNextInlineToken(
       input,
       from,
       new RegExp(
-        `\\[([^\\]]+)\\]\\(((?:https?://|#joko-attachment-|(?:${DEEP_LINK_SCHEME_GROUP})://(?:task|session|project|settings-link)/)[^)\\s]+)\\)`,
+        `\\[([^\\]]+)\\]\\(((?:https?://|#joko-attachment-|(?:${DEEP_LINK_SCHEME_GROUP})://(?:task|partner-group|session|project|settings-link)/)[^)\\s]+)\\)`,
         'g',
       ),
       (match) => {
-        const url = match[2].startsWith('joko://settings-link/') ? match[2] : trimUrlPunctuation(match[2]);
+        const url = /^joko:\/\/(?:settings-link|task|partner-group)\//u.test(match[2]) ? match[2] : trimUrlPunctuation(match[2]);
         return {
           type: 'link' as const,
           text: match[1],
@@ -1160,7 +1163,7 @@ function findNextInlineToken(
         input,
         from,
         new RegExp(
-          `(?:${BARE_HTTP_URL_RE_SOURCE}|(?:${DEEP_LINK_SCHEME_GROUP})://session/[A-Za-z0-9%~_-]+(?:\\?[A-Za-z0-9%&=~._-]*[A-Za-z0-9%~_-])?|(?:${DEEP_LINK_SCHEME_GROUP})://project/[A-Za-z0-9%~._!*-]+(?![A-Za-z0-9%~._!*('-]))`,
+          `(?:${BARE_HTTP_URL_RE_SOURCE}|joko://(?:task|partner-group)/[^\\s"'<>，。！？；、）】]+|(?:${DEEP_LINK_SCHEME_GROUP})://session/[A-Za-z0-9%~_-]+(?:\\?[A-Za-z0-9%&=~._-]*[A-Za-z0-9%~_-])?|(?:${DEEP_LINK_SCHEME_GROUP})://project/[A-Za-z0-9%~._!*-]+(?![A-Za-z0-9%~._!*('-]))`,
           'g',
         ),
         (match) => {
@@ -1173,7 +1176,9 @@ function findNextInlineToken(
                 ),
                 cutPathBrackets: false,
               })
-            : trimUrlPunctuation(rawHref);
+            : /^joko:\/\/(?:task|partner-group)\//u.test(rawHref)
+              ? rawHref.replace(/[.,;:!?)\]}]+$/u, '')
+              : trimUrlPunctuation(rawHref);
           return { type: 'link' as const, text: href, url: href };
         },
       );
