@@ -6,7 +6,7 @@ import { loadNetworkNotice, reconcileNetworkNotices } from "./mobile-network-ale
 function setup() {
   const pos = { threadRootId: "thread", sequence: 301n, messageId: "reply" };
   const room = create(wire.PartnerNetworkRoomSchema, { id: "room", joinId: "join", selfId: "me", hostServerId: "other",
-    state: "active", availability: "available", notifications: { mode: "all", alerts: [pos] }, unread: true, latestSequence: 301n,
+    state: "active", availability: "available", notifications: { mode: "all", alerts: [pos] }, unreadCount: 1n, latestSequence: 301n,
     members: [{ id: "me", kind: "human", state: "joined" }] });
   const api = {
     ownerKey: "profile",
@@ -47,8 +47,8 @@ it("retires read, revoked and muted network banners while preserving unrelated t
   const { room, native, sync, source } = setup();
   expect(await sync()).toBe(true);
   expect(native.dismiss.mock.calls.flat()).toEqual(["old", "foreign"]);
-  for (const change of [{ unread: false }, { removedFromList: true }, { availability: "denied" }]) {
-    Object.assign(room, { unread: true, removedFromList: false, availability: "available" }, change);
+  for (const change of [{ unreadCount: 0n }, { removedFromList: true }, { availability: "denied" }]) {
+    Object.assign(room, { unreadCount: 1n, removedFromList: false, availability: "available" }, change);
     native.dismiss.mockClear();
     expect(await sync()).toBe(false);
     expect(native.dismiss.mock.calls.flat()).toEqual(["keep", "old", "foreign"]);

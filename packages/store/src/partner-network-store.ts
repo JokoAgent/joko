@@ -13,7 +13,7 @@ export interface NetworkActor {
   role: "owner" | "admin" | "member"; state: "joined" | "left" | "removed";
   guestAccess: "none" | "chat" | "read-only-project" | "auto" | "tools"; accessRevision: number; description: string; nickname: string;
   notifications?: { mode: "all" | "mentions" | "none"; revision: number };
-  credentialDigest: string; joinedAfter: number; readSequence: number; readerRevision: number; unreadSequence: number; removedFromList: boolean;
+  credentialDigest: string; joinedAfter: number; readSequence: number; readerRevision: number; removedFromList: boolean;
   guestRequests?: NetworkGuestRequests;
   guestReplyCount?: number;
   lastPostAt?: number; lastReplyAt?: number;
@@ -110,7 +110,7 @@ function groupAssistant(room: NetworkRoom, requesterId: string): NetworkActor | 
   if (!owner || !room.assistantEnabled || !room.assistantRevision) return undefined;
   return { id: NETWORK_ASSISTANT_ID, kind: "partner", name: "Joko", ownerId: owner.id, homeServerId: owner.homeServerId,
     partnerId: "", role: "member", state: "joined", guestAccess: "none", accessRevision: room.assistantRevision, description: "",
-    nickname: "", credentialDigest: "", joinedAfter: 0, readSequence: 0, readerRevision: 0, unreadSequence: 0, removedFromList: false };
+    nickname: "", credentialDigest: "", joinedAfter: 0, readSequence: 0, readerRevision: 0, removedFromList: false };
 }
 
 export function partnerNetworkCanRequestReply(room: NetworkRoom, companion: NetworkActor, requesterId: string): boolean {
@@ -258,7 +258,7 @@ export class PartnerNetworkStore {
           && Number.isSafeInteger(member.notifications.revision) && member.notifications.revision >= 1)
         && Number.isSafeInteger(member.joinedAfter) && member.joinedAfter >= 0 && member.joinedAfter <= room.latestSequence
         && Number.isSafeInteger(member.readerRevision) && member.readerRevision >= 0
-        && Number.isSafeInteger(member.readSequence) && member.readSequence >= 0 && Number.isSafeInteger(member.unreadSequence) && member.unreadSequence >= 0
+        && Number.isSafeInteger(member.readSequence) && member.readSequence >= 0
         && Number.isSafeInteger(member.accessRevision) && member.accessRevision >= 1 && typeof member.credentialDigest === "string")) throw new PartnerNetworkStoreError("invalid", "Rebuild incompatible development conversation data.");
     const accepted = clone(room);
     this.#clearDepartedOrganizer(accepted);
@@ -327,7 +327,7 @@ export class PartnerNetworkStore {
         assistantEnabled: input.enableAssistant === true, assistantRevision: 1,
         hostOrigin: input.origin, revision: 1, state: "active", latestSequence: 0, replyMode: "all", speakingMode: "auto", singleSpeaker: input.singleSpeaker !== false, updatedAt: this.now(),
         members: [{ id: actorId, kind: "human", name: networkText(input.displayName.trim(), 128), ownerId: actorId, homeServerId: input.serverId, partnerId: "",
-          role: "owner", state: "joined", guestAccess: "none", accessRevision: 1, description: "", nickname: "", credentialDigest: "", joinedAfter: 0, readSequence: 0, readerRevision: 0, unreadSequence: 0, removedFromList: false }] };
+          role: "owner", state: "joined", guestAccess: "none", accessRevision: 1, description: "", nickname: "", credentialDigest: "", joinedAfter: 0, readSequence: 0, readerRevision: 0, removedFromList: false }] };
       for (const partner of input.partners) this.#addPartner(room, actorId, partner);
       return this.#put("host", `room:${room.id}`, room);
     });
@@ -406,7 +406,7 @@ export class PartnerNetworkStore {
     const actor: NetworkActor = { id: actorId, kind: "human", ownerId: actorId, homeServerId: networkIdentity(input.homeServerId), partnerId: "", name: networkText(input.displayName.trim(), 128),
       role: "member", state: "joined", guestAccess: "none", accessRevision: (previous?.accessRevision ?? 0) + 1, description: "", nickname: "", credentialDigest: input.credentialDigest,
       ...(previous?.lastPostAt ? { lastPostAt: previous.lastPostAt } : {}), ...(previous?.lastReplyAt ? { lastReplyAt: previous.lastReplyAt } : {}),
-      joinedAfter: room.latestSequence, readSequence: room.latestSequence, readerRevision: 0, unreadSequence: room.latestSequence, removedFromList: false };
+      joinedAfter: room.latestSequence, readSequence: room.latestSequence, readerRevision: 0, removedFromList: false };
     room.members = room.members.filter(member => member.id !== actorId); room.members.push(actor); this.#capacity(room);
     if (!link.reusable) this.#put("host", `link:${link.digest}`, { ...link, state: "consumed" });
     const event = this.#append(room, { authorId: actor.id, authorName: actor.nickname || actor.name, text: "", mentions: [], threadRootId: "", quoteId: "", attachments: [], kind: "member-joined", eventActorId: actor.id });
@@ -475,7 +475,7 @@ export class PartnerNetworkStore {
     room.members = room.members.filter(actor => actor.id !== actorId);
     room.members.push({ id: actorId, kind: "partner", name: networkText(partner.name, 128), description: networkText(partner.description, 8000, true), ownerId,
       homeServerId: owner.homeServerId, partnerId: networkIdentity(partner.id), role: "member", state: "joined", guestAccess: "chat", accessRevision: (previous?.accessRevision ?? 0) + 1,
-      nickname: "", credentialDigest: "", joinedAfter: room.latestSequence, readSequence: 0, readerRevision: 0, unreadSequence: 0, removedFromList: false }); this.#capacity(room);
+      nickname: "", credentialDigest: "", joinedAfter: room.latestSequence, readSequence: 0, readerRevision: 0, removedFromList: false }); this.#capacity(room);
   }
   manage(input: { operationId: string; roomId: string; actorId: string; expectedRevision: number; action: string; targetId: string; value: string; throughSequence: number;
     partner?: { id: string; name: string; description: string }; threadRootId?: string; following?: boolean;
@@ -903,8 +903,8 @@ export class PartnerNetworkStore {
     const { room, actor } = this.assertJoined(roomId, actorId), readers = new Map<string, NetworkReader>();
     const mode = actor.notifications?.mode ?? "all";
     const alerts: { messageId: string; threadRootId: string; sequence: number; messageRevision: number }[] = [];
-    let unread = false, mentioned = false;
-    if (room.state !== "active") return { unread, mentioned, alerts };
+    let unreadCount = 0, mentioned = false;
+    if (room.state !== "active") return { unreadCount, mentioned, alerts };
     const personal = this.personalMentions(roomId, actorId);
     for (const message of this.messages(roomId).reverse()) {
       if (message.deleted || message.authorId === actorId || message.kind === "member-joined" || message.sequence <= actor.joinedAfter) continue;
@@ -916,14 +916,14 @@ export class PartnerNetworkStore {
       // clears its attention without advancing either conversation cursor.
       const addressed = message.mentions.includes(actorId) && personal.get(message.id) !== false;
       if (root && !reader.following && !addressed) continue;
-      unread = true;
+      unreadCount++;
       mentioned ||= addressed;
       if (actor.removedFromList || mode === "none" || alerts.length >= 100
         || mode === "mentions" && !addressed || message.kind === "capability-notice") continue;
       if (message.assistantReplyTo && this.message(room.id, message.assistantReplyTo).authorId !== actorId) continue;
       alerts.push({ messageId: message.id, threadRootId: root, sequence: message.sequence, messageRevision: message.revision });
     }
-    return { unread, mentioned, alerts: alerts.reverse() };
+    return { unreadCount, mentioned, alerts: alerts.reverse() };
   }
   message(roomId: string, messageId: string): NetworkMessage { const value = this.#get<NetworkMessage>(roomId, `message:${networkIdentity(messageId)}`); if (!value) throw new PartnerNetworkStoreError("not_found"); return clone(value); }
   #append(room: NetworkRoom, message: Omit<NetworkMessage, "id" | "sequence" | "createdAt" | "reactions" | "deleted" | "revision">): NetworkMessage {
@@ -942,7 +942,6 @@ export class PartnerNetworkStore {
       const eligibleCount = room.members.filter(actor => actor.state === "joined" && actor.id !== value.authorId).length;
       this.#put<MessageReceipts>(room.id, `receipts:${value.id}`, { eligibleCount, readers: [] });
     }
-    for (const actor of room.members) if (actor.kind === "human" && actor.state === "joined" && actor.id !== value.authorId) actor.unreadSequence = value.sequence;
     this.#put(room.id, `message:${value.id}`, value); return value;
   }
   #writer(input: { roomId: string; actorId: string; companion?: CompanionWriter }) {

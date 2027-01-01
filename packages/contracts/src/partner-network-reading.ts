@@ -49,7 +49,7 @@ export async function readPartnerNetworkWindow(
 /** Freeze the divider at entry, before a later poll or read receipt changes the cursor. */
 export function partnerNetworkUnreadEntry(snapshot: PartnerNetworkSnapshot) {
   const room = snapshot.room;
-  if (!room?.unread) return;
+  if (!room?.unreadCount) return;
   let earlier = snapshot.hasMore && room.readSequence > 0n;
   for (const message of snapshot.messages) {
     if (message.threadRootId || message.deleted) continue;

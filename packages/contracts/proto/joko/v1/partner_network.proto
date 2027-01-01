@@ -153,7 +153,8 @@ message PartnerNetworkRoom {
   bool removed_from_list = 14;
   string availability = 15;
   uint64 updated_at_ms = 16;
-  bool unread = 17;
+  // Eligible messages across the main timeline and individual thread cursors, before notification preferences.
+  uint64 unread_count = 17;
   string organizer_id = 18;
   bool single_speaker = 19;
   bool allow_mention_all_partners = 20;

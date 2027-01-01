@@ -114,6 +114,7 @@ vi.mock("react-native", async () => {
 });
 import { mobileMessage } from "./mobile-messages";
 import { MobileNetworkViewport, readThreadEntry } from "./mobile-network-reading";
+vi.mock("lucide-react-native", () => ({ BellOff: () => null }));
 import { MobilePartnerNetworkScreen } from "./MobilePartnerNetworkScreen";
 const roots: Root[] = [];
 beforeEach(() => { Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true }); native.openURL.mockClear(); native.alert.mockClear(); });
@@ -935,10 +936,34 @@ it("drops a late preview on link edits and on backgrounding, and refuses an expi
   expect(read).not.toHaveBeenCalled(); expect(join).not.toHaveBeenCalled();
 });
 
+it("keeps ordinary group counts separate from mentions and muted groups in the mobile list", async () => {
+  const f = fixture();
+  const rooms = [
+    { id: "ordinary", unreadCount: 3n, notifications: { mode: "all" } },
+    { id: "mention", unreadCount: 105n, notifications: { mode: "mentions", mentioned: true } },
+    { id: "quiet", unreadCount: 6n, notifications: { mode: "mentions" } },
+    { id: "silent", unreadCount: 5n, notifications: { mode: "none", mentioned: true } },
+    { id: "zero", unreadCount: 0n, notifications: { mode: "none" } }
+  ].map(row => ({ ...f.room, availability: "available", joinId: "", name: row.id, ...row, notifications: create(contract.PartnerNetworkNotificationsSchema, row.notifications) }));
+  const read = vi.fn(f.api.getPartnerNetwork);
+  await mount(f, { ...f.api, listPartnerNetwork: async () => create(contract.ListPartnerNetworkResponseSchema, { rooms }), getPartnerNetwork: read });
+  const button = (id: string) => document.querySelector<HTMLButtonElement>(`[data-testid="partnerNetwork.hosted.${id}"]`)!;
+  const copy = contract.partnerNetworkMessages("en");
+  expect(button("ordinary").querySelector('[data-testid="group.count.ordinary"]')?.textContent).toBe("3");
+  expect(button("mention").querySelector('[data-testid="group.count.mention"]')?.textContent).toBe("@99+");
+  expect(button("mention").title).toContain("105");
+  expect(button("quiet").title).toBe(copy.notifyMentions);
+  expect(button("silent").title).toBe(copy.notifyNone);
+  expect(button("zero").title).toBe(copy.notifyNone);
+  expect(document.querySelectorAll('[data-testid^="group.count."]')).toHaveLength(2);
+  expect(read).not.toHaveBeenCalled();
+  expect(f.manage).not.toHaveBeenCalled();
+});
+
 it("refreshes hidden mobile groups on conflict and restores the selected revision without opening or reading the room", async () => {
   const f = fixture();
   const hidden = create(contract.PartnerNetworkRoomSchema, { ...f.room, availability: "available", joinId: "home", removedFromList: true,
-    unread: true, notifications: create(contract.PartnerNetworkNotificationsSchema, { mode: "all", inherited: true }) });
+    unreadCount: 1n, notifications: create(contract.PartnerNetworkNotificationsSchema, { mode: "all", inherited: true }) });
   let current = hidden;
   const list = async () => create(contract.ListPartnerNetworkResponseSchema, { rooms: [
     current, { ...hidden, id: "left", name: "No access", availability: "denied" },
@@ -971,9 +996,10 @@ it("refreshes hidden mobile groups on conflict and restores the selected revisio
   expect(second!.operationId).not.toBe(first!.operationId);
   expect(dialog.textContent).toContain("No hidden groups");
   await click("Close", dialog);
-  expect(document.body.textContent).toContain("Renamed · Unread");
+  const restored = Array.from(document.querySelectorAll("button")).find(row => row.textContent?.includes("Renamed"))!;
+  expect(restored.querySelector('[data-testid="group.count.ordinary"]')?.textContent).toBe("1");
   expect(current.notifications).toMatchObject({ mode: "all", inherited: true });
-  expect(current.unread).toBe(true);
+  expect(current.unreadCount).toBe(1n);
   expect(read).not.toHaveBeenCalled();
   expect(f.send).not.toHaveBeenCalled();
 });
@@ -1744,7 +1770,7 @@ it("keeps group history failures inline while scrolling and retries only the own
 
 it("loads the first unread reply before exposing the tail, then returns to the original main page", async () => {
   const f = fixture();
-  f.room.unread = true;
+  f.room.unreadCount = 1n;
   const message = (sequence: number, reply = false, authorId = "partner") => ({
     id: "m" + sequence, sequence: BigInt(sequence), threadRootId: reply ? "m2" : "", authorId, kind: "message", text: "row " + sequence
   });
@@ -1841,7 +1867,7 @@ it("limits backfill to four distinct earlier pages and rejects late, foreign and
 
 it("positions a short main timeline on the first incoming unread after a visible earlier row", async () => {
   const f = fixture();
-  f.room.readSequence = 1n; f.room.unread = true; f.room.availability = "available";
+  f.room.readSequence = 1n; f.room.unreadCount = 1n; f.room.availability = "available";
   f.rows.push(...["partner", "owner", "partner"].map((authorId, index) => create(contract.PartnerNetworkMessageSchema,
     { id: "m" + index, text: "row " + index, authorId, sequence: BigInt(index + 1) })));
   native.scrollToIndex.mockClear();
@@ -1851,7 +1877,7 @@ it("positions a short main timeline on the first incoming unread after a visible
 });
 it("starts at the original unread page on mobile and never marks the unseen tail on entry", async () => {
   const f = fixture();
-  f.room.readSequence = 0n; f.room.unread = true; f.room.availability = "available";
+  f.room.readSequence = 0n; f.room.unreadCount = 1n; f.room.availability = "available";
   const get = vi.fn(async (query: MessageInitShape<typeof contract.GetPartnerNetworkRequestSchema>) => {
     const after = query.fromUnread ? 0n : query.afterSequence;
     const sequence = (after ?? 200n) + 1n;
@@ -1931,7 +1957,7 @@ it("keeps a failed network directory on a transient error but withdraws it on de
 it("keeps a denied room address for manual recovery without exposing cached members or unread badges", async () => {
   const f = fixture(), m = contract.partnerNetworkMessages("en");
   const listPartnerNetwork = async () => create(contract.ListPartnerNetworkResponseSchema, {
-    rooms: [{ ...f.room, availability: "denied", unread: true }]
+    rooms: [{ ...f.room, availability: "denied", unreadCount: 1n }]
   });
   const { container } = await mount(f, { ...f.api, listPartnerNetwork });
   expect(container.textContent).toContain("Shared room");

@@ -264,9 +264,23 @@ export function confirmsPartnerNetworkRevocation(request: ManagePartnerNetworkRe
 export const networkNotificationModes = ["all", "mentions", "none"] as const;
 export type NetworkNotificationMode = typeof networkNotificationModes[number];
 
+export type PartnerNetworkIndicator =
+  | { kind: "ordinary" | "mention"; count: bigint }
+  | { kind: "muted"; mode: "none" | "mentions" };
+
+export function partnerNetworkIndicator(room: PartnerNetworkRoom): PartnerNetworkIndicator | undefined {
+  const preference = room.notifications;
+  if (room.state !== "active" || room.availability !== "available" || room.removedFromList || !preference) return;
+  const { mode, mentioned } = preference;
+  if (mode === "none" || mode === "mentions" && (!mentioned || !room.unreadCount)) return { kind: "muted", mode };
+  if ((mode === "all" || mode === "mentions") && room.unreadCount > 0n) {
+    return { kind: mentioned ? "mention" : "ordinary", count: room.unreadCount };
+  }
+}
+
 export function partnerNetworkAttention(room: PartnerNetworkRoom) {
-  return room.state === "active" && room.availability === "available" && !room.removedFromList && room.unread
-    && (room.notifications?.mode === "all" || room.notifications?.mode === "mentions" && room.notifications.mentioned);
+  const indicator = partnerNetworkIndicator(room);
+  return !!indicator && indicator.kind !== "muted";
 }
 
 export function networkNotificationChange(room: PartnerNetworkRoom, mode: string) {
@@ -427,7 +441,7 @@ export function partnerNetworkMessages(locale: string) {
     reviewHomeAccess: "确认本机授权", reviewHomeNotice: "本机尚未确认该伙伴的群授权。请核对访客权限、信任成员和记忆设置，确认后伙伴才能在这里执行。", reviewHomePrompt: "允许伙伴按当前显示的权限和记忆设置在此群执行？",
     allPartners: "所有伙伴", allowMentionAllPartners: "允许点名所有伙伴", partnerBroadcastDisabled: "群主尚未允许点名所有伙伴。",
     queue: "发言队列", talkTurn: "说说看法", speaking: "正在说", spoken: "说完了", queueCount: "共 {count} 位", collapse: "收起", nextSpeaker: "继续", endQueue: "结束", stopAll: "全部停止", notesForSpeaker: "补充会交给正在发言的伙伴", follow: "关注", following: "已关注", newReplies: "{count} 条新回复", mentionedYou: "@你", threadUpdates: "话题有新回复", threadList: "本群话题", otherThreads: "其他话题", newRepliesDivider: "新回复", resizeThread: "调整话题面板宽度",
-    groupNotifications: "群消息通知", notifyAll: "全部消息", notifyMentions: "仅提及我", notifyNone: "消息免打扰", notifyInherited: "群默认",
+    unreadMessages: "{count} 条未读消息", ordinaryGroupUnread: "群聊普通未读消息 {count} 条", groupNotifications: "群消息通知", notifyAll: "全部消息", notifyMentions: "仅提及我", notifyNone: "消息免打扰", notifyInherited: "群默认",
     notifyAllHint: "接收群消息和已关注话题的新回复提醒。", notifyMentionsHint: "有人提及我或 @所有人时提醒。",
     notifyNoneHint: "关闭这个群的系统通知，保留未读消息。", notifyFailed: "通知设置未保存，请确认当前选择后重试。",
     sentReceipt: "已发送", readReceipt: "已读", messageReaders: "已读成员", noReaders: "暂无人已读", formerReader: "已离群",
@@ -481,7 +495,7 @@ export function partnerNetworkMessages(locale: string) {
     reviewHomeAccess: "Confirm access on Home", reviewHomeNotice: "Home needs confirmation before this companion can run here. Review guest access, trusted members and memory sharing.", reviewHomePrompt: "Let the companion run here with the displayed guest access and memory settings?",
     allPartners: "All companions", allowMentionAllPartners: "Allow mentioning all companions", partnerBroadcastDisabled: "The group owner has not enabled mentions for all companions.",
     queue: "Speaking queue", talkTurn: "Share your view", speaking: "Speaking", spoken: "Finished", queueCount: "{count} speakers", collapse: "Collapse", nextSpeaker: "Continue", endQueue: "End", stopAll: "Stop all", notesForSpeaker: "Notes go to the companion who is speaking", follow: "Follow", following: "Following", newReplies: "{count} new replies", mentionedYou: "@you", threadUpdates: "New thread replies", threadList: "Threads in this group", otherThreads: "Other threads", newRepliesDivider: "New replies", resizeThread: "Resize thread panel",
-    groupNotifications: "Group notifications", notifyAll: "All messages", notifyMentions: "Mentions only", notifyNone: "Mute group", notifyInherited: "Group default",
+    unreadMessages: "Unread messages · {count}", ordinaryGroupUnread: "Group messages without mentions · {count} unread", groupNotifications: "Group notifications", notifyAll: "All messages", notifyMentions: "Mentions only", notifyNone: "Mute group", notifyInherited: "Group default",
     notifyAllHint: "Notify me about group messages and new replies in threads I follow.", notifyMentionsHint: "Notify me when someone mentions me or @everyone.",
     notifyNoneHint: "Silence notifications for this group and keep unread messages.", notifyFailed: "Notification setting wasn’t saved. Check the current selection and try again.",
     sentReceipt: "Sent", readReceipt: "Read", messageReaders: "Read by", noReaders: "No one has read this yet", formerReader: "Former member",

@@ -13,7 +13,7 @@ import { matchesPartnerSourceTask, partnerSourceKey, type PartnerSourceTaskView 
 import { PartnerChannelDetail } from "./PartnerChannelDetail.js";
 import { partnerConversationDragProps } from "../partner-window-navigation.js";
 import { PartnerAvatar, PartnerAvatarProvider } from "./PartnerAvatar.js";
-import { partnerListAttentionOnly, partnerListShowsIcons, SidebarPartnerHeader, useGroupListView } from "./SidebarPartnerView.js";
+import { partnerListAttentionOnly, partnerListShowsIcons, SidebarPartnerHeader, useGroupListView, useSidebarGroupsPresent } from "./SidebarPartnerView.js";
 import type { Translator } from "./types.js";
 import { IconButton } from "./ui.js";
 import { usePartnerDocumentForeground } from "./use-partner-working-status.js";
@@ -184,7 +184,8 @@ export function SidebarPartners({ controller, navigation, list, change, t, onClo
   const { icons, className } = useGroupListView();
   const [failure, setFailure] = useState<{ owner: string; entryKey: string }>();
   const [unfoldedOwner, setUnfoldedOwner] = useState<string>();
-  if (!owner || entries.length === 0) return null;
+  const hasGroups = useSidebarGroupsPresent();
+  if (!owner || entries.length === 0 && !hasGroups) return null;
   const unfolded = unfoldedOwner === owner;
   const preview = visible.slice(0, PARTNER_PREVIEW_LIMIT);
   const kept = new Set([active, selected]);

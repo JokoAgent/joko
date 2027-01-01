@@ -221,9 +221,11 @@ describe("conversation authority and foreign membership", () => {
   });
 
   it("keeps self messages from adding unread and retains history for current members only", () => {
-    const f = fixture(); f.send("my message"); let owner = f.current().members.find(member => member.id === f.ownerId)!;
-    expect(owner.unreadSequence).toBe(0); f.invite("join"); f.accept("join"); f.send("guest message", f.guestId);
-    owner = f.current().members.find(member => member.id === f.ownerId)!; expect(owner.unreadSequence).toBeGreaterThan(owner.readSequence);
+    const f = fixture(); f.send("my message");
+    const count = () => f.store.unreadState(f.room.id, f.ownerId).unreadCount;
+    expect(count()).toBe(0); f.invite("join"); f.accept("join");
+    expect(count()).toBe(0); f.send("guest message", f.guestId);
+    expect(count()).toBe(1);
     f.manage("leave", f.guestId); expect(() => f.store.assertJoined(f.room.id, f.guestId)).toThrow();
     const hidden = f.manage("remove-list", f.guestId); expect(hidden.members.find(member => member.id === f.guestId)?.removedFromList).toBe(true);
   });

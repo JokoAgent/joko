@@ -202,7 +202,7 @@ describe("mounted Partner collaboration product chain", () => {
     const room = required((await api.createPartnerNetwork({ operationId: "failure-room", name: "Failure review",
       displayName: "Owner" })).room, "the failure room");
     const currentRoom = async () => required((await api.getPartnerNetwork({ roomId: room.id })).snapshot?.room, "the current room");
-    expect((await currentRoom()).unread).toBe(false);
+    expect((await currentRoom()).unreadCount).toBe(0n);
     const notes = required((await api.sendPartnerNetwork({ roomId: room.id, operationId: "notes", text: "Review the notes" })).message, "notes thread");
     const report = required((await api.sendPartnerNetwork({ roomId: room.id, operationId: "report", text: "Review the report" })).message, "report thread");
     const joined = required((await api.managePartnerNetwork({ roomId: room.id, operationId: "add-nova",
@@ -226,7 +226,7 @@ describe("mounted Partner collaboration product chain", () => {
     const exactFailures = [first, second].map(({ executionId, lease, sourceMessageId }) =>
       expect.objectContaining({ id: executionId, lease, sourceMessageId }));
     expect(await currentFailures()).toEqual(expect.arrayContaining(exactFailures));
-    expect((await currentRoom()).unread).toBe(false);
+    expect((await currentRoom()).unreadCount).toBe(0n);
 
     browser = await chromium.launch({ executablePath: requiredEnvironment("JOKO_BROWSER_EXECUTABLE"), headless: true });
     const page = await browser.newPage({ viewport: { width: 390, height: 844 }, locale: "en-US", hasTouch: true,
@@ -282,7 +282,7 @@ describe("mounted Partner collaboration product chain", () => {
     await topic.getByText(/could not connect to the model service/u).waitFor();
     expect(await topic.getByText("Check the original report", { exact: true }).count()).toBe(0);
     expect(await currentFailures()).toEqual(expect.arrayContaining(exactFailures));
-    expect((await currentRoom()).unread).toBe(false);
+    expect((await currentRoom()).unreadCount).toBe(0n);
   });
 
   for (const lock of ["Web Locks", "IndexedDB"]) {

@@ -29,7 +29,7 @@ export function networkRoom(room: NetworkRoom, selfId: string, joinId = ""): con
     members: room.members.map(actor => networkActor(actor, room, self?.state === "joined" ? selfId : undefined)), latestSequence: BigInt(room.latestSequence),
     readSequence: BigInt(self?.readSequence ?? 0), readerRevision: BigInt(self?.readerRevision ?? 0),
     selfId, joinId, replyMode: room.replyMode, speakingMode: room.speakingMode,
-    removedFromList: self?.removedFromList ?? false, availability: self?.state === "joined" ? "available" : "denied", updatedAtMs: BigInt(room.updatedAt), unread: self !== undefined && self.unreadSequence > self.readSequence,
+    removedFromList: self?.removedFromList ?? false, availability: self?.state === "joined" ? "available" : "denied", updatedAtMs: BigInt(room.updatedAt),
     organizerId: room.organizerId ?? "", singleSpeaker: room.singleSpeaker === true, supportsMentionAudiences: true,
     allowMemberMentionAll: room.allowMemberMentionAll === true,
     allowMentionAllPartners: room.allowMentionAllPartners === true, supportsGuestRequests: true, supportsGuestMemory: true, supportsIdleGuestReplyLimit: true,
@@ -112,8 +112,8 @@ export class PartnerNetworkHost {
     const result = networkRoom({ ...room, hostOrigin: this.#origin() }, selfId, joinId);
     const viewer = room.members.find(actor => actor.id === selfId && actor.state === "joined" && actor.kind === "human");
     if (viewer) {
-      const { unread, mentioned, alerts } = this.storage.unreadState(room.id, selfId);
-      result.unread = unread;
+      const { unreadCount, mentioned, alerts } = this.storage.unreadState(room.id, selfId);
+      result.unreadCount = BigInt(unreadCount);
       if (room.state !== "dissolved") result.notifications = create(contract.PartnerNetworkNotificationsSchema, {
         mode: viewer.notifications?.mode ?? "all", inherited: !viewer.notifications, revision: BigInt(viewer.notifications?.revision ?? 0), mentioned,
         alerts: alerts.map(alert => ({ ...alert, sequence: BigInt(alert.sequence) }))

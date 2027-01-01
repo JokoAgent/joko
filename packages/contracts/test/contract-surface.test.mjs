@@ -1908,7 +1908,7 @@ test("local model migration distinguishes absent, explicitly empty and localized
 
 test("group notifications retain bounded original message pointers across the v1 room response", () => {
   const room = create(contract.PartnerNetworkRoomSchema, { id: "original", selfId: "reader", state: "active", revision: 14n,
-    availability: "available", unread: true, latestSequence: 311n, notifications: { mode: "all",
+    availability: "available", unreadCount: 1n, latestSequence: 311n, notifications: { mode: "all",
       alerts: [{ messageId: "answer", threadRootId: "root", sequence: 311n }] }, members: [{ id: "reader", kind: "human", state: "joined" }] });
   const result = fromBinary(contract.PartnerNetworkRoomSchema, toBinary(contract.PartnerNetworkRoomSchema, room));
   const position = result.notifications.alerts[0];
@@ -1921,7 +1921,7 @@ test("group notifications retain bounded original message pointers across the v1
 
 test("group notifications carry only the personal revision and filter attention without clearing unread", () => {
   const room = create(contract.PartnerNetworkRoomSchema, { id: "original", selfId: "reader", state: "active", revision: 14n,
-    availability: "available", unread: true, notifications: { mode: "mentions", revision: 2n, inherited: true },
+    availability: "available", unreadCount: 1n, notifications: { mode: "mentions", revision: 2n, inherited: true },
     members: [{ id: "reader", kind: "human", state: "joined" }] });
   assert.equal(contract.partnerNetworkAttention(room), false);
   room.notifications.mentioned = true;
@@ -1937,7 +1937,7 @@ test("group notifications carry only the personal revision and filter attention 
   assert.equal(contract.networkNotificationChange(room, "mentions"), undefined);
   room.notifications.mode = "none";
   assert.equal(contract.partnerNetworkAttention(room), false);
-  assert.equal(room.unread, true);
+  assert.equal(room.unreadCount, 1n);
   room.notifications.mode = "all";
   assert.equal(contract.partnerNetworkAttention(room), true);
   room.availability = "denied";

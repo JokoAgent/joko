@@ -1894,9 +1894,9 @@ describe("Built-in conversation authority and execution", () => {
     };
     home = new PartnerNetworkHome({ ...f.foreignOptions, connect }); await home.initialize(); cleanups.push(() => home.close());
     const first = await home.manage(viewed(root.sequence), authority());
-    expect(first).toMatchObject({ readSequence: root.sequence, revision: reviewed.revision, readerRevision: 1n, unread: true });
+    expect(first).toMatchObject({ readSequence: root.sequence, revision: reviewed.revision, readerRevision: 1n, unreadCount: 1n });
     await expect(home.snapshot(create(contract.GetPartnerNetworkRequestSchema, target), authority())).rejects.toMatchObject({ code: Code.Aborted });
-    const latest = { readSequence: second.sequence, revision: reviewed.revision, readerRevision: 2n, unread: false };
+    const latest = { readSequence: second.sequence, revision: reviewed.revision, readerRevision: 2n, unreadCount: 0n };
     expect(await home.manage(viewed(root.sequence), authority())).toMatchObject(latest);
     const reopened = new PartnerNetworkHome(f.foreignOptions); await reopened.initialize(); cleanups.push(() => reopened.close());
     expect(reopened.directory()).toMatchObject([latest]);
@@ -2070,11 +2070,11 @@ describe("Built-in conversation authority and execution", () => {
     const readGuest = async () => (await f.foreign.snapshot(create(contract.GetPartnerNetworkRequestSchema, guest), authority())).room!;
     await f.foreign.manage(create(contract.ManagePartnerNetworkRequestSchema, { ...guest, action: "mark-read",
       operationId: "before-failure", throughSequence: source.sequence }), authority());
-    expect(await readGuest()).toMatchObject({ readSequence: source.sequence, unread: false });
+    expect(await readGuest()).toMatchObject({ readSequence: source.sequence, unreadCount: 0n });
     f.host.settle(create(contract.SettlePartnerNetworkRequestSchema, { roomId: f.room.id, executionId: job.id, lease: job.lease,
       action: "fail", failureCode: "NETWORK_ERROR" }), actor.ownerId);
     const failed = await readGuest();
-    expect(failed).toMatchObject({ readSequence: source.sequence, unread: false });
+    expect(failed).toMatchObject({ readSequence: source.sequence, unreadCount: 0n });
     expect(failed.notifications?.alerts).toEqual([]);
     expect(contract.partnerNetworkAttention(failed)).toBe(false);
     for (const [code, availability] of [[Code.Unavailable, "unavailable"], [Code.PermissionDenied, "denied"]] as const) {
@@ -2088,15 +2088,15 @@ describe("Built-in conversation authority and execution", () => {
       try {
         expect(recovered.directory()).toEqual([cached]);
         const fresh = await recovered.snapshot(create(contract.GetPartnerNetworkRequestSchema, guest), authority());
-        expect(fresh.room).toMatchObject({ unread: false, readSequence: source.sequence });
+        expect(fresh.room).toMatchObject({ unreadCount: 0n, readSequence: source.sequence });
         const current = await recovered.failures(create(contract.ReadPartnerNetworkFailuresRequestSchema,
           { ...guest, sourceMessageIds: [source.id] }), authority());
         expect(current.executions).toMatchObject([{ id: job.id, lease: job.lease, actorId: actor.id, sourceMessageId: source.id, failureCode: "NETWORK_ERROR" }]);
       } finally { await recovered.close(); }
-      expect(await readGuest()).toMatchObject({ unread: false, readSequence: source.sequence });
+      expect(await readGuest()).toMatchObject({ unreadCount: 0n, readSequence: source.sequence });
     }
     const owner = (await f.owner.listPartnerNetwork({})).rooms.find(room => room.id === f.room.id)!;
-    expect(owner.unread).toBe(false);
+    expect(owner.unreadCount).toBe(0n);
     expect(contract.partnerNetworkAttention(owner)).toBe(false);
     const inline = await f.foreign.failures(create(contract.ReadPartnerNetworkFailuresRequestSchema,
       { ...guest, sourceMessageIds: [source.id] }), authority());
@@ -2287,6 +2287,36 @@ describe("Built-in conversation authority and execution", () => {
     await expect(focus()).rejects.toMatchObject({ code: Code.PermissionDenied });
   });
 
+  it("counts every unread group history message beyond the alert window without leaking muted counts", async () => {
+    const f = await fixture(), { host, foreign, joined, room } = f;
+    await f.network.tick(); await finished(f);
+    const target = { roomId: room.id, joinId: joined.joinId };
+    const read = async () => (await foreign.snapshot(create(contract.GetPartnerNetworkRequestSchema, target), authority())).room!;
+    const seen = (throughSequence: bigint) => foreign.manage(create(contract.ManagePartnerNetworkRequestSchema, {
+      ...target, action: "mark-read", operationId: crypto.randomUUID(), throughSequence
+    }), authority());
+    const before = await read();
+    expect(before.unreadCount).toBe(1n);
+    expect(host.list().find(row => row.id === room.id)?.unreadCount).toBe(1n);
+    expect((await seen(before.latestSequence)).unreadCount).toBe(0n);
+    const batch = Array.from({ length: 103 }, (_, index) => host.send(create(contract.SendPartnerNetworkRequestSchema, {
+      roomId: room.id, operationId: crypto.randomUUID(), text: "Message " + index
+    }), host.selfId));
+    const received = await read();
+    expect(received.notifications!.alerts).toHaveLength(100);
+    expect(contract.partnerNetworkIndicator(received)).toEqual({ kind: "ordinary", count: 103n });
+    expect((await seen(batch[96]!.sequence)).unreadCount).toBe(6n);
+    const quiet = await foreign.manage(create(contract.ManagePartnerNetworkRequestSchema, {
+      ...target, action: "notifications", operationId: crypto.randomUUID(), notificationPreference: { mode: "mentions" }
+    }), authority());
+    expect(quiet.unreadCount).toBe(6n);
+    expect(contract.partnerNetworkIndicator(quiet)).toEqual({ kind: "muted", mode: "mentions" });
+    host.send(create(contract.SendPartnerNetworkRequestSchema, { roomId: room.id, operationId: crypto.randomUUID(),
+      text: "You", mentions: [joined.selfId] }), host.selfId);
+    expect(contract.partnerNetworkIndicator(await read())).toEqual({ kind: "mention", count: 7n });
+    expect(host.list().find(row => row.id === room.id)?.unreadCount).toBe(1n);
+  }, 30_000);
+
   it("counts group history attention only for followed replies and unacknowledged mentions, without moving either cursor", async () => {
     const f = await fixture(), { host, foreign, joined, room } = f;
     await f.network.tick(); await finished(f);
@@ -2308,23 +2338,23 @@ describe("Built-in conversation authority and execution", () => {
     const ordinary = send("Discussion", root.id);
     const quiet = await read();
     expect(quiet.threads.find(item => item.rootId === root.id)).toMatchObject({ unreadCount: 1n, following: false });
-    expect(quiet.room!.unread).toBe(false);
+    expect(quiet.room!.unreadCount).toBe(0n);
     expect(contract.partnerNetworkAttention(quiet.room!)).toBe(false);
     const followed = await follow(true);
-    expect(followed.unread).toBe(true);
+    expect(followed.unreadCount).toBe(1n);
     expect(followed.notifications?.alerts.map(row => row.messageId)).toEqual([ordinary.id]);
-    expect((await follow(false)).unread).toBe(false);
+    expect((await follow(false)).unreadCount).toBe(0n);
     const named = send("Look here", root.id, [joined.selfId]);
     const addressed = await read();
     expect(addressed.room!.notifications).toMatchObject({ mentioned: true, alerts: [{ messageId: named.id }] });
     expect(addressed.threads.find(item => item.rootId === root.id)?.mentioned).toBe(true);
-    expect((await seen(named.id)).unread).toBe(false);
+    expect((await seen(named.id)).unreadCount).toBe(0n);
     const after = await read();
     expect(after.room!.notifications).toMatchObject({ mentioned: false, alerts: [] });
     expect(after.threads.find(item => item.rootId === root.id)).toMatchObject({ readSequence: 0n, unreadCount: 2n, mentioned: false });
     expect(after.room!.readSequence).toBe(root.sequence);
     const main = send("Check the main post", "", [joined.selfId]);
-    expect(await seen(main.id)).toMatchObject({ unread: true, notifications: { mentioned: false } });
+    expect(await seen(main.id)).toMatchObject({ unreadCount: 1n, notifications: { mentioned: false } });
     const mentions = await foreign.manage(create(contract.ManagePartnerNetworkRequestSchema, {
       ...target, operationId: crypto.randomUUID(), action: "notifications", notificationPreference: { mode: "mentions", expectedRevision: 0n }
     }), authority());
@@ -2348,7 +2378,9 @@ describe("Built-in conversation authority and execution", () => {
     const send = (text: string, threadRootId = "", mentionAll = false) => host.send(create(contract.SendPartnerNetworkRequestSchema,
       { roomId, operationId: crypto.randomUUID(), text, threadRootId, mentionAll }), host.selfId);
     const own = async () => (await owner.getPartnerNetwork({ roomId })).snapshot!.room!;
+    expect((await read()).unreadCount).toBe(1n);
     const main = send("Ordinary message"), original = await read();
+    expect(original.unreadCount).toBe(2n);
     expect(original.notifications).toMatchObject({ mode: "all", revision: 0n, inherited: true, mentioned: false });
     expect(contract.partnerNetworkAttention(original)).toBe(true);
     await expect(set("none", 0n, crypto.randomUUID(), room.selfId)).rejects.toMatchObject({ code: Code.InvalidArgument });
@@ -2360,19 +2392,19 @@ describe("Built-in conversation authority and execution", () => {
     await expect(set("mentions", 0n)).rejects.toMatchObject({ code: Code.Aborted });
     const targeted = await set("mentions", 1n);
     expect(contract.partnerNetworkAttention(targeted)).toBe(false);
-    expect(targeted).toMatchObject({ revision: original.revision, readSequence: original.readSequence, unread: true });
+    expect(targeted).toMatchObject({ revision: original.revision, readSequence: original.readSequence, unreadCount: 2n });
     expect((await own()).notifications).toMatchObject({ mode: "all", inherited: true });
     const reply = send("Everyone here", main.id, true);
     expect(contract.partnerNetworkAttention(await read())).toBe(true);
     const muted = await set("none", 2n);
-    expect(muted).toMatchObject({ unread: true, notifications: { mode: "none", revision: 3n, mentioned: true } });
+    expect(muted).toMatchObject({ unreadCount: 3n, notifications: { mode: "none", revision: 3n, mentioned: true } });
     expect(contract.partnerNetworkAttention(muted)).toBe(false);
     expect(muted.notifications!.alerts).toEqual([]);
     expect((await set("all", 0n, once)).notifications).toEqual(muted.notifications);
     await foreign.manage(create(contract.ManagePartnerNetworkRequestSchema,
       { ...target, action: "mark-read", operationId: "notification-lane", threadRootId: main.id, throughSequence: reply.sequence }), authority());
     const after = await read();
-    expect(after).toMatchObject({ unread: true, notifications: { mode: "none", revision: 3n, mentioned: false } });
+    expect(after).toMatchObject({ unreadCount: 2n, notifications: { mode: "none", revision: 3n, mentioned: false } });
     expect(contract.partnerNetworkAttention(await set("all", 3n))).toBe(true);
     await f.manage("archive");
     await expect(set("none", 4n)).rejects.toMatchObject({ code: Code.PermissionDenied });
@@ -3483,7 +3515,7 @@ describe("Built-in conversation authority and execution", () => {
         parsedRoom["availability"] = "denied";
         parsedRoom["state"] = "active";
         parsedRoom["avatarSha256"] = "b".repeat(64);
-        parsedRoom["unread"] = true;
+        parsedRoom["unreadCount"] = "1";
         parsedRoom["readSequence"] = "3";
         parsedRoom["latestSequence"] = "5";
       } else {
@@ -3501,7 +3533,7 @@ describe("Built-in conversation authority and execution", () => {
       expect(spy).not.toHaveBeenCalled();
       if (inactiveStatus === "denied") {
         expect(directory[0]).toMatchObject({ id: f.joined.id, joinId: f.joined.joinId, name: f.joined.name,
-          availability: "denied", members: [], unread: false, readSequence: 0n, latestSequence: 0n });
+          availability: "denied", members: [], unreadCount: 0n, readSequence: 0n, latestSequence: 0n });
         expect(directory[0]?.avatarSha256).toBeUndefined();
       } else {
         expect(directory[0]?.members).toEqual(f.joined.members);

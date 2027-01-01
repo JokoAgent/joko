@@ -18,7 +18,7 @@ function setup() {
     const message = create(wire.PartnerNetworkMessageSchema, { id: "message-" + sequence, sequence, threadRootId,
       authorId: "peer", authorName: "Peer", text: "**New**\nmessage" });
     messages.push(message);
-    room.unread = true;
+    room.unreadCount = 1n;
     room.revision++;
     room.notifications!.alerts.push(create(wire.PartnerNetworkAlertSchema, { messageId: message.id, sequence, threadRootId }));
     return message;
@@ -147,7 +147,7 @@ it.each(["revoked", "read", "deleted", "disabled", "hidden", "replaced", "aborte
     api.getPartnerNetwork.mockImplementationOnce(async () => {
       const result = clone(wire.GetPartnerNetworkResponseSchema, response()), snapshot = result.snapshot!;
       if (reason === "revoked") throw new ConnectError("denied", Code.PermissionDenied);
-      if (reason === "read") snapshot.room!.unread = false;
+      if (reason === "read") snapshot.room!.unreadCount = 0n;
       if (reason === "deleted") snapshot.history!.entries[0]!.message!.deleted = true;
       if (reason === "disabled") output.enabled.mockReturnValue(false);
       if (reason === "hidden") snapshot.room!.removedFromList = true;

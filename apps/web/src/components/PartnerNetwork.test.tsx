@@ -12,7 +12,7 @@ import type { AppController } from "../controller.js";
 import type { PartnerNetworkApi } from "../partner-network-api.js";
 import { PartnerNetworkNavigation, PartnerNetworkPage, PartnerNetworkSection } from "./PartnerNetwork.js";
 import { DEFAULT_SIDEBAR_PARTNER_LIST } from "../sidebar-layout.js";
-import { SidebarPartnerView } from "./SidebarPartnerView.js";
+import { SidebarGroupCounts, SidebarPartnerHeader, SidebarPartnerView } from "./SidebarPartnerView.js";
 import type { Translator } from "./types.js";
 import * as imageAttachments from "../image-attachment.js";
 
@@ -55,7 +55,7 @@ describe("Shared conversation UI receipts", () => {
   it("restores only the hidden human membership at its observed revision and keeps the original request on a lost reply", async () => {
     const f = setup();
     const controller = { ...f.controller, state: { ...f.controller.state, connectionState: "connected" as const } };
-    const hidden = create(wire.PartnerNetworkRoomSchema, { ...room, joinId: "home", removedFromList: true, unread: true });
+    const hidden = create(wire.PartnerNetworkRoomSchema, { ...room, joinId: "home", removedFromList: true, unreadCount: 1n });
     const excluded = [
       { state: "archived" }, { state: "dissolved" }, { selfId: "partner" }, { selfId: "missing" },
       { availability: "denied" }, { availability: "unavailable" }, { revision: 0n },
@@ -83,17 +83,88 @@ describe("Shared conversation UI receipts", () => {
     expect(f.api.managePartnerNetwork.mock.calls[1]![0]).toEqual(request);
     expect(dialog.textContent).toContain("No hidden groups");
     expect(view.element.querySelector(".partner-group-directory-row strong")?.textContent).toBe(hidden.name);
-    expect(view.element.querySelector(".partner-group-unread")).not.toBeNull();
+    expect(view.element.querySelector(".partner-group-count")?.textContent).toBe("1");
+    expect(view.element.querySelector(".partner-group-mention")).toBeNull();
     expect(f.controller.navigate).not.toHaveBeenCalled();
     expect(f.api.getPartnerNetwork).not.toHaveBeenCalled();
     expect(f.api.joinPartnerNetwork).not.toHaveBeenCalled();
   });
 
+  it("keeps ordinary group counts off icons and aggregates only ordinary rooms on collapse", async () => {
+    const f = setup(), showAll = vi.fn();
+    const rows = [
+      { id: "ordinary", name: "Ordinary", unreadCount: 6n, notifications: { mode: "all" } },
+      { id: "more", name: "More", unreadCount: 101n, notifications: { mode: "all" } },
+      { id: "mention", name: "Direct", unreadCount: 4n, notifications: { mode: "mentions", mentioned: true } },
+      { id: "mention-quiet", name: "Ordinary muted", unreadCount: 9n, notifications: { mode: "mentions" } },
+      { id: "all-quiet", name: "Even mentions muted", unreadCount: 10n, notifications: { mode: "none", mentioned: true } },
+      { id: "gone", name: "No access", availability: "denied", unreadCount: 12n, notifications: { mode: "all", mentioned: true } },
+      { id: "hidden", name: "Hidden", removedFromList: true, unreadCount: 15n, notifications: { mode: "all" } }
+    ];
+    f.api.listPartnerNetwork.mockResolvedValue(create(wire.ListPartnerNetworkResponseSchema, { rooms: rows.map(row => ({ ...room, ...row, notifications: create(wire.PartnerNetworkNotificationsSchema, row.notifications) })) }));
+    const render = (icons: boolean, collapsed: boolean) => {
+      const list = { ...DEFAULT_SIDEBAR_PARTNER_LIST, icons, collapsed, collapsedAvatars: false };
+      return <SidebarGroupCounts expand={showAll}><SidebarPartnerView.Provider value={list}>
+        <SidebarPartnerHeader list={list} t={t} change={vi.fn()} showAll={showAll} />
+        <PartnerNetworkNavigation controller={f.controller} onClose={vi.fn()} />
+      </SidebarPartnerView.Provider></SidebarGroupCounts>;
+    };
+    const { element, root } = await mount(render(false, false));
+    const label = (name: string) => [...element.querySelectorAll(".partner-group-directory-row")].find(button => button.querySelector("strong")?.textContent === name);
+    expect(label("Ordinary")!.querySelector(".partner-group-count")?.textContent).toBe("6");
+    expect(label("More")!.querySelector(".partner-group-count")?.textContent).toBe("99+");
+    expect(label("Direct")!.querySelector(".partner-group-mention")?.textContent).toBe("@4");
+    expect(label("Ordinary muted")!.querySelector(".partner-group-muted")?.getAttribute("aria-label")).toBe("Mentions only");
+    expect(label("Even mentions muted")!.querySelector(".partner-group-muted")).not.toBeNull();
+    expect(label("No access")!.querySelector(".partner-group-count")).toBeNull();
+    expect(element.querySelector(".partner-group-total")).toBeNull();
+    await act(async () => root.render(render(true, false)));
+    const total = element.querySelector<HTMLButtonElement>(".partner-group-total")!;
+    expect(total.title).toBe("Ordinary (6)\nMore (101)");
+    expect(total.getAttribute("aria-label")).toContain("107");
+    expect(total.textContent).toBe("99+");
+    expect(element.querySelectorAll(".partner-strip .partner-group-count, .partner-strip .partner-group-muted")).toHaveLength(0);
+    expect(element.querySelectorAll(".partner-strip .partner-group-unread")).toHaveLength(1);
+    expect(label("Direct")!.querySelector(".partner-group-mention")).not.toBeNull();
+    await act(async () => total.click());
+    expect(showAll).toHaveBeenCalledOnce();
+    await act(async () => root.render(render(false, true)));
+    expect(element.querySelectorAll(".partner-group-directory-row")).toHaveLength(1);
+    expect(label("Direct")).toBeDefined();
+    expect(element.querySelector(".partner-group-total")?.textContent).toBe("99+");
+    expect(f.api.getPartnerNetwork).not.toHaveBeenCalled();
+    expect(f.api.managePartnerNetwork).not.toHaveBeenCalled();
+  });
+
+  it.each([true, false])("limits group icon overflow to personal mentions (mentioned = %s)", async mentioned => {
+    const f = setup(), expand = vi.fn();
+    const rooms = ["First", "Second", "Third"].map((name, index) => ({ ...room, id: name, name, unreadCount: BigInt(index + 1),
+      notifications: create(wire.PartnerNetworkNotificationsSchema, { mode: "all", mentioned: index === 2 && mentioned }) }));
+    f.api.listPartnerNetwork.mockResolvedValue(create(wire.ListPartnerNetworkResponseSchema, { rooms }));
+    vi.stubGlobal("ResizeObserver", class { observe() {} disconnect() {} });
+    vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(120);
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 50, 36));
+    const list = { ...DEFAULT_SIDEBAR_PARTNER_LIST, icons: true };
+    const { element } = await mount(<SidebarGroupCounts expand={expand}><SidebarPartnerView.Provider value={list}>
+      <SidebarPartnerHeader list={list} t={t} change={vi.fn()} showAll={expand} />
+      <PartnerNetworkNavigation controller={f.controller} onClose={vi.fn()} />
+    </SidebarPartnerView.Provider></SidebarGroupCounts>);
+    expect(element.querySelector(".partner-group-total")?.textContent).toBe(mentioned ? "3" : "6");
+    const more = element.querySelector<HTMLButtonElement>(".partner-group-overflow")!;
+    expect(more.textContent).toBe("+2");
+    expect(more.title).toContain("Second · Third");
+    expect(!!more.querySelector(".partner-group-mention")).toBe(mentioned);
+    expect(element.querySelector(".partner-strip .partner-group-count")).toBeNull();
+    await act(async () => more.click());
+    expect(expand).toHaveBeenCalledOnce();
+    expect(f.api.managePartnerNetwork).not.toHaveBeenCalled();
+  });
+
   it("keeps Partner reply previews scoped to visible network rooms and never fetches denied conversations for avatars", async () => {
     const f = setup();
     f.api.listPartnerNetwork.mockResolvedValue(create(wire.ListPartnerNetworkResponseSchema, { rooms: [
-      { ...room, unread: true }, { ...room, id: "denied", name: "Restricted", availability: "denied", unread: true },
-      { ...room, id: "hidden", name: "Removed room", removedFromList: true, unread: true }
+      { ...room, unreadCount: 1n, notifications: create(wire.PartnerNetworkNotificationsSchema, { mode: "all", mentioned: true }) }, { ...room, id: "denied", name: "Restricted", availability: "denied", unreadCount: 1n },
+      { ...room, id: "hidden", name: "Removed room", removedFromList: true, unreadCount: 1n }
     ] }));
     const render = (collapsedAvatars: boolean) => <SidebarPartnerView.Provider value={{
       ...DEFAULT_SIDEBAR_PARTNER_LIST, compact: true, collapsed: true, collapsedAvatars
@@ -633,7 +704,7 @@ describe("Shared conversation UI receipts", () => {
   it("removes cached members from denied directory rows, searches and navigation without losing the original route", async () => {
     const f = setup(), m = wire.partnerNetworkMessages("en");
     f.api.listPartnerNetwork.mockResolvedValue(create(wire.ListPartnerNetworkResponseSchema, {
-      rooms: [{ ...room, availability: "denied", unread: true }]
+      rooms: [{ ...room, availability: "denied", unreadCount: 1n }]
     }));
     const { element } = await mount(<><PartnerNetworkNavigation controller={f.controller} onClose={() => {}} />
       <PartnerNetworkSection controller={f.controller} partners={[]} /></>);
@@ -643,7 +714,7 @@ describe("Shared conversation UI receipts", () => {
       expect(row.textContent).toContain(room.name);
       expect(row.textContent).toContain(m.denied);
       expect(row.textContent).not.toContain("Nova");
-      expect(row.querySelector(".partner-group-unread")).toBeNull();
+      expect(row.querySelector(".partner-group-unread, .partner-group-count, .partner-group-muted")).toBeNull();
     }
     await fill(element.querySelector<HTMLInputElement>('input[aria-label="' + m.search + '"]')!, "Nova");
     expect(element.querySelector(".partner-network-section .partner-group-directory-row")).toBeNull();
@@ -1593,7 +1664,7 @@ describe("Shared conversation UI receipts", () => {
   it("anchors a short main timeline at the original incoming divider after the owner's earlier row", async () => {
     const f = setup();
     f.api.getPartnerNetwork.mockImplementation(async () => create(wire.GetPartnerNetworkResponseSchema, { snapshot: {
-      room: { ...room, unread: true, readSequence: 1n },
+      room: { ...room, unreadCount: 1n, readSequence: 1n },
       messages: [{ id: "sent", text: "mine", sequence: 2n, authorId: "human" }, { id: "incoming", text: "to read", authorId: "partner", sequence: 3n }] } }));
     const view = await mount(<PartnerNetworkPage controller={f.controller} route="network:host:room" t={t} onOpenNavigation={() => {}} />);
     await act(async () => { await settle(); });
@@ -1609,7 +1680,7 @@ describe("Shared conversation UI receipts", () => {
       const after = query.fromUnread ? 0n : query.afterSequence;
       const sequence = (after ?? 200n) + 1n;
       return create(wire.GetPartnerNetworkResponseSchema, { snapshot: {
-        room: { ...room, unread: true, readSequence: 0n }, readingAfterSequence: after,
+        room: { ...room, unreadCount: 1n, readSequence: 0n }, readingAfterSequence: after,
         nextAfterSequence: after === undefined ? undefined : sequence,
         messages: [{ id: "m" + sequence, sequence, authorId: "partner", text: "Unread row " + sequence, deleted: deleted && sequence === 1n }] } });
     });

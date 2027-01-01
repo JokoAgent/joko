@@ -75,7 +75,7 @@ import {
 } from "lucide-react";
 import type { AppController, AppRoute, RemoteSessionMessageSearchProject } from "../controller.js";
 import { SidebarPartners, useSidebarPartners } from "./SidebarPartners.js";
-import { SidebarPartnerView } from "./SidebarPartnerView.js";
+import { SidebarGroupCounts, SidebarPartnerView } from "./SidebarPartnerView.js";
 import type { AppSnapshot, ConnectionProfile, ExtensionCatalogEntryView, FederatedSessionMessageSearchMatchView, FederatedSessionMessageSearchOutcome, FederatedSessionMessageSearchPage, InboxTaskSource, MachineCacheView, MachinePresenceView, MachineSessionCacheView, ScheduleView, SessionMessageSearchFiltersView, SessionMessageSearchMatchView, SessionTitleSuggestionView, SessionView, TargetView } from "../model.js";
 import { navigationProjectSessionIds, pinnedNavigationSessionIds, projectWorkspacePaths, remoteMachineProfileKey, selectedRemoteMachineCaches, type MachineSelection } from "../machine-federation.js";
 import type { NativeTaskStatusLiveSource } from "../native-task-status-sources.js";
@@ -2889,7 +2889,8 @@ function SidebarContent(props: SidebarProps & { readonly recovery: SidebarRecove
             onContextMenu={event => { event.preventDefault(); setExtensionPlacementMenu({ extensionId: extension.id, x: event.clientX, y: event.clientY, owner: inspectorLayoutOwner(props.machineControl?.activeProfile) }); }}
           ><ExtensionShortcutIcon extension={extension} /><span><strong>{extension.mainView?.title ?? extension.name}</strong><small>{extension.description}</small></span></button>)}
         </section>}
-        <SidebarPartnerView.Provider value={partnerNavigation.entries.length ? partnerList : DEFAULT_SIDEBAR_PARTNER_LIST}>
+        <SidebarGroupCounts key={props.sidebarOwnerId} expand={() => props.onSidebarOwnerLayoutChange({ partnerList: { ...partnerList, icons: false, collapsed: false } })}>
+        <SidebarPartnerView.Provider value={props.partnerController ? partnerList : DEFAULT_SIDEBAR_PARTNER_LIST}>
           {props.partnerController !== undefined && <SidebarPartners key={props.sidebarOwnerId} controller={props.partnerController} navigation={partnerNavigation} t={t} onClose={props.onClose}
             list={partnerList} change={partnerList => props.onSidebarOwnerLayoutChange({ partnerList })}
             renderTasks={sessions => <SidebarPlainSessionList sessions={sessions} activeSessionId={activeSessionId} locale={props.locale}
@@ -2900,6 +2901,7 @@ function SidebarContent(props: SidebarProps & { readonly recovery: SidebarRecove
               onOpenSessionWindow={session => { void partnerNavigation.confirm(session.id, current => callbacks.onOpenSessionWindow(current)); }} />} />}
           {!searchPopupOpen && props.groupNavigation}
         </SidebarPartnerView.Provider>
+        </SidebarGroupCounts>
         {!searchPopupOpen && !inboxMode && pinnedEntries.length === 0 && !hasLocalRows && partnerNavigation.preview.length === 0
           && expandedRemoteMachineTasks.length === 0 && sidebarExtensions.length === 0 && <p className="sidebar__empty">{t("session.emptyBody")}</p>}
         </SidebarErrorBoundary>

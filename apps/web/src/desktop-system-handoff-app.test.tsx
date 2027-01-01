@@ -2205,7 +2205,7 @@ describe("Desktop system handoff App boundary", () => {
     await app.render();
     expect(listPartnerNetwork).toHaveBeenCalled();
     expect(notify).not.toHaveBeenCalled();
-    room.latestSequence = 311n; room.revision++; room.unread = true;
+    room.latestSequence = 311n; room.revision++; room.unreadCount = 1n;
     room.notifications!.alerts.push(create(wire.PartnerNetworkAlertSchema, { sequence: 311n, messageId: "message" }));
     await act(async () => { window.dispatchEvent(new Event("focus")); });
     expect(notify).toHaveBeenCalledExactlyOnceWith({ title: "Joko · Team", body: "Peer: Original words", navigation: groupMessage });

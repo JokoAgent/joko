@@ -296,7 +296,7 @@ describe("mobile push Orchestrator boundary", () => {
       environment: "fcm", locale: "zh-CN", deviceToken: "android-token", registrationId: "android-notice",
       revocationSecret: "y".repeat(43), groupPreviewEnabled: true });
     source.observeNetworkRooms([room]);
-    room.latestSequence = 301n; room.revision++; room.unread = true;
+    room.latestSequence = 301n; room.revision++; room.unreadCount = 1n;
     room.notifications!.alerts.push(create(contract.PartnerNetworkAlertSchema, { sequence: 301n, messageId: "reply", threadRootId: "thread", messageRevision: 1 }));
     source.observeNetworkRooms([room]); source.observeNetworkRooms([room]);
     const pending = store.listMobilePushDeliveries();
@@ -326,7 +326,7 @@ describe("mobile push Orchestrator boundary", () => {
       const send = vi.fn<MobilePushProviderPort["send"]>();
       const coordinator = new MobilePushCoordinator({ store, vault: f.vault, serverId: "server-1", now: () => 1_000, provider: { send },
         network: { rooms: () => [room], current: () => room, read: async () => {
-          if (reason === "read") room.unread = false;
+          if (reason === "read") room.unreadCount = 0n;
           if (reason === "muted") { room.notifications!.mode = "none"; room.notifications!.revision++; }
           if (reason === "revoked") room.members[0]!.state = "removed";
           if (reason === "edited before dispatch") room.notifications!.alerts[0]!.messageRevision++;
@@ -337,7 +337,7 @@ describe("mobile push Orchestrator boundary", () => {
       coordinator.register({ connectionId: f.connection.id, deviceId: f.connection.deviceId, expectedDeviceRevision: f.deviceRevision,
         environment: "apns_sandbox", locale: "en", deviceToken: "ios-token", registrationId: "ios-notice", revocationSecret: "m".repeat(43) });
       coordinator.observeNetworkRooms([room]);
-      room.latestSequence++; room.revision++; room.unread = true;
+      room.latestSequence++; room.revision++; room.unreadCount = 1n;
       room.notifications!.alerts.push(create(contract.PartnerNetworkAlertSchema, { sequence: 1n, messageId: "message", messageRevision: 1 }));
       coordinator.observeNetworkRooms([room]);
       expect(store.listMobilePushDeliveries()).toHaveLength(1);

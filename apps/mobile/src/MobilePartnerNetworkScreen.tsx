@@ -3,6 +3,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ActivityIndicator, Alert, BackHandler, FlatList, Keyboard, Linking, Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View, type FlatListProps } from "react-native";
 import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
 import { MobileKeyboardAvoidingView, useMobileKeyboardState } from "./MobileKeyboardAvoidingView";
+import { MobileGroupCount, groupCountLabel } from "./MobileGroupCount";
 import { AppState } from "./mobile-app-state";
 import { firstUnreadReply, MobileNetworkViewport, readThreadEntry, roomPositionOwner, type MobileRoomPosition } from "./mobile-network-reading";
 import { mobileNetworkMentionLayout } from "./mobile-network-mentions";
@@ -1083,14 +1084,16 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
       })}</> : null}
       ListEmptyComponent={applications?.length ? null : !rooms && api ? <ActivityIndicator color={colors.accent} /> : <Text style={[readingSurface, { color: colors.muted }]}>{m.empty}</Text>}
       renderItem={({ item }) => {
+        const indicator = contract.partnerNetworkIndicator(item);
         const pinId = federatedPartnerNetworkPinId(item);
         const pinned = pins.has(pinId);
         return <View style={[styles.row, styles.roomRow, readingSurface, { borderColor: colors.border }]}>
           <Pressable accessibilityRole="button" testID={item.joinId ? undefined : `partnerNetwork.hosted.${item.id}`}
-            onPress={() => selectRoom(item)} style={styles.roomRowMain}>
+            accessibilityHint={groupCountLabel(indicator, locale)} onPress={() => selectRoom(item)} style={styles.roomRowMain}>
             {item.avatarSha256 && picture(item)}<View style={styles.roomRowText}>
-            <Text style={[styles.title, { color: colors.ink }]}>{item.name}{pinned ? ` · ${mobileMessage(locale, "common.pinned")}` : ""}{contract.partnerNetworkAttention(item) ? ` · ${m.unread}` : ""}</Text>
+            <Text style={[styles.title, { color: colors.ink }]}>{item.name}{pinned ? ` · ${mobileMessage(locale, "common.pinned")}` : ""}</Text>
             <Text style={{ color: colors.muted }}>{item.availability === "denied" ? m.denied : item.state === "archived" ? m.archived : item.state === "dissolved" ? m.dissolved : item.members.filter(actor => actor.state === "joined").map(actor => contract.partnerNetworkActorName(actor, item)).join(" · ")}</Text></View>
+            <MobileGroupCount indicator={indicator} colors={colors} locale={locale} />
           </Pressable>
           {(item.state === "active" || pinned) && button(mobileMessage(locale, pinned ? "common.unpin" : "common.pin"), () => {
             void setMobileGroupPinned(storage, recentScope, pinId, !pinned).catch(() => setError(m.unavailable));
