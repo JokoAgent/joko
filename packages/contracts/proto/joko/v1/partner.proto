@@ -248,6 +248,8 @@ message PartnerProfile {
   optional bool pause_cleanup_pending = 19;
   optional PartnerModelRoute task_model_override = 20;
   string description = 21;
+  // Directory ordering on this Partner's Home. Independent of task pins.
+  google.protobuf.Timestamp pinned_at = 22;
 }
 
 message PartnerActivity {
@@ -505,6 +507,17 @@ message UpdatePartnerRequest {
 }
 
 message UpdatePartnerResponse {
+  PartnerProfile partner = 1;
+  PartnerDirectory directory = 2;
+}
+
+message SetPartnerPinnedRequest {
+  string partner_id = 1;
+  Revision expected_revision = 2;
+  optional bool pinned = 3;
+}
+
+message SetPartnerPinnedResponse {
   PartnerProfile partner = 1;
   PartnerDirectory directory = 2;
 }

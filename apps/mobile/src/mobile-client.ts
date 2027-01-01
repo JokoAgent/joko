@@ -1745,7 +1745,19 @@ export class MobileClient {
       }); }
       catch (error) { await invalidate(error); throw error; }
     };
+    const setPinned = this.network.setPartnerPinned;
     return { sourceKey, ownerKey, profile, isCurrent, list,
+      pin: setPinned ? async selected => {
+        try {
+          await owned(signal, async request => {
+            const catalog = await list(request);
+            const current = catalog.partners.find(row => row.partnerId === selected.partnerId);
+            if (!current || current.lifecycle === "archived" || current.revision !== selected.revision
+              || current.pinnedAt !== selected.pinnedAt) throw new Error("The Partner changed. Refresh its directory.");
+            await setPinned.call(this.network, credential, current.partnerId, current.revision, !current.pinnedAt, request);
+          });
+        } catch (error) { await invalidate(error); throw error; }
+      } : undefined,
       networkGroups: networkFactory ? {
         list: caller => readConversation(caller, listHomeNetworkGroups),
         readAvatar: (room, caller) => readConversation(caller, async (api, request) => (await api.readPartnerNetworkAvatar({

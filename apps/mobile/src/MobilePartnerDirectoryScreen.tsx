@@ -146,7 +146,7 @@ function Action({ label, colors, onPress, disabled = false, testID }: {
   </Pressable>;
 }
 
-export function MobilePartnerDirectoryRow({ partner, colors, locale, opening, recoverable, online, observation, workingTransport, last, deviceName, onOpen }: {
+export function MobilePartnerDirectoryRow({ partner, colors, locale, opening, recoverable, online, observation, workingTransport, last, deviceName, pinProps, onOpen }: {
   readonly partner: MobilePartnerDirectoryProfile;
   readonly colors: MobilePartnersColors;
   readonly locale: MobileSupportedLocale;
@@ -157,6 +157,7 @@ export function MobilePartnerDirectoryRow({ partner, colors, locale, opening, re
   readonly workingTransport?: MobilePartnerWorkingTransport;
   readonly last: boolean;
   readonly deviceName?: string;
+  readonly pinProps?: ReturnType<ReturnType<typeof useMobilePinActions>["props"]>;
   readonly onOpen: () => void;
 }) {
   const available = online && partner.lifecycle === "active" && partner.initializationState === "ready"
@@ -175,10 +176,10 @@ export function MobilePartnerDirectoryRow({ partner, colors, locale, opening, re
   const caption = useMobilePartnerWorkingCaption(partner, detailed, locale, workingTransport);
   const preview = working ? caption ?? mobileMessage(locale, `partnerDirectory.execution.${execution}`)
     : mobilePartnerDirectoryPreview(partner) || mobileMessage(locale, "partnerDirectory.startChat");
-  return <Pressable accessibilityRole="button"
+  return <Pressable {...pinProps} accessibilityRole="button"
     accessibilityLabel={mobileMessage(locale, recoverable ? "partnerInitialization.openAccessibility"
       : "partnerDirectory.openAccessibility", { name: partner.displayName })}
-    accessibilityHint={[prefix, preview, identity, activity,
+    accessibilityHint={[...(partner.pinnedAt ? [mobileMessage(locale, "common.pinned")] : []), prefix, preview, identity, activity,
       recoverable ? mobileMessage(locale, "partnerInitialization.openAccessibility", { name: partner.displayName })
         : mobileMessage(locale, available ? "partnerDirectory.openTask" : "partnerDirectory.unavailable")].join(" · ")}
     accessibilityState={{ disabled: !available && !recoverable || opening }} disabled={!available && !recoverable || opening}
@@ -196,6 +197,7 @@ export function MobilePartnerDirectoryRow({ partner, colors, locale, opening, re
         <Text style={[styles.name, !deviceName && styles.grow, { color: colors.ink }]} numberOfLines={1}>{partner.displayName}</Text>
         {deviceName && <Text style={[styles.caption, { color: colors.muted, flexShrink: 3 }]} numberOfLines={1}>· {deviceName}</Text>}
         {deviceName && <View style={styles.grow} />}
+        {!!partner.pinnedAt && <Text style={[styles.caption, { color: colors.muted }]}>{mobileMessage(locale, "common.pinned")}</Text>}
         {opening || working ? <View testID={`partnerDirectory.working.${partner.partnerId}`}><ActivityIndicator color={colors.muted} /></View>
           : <Text style={[styles.time, { color: colors.muted }]} numberOfLines={1}>
             {formatTime(partner.activity.latestReplyAt ?? partner.updatedAt, locale)}
@@ -331,6 +333,20 @@ export function MobilePartnerDirectoryScreen({ colors, locale, transport, observ
     return () => clearTimeout(timer);
   }, [transport?.ownerKey, state.catalog, state.refreshing, state.error, initialization, creation, deletion, openingId, resume, memory]);
 
+  const partnerPinProps = (partner: MobilePartnerDirectoryProfile, key: string | undefined, local = false) => {
+    const pin = key && roster?.pinAction(key, partner);
+    if (!pin) return;
+    const valid = () => rosterActiveRef.current && (!local || ownerRef.current === ownerKey);
+    return pinActions.props(!!partner.pinnedAt, () => {
+      if (!valid()) return;
+      setActionError(undefined);
+      void pin().then(() => {
+        if (!local || !valid()) return;
+        requestRef.current?.abort(); requestRef.current = undefined;
+        load();
+      }).catch(() => { if (valid()) setActionError(mobileMessage(locale, "partnerDirectory.unavailable")); });
+    });
+  };
   const leaveInitialization = (): void => { setInitialization(undefined); load(); };
   const leaveDirectory = (): void => { sourceOpenRef.current?.abort(); onBack(); };
   useEffect(() => {
@@ -355,8 +371,8 @@ export function MobilePartnerDirectoryScreen({ colors, locale, transport, observ
     ...visible.map(partner => ({ kind: "partner" as const, partner })),
     ...(!groupRoster && lifecycle === "active" ? groups.state.catalog?.groups.filter(group => !query.trim() || [group.name, ...group.members.map(member => member.name)].join(" ").toLocaleLowerCase(locale).includes(query.trim().toLocaleLowerCase(locale))).map(group => ({ kind: "group" as const, group })) ?? [] : [])
   ].sort((left, right) => {
-    const leftPin = left.kind === "group" ? localGroupPins?.get(localPartnerGroupPinId(left.group.id)) : undefined;
-    const rightPin = right.kind === "group" ? localGroupPins?.get(localPartnerGroupPinId(right.group.id)) : undefined;
+    const leftPin = left.kind === "group" ? localGroupPins?.get(localPartnerGroupPinId(left.group.id)) : left.partner.pinnedAt;
+    const rightPin = right.kind === "group" ? localGroupPins?.get(localPartnerGroupPinId(right.group.id)) : right.partner.pinnedAt;
     if (leftPin !== undefined || rightPin !== undefined) {
       return (rightPin ?? 0) - (leftPin ?? 0);
     }
@@ -377,7 +393,9 @@ export function MobilePartnerDirectoryScreen({ colors, locale, transport, observ
       : entry.kind === "cached" ? entry.row.updatedAt : entry.kind === "group" ? Number((entry.group.lastMessage?.createdAt ?? entry.group.updatedAt)?.seconds ?? 0n) * 1000
         : entry.partner.activity.latestReplyAt ?? entry.partner.updatedAt;
     const pinTime = (entry: Exclude<Entry, { kind: "source" }>) => entry.kind === "source-group"
-      ? sourcePins?.get(entry.shard.source.key)?.get(localPartnerGroupPinId(entry.row.groupId)) ?? 0 : 0;
+      ? sourcePins?.get(entry.shard.source.key)?.get(localPartnerGroupPinId(entry.row.groupId)) ?? 0
+      : entry.kind === "cached" ? entry.row.pinnedAt ?? 0 : entry.kind === "group" ? localGroupPins?.get(localPartnerGroupPinId(entry.group.id)) ?? 0
+        : entry.partner.pinnedAt ?? 0;
     const compare = (a: Exclude<Entry, { kind: "source" }>, b: Exclude<Entry, { kind: "source" }>) =>
       pinTime(b) - pinTime(a) || time(b) - time(a);
     if (current && catalog) result.push({ kind: "source", shard: current }, ...[...localEntries, ...groupEntries(current.source.key)].sort(compare));
@@ -400,7 +418,7 @@ export function MobilePartnerDirectoryScreen({ colors, locale, transport, observ
       result.push(...sourceEntries.sort(compare));
     }
     return result;
-  }, [roster, shards, catalog, localEntries, groupShards, lifecycle, query, locale, sourcePins]);
+  }, [roster, shards, catalog, localEntries, groupShards, lifecycle, query, locale, sourcePins, localGroupPins]);
   const groupCreateTargets = groupShards.filter(shard => groupRoster?.transport(shard.source.key) !== undefined);
   const localGroupSelection = (groupId?: string): MobilePartnerGroupSelection | undefined => groupApi && groupReceiptScope
     ? { sourceKey: groupIdentity, receiptScope: groupReceiptScope, ownerKey: groupApi.ownerKey, profileId: "current", groupId } : undefined;
@@ -738,7 +756,7 @@ export function MobilePartnerDirectoryScreen({ colors, locale, transport, observ
             && onOpenSourceInitialization !== undefined;
           return <MobilePartnerAvatarProvider transport={remote?.avatar}><View style={styles.managedRow} testID={`partnerDirectory.sourceItem.${source.profile.profileId}.${item.partnerId}`}>
             <View style={styles.grow}><PartnerRow partner={item} colors={colors} locale={locale} recoverable={preparing}
-              online={remote !== undefined} observation={remote?.observation()} last={index === entries.length - 1}
+              pinProps={partnerPinProps(item, source.key)} online={remote !== undefined} observation={remote?.observation()} last={index === entries.length - 1}
               opening={sourceOpening === `${source.key}:${item.partnerId}`} onOpen={() => preparing
                 ? openSourceInitialization(source, item) : openSource(source, item, "conversation")} /></View>
             <Action label={mobileMessage(locale, "settings.title")} colors={colors}
@@ -760,6 +778,7 @@ export function MobilePartnerDirectoryScreen({ colors, locale, transport, observ
         const recoverable = item.lifecycle === "active" && item.initializationState !== "ready"
           && initializationTransport !== undefined && initializationTransport.ownerKey === transport?.ownerKey;
         return <View style={styles.managedRow}><View style={styles.grow}><PartnerRow partner={item} colors={colors} locale={locale} recoverable={recoverable}
+          pinProps={transport ? partnerPinProps(item, shards.find(shard => shard.source.current)?.source.key, true) : undefined}
           online={transport !== undefined} observation={observation?.ownerKey === ownerKey ? observation : undefined}
           workingTransport={workingTransport?.ownerKey === ownerKey ? workingTransport : undefined}
           last={index === entries.length - 1} opening={openingId === item.partnerId} onOpen={() => {

@@ -62,6 +62,47 @@ afterEach(async () => {
 });
 
 describe("PartnerService", () => {
+  it("pins a Partner on its original computer without changing profile, tasks or read state", async () => {
+    const f = await createFixture();
+    let allowed = true;
+    const service = createPartnerConnectService(f.manager, () => {
+      if (!allowed) throw new ConnectError("Connection revoked.", Code.Unauthenticated);
+    });
+    const first = await f.manager.createPartner(partnerInput(f.partnerStore, "First"));
+    const second = await f.manager.createPartner(partnerInput(f.partnerStore, "Second"));
+    const request = (partner: typeof first, pinned?: boolean) => create(contract.SetPartnerPinnedRequestSchema,
+      { partnerId: partner.id, expectedRevision: revision(partner.revision), pinned });
+    const pin = (partner: typeof first, pinned: boolean) => service.setPartnerPinned(request(partner, pinned), context());
+    const before = f.partnerStore.directoryState(), versions = f.partnerStore.listProfileVersions(first.id);
+    const beforeRead = f.manager.activity(first.id);
+    await expect(service.setPartnerPinned(request(first), context())).rejects.toMatchObject({ code: Code.InvalidArgument });
+    const retired = pin(first, true); allowed = false;
+    await expect(retired).rejects.toMatchObject({ code: Code.Unauthenticated });
+    allowed = true;
+    expect(f.partnerStore.directoryState()).toEqual(before);
+    const pinned = await pin(first, true);
+    expect(pinned.partner?.pinnedAt).toBeDefined();
+    expect(pinned.directory?.revision?.value).toBe(before.revision + 1n);
+    expect(f.manager.getPartner(first.id)).toEqual({ ...first, pinnedAt: expect.any(Number) });
+    expect(f.partnerStore.listProfileVersions(first.id)).toEqual(versions);
+    expect(f.manager.activity(first.id)).toEqual(beforeRead);
+    expect((await pin(first, true)).directory?.revision).toEqual(pinned.directory?.revision);
+    const original = pinned.partner!.pinnedAt;
+    await pin(second, true);
+    const read = async () => create(contract.ListPartnersResponseSchema,
+      await service.listPartners(create(contract.ListPartnersRequestSchema), context())).partners;
+    const rows = await read();
+    expect(rows.slice(0, 2).map(p => p.partnerId)).toEqual([second.id, first.id]);
+    expect(rows[1]?.pinnedAt).toEqual(original);
+    await expect(pin({ ...second, revision: second.revision + 1n }, false)).rejects.toMatchObject({ code: Code.Aborted });
+    await pin(second, false);
+    expect((await read())[0]?.partnerId).toBe(first.id);
+    expect(f.manager.getPartner(second.id).pinnedAt).toBeUndefined();
+    const archived = await f.manager.setLifecycle(first.id, first.revision, "archived");
+    expect(archived.pinnedAt).toBeUndefined();
+    await expect(pin(archived, true)).rejects.toMatchObject({ code: Code.NotFound });
+    expect(f.manager.getPartner(first.id).pinnedAt).toBeUndefined();
+  });
   it("round-trips an independent private-input switch through the actual current profile and owner CAS", async () => {
     const f = await createFixture(), service = createPartnerConnectService(f.manager, () => undefined);
     const profile = await f.manager.createPartner(partnerInput(f.partnerStore, "Private input owner"));

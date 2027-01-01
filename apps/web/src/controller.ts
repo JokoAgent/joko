@@ -440,6 +440,7 @@ export interface AppController extends OperationApi {
   readonly setupSshHost?: ReviewedSetupSshHost;
   finishSetupSshHost?(selection: ReviewedSetupSshHost): void;
   readonly memoryTidy?: MemoryTidyApi;
+  pinSourcePartner?(sourceKey: string, epoch: number, partner: import("./partner-sources.js").PartnerSourceRow): Promise<void>;
   refreshPartnerSource?(sourceKey: string): Promise<void>;
   openSourcePartner?(sourceKey: string, partnerId: string, destination: "session" | "settings" | "preparation"): Promise<void>;
   readSourcePartnerTasks?(sourceKey: string, partnerId: string, revision: bigint, signal: AbortSignal, assistant?: PartnerTaskGroup): Promise<PartnerSourceTaskView>;
@@ -5804,6 +5805,7 @@ export function useAppController(): AppController {
     finishSetupSshHost,
     memoryTidy,
     openSourcePartner,
+    pinSourcePartner: (key, epoch, partner) => partnerDirectoryRef.current!.pin(key, epoch, partner),
     refreshPartnerSource: (sourceKey) => partnerDirectoryRef.current!.refresh(sourceKey),
     readSourcePartnerAvatar: (sourceKey, partnerId, revision, image, signal) => partnerDirectoryRef.current!.readAvatar(sourceKey, partnerId, revision, image, signal),
     retryManagedOrchestrator,
@@ -6484,6 +6486,8 @@ export function useAppController(): AppController {
     retirePartnerCreation: (requestId, signal) => gateway().retirePartnerCreation(requestId, signal),
     updatePartner: (partnerId, expectedRevision, patch, signal) =>
       gateway().updatePartner(partnerId, expectedRevision, patch, signal),
+    setPartnerPinned: (partnerId, expectedRevision, pinned, signal) =>
+      gateway().setPartnerPinned(partnerId, expectedRevision, pinned, signal),
     setPartnerLifecycle: (partnerId, expectedRevision, lifecycle, signal) =>
       gateway().setPartnerLifecycle(partnerId, expectedRevision, lifecycle, signal),
     deletePartner: (requestId, partnerId, expectedRevision, confirmName, signal) =>

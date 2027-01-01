@@ -29,6 +29,7 @@ export interface MobilePartnerRosterSourceTransport {
   readonly ownerKey: string;
   readonly profile: MobileConnectionProfile;
   readonly avatar?: MobilePartnerAvatarTransport;
+  pin?(selected: MobilePartnerDirectoryProfile): Promise<void>;
   readonly groups?: Pick<PartnerGroupApi, "list" | "get" | "readAvatar">;
   readonly networkGroups?: import("./mobile-partner-network").MobileHomeNetworkGroups;
   readonly tasks?: {
@@ -48,6 +49,7 @@ export interface MobilePartnerRosterDisplay {
   readonly avatar: MobilePartnerAvatarValue;
   readonly lifecycle: MobilePartnerDirectoryProfile["lifecycle"];
   readonly preview: string;
+  readonly pinnedAt?: number;
   readonly updatedAt: number;
   readonly unread: number;
   readonly conversation: { readonly sessionId: string; readonly targetId: string } | null;
@@ -69,10 +71,10 @@ const MAX_CACHE_ROWS = 200;
 const MAX_CACHE_CHARS = 300_000;
 function cacheKey(key: string): string { return CACHE_PREFIX + encodeURIComponent(key); }
 function display(catalog: MobilePartnerCatalog): readonly MobilePartnerRosterDisplay[] {
-  return [...catalog.partners].sort((left, right) => right.updatedAt - left.updatedAt)
+  return [...catalog.partners].sort((left, right) => (right.pinnedAt ?? 0) - (left.pinnedAt ?? 0) || right.updatedAt - left.updatedAt)
     .map(partner => ({ partnerId: partner.partnerId, displayName: partner.displayName, avatar: partner.avatar,
       lifecycle: partner.lifecycle, preview: partner.activity.latestReplyPreview ?? "", updatedAt: partner.updatedAt,
-      unread: partner.activity.unreadReplyCount,
+      ...(partner.pinnedAt ? { pinnedAt: partner.pinnedAt } : {}), unread: partner.activity.unreadReplyCount,
       conversation: partner.initializationState === "ready" && partner.canonicalSessionId
         ? { sessionId: partner.canonicalSessionId, targetId: partner.homeTargetId } : null }));
 }
@@ -93,7 +95,9 @@ function readCache(raw: string, key: string): { savedAt: number; display: readon
     || value.displayTotal < value.display.length || value.displayTotal > 1_000) throw new Error("The Partner display cache is invalid.");
   const ids = new Set<string>();
   for (const row of value.display) {
-    if (!record(row) || !exact(row, ["partnerId", "displayName", "avatar", "lifecycle", "preview", "updatedAt", "unread", "conversation"])
+    if (!record(row) || !exact(row, ["partnerId", "displayName", "avatar", "lifecycle", "preview", "updatedAt", "unread", "conversation",
+        ...("pinnedAt" in row ? ["pinnedAt"] : [])])
+      || "pinnedAt" in row && (typeof row.pinnedAt !== "number" || !Number.isSafeInteger(row.pinnedAt) || row.pinnedAt <= 0 || row.lifecycle === "archived")
       || typeof row.partnerId !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$/u.test(row.partnerId) || ids.has(row.partnerId)
       || typeof row.displayName !== "string" || row.displayName.length < 1 || row.displayName.length > 200
       || row.displayName.trim() !== row.displayName || /[\u0000-\u001f\u007f\u200e\u200f\u202a-\u202e\u2066-\u2069]/u.test(row.displayName)
@@ -141,7 +145,34 @@ export class MobilePartnerRoster {
     const transport = this.#transports.get(key)?.value;
     return this.#active && transport?.isCurrent() && this.#snapshot.find(shard => shard.source.key === key)?.status === "online" ? transport : undefined;
   }
+  // A poll retires its previous transport. Keep the owner alive through a pin,
+  // then read the authoritative order even if its response was interrupted.
+  #pinning = new Map<string, Set<string>>();
+  pinAction(key: string, partner: MobilePartnerDirectoryProfile): (() => Promise<void>) | undefined {
+    const owner = this.transport(key);
+    if (!owner?.pin || partner.lifecycle === "archived") return;
+    return async () => {
+      const current = this.transport(key);
+      const row = this.#snapshot.find(item => item.source.key === key)?.catalog?.partners.find(item => item.partnerId === partner.partnerId);
+      if (!current?.pin || current.ownerKey !== owner.ownerKey || !row || row.lifecycle === "archived"
+        || row.revision !== partner.revision || row.pinnedAt !== partner.pinnedAt) throw new Error("The Partner source changed.");
+      const pending = this.#pinning.get(key) ?? new Set<string>();
+      if (pending.has(row.partnerId)) return;
+      this.#pinning.set(key, pending);
+      pending.add(row.partnerId);
+      this.#flights.get(key)?.abort();
+      try { await current.pin(row); }
+      finally {
+        pending.delete(row.partnerId);
+        if (!pending.size && this.#pinning.get(key) === pending) {
+          this.#pinning.delete(key);
+          this.refresh(key);
+        }
+      }
+    };
+  }
   #retireTransport(key: string): void {
+    this.#pinning.delete(key);
     const previous = this.#transports.get(key);
     this.#transports.delete(key);
     previous?.abort.abort();
@@ -202,6 +233,7 @@ export class MobilePartnerRoster {
     this.#active = active; this.#epoch++;
     if (this.#timer) clearTimeout(this.#timer); this.#timer = undefined;
     for (const abort of this.#flights.values()) abort.abort(); this.#flights.clear(); this.#queue.clear();
+    this.#pinning.clear();
     for (const { abort } of this.#transports.values()) abort.abort(); this.#transports.clear();
     for (const recovery of this.#recoveries.values()) recovery.dispose(); this.#recoveries.clear();
     this.#publish(this.#snapshot.map(shard => ({ ...shard, status: "offline", refreshing: false, catalog: undefined })));
@@ -217,7 +249,7 @@ export class MobilePartnerRoster {
     if (!this.#active) return;
     for (const key of this.#queue) {
       if (this.#flights.size >= 2) break;
-      if (this.#flights.has(key)) continue;
+      if (this.#flights.has(key) || this.#pinning.has(key)) continue;
       const shard = this.#snapshot.find(item => item.source.key === key);
       this.#queue.delete(key); if (!shard) continue;
       const abort = new AbortController(), epoch = this.#epoch;

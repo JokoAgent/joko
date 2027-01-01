@@ -1,11 +1,11 @@
-import { Bot, CircleAlert, MessageSquare, Pencil, RefreshCcw } from "lucide-react";
+import { Bot, CircleAlert, MessageSquare, Pencil, Pin, PinOff, RefreshCcw } from "lucide-react";
 import { useRef, useState, type JSX } from "react";
 import type { AppController } from "../controller.js";
 import { partnerSourceKey, type PartnerSourceView } from "../partner-sources.js";
 import { partnerConversationDragProps } from "../partner-window-navigation.js";
 import { PartnerAvatar, PartnerAvatarProvider } from "./PartnerAvatar.js";
 import type { Translator } from "./types.js";
-import { Button, Pill, Spinner } from "./ui.js";
+import { Button, IconButton, Pill, Spinner } from "./ui.js";
 
 export function PartnerSources({ controller, archived, t }: { readonly controller: AppController; readonly archived: boolean; readonly t: Translator }): JSX.Element {
   const active = controller.state.activeProfile;
@@ -20,7 +20,8 @@ function PartnerSourceSection({ controller, source, t }: { readonly controller: 
   const ownerRef = useRef(source.key); ownerRef.current = source.key;
   const [pending, setPending] = useState<string>();
   const [failure, setFailure] = useState<{ readonly owner: string; readonly message: string }>();
-  const rows = source.rows.filter(row => row.lifecycle === "active" || row.lifecycle === "paused");
+  const rows = source.rows.filter(row => row.lifecycle === "active" || row.lifecycle === "paused")
+    .sort((a, b) => (b.pinnedAt ?? 0) - (a.pinnedAt ?? 0));
   const dragProfile = source.status === "online" ? controller.state.profiles?.find(profile => partnerSourceKey(profile) === source.key) : undefined;
   const open = async (id: string, destination: "session" | "settings" | "preparation"): Promise<void> => {
     if (!controller.openSourcePartner || pending !== undefined) return;
@@ -40,7 +41,13 @@ function PartnerSourceSection({ controller, source, t }: { readonly controller: 
         <header><PartnerAvatar preset={row.avatar} partner={row} /><div><h3>{row.displayName}</h3><p>{source.name}</p></div><Pill tone={row.initializationState === "error" ? "danger" : row.lifecycle === "paused" ? "warning" : "neutral"}>{t(`partners.state.${row.initializationState}`)}</Pill></header>
         {(row.latestReplyPreview || row.description) && <p className="partner-card__preview">{row.latestReplyPreview || row.description}</p>}
         {row.unreadReplyCount > 0 && <Pill tone="accent">{t("partners.unreadReplies", { count: row.unreadReplyCount })}</Pill>}
-        <footer>{row.initializationState !== "ready" && <Button disabled={source.status !== "online" || pending !== undefined}
+        <footer>{controller.pinSourcePartner && <IconButton label={t(row.pinnedAt ? "partnerGroup.unpin" : "partnerGroup.pin", { name: row.displayName })}
+          aria-pressed={!!row.pinnedAt} disabled={source.status !== "online" || pending !== undefined} onClick={() => {
+            setPending(row.id); setFailure(undefined);
+            void controller.pinSourcePartner!(source.key, source.epoch, row)
+              .catch(() => setFailure({ owner: source.key, message: t("partners.actionFailed") })).finally(() => setPending(undefined));
+          }}>{row.pinnedAt ? <PinOff /> : <Pin />}</IconButton>}
+          {row.initializationState !== "ready" && <Button disabled={source.status !== "online" || pending !== undefined}
           onClick={() => void open(row.id, "preparation")}><RefreshCcw aria-hidden="true" />{pending === row.id ? t("common.working") : t("partners.source.continuePreparation")}</Button>}
           <Button disabled={source.status !== "online" || pending !== undefined || row.initializationState !== "ready" || row.lifecycle !== "active"}
           {...partnerConversationDragProps(pending === undefined && row.initializationState === "ready" && row.lifecycle === "active" ? dragProfile : undefined,

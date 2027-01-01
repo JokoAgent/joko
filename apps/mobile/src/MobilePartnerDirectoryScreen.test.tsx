@@ -305,7 +305,8 @@ function groupFixture(empty = false) {
 function pairedGroupsFixture(taskTransport?: (profileId: string) => MobilePartnerRosterSourceTransport["tasks"],
   observe?: (profileId: string) => MobilePartnerDirectoryObservation | undefined,
   directory: (profileId: string) => MobilePartnerCatalog = () => catalog,
-  network?: (profileId: string) => import("./mobile-partner-network").MobileHomeNetworkGroups) {
+  network?: (profileId: string) => import("./mobile-partner-network").MobileHomeNetworkGroups,
+  pin?: (profileId: string, partner: MobilePartnerDirectoryProfile) => Promise<void>) {
   const profiles = ["first", "second"].map(id => ({ profileId: id, origin: `https://${id}.test`, serverId: `server-${id}`,
     connectionId: `connection-${id}`, deviceId: `device-${id}`, displayName: "Same node name" }));
   let sources = profiles.map((profile, index) => ({ key: mobilePartnerRosterSourceKey(profile), profile, current: index === 0 }));
@@ -319,6 +320,7 @@ function pairedGroupsFixture(taskTransport?: (profileId: string) => MobilePartne
   const roster = new MobilePartnerRoster(storage, async (id, signal) => {
     const source = sources.find(item => item.profile.profileId === id)!;
     return { sourceKey: source.key, ownerKey: id, profile: source.profile, isCurrent: () => !signal.aborted, list: async () => directory(id),
+      pin: pin && (partner => pin(id, partner)),
       tasks: taskTransport?.(id), observation: () => observe?.(id), canonical: async partner => ({ partner, sessionId: partner.canonicalSessionId! }) };
   });
   let secondOffline = false;
@@ -348,6 +350,52 @@ function pairedGroupsFixture(taskTransport?: (profileId: string) => MobilePartne
   return { sources: () => sources, props, adopt, open, roster, groupRoster, first, second, apis,
     failSecond: () => { secondOffline = true; groupRoster.refresh(sources[1]!.key); } };
 }
+it("pins the original Partner on its own computer from home, the strip and its paired directory", async () => {
+  const values = new Map<string, number>();
+  const pin = vi.fn(async (id: string, partner: MobilePartnerDirectoryProfile) => {
+    if (partner.pinnedAt) values.delete(id); else values.set(id, 50_000);
+  });
+  const f = pairedGroupsFixture(undefined, undefined, id => ({ ...catalog, partners: [
+    { ...ada, displayName: id + " Ada", pinnedAt: values.get(id) }
+  ] }), undefined, pin);
+  const onOpen = vi.fn(), storage = { getItem: async () => null, setItem: vi.fn(async () => undefined) };
+  container = document.body.appendChild(document.createElement("div")); root = createRoot(container);
+  const hold = async (item: Element | null, action: string) => {
+    expect(item).toBeTruthy();
+    await act(async () => item!.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true })));
+    await press(action);
+  };
+  await act(async () => root.render(createElement(MobileHomePartners, {
+    roster: f.roster, groups: f.groupRoster, storage, colors, locale: "en", query: "", active: true, visible: true, canCreate: true, onOpen
+  })));
+  await press("Show all");
+  const rows = () => container.querySelectorAll('[data-testid="partnerDirectory.item.ada"]');
+  await vi.waitFor(async () => { await act(async () => {}); expect(rows()).toHaveLength(2); });
+  expect(rows()[0]!.textContent).toContain("first Ada");
+  await hold(rows()[1]!, "Pin");
+  expect(rows()[0]!.textContent).toContain("second Ada");
+  expect(rows()[0]!.textContent).toContain("Pinned");
+  expect(storage.setItem).not.toHaveBeenCalled();
+  await press("Collapse Partners");
+  const strip = () => container.querySelector('[data-testid="home.partners.strip"]');
+  expect(strip()?.querySelector("button")?.getAttribute("aria-label")).toBe("second Ada · Pinned");
+  await hold(strip()?.querySelector("button") ?? null, "Unpin");
+  expect(strip()?.querySelector("button")?.getAttribute("aria-label")).toBe("Second group");
+  expect(onOpen).not.toHaveBeenCalled();
+  await render(transport("directory-0"), undefined, undefined, undefined, undefined, undefined, undefined, undefined, f.props());
+  const remote = () => container.querySelector('[data-testid="partnerDirectory.sourceItem.second.ada"]');
+  await vi.waitFor(async () => { await act(async () => {}); expect(remote()).toBeTruthy(); });
+  await hold(remote()!.querySelector("button"), "Pin");
+  expect(remote()?.textContent).toContain("Pinned");
+  expect(pin.mock.calls.map(([id, partner]) => [id, partner.partnerId, !!partner.pinnedAt])).toEqual([
+    ["second", "ada", false], ["second", "ada", true], ["second", "ada", false]
+  ]);
+  const stale = f.roster.pinAction(f.sources()[1]!.key, f.roster.snapshot[1]!.catalog!.partners[0]!)!;
+  await act(async () => { f.roster.setSources([f.sources()[0]!]); });
+  await expect(stale()).rejects.toThrow("source changed");
+  expect(pin).toHaveBeenCalledTimes(3);
+});
+
 it("shares the exact home pins across expanded, collapsed and source rows, including a same-id joined room", async () => {
   const values = new Map<string, string>();
   const storage = { getItem: async (key: string) => values.get(key) ?? null,

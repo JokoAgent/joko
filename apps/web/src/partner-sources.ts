@@ -7,6 +7,7 @@ import type { PartnerAvatarView } from "./partner-avatar.js";
 
 export type PartnerSourceStatus = "loading" | "online" | "offline" | "readFailed" | "accessDenied" | "identityMismatch";
 export interface PartnerSourceRow {
+  readonly pinnedAt?: number;
   readonly id: string;
   readonly revision: bigint;
   readonly displayName: string;
@@ -64,6 +65,7 @@ export function partnerSourceRows(result: PartnerListView): readonly PartnerSour
   return result.partners.filter(partner => partner.lifecycle === "active" || partner.lifecycle === "paused").map(partner => ({
     id: partner.id, revision: partner.revision, displayName: partner.displayName, description: partner.description,
     avatar: partner.avatar, lifecycle: partner.lifecycle, initializationState: partner.initializationState,
+    ...(partner.pinnedAt === undefined ? {} : { pinnedAt: partner.pinnedAt }),
     unreadReplyCount: partner.activity.unreadReplyCount,
     ...(partner.activity.latestReplyPreview === undefined ? {} : { latestReplyPreview: partner.activity.latestReplyPreview })
   }));
@@ -78,7 +80,8 @@ export function parsePartnerSourceCache(raw: string | null, sourceKey: string): 
     const rows: PartnerSourceRow[] = [];
     const ids = new Set<string>();
     for (const item of value.rows) {
-      if (!record(item) || !exactKeys(item, ["id", "revision", "displayName", "description", "avatar", "lifecycle", "initializationState", "unreadReplyCount", "latestReplyPreview"], ["latestReplyPreview"])
+      if (!record(item) || !exactKeys(item, ["id", "revision", "displayName", "description", "avatar", "lifecycle", "initializationState", "unreadReplyCount", "latestReplyPreview", "pinnedAt"], ["latestReplyPreview", "pinnedAt"])
+        || item.pinnedAt !== undefined && (typeof item.pinnedAt !== "number" || !Number.isSafeInteger(item.pinnedAt) || item.pinnedAt <= 0)
         || !text(item.id, 256) || ids.has(item.id) || typeof item.revision !== "string" || !/^[1-9][0-9]{0,19}$/u.test(item.revision)
         || !text(item.displayName, 200) || !text(item.description, 12_000, true)
         || !["active", "paused"].includes(String(item.lifecycle))
@@ -90,6 +93,7 @@ export function parsePartnerSourceCache(raw: string | null, sourceKey: string): 
       ids.add(item.id);
       rows.push({ id: item.id, revision: BigInt(item.revision), displayName: item.displayName, description: item.description,
         avatar, lifecycle: item.lifecycle as PartnerSourceRow["lifecycle"], initializationState: item.initializationState as PartnerSourceRow["initializationState"],
+        ...(item.pinnedAt === undefined ? {} : { pinnedAt: item.pinnedAt }),
         unreadReplyCount: item.unreadReplyCount as number,
         ...(item.latestReplyPreview === undefined ? {} : { latestReplyPreview: item.latestReplyPreview as string }) });
     }
@@ -260,6 +264,26 @@ export class PartnerSourceDirectory {
       validatePartnerSourceOwner(source.profile, source.snapshot!);
       return partner;
     } finally { finish(); }
+  }
+  async pin(key: string, epoch: number, selected: PartnerSourceRow): Promise<void> {
+    const source = this.#sources.get(key);
+    const row = source?.rows.find(candidate => candidate.id === selected.id);
+    if (!source?.gateway || !source.abort || source.epoch !== epoch || !row || row.revision !== selected.revision
+      || row.pinnedAt !== selected.pinnedAt) throw new Error("The Partner source changed.");
+    this.#assertOwner(source, epoch);
+    const finish = this.#beginRead(source);
+    try {
+      const { gateway, abort: { signal } } = source;
+      const partner = await resolvePartnerSourceProfile(gateway, row.id, signal, () => this.#assertOwner(source, epoch));
+      this.#assertOwner(source, epoch);
+      if (partner.revision !== row.revision || partner.pinnedAt !== row.pinnedAt) throw new Error("The Partner changed on its original computer.");
+      await gateway.setPartnerPinned(row.id, row.revision, !row.pinnedAt, signal);
+      signal.throwIfAborted();
+      this.#assertOwner(source, epoch);
+    } finally {
+      finish();
+      if (this.#foreground && this.#sources.get(key) === source && source.epoch === epoch) await this.refresh(key);
+    }
   }
   async readTasks(key: string, partnerId: string, revision: bigint, signal: AbortSignal, assistant?: PartnerTaskGroup): Promise<PartnerSourceTaskView> {
     await this.#sources.get(key)?.flight;

@@ -12011,6 +12011,18 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     return mapPartnerMutation(response.partner, response.directory);
   }
 
+  async setPartnerPinned(partnerId: string, expectedRevision: bigint, pinned: boolean, signal?: AbortSignal): Promise<PartnerMutationView> {
+    const scope = this.captureActionScope(signal);
+    const response = await createClient(PartnerService, scope.transport).setPartnerPinned({
+      partnerId, expectedRevision: { value: expectedRevision }, pinned
+    }, { signal: scope.signal });
+    scope.signal.throwIfAborted();
+    const result = mapPartnerMutation(response.partner, response.directory);
+    if (result.partner.id !== partnerId || result.partner.revision !== expectedRevision || !!result.partner.pinnedAt !== pinned
+      || !["active", "paused"].includes(result.partner.lifecycle)) throw new GatewayError("The original Partner pin was not confirmed.");
+    return result;
+  }
+
   async setPartnerLifecycle(
     partnerId: string,
     expectedRevision: bigint,
@@ -27082,8 +27094,11 @@ function mapPartnerProfile(value: ProtoPartnerProfile | undefined): PartnerProfi
   if (activity.partnerId !== value.partnerId) {
     throw new GatewayError("Orchestrator returned Partner activity owned by another profile.");
   }
+  const pinnedAt = value.pinnedAt && requiredContactTimestamp(value.pinnedAt, "Partner pin");
+  if (pinnedAt !== undefined && (pinnedAt <= 0 || !["active", "paused"].includes(lifecycle))) throw new GatewayError("Invalid Partner pin.");
   return {
     id: value.partnerId,
+    ...(pinnedAt === undefined ? {} : { pinnedAt }),
     revision: requiredPartnerRevision(value.revision, "Partner"),
     profileVersion: value.profileVersion,
     displayName: value.displayName,

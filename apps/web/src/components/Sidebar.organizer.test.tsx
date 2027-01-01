@@ -253,6 +253,30 @@ describe("Sidebar organizer display controls", () => {
     expect(view.container.querySelectorAll('[data-session-id="assistant-work"]')).toHaveLength(1);
   });
 
+  it("pins the original Partner from its context menu and orders a newer peer ahead of the same local ID", async () => {
+    const active = activeProfileMachineControl("local");
+    const peer = { id: "peer", deviceId: "peer-device", serverId: "peer-node", name: "Studio", origin: "https://studio.example" };
+    const machineControl = { ...active, profiles: [...active.profiles, peer], presenceByProfile: { local: "current", peer: "online" } as const };
+    const snapshot = { ...scheduleSnapshot([]), generation: 1n };
+    const pinSourcePartner = vi.fn(async () => undefined), openSourcePartner = vi.fn();
+    const partner = { id: "same-partner", revision: 3n, displayName: "Partner", description: "",
+      avatar: "mint-crane", lifecycle: "active", initializationState: "ready", unreadReplyCount: 0 };
+    const controller = { state: { ready: true, connectionState: "connected", connectionGeneration: 1, activeProfile: active.activeProfile,
+      profiles: machineControl.profiles, route: { kind: "session" }, snapshot, partnerSources: machineControl.profiles.map(profile => ({
+        key: partnerSourceKey(profile), profileId: profile.id, name: profile.name, epoch: 5, status: "online",
+        rows: [{ ...partner, pinnedAt: profile.id === peer.id ? 500 : 100 }]
+      })) }, readSourcePartnerTasks: vi.fn(), openSourcePartnerTask: vi.fn(), pinSourcePartner, openSourcePartner } as unknown as AppController;
+    const view = await renderSidebar(DEFAULT_UI_PREFERENCES.sidebarDisplayPreferences, vi.fn(), { snapshot, machineControl, partnerController: controller });
+    const rows = view.container.querySelectorAll<HTMLElement>('[data-sidebar-partner-id="same-partner"]');
+    expect(rows).toHaveLength(2); expect(rows[0]!.dataset["machineProfile"]).toBe(peer.id);
+    await act(async () => { required(rows[0]!.querySelector("button")).dispatchEvent(new MouseEvent("contextmenu", { bubbles: true })); });
+    const unpin = required(document.querySelector<HTMLButtonElement>('[role="menuitem"]'));
+    expect(unpin.textContent).toContain("partnerGroup.unpin");
+    await act(async () => unpin.click());
+    expect(pinSourcePartner).toHaveBeenCalledExactlyOnceWith(partnerSourceKey(peer), 5, { ...partner, pinnedAt: 500 });
+    expect(openSourcePartner).not.toHaveBeenCalled();
+  });
+
   it("keeps a second node's displayed Partner task and duplicate suppression bound to its original profile", async () => {
     const active = activeProfileMachineControl("local");
     const peer = { id: "peer", deviceId: "peer-device", serverId: "peer-node", name: "Studio", origin: "https://studio.example" };

@@ -997,6 +997,41 @@ describe("mobile Partner catalog network", () => {
     } finally { fetcher.mockRestore(); }
   });
 
+  it("uses generated node-local Partner pin RPCs and rejects a different source receipt", async () => {
+    const wire = await import("@joko/contracts");
+    const credential: PairedCredential = { endpointPublicKey: mobileNetworkFixtureEndpointPublicKey, profileId: "profile", origin: "https://node.example",
+      serverId: "server", connectionId: "connection", deviceId: "phone", displayName: "Joko node", authKey: "partner-fixture-key" };
+    const requests: (boolean | undefined)[] = [];
+    let id = "ada", revision = 2n, pin = true;
+    const fetcher = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      expect(new URL(String(input)).pathname).toBe("/joko.v1.PartnerService/SetPartnerPinned");
+      expect(new Headers(init?.headers).get("authorization")).toBe("Bearer partner-fixture-key");
+      const request = fromBinary(wire.SetPartnerPinnedRequestSchema, new Uint8Array(init?.body as Uint8Array));
+      expect(request).toMatchObject({ partnerId: "ada", expectedRevision: { value: 2n } });
+      requests.push(request.pinned);
+      const response = create(wire.SetPartnerPinnedResponseSchema, {
+        directory: { revision: { value: 3n }, updatedAt: { seconds: 4n } },
+        partner: { partnerId: id, revision: { value: revision }, profileVersion: 1n, displayName: "Ada",
+          avatar: { value: { case: "presetId", value: "mint-crane" } }, identitySource: "Profile", templateId: "general",
+          lifecycle: wire.PartnerLifecycle.ACTIVE, initializationState: wire.PartnerInitializationState.READY,
+          invitationStage: wire.PartnerInvitationStage.READY, homeTargetId: "home", canonicalSessionId: "session",
+          capabilities: { permissionMode: wire.PermissionMode.ASK, modelChain: [{ backendId: "backend", providerId: "provider", modelId: "model" }] },
+          createdAt: { seconds: 1n }, updatedAt: { seconds: 2n }, pinnedAt: pin ? { seconds: 4n } : undefined,
+          activity: { partnerId: id, readThroughCursor: { value: 0n }, readUpdatedAt: { seconds: 2n } } }
+      });
+      return new Response(toBinary(wire.SetPartnerPinnedResponseSchema, response), { headers: { "content-type": "application/proto" } });
+    });
+    try {
+      const set = (pinned: boolean) => mobileNetwork.setPartnerPinned!(credential, "ada", 2n, pinned, new AbortController().signal);
+      await set(true);
+      await expect(set(false)).rejects.toThrow("pin could not be confirmed");
+      pin = false; await set(false);
+      id = "other"; await expect(set(false)).rejects.toThrow("pin could not be confirmed");
+      id = "ada"; revision = 3n; await expect(set(false)).rejects.toThrow("pin could not be confirmed");
+      expect(requests).toEqual([true, false, false, false, false]);
+    } finally { fetcher.mockRestore(); }
+  });
+
   it("uses generated node-local directory and monotonic read RPCs and rejects a mismatched acknowledgement", async () => {
     const credential: PairedCredential = { endpointPublicKey: mobileNetworkFixtureEndpointPublicKey, profileId: "profile", origin: "https://node.example", serverId: "server",
       connectionId: "connection", deviceId: "phone", displayName: "Joko node", authKey: "partner-fixture-key" };

@@ -1,4 +1,4 @@
-import { ChevronDown, ChevronRight, MessageSquare, Users } from "lucide-react";
+import { ChevronDown, ChevronRight, MessageSquare, Pin, PinOff, Users } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type JSX, type ReactNode } from "react";
 import { confirmPartnerGlanceTask, partnerAutonomyMessages, partnerTaskGroups, readPartnerGlance, readPartnerTaskRows,
   samePartnerGlanceTask, type PartnerGlanceRow, type PartnerTaskMember } from "@joko/contracts";
@@ -15,6 +15,7 @@ import { partnerConversationDragProps } from "../partner-window-navigation.js";
 import { PartnerAvatar, PartnerAvatarProvider } from "./PartnerAvatar.js";
 import { partnerListAttentionOnly, partnerListShowsIcons, SidebarPartnerHeader, useGroupListView, useSidebarGroupsPresent } from "./SidebarPartnerView.js";
 import type { Translator } from "./types.js";
+import { TimelineLinkMenu } from "./TimelineLinkMenu.js";
 import { IconButton } from "./ui.js";
 import { usePartnerDocumentForeground } from "./use-partner-working-status.js";
 
@@ -53,7 +54,8 @@ export function useSidebarPartners(controller: AppController | undefined, list: 
         local, name: room.name, members }] : [];
     });
     return [...partners, ...rooms];
-  }).sort((left, right) => Number(right.local) - Number(left.local)) : [];
+  }).sort((left, right) => (right.row?.pinnedAt ?? 0) - (left.row?.pinnedAt ?? 0)
+    || Number(right.local) - Number(left.local)) : [];
   const api = useMemo(() => {
     if (owner === undefined) return undefined;
     try { return controllerRef.current?.partnerAutonomyApi?.(owner); } catch { return undefined; }
@@ -183,6 +185,12 @@ export function SidebarPartners({ controller, navigation, list, change, t, onClo
   const { owner, entries, active, visible, localAvailable, selected, preview: taskPreview, displayed, channelApi } = navigation;
   const { icons, className } = useGroupListView();
   const [failure, setFailure] = useState<{ owner: string; entryKey: string }>();
+  const [menu, setMenu] = useState<{ owner: string; key: string; revision: bigint; pinnedAt?: number; trigger: HTMLButtonElement;
+    position: { x: number; y: number } }>();
+  const closeMenu = (restore: boolean) => {
+    setMenu(undefined);
+    if (restore && menu?.trigger.isConnected) menu.trigger.focus({ preventScroll: true });
+  };
   const [unfoldedOwner, setUnfoldedOwner] = useState<string>();
   const hasGroups = useSidebarGroupsPresent();
   if (!owner || entries.length === 0 && !hasGroups) return null;
@@ -211,9 +219,18 @@ export function SidebarPartners({ controller, navigation, list, change, t, onClo
           {row ? <button type="button" className={`partner-group-directory-row${active?.key === key ? " is-active" : ""}`}
             title={icons ? [name, ...(!local ? [source.name] : []), row.latestReplyPreview].filter(Boolean).join(" · ") : undefined}
             {...partnerConversationDragProps(profile, "private", row.id, row.displayName, t("session.openNewWindow"))}
+            aria-haspopup={controller.pinSourcePartner ? "menu" : undefined}
+            onContextMenu={event => {
+              if (!controller.pinSourcePartner || source.status !== "online") return;
+              event.preventDefault(); event.stopPropagation();
+              const trigger = event.currentTarget, rect = trigger.getBoundingClientRect();
+              setMenu({ owner, key, revision: row.revision, pinnedAt: row.pinnedAt, trigger,
+                position: event.clientX || event.clientY ? { x: event.clientX, y: event.clientY } : { x: rect.left, y: rect.bottom } });
+            }}
             onClick={() => void openPartner(source.key, row.id, key)}><PartnerAvatar closeUp preset={row.avatar} partner={row} />
             <span className={icons ? "sr-only" : undefined}><strong>{row.displayName}{!local && <small> · {source.name}</small>}</strong>
               {row.latestReplyPreview && <small>{row.latestReplyPreview}</small>}</span>
+            {!!row.pinnedAt && <Pin className="sidebar-partner-pin" aria-label={t("partnerGroup.unpin", { name })} />}
             {source.attention?.has(row.id) && <span className="partner-group-unread partner-group-unread--attention"
               aria-label={t(source.attention.get(row.id) === "waiting" ? "workbench.state.waiting" : "partners.state.error")} />}
             {row.unreadReplyCount > 0 && <span className="partner-group-unread" aria-label={t("partners.unreadReplies", { count: row.unreadReplyCount })} />}
@@ -226,6 +243,14 @@ export function SidebarPartners({ controller, navigation, list, change, t, onClo
           {!icons && row && (!local || localAvailable) && <IconButton label={[name, ...(!local ? [source.name] : []), t("projects.tasks")].join(" · ")}
             aria-expanded={selected?.key === key} onClick={() => navigation.toggle(key)}>{selected?.key === key ? <ChevronDown aria-hidden="true" /> : <ChevronRight aria-hidden="true" />}</IconButton>}
         </div>
+        {menu?.owner === owner && menu.key === key && row && menu.revision === row.revision && menu.pinnedAt === row.pinnedAt
+          && controller.pinSourcePartner && <TimelineLinkMenu trigger={menu.trigger} position={menu.position} label={name} onClose={closeMenu}>
+            <button type="button" role="menuitem" disabled={source.status !== "online"} onClick={() => {
+              closeMenu(true); setFailure(undefined);
+              void controller.pinSourcePartner!(source.key, source.epoch, row).catch(() => setFailure({ owner, entryKey: key }));
+            }}>{row.pinnedAt ? <PinOff aria-hidden="true" /> : <Pin aria-hidden="true" />}
+              {t(row.pinnedAt ? "partnerGroup.unpin" : "partnerGroup.pin", { name })}</button>
+          </TimelineLinkMenu>}
         {failure?.owner === owner && failure.entryKey === key && <p role="alert">{t("partners.actionFailed")}</p>}
         {selected?.key === key && <div className="sidebar-partner-tasks">
           {local && taskPreview.length === displayed.length ? renderTasks(displayed.map(({ row: task, session }) => ({

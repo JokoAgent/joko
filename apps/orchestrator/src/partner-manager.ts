@@ -953,6 +953,13 @@ export class PartnerManager {
     });
   }
 
+  async setPinned(partnerId: string, expectedRevision: bigint, pinned: boolean, assertAccess: () => void): Promise<PartnerProfileRecord> {
+    return this.#serialized(partnerId, async () => {
+      assertAccess();
+      return this.#store.setPinned(partnerId, expectedRevision, pinned);
+    });
+  }
+
   async setLifecycle(
     partnerId: string,
     expectedRevision: bigint,

@@ -112,6 +112,7 @@ export interface PartnerProfileRecord {
   readonly templateId: string;
   readonly lifecycle: PartnerLifecycle;
   readonly pauseCleanupPending?: boolean;
+  readonly pinnedAt?: number;
   readonly initializationState: PartnerInitializationState;
   readonly invitationStage: PartnerInvitationStage;
   readonly initializationErrorCode?: PartnerInitializationErrorCode;

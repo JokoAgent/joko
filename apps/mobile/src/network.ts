@@ -371,6 +371,7 @@ export interface MobileNetwork {
     assertCurrent: (signal: AbortSignal) => void): PartnerGroupApi;
   partnerNetworkApi?(credential: PairedCredential, ownerKey: string, assertCurrent: (signal: AbortSignal) => void): MobilePartnerNetworkApi;
   partnerIdentityApi?(credential: PairedCredential, ownerKey: string, assertCurrent: (signal: AbortSignal) => void): MobilePartnerIdentityApi;
+  setPartnerPinned?(credential: PairedCredential, partnerId: string, revision: bigint, pinned: boolean, signal: AbortSignal): Promise<void>;
   listPartnerCatalog?(credential: PairedCredential, signal?: AbortSignal): Promise<MobilePartnerCatalog>;
   getPartnerProfileOptions?(credential: PairedCredential, signal?: AbortSignal): Promise<MobilePartnerProfileOptions>;
   listTaskModelGroups?(credential: PairedCredential, signal?: AbortSignal, includeCapacity?: boolean): Promise<MobileTaskModelGroupCatalog | undefined>;
@@ -2541,6 +2542,15 @@ export const mobileNetwork: MobileNetwork = {
     if (response.retired && !response.partner) return { kind: "retired" };
     if (!response.retired && response.partner) return projectMobilePartnerCreationResult(response.partner);
     throw new Error("The Joko node returned an ambiguous Partner creation retirement.");
+  },
+  async setPartnerPinned(credential, partnerId, revision, pinned, signal) {
+    if (!validMobilePartnerId(partnerId) || revision < 1n) throw new Error("Select a current Partner.");
+    const response = await createClient(PartnerService, credentialTransport(credential))
+      .setPartnerPinned({ partnerId, expectedRevision: { value: revision }, pinned }, options(signal));
+    signal.throwIfAborted();
+    const partner = response.partner && projectMobilePartnerProfile(response.partner);
+    if (!response.directory || !partner || partner.partnerId !== partnerId || partner.revision !== revision
+      || partner.lifecycle === "archived" || !!partner.pinnedAt !== pinned) throw new Error("The Partner pin could not be confirmed.");
   },
   async listPartnerCatalog(credential, signal) {
     const response = await createClient(PartnerService, credentialTransport(credential))

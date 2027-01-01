@@ -96,6 +96,21 @@ describe("Partner gateway", () => {
       vi.unstubAllGlobals();
     }
   });
+  it("confirms the original Partner pin time and explicit unpin through generated requests", async () => {
+    const requests: Array<{ method: string; input: any; signal?: AbortSignal }> = [];
+    let pinnedAt: ReturnType<typeof timestamp> | undefined = timestamp(50n);
+    const gateway = connectedGateway(partnerTransport(method => method === "setPartnerPinned"
+      ? { partner: { ...profile(), pinnedAt }, directory: directory() } : partnerResponse(method), requests));
+    await gateway.connect();
+    expect((await gateway.setPartnerPinned("partner-one", 8n, true)).partner.pinnedAt).toBe(50_000);
+    await expect(gateway.setPartnerPinned("another", 8n, true)).rejects.toThrow();
+    await expect(gateway.setPartnerPinned("partner-one", 9n, true)).rejects.toThrow();
+    await expect(gateway.setPartnerPinned("partner-one", 8n, false)).rejects.toThrow();
+    pinnedAt = undefined;
+    expect((await gateway.setPartnerPinned("partner-one", 8n, false)).partner.pinnedAt).toBeUndefined();
+    expect(requests.at(-1)?.input).toMatchObject({ partnerId: "partner-one", expectedRevision: { value: 8n }, pinned: false });
+    gateway.disconnect();
+  });
   it("keeps the private-input switch independent of tool settings through generated owner requests", async () => {
     const requests: Array<{ method: string; input: any; signal?: AbortSignal }> = []; let inputHandoff: boolean | undefined;
     const gateway = connectedGateway(partnerTransport(method => {

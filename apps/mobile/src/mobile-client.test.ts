@@ -3296,6 +3296,28 @@ describe("paired Partner group sources", () => {
     });
     return { network, saved, groups, calls, app: client(network, saved.storage, undefined, undefined, newId, undefined, undefined, files) };
   }
+  it("pins only a fresh Partner on the original node and retires its revoked credential without adopting it", async () => {
+    const { network, app, saved } = fixture(), signal = new AbortController().signal;
+    const write = vi.fn<NonNullable<MobileNetwork["setPartnerPinned"]>>(async () => undefined);
+    network.setPartnerPinned = write;
+    await app.start();
+    try {
+      const remote = await app.partnerRosterSourceTransport(otherCredential.profileId, signal);
+      const partner = (await remote.list(signal)).partners[0]!;
+      await expect(remote.pin!({ ...partner, revision: partner.revision + 1n })).rejects.toThrow("Partner changed");
+      await expect(remote.pin!({ ...partner, pinnedAt: 12 })).rejects.toThrow("Partner changed");
+      expect(write).not.toHaveBeenCalled();
+      await remote.pin!(partner);
+      expect(write).toHaveBeenCalledWith(otherCredential, partner.partnerId, partner.revision, true, expect.any(AbortSignal));
+      write.mockRejectedValueOnce(new ConnectError("Revoked", Code.Unauthenticated));
+      await expect(remote.pin!(partner)).rejects.toThrow(/revoked/iu);
+      expect(remote.isCurrent()).toBe(false);
+      await expect(remote.pin!(partner)).rejects.toThrow();
+      expect(write).toHaveBeenCalledTimes(2);
+      expect(await saved.storage.loadCredential(otherCredential.profileId)).toBeUndefined();
+      expect(app.state.activeProfileId).toBe(credential.profileId);
+    } finally { app.dispose(); }
+  });
   it("rechecks the original home group on both sides of node adoption and refuses replaced or ambiguous membership", async () => {
     const { network, app } = fixture(), signal = new AbortController().signal;
     const wire = await import("@joko/contracts"), { roomPositionOwner } = await import("./mobile-network-reading");

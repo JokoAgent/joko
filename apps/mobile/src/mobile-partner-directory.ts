@@ -59,6 +59,7 @@ export interface MobilePartnerDirectoryProfile {
   readonly partnerId: string;
   readonly revision: bigint;
   readonly profileVersion: bigint;
+  readonly pinnedAt?: number;
   readonly displayName: string;
   readonly description: string;
   readonly avatar: MobilePartnerAvatarValue;
@@ -124,7 +125,7 @@ export function filterMobilePartnerDirectory(
     .sort((left, right) => {
       const leftActivity = left.activity.latestReplyAt ?? left.updatedAt;
       const rightActivity = right.activity.latestReplyAt ?? right.updatedAt;
-      return rightActivity - leftActivity || left.displayName.localeCompare(right.displayName, locale)
+      return (right.pinnedAt ?? 0) - (left.pinnedAt ?? 0) || rightActivity - leftActivity || left.displayName.localeCompare(right.displayName, locale)
         || left.partnerId.localeCompare(right.partnerId);
     });
 }
@@ -228,12 +229,15 @@ export function projectMobilePartnerProfile(value: PartnerProfile): MobilePartne
     || initializationState === "ready" && canonicalSessionId === undefined) {
     throw new Error("The Joko node returned an inconsistent Partner state.");
   }
+  const pinnedAt = value.pinnedAt && timestamp(value.pinnedAt, "Partner pin time");
+  if (pinnedAt !== undefined && (!pinnedAt || lifecycle === "archived")) throw new Error("Invalid Partner pin.");
   const activity = projectActivity(value.activity);
   if (activity.partnerId !== partnerId) throw new Error("The Joko node returned activity for another Partner.");
   return {
     partnerId,
     revision: revision(value.revision, "Partner"),
     profileVersion: positive(value.profileVersion, "Partner profile version"),
+    ...(pinnedAt === undefined ? {} : { pinnedAt }),
     displayName: label(value.displayName, 200, "Partner name"),
     description: introduction(value.description),
     avatar: projectMobilePartnerAvatar(value.avatar),

@@ -6,6 +6,8 @@ import { PartnerMessagingPanel } from './PartnerMessagingPanel.js';
 import { ModelSpeedControl } from "./ModelSpeedControl.js";
 import {
   Archive,
+  Pin,
+  PinOff,
   ArrowDown,
   ArrowUp,
   Bot,
@@ -222,6 +224,21 @@ export function PartnersPage({ controller, snapshot, focusPartnerId, preparation
       if (ownerRef.current === ownerKey) setPending(partner.id, false);
     }
   };
+  const pin = async (partner: PartnerProfileView): Promise<void> => {
+    setPending(partner.id, true);
+    setActionError(undefined);
+    try {
+      const result = await latestControllerRef.current.setPartnerPinned(partner.id, partner.revision, !partner.pinnedAt);
+      if (ownerRef.current !== ownerKey) return;
+      mergeMutation(result);
+      const current = latestControllerRef.current, profile = current.state.activeProfile;
+      if (profile) await current.refreshPartnerSource?.(partnerSourceKey(profile));
+    } catch (error) {
+      if (ownerRef.current === ownerKey) setActionError(errorMessage(error, t("partners.actionFailed")));
+    } finally {
+      if (ownerRef.current === ownerKey) setPending(partner.id, false);
+    }
+  };
   const retryInitialization = async (partner: PartnerProfileView): Promise<void> => {
     setPending(partner.id, true);
     setActionError(undefined);
@@ -324,6 +341,7 @@ export function PartnersPage({ controller, snapshot, focusPartnerId, preparation
           } else controller.navigate({ kind: "partners", partnerId: partner.id }); }}
           onOpen={() => void openTask(partner)}
           onRetry={() => void retryInitialization(partner)}
+          onPin={() => void pin(partner)}
           onArchive={() => void mutateLifecycle(partner, partner.lifecycle === "archived" ? "active" : "archived")}
           onDelete={() => { deleteOwnerRef.current = ownerKey; setDeletePartner(partner); }}
           onRestart={() => { restartOwnerRef.current = ownerKey; setRestartPartner(partner); }}
@@ -382,7 +400,7 @@ export function PartnersPage({ controller, snapshot, focusPartnerId, preparation
   </main>;
 }
 
-function PartnerCard({ partner, controller, snapshot, workingOwner, pending, preparationTarget = false, t, onEdit, onOpen, onRetry, onArchive, onDelete, onRestart, onResume }: {
+function PartnerCard({ partner, controller, snapshot, workingOwner, pending, preparationTarget = false, t, onEdit, onOpen, onRetry, onPin, onArchive, onDelete, onRestart, onResume }: {
   readonly partner: PartnerProfileView;
   readonly controller: AppController;
   readonly snapshot: AppSnapshot;
@@ -393,6 +411,7 @@ function PartnerCard({ partner, controller, snapshot, workingOwner, pending, pre
   readonly onEdit: () => void;
   readonly onOpen: () => void;
   readonly onRetry: () => void;
+  readonly onPin: () => void;
   readonly onArchive: () => void;
   readonly onDelete: () => void;
   readonly onRestart: () => void;
@@ -417,6 +436,8 @@ function PartnerCard({ partner, controller, snapshot, workingOwner, pending, pre
     <dl><div><dt>{t("partners.profileVersion")}</dt><dd>{partner.profileVersion.toString()}</dd></div><div><dt>{t("partners.modelRoutes")}</dt><dd>{partner.capabilities.modelChain.length}</dd></div><div><dt>{t("partners.settingsSource")}</dt><dd>{t(partner.usesDirectoryDefaults ? "partners.sharedDefaults" : "partners.customSettings")}</dd></div></dl>
     {(partner.initializationState === "error" || partner.capabilities.modelChain.length === 0) && <div className="partner-card__error" role="alert"><CircleAlert aria-hidden="true" /><span><strong>{missingModel ? t("partners.missingModelTitle") : t("partners.preparationFailed")}</strong><small>{missingModel ? t("partners.missingModelBody") : t(`partners.error.${partner.initializationErrorCode ?? "stateChanged"}`)}</small></span></div>}
     <footer>
+      {partner.lifecycle !== "archived" && <IconButton label={t(partner.pinnedAt ? "partnerGroup.unpin" : "partnerGroup.pin", { name: partner.displayName })}
+        disabled={pending || !workingOwner} aria-pressed={!!partner.pinnedAt} onClick={onPin}>{partner.pinnedAt ? <PinOff /> : <Pin />}</IconButton>}
       {partner.lifecycle === "active" && partner.initializationState === "ready" && <Button onClick={onOpen}
         {...partnerConversationDragProps(workingOwner && partner.canonicalSessionId ? controller.state.activeProfile : undefined,
           "private", partner.id, partner.displayName, t("session.openNewWindow"))}><MessageSquare aria-hidden="true" />{t("partners.openTask")}</Button>}
@@ -1542,7 +1563,7 @@ function upsertPartner(partners: readonly PartnerProfileView[], partner: Partner
 }
 
 function comparePartners(left: PartnerProfileView, right: PartnerProfileView): number {
-  return left.displayName.localeCompare(right.displayName) || left.id.localeCompare(right.id);
+  return (right.pinnedAt ?? 0) - (left.pinnedAt ?? 0) || left.displayName.localeCompare(right.displayName) || left.id.localeCompare(right.id);
 }
 
 function firstIdentityLine(source: string): string {

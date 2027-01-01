@@ -92,12 +92,12 @@ export function MobileHomePartners({ roster, groups, storage, active, visible, q
         result.push({ key: JSON.stringify([source.source.key, "partner", partner.partnerId]), source,
           id: partner.partnerId, kind: "partner", name: partner.displayName,
           at: partner.activity.latestReplyAt ?? partner.updatedAt, privateUnread: partner.activity.unreadReplyCount > 0,
-          preview: partner.activity.latestReplyPreview ?? "", online: true, partner });
+          pinnedAt: partner.pinnedAt, preview: partner.activity.latestReplyPreview ?? "", online: true, partner });
       } else for (const row of source.display) {
         if (row.lifecycle === "archived") continue;
         result.push({ key: JSON.stringify([source.source.key, "partner", row.partnerId]), source,
           id: row.partnerId, kind: "partner", name: row.displayName, at: row.updatedAt, privateUnread: row.unread > 0,
-          preview: row.preview, online: false });
+          pinnedAt: row.pinnedAt, preview: row.preview, online: false });
       }
       const groupShard = groupShards.find(shard => shard.source.key === source.source.key);
       const pins = sourcePins?.get(source.source.key);
@@ -149,7 +149,17 @@ export function MobileHomePartners({ roster, groups, storage, active, visible, q
   };
   const pinProps = (entry: HomeEntry) => {
     const { kind, id, pinId, pinnedAt } = entry, key = entry.source.source.key;
-    if (kind === "partner" || !entry.online || !pinId) return;
+    if (!entry.online) return;
+    if (kind === "partner") {
+      const pin = entry.partner && roster.pinAction(key, entry.partner);
+      if (pin) return pinActions.props(!!pinnedAt, () => {
+        if (!live.current) return;
+        setPinError(false);
+        void pin().catch(() => { if (live.current) setPinError(true); });
+      });
+      return;
+    }
+    if (!pinId) return;
     const current = () => live.current && liveGroup(kind, key, id);
     return pinActions.props(!!pinnedAt, () => {
       if (!current()) return;
@@ -337,7 +347,7 @@ export function MobileHomePartners({ roster, groups, storage, active, visible, q
     </ScrollView> : <>
       {shown.map((entry, index) => entry.partner ? <MobilePartnerAvatarProvider key={entry.key} transport={roster.transport(entry.source.source.key)?.avatar}>
         <View style={styles.rowTitle}>
-          <View style={styles.grow}><MobilePartnerDirectoryRow partner={entry.partner} colors={colors} locale={locale} opening={false} online={active && entry.online}
+          <View style={styles.grow}><MobilePartnerDirectoryRow pinProps={pinProps(entry)} partner={entry.partner} colors={colors} locale={locale} opening={false} online={active && entry.online}
             recoverable={active && entry.online && entry.partner.initializationState !== "ready"} observation={roster.transport(entry.source.source.key)?.observation()}
             deviceName={duplicateNames.has(entry.name) ? entry.source.source.profile.displayName : undefined}
             last={index === shown.length - 1} onOpen={() => open({ kind: "partner", sourceKey: entry.source.source.key, id: entry.id })} /></View>
@@ -385,7 +395,7 @@ export function MobileHomePartners({ roster, groups, storage, active, visible, q
       {!entries.length && showCreate && <Pressable accessibilityRole="button" accessibilityLabel={mobileMessage(locale, "home.partners.create")}
         disabled={!active} onPress={() => setCreating(true)} style={styles.more}><Text style={{ color: colors.ink }}>＋ {mobileMessage(locale, "home.partners.create")}</Text></Pressable>}
     </>}
-    {pinError && <Text accessibilityRole="alert" style={{ color: colors.negative }}>{partnerGroupMessages(locale).unavailable}</Text>}
+    {pinError && <Text accessibilityRole="alert" style={{ color: colors.negative }}>{mobileMessage(locale, "partnerDirectory.unavailable")}</Text>}
     <MobileActionSheet {...pinActions.sheet} colors={colors} locale={locale} />
     <MobileActionSheet visible={creating && active} colors={colors} locale={locale} onClose={() => setCreating(false)}
       items={[{ id: "create", label: mobileMessage(locale, "partnerCreation.create"), disabled: !canCreate },

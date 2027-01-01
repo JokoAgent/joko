@@ -139,6 +139,7 @@ CREATE TABLE partners (
   identity_source TEXT NOT NULL,
   template_id TEXT NOT NULL,
   lifecycle TEXT NOT NULL CHECK (lifecycle IN ('active', 'paused', 'archived', 'deleted')),
+  pinned_at INTEGER CHECK (pinned_at BETWEEN 1 AND 9007199254740991),
   initialization_state TEXT NOT NULL CHECK (initialization_state IN ('pending', 'ready', 'error')),
   invitation_stage TEXT NOT NULL CHECK (invitation_stage IN ('home', 'avatar', 'session', 'ready', 'failed')),
   initialization_error_code TEXT CHECK (initialization_error_code IS NULL OR initialization_error_code IN ('home_unavailable', 'avatar_unavailable', 'model_unavailable', 'session_unavailable', 'state_changed')),
@@ -526,10 +527,10 @@ export class PartnerStore {
       ? this.#database.prepare(`
           SELECT * FROM partners
           WHERE (? = 1 OR lifecycle <> 'deleted')
-          ORDER BY CASE lifecycle WHEN 'active' THEN 0 WHEN 'archived' THEN 1 ELSE 2 END, updated_at DESC, id
+          ORDER BY pinned_at DESC, CASE lifecycle WHEN 'active' THEN 0 WHEN 'archived' THEN 1 ELSE 2 END, updated_at DESC, id
         `).all(options.includeDeleted === true ? 1 : 0) as Row[]
       : this.#database.prepare(`
-          SELECT * FROM partners WHERE lifecycle = ? ORDER BY updated_at DESC, id
+          SELECT * FROM partners WHERE lifecycle = ? ORDER BY pinned_at DESC, updated_at DESC, id
         `).all(options.lifecycle) as Row[];
     return rows.map((row) => this.#profile(row));
   }
@@ -892,7 +893,7 @@ export class PartnerStore {
       const at = this.#now();
       this.#database.prepare(`INSERT INTO partner_deletions(request_id, partner_id, home_target_id, session_ids_json, phase, created_at, updated_at)
         VALUES (?, ?, ?, ?, 'closing', ?, ?)`).run(requestId, partnerId, current.homeTargetId, JSON.stringify(sessionIds), at, at);
-      this.#database.prepare("UPDATE partners SET lifecycle = 'deleted', revision = ?, updated_at = ? WHERE id = ?")
+      this.#database.prepare("UPDATE partners SET lifecycle = 'deleted', pinned_at = NULL, revision = ?, updated_at = ? WHERE id = ?")
         .run(nextNumber(current.revision, "Partner revision"), at, partnerId);
       this.#database.prepare("DELETE FROM partner_pauses WHERE partner_id = ?").run(partnerId);
       this.#database.prepare(`UPDATE partner_delegations SET status = 'cancelled', revision = revision + 1,
@@ -1299,6 +1300,30 @@ export class PartnerStore {
     });
   }
 
+  setPinned(partnerId: string, expectedRevision: bigint, pinned: boolean): PartnerProfileRecord {
+    return this.#write(() => {
+      const current = this.getPartner(partnerId);
+      assertRevision(current, expectedRevision);
+      if (current.lifecycle !== "active" && current.lifecycle !== "paused") {
+        throw new PartnerStoreError("PARTNER_NOT_FOUND", "This Partner is not in the active directory.");
+      }
+      if ((current.pinnedAt !== undefined) === pinned) return current;
+      const at = this.#now();
+      let pinnedAt: number | null = null;
+      if (pinned) {
+        const last = this.#database.prepare("SELECT MAX(pinned_at) AS latest FROM partners").get() as Row;
+        pinnedAt = last["latest"] === null ? at : Math.max(at, nextSafeInteger(positiveInteger(last["latest"], "Pin time"), "Pin time"));
+      }
+      // Listing order must not invalidate profile edits, Partner tasks or
+      // their execution generation. Publish only the directory change.
+      const result = this.#database.prepare("UPDATE partners SET pinned_at = ? WHERE id = ? AND revision = ?")
+        .run(pinnedAt, current.id, Number(current.revision));
+      if (Number(result.changes) !== 1) throw changed(current.id);
+      this.#bumpDirectory(at);
+      return this.getPartner(current.id);
+    });
+  }
+
   setLifecycle(partnerId: string, expectedRevision: bigint, lifecycle: PartnerLifecycle): PartnerProfileRecord {
     if (lifecycle === "deleted") throw new PartnerStoreError("PARTNER_INVALID", "Use the confirmed partner deletion action.");
     if (lifecycle === "paused") throw new PartnerStoreError("PARTNER_INVALID", "Use the owned Partner pause action.");
@@ -1314,7 +1339,7 @@ export class PartnerStore {
       }
       const at = this.#now();
       const result = this.#database.prepare(`
-        UPDATE partners SET revision = ?, lifecycle = ?, updated_at = ? WHERE id = ? AND revision = ?
+        UPDATE partners SET revision = ?, lifecycle = ?, updated_at = ?, pinned_at = NULL WHERE id = ? AND revision = ?
       `).run(nextNumber(current.revision, "Partner revision"), lifecycle, at, current.id, Number(current.revision));
       if (Number(result.changes) !== 1) throw changed(current.id);
       this.#bumpDirectory(at);
@@ -2081,6 +2106,7 @@ export class PartnerStore {
         id: entityId(row["id"], "Partner ID"),
         revision: BigInt(safeInteger(row["revision"], "Partner revision")),
         profileVersion: positiveInteger(row["profile_version"], "Partner profile version"),
+        ...(row["pinned_at"] === null ? {} : { pinnedAt: positiveInteger(row["pinned_at"], "Partner pin time") }),
         displayName: displayName(row["display_name"]),
         description: descriptionValue(row["description"]),
         avatar: avatarRecord(JSON.parse(stringValue(row["avatar_json"], "Partner avatar"))),

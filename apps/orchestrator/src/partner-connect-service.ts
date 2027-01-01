@@ -270,6 +270,19 @@ export function createPartnerConnectService(
         });
       });
     },
+    setPartnerPinned: async (request, context) => {
+      assertPermissionOwner(context);
+      return partnerRpc(async () => {
+        const active = owner();
+        const partner = await active.setPinned(request.partnerId, fromProtoRevision(request.expectedRevision, "expected_revision"),
+          required(request.pinned, "pinned"), () => assertPermissionOwner(context));
+        assertPermissionOwner(context);
+        return create(contract.SetPartnerPinnedResponseSchema, {
+          partner: toProtoProfile(partner, activity(partner.id)),
+          directory: toProtoDirectory(active.directory())
+        });
+      });
+    },
     setPartnerLifecycle: async (request, context) => {
       authenticate(context); context.signal.throwIfAborted();
       return partnerRpc(async () => {
@@ -532,6 +545,7 @@ function toProtoProfile(
     ...(profile.taskModelOverride === undefined ? {} : { taskModelOverride: create(contract.PartnerModelRouteSchema, { ...profile.taskModelOverride, ...contract.encodeModelSpeed(profile.taskModelOverride.fastMode) }) }),
     createdAt: toProtoTimestamp(profile.createdAt),
     updatedAt: toProtoTimestamp(profile.updatedAt),
+    ...(profile.pinnedAt === undefined ? {} : { pinnedAt: toProtoTimestamp(profile.pinnedAt) }),
     usesDirectoryDefaults: profile.usesDirectoryDefaults,
     activity: toProtoActivity(activity)
   });
