@@ -78,7 +78,7 @@ export const MobileMarkdownMessage = memo(function MobileMarkdownMessage(props: 
   const parts = useMemo(() => props.answerStateKey === undefined ? [] : splitRichAnswer(props.text), [props.answerStateKey, props.text]);
   if (props.quoteAction !== undefined && !props.streaming && props.selectable !== false) {
     return <><MobileSelectableMessageText text={props.text} ink={props.colors.ink} lineHeight={23} action={props.quoteAction} />
-      {props.text.includes("joko://") && <MobileSelectableConversationLinks text={props.text} accent={props.colors.accent} />}</>;
+      {(props.text.includes("joko://") || props.text.includes("#/tasks/")) && <MobileSelectableConversationLinks text={props.text} accent={props.colors.accent} />}</>;
   }
   const retryPath = onRetryPath && messageId && resourceClient && resourceOwnerKey ? (key: string) => {
     if (resourceClient.markdownResourceOwnerKey() === resourceOwnerKey) onRetryPath(messageId, resourceText, key);
@@ -192,7 +192,7 @@ const MobilePlainMarkdownMessage = memo(function MobilePlainMarkdownMessage({ te
       onOpen={onOpenImage ? () => onOpenImage(resources.leaseId, key) : undefined} />;
     const value = inline.type === "image" ? inline.alt || mobileMessage(locale, "markdown.image")
       : inline.type === "math" ? latexToUnicodeApproximation(inline.text) : inline.text;
-    const conversation = inline.type === "link" && /^joko:\/\/(?:task|partner-group)\//iu.test(inline.url);
+    const conversation = inline.type === "link" && /^(?:joko:\/\/(?:task|partner-group)\/|#\/tasks\/)/iu.test(inline.url);
     const destination = conversation ? conversationLinks?.(inline.url, inline.text) : undefined;
     const external = inline.type === "link" && /^(?:https?:\/\/|joko:\/\/(?:session|project)\/)/iu.test(inline.url);
     const pathCandidate = inline.type === "link" && !inline.bare && (openPath || retryPath) ? classifyChatPathLinkTarget(inline.url) : undefined;

@@ -1,10 +1,12 @@
 import { createContext, useContext, useLayoutEffect, useMemo, type ReactNode } from "react";
 import { AppState, Text } from "react-native";
-import { parseConversationLink, taskLinkSourceProfileId } from "@joko/contracts";
+import { parseConversationLink, taskLinkSourceProfileId, taskMessageReferenceHref } from "@joko/contracts";
 import type { MobileClient, MobileState } from "./mobile-client";
 import type { MobileSupportedLocale } from "./mobile-locale-preference";
 import { mobileMessage } from "./mobile-messages";
 import { visitMobileMarkdownInlines } from "./mobile-markdown";
+import { parseMobileComposerRouteHref } from "./mobile-composer-route-links";
+import { buildMobileMessageDeepLink } from "./mobile-native-intent";
 import { timelineRows } from "./timeline";
 
 type LinkTarget = NonNullable<ReturnType<typeof parseConversationLink>>;
@@ -15,6 +17,16 @@ export const MobileConversationLinks = createContext<ResolveLink | undefined>(un
 function destination(state: MobileState, target: LinkTarget) {
   return taskLinkSourceProfileId(state.saved, state.activeProfileId, target.kind === "session" ? target.profileId : undefined,
     target.kind === "session" ? target.serverId : target.link.serverId);
+}
+
+function conversationAddress(href: string, state: MobileState) {
+  if (!href.startsWith("#/tasks/")) return href;
+  const route = parseMobileComposerRouteHref(href);
+  if (route?.routeKind !== "session" || route.sessionId !== state.selectedId || !route.messageId || !route.eventId
+    || !state.node?.serverId || taskMessageReferenceHref({ sourceSessionId: route.sessionId, messageId: route.messageId,
+      eventId: route.eventId }) !== href) return;
+  try { return buildMobileMessageDeepLink(route.sessionId, route.messageId, route.eventId, state.node.serverId); }
+  catch { return undefined; }
 }
 
 function currentOwner(state: MobileState) {
@@ -44,7 +56,9 @@ export function MobileConversationLinksProvider({ children, client, state, sourc
     if (!sourceKey || !currentOwner(state)) return;
     let rows: ReturnType<typeof timelineRows> | undefined;
     return (href, label) => {
-      const target = parseConversationLink(href);
+      const address = conversationAddress(href, state);
+      if (!address) return;
+      const target = parseConversationLink(address);
       if (!target) return;
       const profile = destination(state, target);
       if (!profile) return;
@@ -70,7 +84,7 @@ export function MobileConversationLinksProvider({ children, client, state, sourc
           || latest.activeProfileId !== state.activeProfileId || latest.node?.serverId !== state.node?.serverId
           || latest.selectedId !== state.selectedId || client.taskHeaderSourceKey() !== sourceKey
           || destination(latest, target) !== profile) return;
-        navigate(href);
+        navigate(address);
       } };
     };
   }, [authority, client, state, sourceKey, locale, navigate]);
@@ -82,10 +96,10 @@ export function MobileSelectableConversationLinks({ text, accent }: { readonly t
   const resolve = useContext(MobileConversationLinks);
   const links = useMemo(() => {
     const found = new Map<string, string>();
-    if (!text.includes("joko://")) return found;
+    if (!text.includes("joko://") && !text.includes("#/tasks/")) return found;
     visitMobileMarkdownInlines(text, inlines => {
       for (const inline of inlines) {
-        if (inline.type === "link" && parseConversationLink(inline.url)) found.set(inline.url, inline.text);
+        if (inline.type === "link" && (inline.url.startsWith("#/tasks/") || parseConversationLink(inline.url))) found.set(inline.url, inline.text);
       }
     });
     return found;

@@ -64,7 +64,7 @@ function UserMessageBody({ ownerKey, text, automation, selectable, formatExpande
   return <View style={styles.body}>
     {code.length === 0 ? originalText(0, text.length, collapsible && !expanded ? collapsedLines : undefined)
       : <>{rendered}{position < text.length && originalText(position, text.length)}</>}
-    {selectable && (!collapsible || expanded) && text.includes("joko://") &&
+    {selectable && (!collapsible || expanded) && (text.includes("joko://") || text.includes("#/tasks/")) &&
       <MobileSelectableConversationLinks text={text} accent={colors.accent} />}
     {measure && <View pointerEvents="none" accessible={false} accessibilityElementsHidden
       importantForAccessibility="no-hide-descendants" style={styles.measure}>

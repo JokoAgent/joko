@@ -1103,7 +1103,7 @@ function findNextInlineToken(
       input,
       from,
       new RegExp(
-        `\\[([^\\]]+)\\]\\(((?:https?://|#joko-attachment-|(?:${DEEP_LINK_SCHEME_GROUP})://(?:task|partner-group|session|project|settings-link)/)[^)\\s]+)\\)`,
+        `\\[([^\\]]+)\\]\\(((?:https?://|#joko-attachment-|#/tasks/|(?:${DEEP_LINK_SCHEME_GROUP})://(?:task|partner-group|session|project|settings-link)/)[^)\\s]+)\\)`,
         'g',
       ),
       (match) => {
@@ -1163,7 +1163,7 @@ function findNextInlineToken(
         input,
         from,
         new RegExp(
-          `(?:${BARE_HTTP_URL_RE_SOURCE}|joko://(?:task|partner-group)/[^\\s"'<>，。！？；、）】]+|(?:${DEEP_LINK_SCHEME_GROUP})://session/[A-Za-z0-9%~_-]+(?:\\?[A-Za-z0-9%&=~._-]*[A-Za-z0-9%~_-])?|(?:${DEEP_LINK_SCHEME_GROUP})://project/[A-Za-z0-9%~._!*-]+(?![A-Za-z0-9%~._!*('-]))`,
+          `(?:${BARE_HTTP_URL_RE_SOURCE}|(?:joko://(?:task|partner-group)/|#/tasks/)[^\\s"'<>，。！？；、）】]+|(?:${DEEP_LINK_SCHEME_GROUP})://session/[A-Za-z0-9%~_-]+(?:\\?[A-Za-z0-9%&=~._-]*[A-Za-z0-9%~_-])?|(?:${DEEP_LINK_SCHEME_GROUP})://project/[A-Za-z0-9%~._!*-]+(?![A-Za-z0-9%~._!*('-]))`,
           'g',
         ),
         (match) => {
@@ -1176,7 +1176,7 @@ function findNextInlineToken(
                 ),
                 cutPathBrackets: false,
               })
-            : /^joko:\/\/(?:task|partner-group)\//u.test(rawHref)
+            : /^(?:joko:\/\/(?:task|partner-group)\/|#\/tasks\/)/u.test(rawHref)
               ? rawHref.replace(/[.,;:!?)\]}]+$/u, '')
               : trimUrlPunctuation(rawHref);
           return { type: 'link' as const, text: href, url: href };

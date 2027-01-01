@@ -143,6 +143,12 @@ describe("native message Markdown", () => {
       expect(links().map(item => item.textContent)).toEqual(["Original task", "Cached reply"]);
       await act(async () => links()[1]!.click());
       expect(navigate).toHaveBeenLastCalledWith(message);
+      const ref = "#/tasks/current?message=m&event=e";
+      await show(<MobileUserMessageContent text={ref + "， " + ref.replace("current", "other") + " " + ref + "&extra=1"}
+        colors={colors} locale="en" ownerKey="sent" selectable automation={false} />);
+      expect(links().map(item => item.textContent)).toEqual(["Cached reply"]);
+      await act(async () => links()[0]!.click());
+      expect(navigate).toHaveBeenLastCalledWith("joko://task/current?message=m&event=e&server=node");
       await show(<MobileMarkdownMessage colors={colors} locale="en" ownerKey="task" text={message}
         quoteAction={{ label: "Quote", source: "id", onQuote: vi.fn() }} />);
       expect(links()[0]?.textContent).toBe("Cached reply");
