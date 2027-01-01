@@ -1,4 +1,4 @@
-import { parseConversationLink } from "@joko/contracts";
+import { parseAppRouteSource, parseConversationLink } from "@joko/contracts";
 
 export const COMPOSER_LONG_PASTE_LINE_THRESHOLD = 24;
 export const COMPOSER_LONG_PASTE_CHARACTER_THRESHOLD = 4_000;
@@ -24,14 +24,18 @@ export type ComposerPasteSegment =
     }
   | { readonly kind: "path"; readonly path: string };
 
-export type ComposerRouteReference =
+export type ComposerRouteReference = {
+  readonly profileId?: string;
+  readonly serverId?: string;
+} & (
   | {
       readonly kind: "session";
       readonly sessionId: string;
       readonly messageId?: string;
       readonly eventId?: string;
     }
-  | { readonly kind: "project"; readonly projectId: string };
+  | { readonly kind: "project"; readonly projectId: string }
+);
 
 export interface SegmentComposerPasteOptions {
   readonly workingDirectory?: string | null;
@@ -98,23 +102,37 @@ export function parseComposerRouteReference(href: string): ComposerRouteReferenc
     const target = parseConversationLink(href);
     if (target?.kind !== "session") return undefined;
     return { kind: "session", sessionId: target.sessionId,
+      ...(target.profileId === undefined ? {} : { profileId: target.profileId }),
+      ...(target.serverId === undefined ? {} : { serverId: target.serverId }),
       ...(target.messageId === undefined ? {} : { messageId: target.messageId }),
       ...(target.messageEventId === undefined ? {} : { eventId: target.messageEventId }) };
   }
   const hashAt = href.indexOf("#");
-  const hash = hashAt >= 0 ? href.slice(hashAt) : href.startsWith("#") ? href : "";
+  if (hashAt < 0) return undefined;
+  let entry = new URLSearchParams();
+  if (hashAt > 0) {
+    let url: URL;
+    try { url = new URL(href); } catch { return undefined; }
+    if (url.protocol !== "http:" && url.protocol !== "https:" && !(url.protocol === "joko:" && url.hostname === "app")) return;
+    entry = url.searchParams;
+  }
+  const hash = href.slice(hashAt);
   const match = /^#\/(tasks|projects)\/([^/?#]+)(?:\?([^#]*))?$/u.exec(hash);
   if (match === null) return undefined;
   const identity = safeDecodeIdentity(match[2] ?? "");
   if (identity === undefined) return undefined;
-  if (match[1] === "projects") return { kind: "project", projectId: identity };
   const query = new URLSearchParams(match[3] ?? "");
+  const source = parseAppRouteSource(entry, query);
+  if (!source) return undefined;
+  if (match[1] === "projects") return query.has("message") || query.has("event")
+    ? undefined : { kind: "project", projectId: identity, ...source };
   if (query.getAll("message").length > 1 || query.getAll("event").length > 1) return undefined;
   const messageId = boundedQueryIdentity(query.get("message"));
   const eventId = boundedQueryIdentity(query.get("event"));
   if ((query.has("message") && !messageId) || (query.has("event") && !eventId)) return undefined;
   return {
     kind: "session",
+    ...source,
     sessionId: identity,
     ...(messageId === undefined ? {} : { messageId }),
     ...(eventId === undefined ? {} : { eventId })

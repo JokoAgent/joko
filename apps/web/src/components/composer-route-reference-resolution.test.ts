@@ -129,11 +129,21 @@ it("requires both message and event on the original connection even when a nativ
   const wrong = [{ ...exact, sourceEventId: "another" }, { ...exact, id: "other", nativeEntryId: "m" }];
   const profile = { id: "profile", serverId: "node" };
   const state = { ready: true, connectionState: "connected", activeProfile: profile, connectionGeneration: 1,
-    snapshot: { sessions: [{ id: "task", generation: 1n }], timelineBySession: new Map([["task", wrong]]) } };
+    snapshot: { sessions: [{ id: "task", generation: 1n }], targets: [{ id: "work", name: "Original" }],
+      timelineBySession: new Map([["task", wrong]]) } };
   const around = vi.fn(async () => wrong);
   const tree = vi.fn();
   const read = () => ({ state, loadSessionTimelineAround: around, getSessionTree: tree } as unknown as AppController);
-  for (const href of [target.href.replace("node", "other"), target.href + "&profile=peer", target.href + "&event=dup"]) {
+  const hash = "#/tasks/task?message=m&event=e";
+  const project = { kind: "project" as const, href: "#/projects/work?profile=peer", projectId: "work" };
+  await expect(resolveComposerRouteReferenceFromRuntime(read, project, "Untitled")).resolves.toBeNull();
+  await expect(resolveComposerRouteReferenceFromRuntime(read, {
+    ...project, href: "#/projects/work?profile=profile"
+  }, "Untitled")).resolves.toBe("Original");
+  for (const href of [target.href.replace("node", "other"), target.href + "&profile=peer", target.href + "&event=dup",
+    hash + "&profile=peer", "https://joko.test/?profile=peer" + hash, hash + "&server=other",
+    hash + "&profile=profile&profile=peer", "https://joko.test/?profile=peer" + hash + "&profile=profile",
+    hash + "&profile=", hash.replace("task?", "unrelated?"), hash.replace("event=e", "event=wrong")]) {
     await expect(resolveComposerRouteReferenceFromRuntime(read, { ...target, href }, "Untitled")).resolves.toBeNull();
   }
   expect(around).not.toHaveBeenCalled();
@@ -141,6 +151,9 @@ it("requires both message and event on the original connection even when a nativ
   expect(around).toHaveBeenCalledExactlyOnceWith("task", "e", 160);
   around.mockResolvedValue([exact]);
   await expect(resolveComposerRouteReferenceFromRuntime(read, target, "Untitled")).resolves.toBe("exact");
+  await expect(resolveComposerRouteReferenceFromRuntime(read, {
+    ...target, href: "https://joko.test/?server=node" + hash + "&profile=profile"
+  }, "Untitled")).resolves.toBe("exact");
   const pending = resolveComposerRouteReferenceFromRuntime(read, target, "Untitled");
   state.connectionGeneration++;
   await expect(pending).resolves.toBeNull();

@@ -17569,7 +17569,12 @@ describe("native composer task-link resolution", () => {
     await expect(app.resolveComposerRouteReference({ kind: "session", sessionId: "session",
       href: "joko://task/session?server=node-1" })).resolves.toBe("Task");
     await expect(app.resolveComposerRouteReference(target)).resolves.toBe("Durable answer");
-    for (const foreign of [href.replace("node-1", "other"), href + "&profile=elsewhere", href + "&server=node-1"]) {
+    const hash = "#/tasks/session?message=message-1&event=event-completed";
+    await expect(app.resolveComposerRouteReference({ ...target, href: hash + "&server=node-1" })).resolves.toBe("Durable answer");
+    await expect(app.resolveComposerRouteReference({ kind: "project", href: "#/projects/target?server=other", projectId: "target" })).resolves.toBeUndefined();
+    for (const foreign of [href.replace("node-1", "other"), href + "&profile=elsewhere", href + "&server=node-1",
+      hash + "&profile=elsewhere", hash + "&server=other", hash + "&profile=", hash + "&server=node-1&server=other",
+      "https://joko.test/?profile=elsewhere" + hash, "https://joko.test/?server=other" + hash + "&server=node-1"]) {
       await expect(app.resolveComposerRouteReference({ ...target, href: foreign })).resolves.toBeUndefined();
     }
     expect(network.readAround).not.toHaveBeenCalled();

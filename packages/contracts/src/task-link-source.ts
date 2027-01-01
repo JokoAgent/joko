@@ -36,6 +36,20 @@ export function taskLinkSourceProfileId(
   return active?.profileId ?? (matches.length === 1 ? matches[0]!.profileId : undefined);
 }
 
+/** Browser task and project routes can carry their source in the entry or the hash.
+ * Never choose between duplicate claims, even when both currently agree. */
+export function parseAppRouteSource(entry: URLSearchParams, route: URLSearchParams):
+  { readonly profileId?: string; readonly serverId?: string } | undefined {
+  const profiles = [...entry.getAll("profile"), ...route.getAll("profile")];
+  const servers = [...entry.getAll("server"), ...route.getAll("server")];
+  if (profiles.length > 1 || servers.length > 1 || [...profiles, ...servers].some(value =>
+    !boundedIdentity(value) || /[\p{Cc}\uFFFD]/u.test(value))) return;
+  return {
+    ...(profiles.length ? { profileId: profiles[0]! } : {}),
+    ...(servers.length ? { serverId: servers[0]! } : {})
+  };
+}
+
 /** Shared public task address. The caller validates the scheme and authority. */
 export function parseTaskLinkTarget(url: URL) {
   const keys = new Set(["event", "message", "profile", "server"]);

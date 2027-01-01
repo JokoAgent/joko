@@ -1,4 +1,4 @@
-import { parseConversationLink, type TaskMessageReferenceOwner } from "@joko/contracts";
+import { parseAppRouteSource, parseConversationLink, type TaskMessageReferenceOwner } from "@joko/contracts";
 import { canonicalWorkspacePath } from "./workspace-files";
 
 export const mobileComposerRouteHrefMaximumCharacters = 4_096;
@@ -68,6 +68,8 @@ export type MobileComposerParsedRouteReference =
       readonly routeKind: "project";
       readonly href: string;
       readonly projectId: string;
+      readonly profileId?: string;
+      readonly serverId?: string;
     };
 
 export type MobileComposerSeededRouteReference =
@@ -364,6 +366,7 @@ export function parseMobileComposerRouteHref(value: string): MobileComposerParse
     };
   }
   let base = "";
+  let entry = new URLSearchParams();
   let hash = value;
   if (!value.startsWith("#")) {
     let url: URL;
@@ -374,7 +377,8 @@ export function parseMobileComposerRouteHref(value: string): MobileComposerParse
     hash = url.hash;
     url.username = "";
     url.password = "";
-    const safeBaseQuery = safeQuery(url.searchParams);
+    entry = url.searchParams;
+    const safeBaseQuery = safeQuery(entry);
     if (safeBaseQuery === undefined) return undefined;
     url.search = safeBaseQuery === "" ? "" : `?${safeBaseQuery}`;
     url.hash = "";
@@ -394,15 +398,17 @@ export function parseMobileComposerRouteHref(value: string): MobileComposerParse
   if (messageValues.length === 1 && messageId === undefined
     || eventValues.length === 1 && eventId === undefined) return undefined;
   const safeRouteQuery = safeQuery(query);
-  if (safeRouteQuery === undefined) return undefined;
+  const source = parseAppRouteSource(entry, query);
+  if (safeRouteQuery === undefined || !source) return undefined;
   const routeKind = match[1] === "projects" ? "project" : "session";
   const route = `#/${routeKind === "project" ? "projects" : "tasks"}/${encodeRouteIdentity(identity)}${safeRouteQuery === "" ? "" : `?${safeRouteQuery}`}`;
   const href = `${base}${route}`;
   if (href.length > mobileComposerRouteHrefMaximumCharacters) return undefined;
-  if (routeKind === "project") return { routeKind, href, projectId: identity };
+  if (routeKind === "project") return { routeKind, href, projectId: identity, ...source };
   return {
     routeKind,
     href,
+    ...source,
     sessionId: identity,
     ...(messageId === undefined ? {} : { messageId }),
     ...(eventId === undefined ? {} : { eventId })

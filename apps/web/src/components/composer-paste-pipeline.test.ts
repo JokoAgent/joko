@@ -50,7 +50,7 @@ describe("composer route paste segmentation", () => {
 
   it("retains encoded public task addresses and rejects malformed or duplicated anchors", () => {
     const href = "joko://task/task%20one?server=node&message=m%2F1&event=event-1";
-    expect(parseComposerRouteReference(href)).toEqual({ kind: "session", sessionId: "task one", messageId: "m/1", eventId: "event-1" });
+    expect(parseComposerRouteReference(href)).toEqual({ kind: "session", sessionId: "task one", serverId: "node", messageId: "m/1", eventId: "event-1" });
     for (const value of [href + "&message=two", href + "&event=other", href + "&token=bad", "joko://task/one?event=orphan",
       "joko://task/%ZZ", "joko://app/secret", "#/tasks/one?message=m&message=other"]) {
       expect(segmentComposerPaste(value)).toBeNull();

@@ -1,4 +1,4 @@
-import { parseConversationLink } from "@joko/contracts";
+import { parseComposerRouteReference } from "./composer-paste-pipeline.js";
 import type { AppController } from "../controller.js";
 import { readReferencedMessage, referencedTimelineText } from "../referenced-message.js";
 import type { ComposerRouteReferenceResolutionTarget } from "./composer-route-reference-resolution.js";
@@ -12,18 +12,18 @@ export async function resolveComposerRouteReferenceFromRuntime(
   const controller = readController();
   const state = controller.state, snapshot = state.snapshot;
   if (state.taskSource?.kind === "joined") return null;
-  if (target.href.startsWith("joko://task/")) {
-    const link = parseConversationLink(target.href), profile = state.activeProfile;
-    if (link?.kind !== "session" || !profile || !state.ready || state.connectionState !== "connected"
-      || target.kind === "project" || link.sessionId !== target.sessionId
-      || (link.serverId !== undefined && link.serverId !== profile.serverId)
-      || (link.profileId !== undefined && link.profileId !== profile.id)
-      || (target.kind === "message"
-        ? link.messageId !== target.messageId || link.messageEventId !== target.eventId : link.messageId !== undefined)) return null;
-  }
+  const link = parseComposerRouteReference(target.href), profile = state.activeProfile;
+  if (!link || (link.serverId !== undefined && link.serverId !== profile?.serverId)
+    || (link.profileId !== undefined && link.profileId !== profile?.id)) return null;
+  if (target.href.startsWith("joko://task/") && (!profile || !state.ready || state.connectionState !== "connected")) return null;
   if (target.kind === "project") {
+    if (link.kind !== "project" || link.projectId !== target.projectId) return null;
     return snapshot.targets.find((candidate) => candidate.id === target.projectId)?.name.trim() || null;
   }
+  if (link.kind !== "session" || link.sessionId !== target.sessionId
+    || (target.kind === "message"
+      ? link.messageId !== target.messageId || link.eventId !== target.eventId || (!link.messageId && !link.eventId)
+      : link.messageId !== undefined || link.eventId !== undefined)) return null;
   const sessions = snapshot.sessions.filter(row => row.id === target.sessionId);
   if (sessions.length !== 1) return null;
   const session = sessions[0]!;

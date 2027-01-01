@@ -6,6 +6,17 @@ import { create, fromBinary, ScalarType, toBinary } from "@bufbuild/protobuf";
 
 import * as contract from "../dist/index.js";
 
+test("checks browser route ownership across the app entry and fragment without guessing", () => {
+  const source = (entry, fragment) => contract.parseAppRouteSource(new URLSearchParams(entry), new URLSearchParams(fragment));
+  assert.deepEqual(source("view=list", "event=e&message=m"), {});
+  assert.deepEqual(source("server=node%201", "profile=mine"), { profileId: "mine", serverId: "node 1" });
+  for (const [entry, route] of [["profile=mine", "profile=mine"], ["profile=other", "profile=mine"],
+    ["server=node", "server=peer"], ["", "server=bad%FF"], ["", "profile="], ["profile=%00", ""],
+    ["", "profile=one&profile=two"], ["server=" + "a".repeat(257), ""]]) {
+    assert.equal(source(entry, route), undefined);
+  }
+});
+
 test("copies the public task on its node across installations with distinct saved profiles", () => {
   const input = { sessionId: "report / 一", serverId: "node A", messageId: "m/1", messageEventId: "e:2" };
   const address = contract.buildPublicTaskLink(input);
