@@ -352,6 +352,7 @@ interface JokoDesktopDriverNotice {
 
 type JokoDesktopDeepLinkNavigation =
   | import("@joko/contracts").PartnerNetworkAlertDestination
+  | { readonly kind: "networkMessageLink"; readonly link: string }
   | { readonly kind: 'deviceInvitation'; readonly invitation: string }
   | { readonly kind: 'deviceApproval'; readonly link: string }
   | {
@@ -381,6 +382,7 @@ interface JokoDesktopPartnerWindowOwner {
   readonly profileId: string;
   readonly serverId: string;
   readonly conversationId: string;
+  readonly messageLink?: string;
 }
 
 type JokoDesktopConversationDragTarget =

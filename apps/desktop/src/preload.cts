@@ -803,7 +803,8 @@ const desktopApi = Object.freeze({
     openPartner: (owner: DesktopPartnerWindowOwner): Promise<DesktopSessionWindowOpenResult> => {
       if (!isDesktopPartnerWindowOwner(owner)) return Promise.reject(new TypeError("Partner window owner is invalid."));
       return ipcRenderer.invoke(DESKTOP_CHANNELS.partnerWindowOpen, {
-        kind: owner.kind, profileId: owner.profileId, serverId: owner.serverId, conversationId: owner.conversationId
+        kind: owner.kind, profileId: owner.profileId, serverId: owner.serverId, conversationId: owner.conversationId,
+        ...(owner.messageLink === undefined ? {} : { messageLink: owner.messageLink })
       }).then(parseDesktopSessionWindowOpenResult);
     },
     getPartnerOwner: (): Promise<DesktopPartnerWindowOwner> =>
@@ -1913,9 +1914,17 @@ function isDesktopSessionWindowOpenRequest(value: unknown): value is DesktopSess
     && (value["messageId"] === undefined || isDesktopNotificationSessionId(value["messageId"]));
 }
 
+function boundedGroupMessageLink(value: unknown): value is string {
+  return typeof value === "string" && value.length <= 4096 && /^joko:\/\/partner-group\/[^/?#\\]+\?[^#]+$/u.test(value)
+    && !/[\u0000-\u001f\u007f]/u.test(value);
+}
+
 function isDesktopPartnerWindowOwner(value: unknown): value is DesktopPartnerWindowOwner {
-  return exactRecord(value, ["kind", "profileId", "serverId", "conversationId"])
-    && (value["kind"] === "private" || value["kind"] === "group")
+  const keys = ["kind", "profileId", "serverId", "conversationId"];
+  if (exactRecord(value, [...keys, "messageLink"])) {
+    if (value["kind"] !== "group" || !boundedGroupMessageLink(value["messageLink"])) return false;
+  } else if (!exactRecord(value, keys)) return false;
+  return (value["kind"] === "private" || value["kind"] === "group")
     && [value["profileId"], value["serverId"], value["conversationId"]].every(isDesktopNotificationSessionId);
 }
 
@@ -2009,6 +2018,10 @@ const DESKTOP_DEEP_LINK_SETTINGS_SECTIONS: ReadonlySet<string> = new Set([
 function parseDesktopDeepLinkNavigation(value: unknown): DesktopDeepLinkNavigation {
   if (!nativeRecord(value) || typeof value["kind"] !== "string") {
     throw new TypeError("Desktop deep-link navigation is invalid.");
+  }
+  if (value["kind"] === "networkMessageLink") {
+    if (!exactRecord(value, ["kind", "link"]) || !boundedGroupMessageLink(value["link"])) throw new TypeError("Invalid group message link.");
+    return Object.freeze({ kind: "networkMessageLink", link: value["link"] });
   }
   if (value["kind"] === "groupMessage") {
     const { profileId, serverId, deviceId, connectionGeneration, groupId, messageId, threadRootId, sequence } = value;

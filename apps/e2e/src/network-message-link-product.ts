@@ -1,0 +1,62 @@
+import { buildNetworkMessageLink, networkGroupRoute } from "@joko/contracts";
+import type { ElectronApplication, Page } from "playwright-core";
+import { expect } from "vitest";
+import type { PairedClient } from "./connect-clients.js";
+
+export async function publishGroupLink(manager: PairedClient, serverId: string) {
+  const api = manager.clients.partnerNetwork;
+  const create = async (name: string) => (await api.createPartnerNetwork({
+    operationId: crypto.randomUUID(), name, displayName: "Project owner"
+  })).room!;
+  const target = await create("Project decisions");
+  const source = await create("Project index");
+  const send = async (roomId: string, text: string, threadRootId = "") => (await api.sendPartnerNetwork({
+    operationId: crypto.randomUUID(), roomId, text, threadRootId
+  })).message!;
+  const root = await send(target.id, "Where should the report go?");
+  const answer = await send(target.id, "Keep the original report here.", root.id);
+  await send(target.id, "This is a different reply.", root.id);
+  const position = { messageId: answer.id, threadRootId: root.id, sequence: answer.sequence };
+  const href = buildNetworkMessageLink({ serverId, groupId: networkGroupRoute(target), position });
+  const invalid = buildNetworkMessageLink({ serverId, groupId: networkGroupRoute(target),
+    position: { ...position, sequence: position.sequence + 1n } });
+  await send(source.id, "[Review the report](" + href + ") and [Incorrect position](" + invalid + ")");
+  return { target, source, answer, href };
+}
+
+export async function followGroupLink(page: Page, fixture: Awaited<ReturnType<typeof publishGroupLink>>, application?: ElectronApplication) {
+  const { source, target, answer, href } = fixture;
+  await page.locator(".sidebar-partners .partner-group-directory-row").filter({ hasText: source.name }).click();
+  const original = page.locator(".partner-network-main");
+  await original.getByRole("heading", { name: source.name, exact: true }).waitFor();
+  const button = original.getByRole("button", { name: "Review the report", exact: true });
+  await button.waitFor();
+  expect(await button.getAttribute("title")).toBe(href);
+  const previous = page.url();
+  const verify = async (view: Page) => {
+    const message = view.locator(".partner-network-thread .partner-network-mention-target");
+    await message.waitFor();
+    expect(await message.getAttribute("data-rendered-share-message-id")).toBe(answer.id);
+    expect(await message.innerText()).toContain(answer.text);
+    await view.locator(".partner-network-main").getByRole("heading", { name: target.name, exact: true }).waitFor();
+  };
+  if (application) {
+    const [separate] = await Promise.all([
+      application.waitForEvent("window", { timeout: 30_000 }),
+      button.click({ button: "middle", noWaitAfter: true })
+    ]);
+    await verify(separate);
+    const query = new URL(separate.url()).searchParams;
+    expect(query.get("bootPartner")).toBe(networkGroupRoute(target));
+    expect(query.has("messageLink")).toBe(false);
+    expect(page.url()).toBe(previous);
+    await separate.close();
+  }
+  const bad = original.getByRole("button", { name: "Incorrect position", exact: true });
+  await bad.click();
+  await original.locator("button.timeline-reference-chip").filter({ hasText: "Incorrect position" }).getByRole("status").waitFor();
+  expect(page.url()).toBe(previous);
+  await button.click();
+  await verify(page);
+  expect(new URL(page.url()).hash).toBe("#/partners/groups/" + encodeURIComponent(networkGroupRoute(target)));
+}

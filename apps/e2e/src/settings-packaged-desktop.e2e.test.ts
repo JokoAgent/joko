@@ -1,3 +1,4 @@
+import { followGroupLink, publishGroupLink } from "./network-message-link-product.js";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
@@ -205,6 +206,21 @@ packagedIt("suggests a distinct initial portrait and reopens the configured bund
     await groupWindow.close();
     expect((await manager.clients.partnerNetwork.getPartnerNetwork({ roomId: room!.id })).snapshot?.messages).toHaveLength(0);
     expect((await manager.clients.partner.getPartner({ partnerId: row.partnerId })).partner!.canonicalSessionId).toBe(row.canonicalSessionId);
+    expect(host.providerRequests).toHaveLength(0);
+  } finally { await host.close(); }
+});
+
+packagedIt("locates a linked room reply in its own window and on the source page", { timeout: 150_000 }, async () => {
+  const host = await RealPiSystemFixture.start({ enableInternalServer: true });
+  try {
+    const data = await publishGroupLink(await host.pair("Group link owner"), host.application.serverId);
+    const { application } = await launchSettingsDesktop();
+    const page = await application.firstWindow();
+    await pairSettingsDesktop(page, host);
+    await selectEnglish(page);
+    await page.evaluate(() => { location.hash = "/partners"; });
+    await page.locator(".partners-page .route-header").waitFor();
+    await followGroupLink(page, data, application);
     expect(host.providerRequests).toHaveLength(0);
   } finally { await host.close(); }
 });

@@ -3,6 +3,7 @@ import { Code, ConnectError } from "@connectrpc/connect";
 import * as wire from "@joko/contracts";
 import { expect, it, vi } from "vitest";
 import { sha256HexSync } from "./web-crypto.js";
+import { verifyNetworkMessageLink } from "./network-message-link.js";
 import { networkNoticeMatches, PartnerNetworkNotices } from "./partner-network-notifications.js";
 import type { ControllerState } from "./controller.js";
 
@@ -39,6 +40,37 @@ function setup() {
   };
   return { room, api, output, send, response, scope, poll: () => notices.poll(api, owner, scope.signal, output) };
 }
+
+it("resolves a read reply by its exact membership, root and position without using an alert as authority", async () => {
+  const { api, room, send, response, scope } = setup();
+  const reply = send("thread");
+  room.notifications!.alerts = [];
+  reply.authorId = room.selfId;
+  const link = { serverId: "original", groupId: "network:join:room", position: {
+    messageId: reply.id, threadRootId: reply.threadRootId, sequence: reply.sequence
+  } };
+  const open = () => verifyNetworkMessageLink(api, "original", link, scope.signal);
+  await expect(verifyNetworkMessageLink(api, "other", link, scope.signal)).resolves.toBe(false);
+  expect(api.listPartnerNetwork).not.toHaveBeenCalled();
+  await expect(open()).resolves.toBe(true);
+  expect(api.getPartnerNetwork).toHaveBeenCalledWith({ roomId: "room", joinId: "join", history: { selection: {
+    case: "window", value: { threadRootId: "thread", aroundMessageId: reply.id, limit: 1 }
+  } } }, { signal: scope.signal });
+  for (const change of ["host", "root", "sequence", "authorRemoved", "reply", "deleted", "reader"]) {
+    const next = clone(wire.GetPartnerNetworkResponseSchema, response()), page = next.snapshot!.history!;
+    if (change === "host") next.snapshot!.room!.hostServerId = "other";
+    if (change === "root") page.threadRoot!.id = "elsewhere";
+    if (change === "sequence") page.entries[0]!.message!.sequence++;
+    if (change === "authorRemoved") next.snapshot!.room!.members[0]!.state = "left";
+    if (change === "reply") page.entries[0]!.message!.id = "other";
+    if (change === "deleted") page.entries[0]!.message!.deleted = true;
+    if (change === "reader") next.snapshot!.room!.selfId = "elsewhere";
+    api.getPartnerNetwork.mockResolvedValueOnce(next);
+    await expect(open()).resolves.toBe(false);
+  }
+  api.getPartnerNetwork.mockImplementationOnce(async () => { scope.abort(); return response(); });
+  await expect(open()).resolves.toBe(false);
+});
 
 it("baselines existing messages, suppresses the visible main timeline and opens a followed original thread once", async () => {
   const { poll, send, api, output, room } = setup();

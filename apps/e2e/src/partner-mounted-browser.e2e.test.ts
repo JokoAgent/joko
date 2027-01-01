@@ -1,3 +1,4 @@
+import { followGroupLink, publishGroupLink } from "./network-message-link-product.js";
 import { create, fromBinary } from "@bufbuild/protobuf";
 import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -1012,6 +1013,16 @@ describe("mounted Partner collaboration product chain", () => {
       { id: room.id, name: renamed.name, topic: "Design", description: "New decisions",
         revision: renamed.revision + 1n, removedFromList: false, readSequence: hidden.readSequence }
     ]);
+  });
+
+  mountedIt("opens an exact group reply from another room and rejects a mismatched sequence", { timeout: 90_000 }, async () => {
+    const node = fixture = await RealPiSystemFixture.start({ webDirectory: requiredEnvironment("JOKO_MOUNTED_WEB_DIR"), enableInternalServer: true });
+    const data = await publishGroupLink(await node.pair("Room owner"), node.application.serverId);
+    browser = await chromium.launch({ executablePath: requiredEnvironment("JOKO_BROWSER_EXECUTABLE"), headless: true });
+    const page = await browser.newPage({ locale: "en-US", viewport: { width: 1440, height: 900 } });
+    await pairPartnerBrowser(page, node, "Link reader");
+    await followGroupLink(page, data);
+    expect(node.providerRequests).toHaveLength(0);
   });
 
   mountedIt("locates a personal mention from another Home and acknowledges only the exposed thread reply", { timeout: 90_000 }, async () => {

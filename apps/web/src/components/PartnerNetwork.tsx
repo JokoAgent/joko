@@ -20,6 +20,7 @@ import { showPartnerNetworkHtml } from "../partner-network-html-preview.js";
 import { PartnerNetworkEntryJournal } from "../partner-network-entry-journal.js";
 import type { PartnerProfileView, TimelineItemView, AttachmentDraft } from "../model.js";
 import type { Translator } from "./types.js";
+import { NetworkMessageLinkContext } from "./NetworkMessageLink.js";
 import { GroupAttachmentContext } from "./TimelineReferenceContent.js";
 import { CopyGroupMessage, GroupDraftQuotes, GroupQuotes, NetworkMessageText } from "./GroupQuotes.js";
 import { Button, IconButton, Modal, Spinner } from "./ui.js";
@@ -385,7 +386,7 @@ function NetworkWorkspace(props: NetworkConversationProps): JSX.Element {
   const position = useMemo(() => destination && networkNoticeMatches(state, destination)
     && wire.networkGroupRoute({ id: props.target.roomId, joinId: props.target.joinId }) === destination.groupId
     ? { messageId: destination.messageId, threadRootId: destination.threadRootId, sequence: BigInt(destination.sequence) }
-    : undefined, [destination, state.connectionGeneration, state.activeProfile?.id, state.connectionState]);
+    : undefined, [destination, state.connectionGeneration, state.activeProfile?.id, state.activeProfile?.deviceId, state.activeProfile?.serverId, state.connectionState, state.machineRouteHandoffPending, state.sessionAccess, state.taskSource?.kind]);
   const [thread, setThread] = useState(position?.threadRootId ?? ""), [focusId, setFocusId] = useState<string>(), [width, setWidth] = useState(50), layout = useRef<HTMLDivElement>(null), drag = useRef<{ start: number; width: number } | undefined>(undefined);
   const [mention, setMention] = useState<wire.NetworkMessagePosition | undefined>(position);
   const open = (id: string, messageId?: string, focus?: wire.NetworkMessagePosition) => {
@@ -1066,7 +1067,8 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
       if (following.current && reading.current?.next !== undefined && !activeRead.current && list.current.scrollTop > 0) {
         void read(false, lifetime.current.signal, "next");
       }
-    }}><div className="partner-group-timeline-content">
+    }}><NetworkMessageLinkContext.Provider value={allowed && !shareMode ? controller.openNetworkMessageLink : undefined}>
+    <div className="partner-group-timeline-content">
       {snapshot?.hasMore && <Button onClick={() => { void read(true); }}>{m.older}</Button>}
       {messages.map((message, index) => message.deleted ? <div key={message.id} className="partner-group-divider">
         {m.messageDeleted}
@@ -1165,7 +1167,7 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
       {snapshot?.executions.filter(job => ["queued", "running"].includes(job.status)).map(job => <p role="status" key={job.id}>{room?.assistantId === job.actorId ? "Joko" : room?.members.find(actor => actor.id === job.actorId)?.name} · {job.status === "queued" ? m.waiting : m.replying}</p>)}
       {room && snapshot?.plans.filter(plan => plan.status === "waiting").map(plan => <NetworkPlanFollowUp key={plan.id} plan={plan} room={room} locale={controller.state.effectiveLocale} busy={busy || !allowed} action={(...args) => { void actPlan(...args); }} />)}
       {allowed && <NetworkOwnerControls api={api} target={{ ...target, threadRootId: thread }} controller={controller} t={t} />}
-    </div></div>
+    </div></NetworkMessageLinkContext.Provider></div>
     {hint && <div className="partner-mention-anchor">
       <div className="partner-mention-hint" onMouseDown={event => event.preventDefault()}>
         <Button tone="ghost" onClick={() => setThread(hint.target.threadRootId, undefined, hint.target)}>

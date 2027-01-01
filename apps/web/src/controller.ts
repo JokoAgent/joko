@@ -11,7 +11,7 @@ import { DeviceKind, equalSetupProviderReview, SetupMcpCredentialOfferSchema, Se
   SetupBuiltinCredentialOfferSchema, SetupBuiltinCredentialSchema, SetupBuiltinCredentialTransferState,
   SetupPluginCredentialOfferSchema, SetupPluginCredentialSchema, SetupPluginCredentialTransferState, setupPluginCredentialId,
   SetupProviderCredentialOfferSchema, SetupProviderCredentialTransferState,
-  SetupSshEnrollmentState, SetupSshHostSchema, taskLinkSourceProfileId } from '@joko/contracts';
+  SetupSshEnrollmentState, SetupSshHostSchema, parseNetworkMessageLink, taskLinkSourceProfileId } from '@joko/contracts';
 import { translate } from "./i18n.js";
 import { currentHistoryForkTarget } from "./message-history-fork.js";
 import { createConnectTransport } from '@joko/connection-transport';
@@ -149,6 +149,7 @@ import { offlineCreationTargetKey, offlineDialogueBackendKey, offlineDialogueDes
 import type { DelayedNewSessionDraft } from "./new-session-flow.js";
 import { sessionDraftSurface } from "./session-draft-surface.js";
 import { isSessionApplicationWindow, validSessionWindowId } from "./session-window-navigation.js";
+import { networkLinkRoute, verifyNetworkMessageLink } from "./network-message-link.js";
 import { partnerApplicationWindowIdentity, partnerWindowMatchesProfile } from "./partner-window-navigation.js";
 import { emptySnapshot } from "./model.js";
 import { visionBridgeToastStore } from "./vision-bridge-toast-store.js";
@@ -317,6 +318,7 @@ export interface RemotePartnerPaneInput {
   readonly snapshot: AppSnapshot;
   readonly preferences: UiPreferences;
   readonly navigate: AppController["navigate"];
+  readonly openNetworkMessageLink?: AppController["openNetworkMessageLink"];
 }
 
 export interface RemoteMachineLiveSnapshot {
@@ -469,6 +471,7 @@ export interface AppController extends OperationApi {
   openMachineCatalog(profileId: string, tab: "extensions" | "skills", signal?: AbortSignal): Promise<boolean>;
   openMachineSchedules(profileId: string, scheduleId?: string, serverId?: string): Promise<void>;
   readonly multiDeviceSchedules?: MultiDeviceScheduleApi;
+  openNetworkMessageLink?(value: string, newWindow: boolean, signal?: AbortSignal): Promise<void>;
   openMachineSession(profileId: string, sessionId: string, messageTarget?: MachineSessionMessageTarget): Promise<void>;
   readRemoteSession?(profileId: string, sessionId: string, signal?: AbortSignal): Promise<SessionView | undefined>;
   renameRemoteSession?(profileId: string, sessionId: string, name: string): Promise<void>;
@@ -2036,9 +2039,18 @@ export function useAppController(pane?: RemotePartnerPaneInput): AppController {
         : undefined;
       if (!current()) return;
       validatePartnerSourceOwner(profile, snapshotRef.current);
-      const route: AppRoute = resolution === undefined
-        ? { kind: "partners", groupId: owner.conversationId, profileId: profile.id }
-        : { kind: "session", sessionId: resolution.session.id, profileId: profile.id, partnerId: resolution.partner.id };
+      let route: AppRoute;
+      if (resolution) route = { kind: "session", sessionId: resolution.session.id, profileId: profile.id, partnerId: resolution.partner.id };
+      else if (owner.messageLink !== undefined) {
+        const link = parseNetworkMessageLink(owner.messageLink);
+        if (!link || link.groupId !== owner.conversationId
+          || !await verifyNetworkMessageLink(gateway.partnerNetworkApi(), profile.serverId, link, abort.signal)) {
+          throw new Error(translate(resolveLocalePreference(preferencesRef.current.locale, systemLocale), "timeline.referenceUnavailable"));
+        }
+        if (!current()) return;
+        validatePartnerSourceOwner(profile, snapshotRef.current);
+        route = networkLinkRoute(profile, generation, link);
+      } else route = { kind: "partners", groupId: owner.conversationId, profileId: profile.id };
       routeRef.current = route;
       const navigationRevision = ++navigationRevisionRef.current;
       setState(previous => ({ ...previous, route, navigationRevision, partnerWindowConnectionGeneration: generation, error: undefined }));
@@ -2717,7 +2729,8 @@ export function useAppController(pane?: RemotePartnerPaneInput): AppController {
     ]);
   }, []);
 
-  const loadMachineSnapshot = useCallback(async (profile: ConnectionProfile, preferLive = false): Promise<AppSnapshot> => {
+  const loadMachineSnapshot = useCallback(async (profile: ConnectionProfile, preferLive = false,
+    verify?: (gateway: OrchestratorGateway, snapshot: AppSnapshot) => Promise<void>): Promise<AppSnapshot> => {
     const authority = machineCacheAuthorityRef.current.get(profile.id);
     const current = (): boolean => currentMachineCacheOwner(profile, authority);
     const assertCurrent = (): void => {
@@ -2727,13 +2740,30 @@ export function useAppController(pane?: RemotePartnerPaneInput): AppController {
     assertCurrent();
     const profileKey = remoteMachineProfileKey(profile);
     const active = activeProfileRef.current;
-    if (active && remoteMachineProfileKey(active) === profileKey && connectionStateRef.current === "connected") return snapshotRef.current;
+    if (active && remoteMachineProfileKey(active) === profileKey && connectionStateRef.current === "connected") {
+      const gateway = gatewayRef.current, snapshot = snapshotRef.current;
+      if (verify) {
+        if (!gateway) throw new MachineSnapshotRetiredError("The connection is unavailable.");
+        await verify(gateway, snapshot);
+        assertCurrent();
+        if (gateway !== gatewayRef.current) throw new MachineSnapshotRetiredError("The connection changed.");
+      }
+      return snapshot;
+    }
     if (preferLive) {
       const live = remoteMachineGatewaysRef.current.get(profile.id);
       const presence = machinePresenceByProfileRef.current[profile.id];
       if (live?.connected && live.profileKey === profileKey && live.gateway !== undefined && live.liveEpoch !== undefined
         && live.snapshot !== undefined && presence !== "identityMismatch" && presence !== "accessDenied" && presence !== "offline") {
-        return live.snapshot;
+        const snapshot = live.snapshot, epoch = live.liveEpoch;
+        if (verify) {
+          await verify(live.gateway, snapshot);
+          assertCurrent();
+          if (!live.connected || live.liveEpoch !== epoch || remoteMachineGatewaysRef.current.get(profile.id) !== live) {
+            throw new MachineSnapshotRetiredError("The connection changed.");
+          }
+        }
+        return snapshot;
       }
     }
     const local = requireLocal(localRef.current);
@@ -2764,6 +2794,12 @@ export function useAppController(pane?: RemotePartnerPaneInput): AppController {
     try {
       await transient.connect();
       if (invalidated) throw invalidated;
+      if (verify) {
+        if (!captured) throw new Error("The machine returned no authoritative task snapshot.");
+        assertCurrent();
+        await verify(transient, captured);
+        if (invalidated) throw invalidated;
+      }
     } catch (error) {
       assertCurrent();
       if (isEndpointTrustError(error)) {
@@ -2991,11 +3027,11 @@ export function useAppController(pane?: RemotePartnerPaneInput): AppController {
     };
     const handoff = {
       isCurrent,
-      open: (destination: AppRoute, isDestinationCurrent: () => boolean) => {
-        if (!isCurrent()) return;
+      open: (destination: AppRoute, isDestinationCurrent: () => boolean, settled?: () => void) => {
+        if (!isCurrent()) { settled?.(); return; }
         destinationHash = appRouteHash(destination);
         destinationRequest = navigationRequestRef.current + 1;
-        navigate(destination, { isCurrent: () => isCurrent() && isDestinationCurrent(), onSettled: finish });
+        navigate(destination, { isCurrent: () => isCurrent() && isDestinationCurrent(), onSettled: () => { finish(); settled?.(); } });
         routed = true;
       },
       release: () => { if (!routed) finish(); }
@@ -5962,6 +5998,64 @@ export function useAppController(pane?: RemotePartnerPaneInput): AppController {
     openMachineSchedules,
     multiDeviceSchedules,
     openMachineSession,
+    openNetworkMessageLink: async (value, newWindow, signal) => {
+      const unavailable = () => new Error(translate(resolveLocalePreference(preferencesRef.current.locale, systemLocale), "timeline.referenceUnavailable"));
+      const link = parseNetworkMessageLink(value);
+      if (!link || state.sessionAccess || state.taskSource?.kind === "joined" || !state.ready) throw unavailable();
+      const embedded = paneRef.current;
+      if (embedded) {
+        if (!embedded.binding.isCurrent() || !embedded.openNetworkMessageLink || link.serverId !== embedded.binding.profile.serverId) throw unavailable();
+        return embedded.openNetworkMessageLink(value, newWindow, signal);
+      }
+      signal?.throwIfAborted();
+      const active = activeProfileRef.current, profiles = profilesRef.current;
+      const id = taskLinkSourceProfileId(profiles.map(profile => ({ profileId: profile.id, serverId: profile.serverId })),
+        active?.id, undefined, link.serverId);
+      const profile = profiles.find(row => row.id === id);
+      if (!profile || machineCacheRevoked(profile)) throw unavailable();
+      const fixed = !!partnerWindowOwnerRef.current || isSessionApplicationWindow(window.location);
+      const key = remoteMachineProfileKey(profile);
+      const switchSource = !active || remoteMachineProfileKey(active) !== key || connectionStateRef.current !== "connected";
+      const timeout = AbortSignal.timeout(30_000);
+      const scope = signal ? AbortSignal.any([signal, timeout]) : timeout;
+      const available = () => !scope.aborted && !machineCacheRevoked(profile)
+        && profilesRef.current.some(row => remoteMachineProfileKey(row) === key);
+      const verify = async (gateway: OrchestratorGateway, snapshot: AppSnapshot) => {
+        if (!available()) throw unavailable();
+        validatePartnerSourceOwner(profile, snapshot);
+        if (!await verifyNetworkMessageLink(gateway.partnerNetworkApi(), profile.serverId, link, scope) || !available()) throw unavailable();
+      };
+      if (fixed || newWindow) {
+        const desktop = window.jokoDesktop, generation = gatewayGenerationRef.current;
+        if (fixed && active?.id !== id || !desktop?.capabilities.includes("session.windows") || !desktop.sessionWindows?.openPartner) throw unavailable();
+        await loadMachineSnapshot(profile, true, verify);
+        if (!available() || generation !== gatewayGenerationRef.current || desktop !== window.jokoDesktop) throw unavailable();
+        await desktop.sessionWindows.openPartner({ kind: "group", profileId: profile.id, serverId: profile.serverId,
+          conversationId: link.groupId, messageLink: value });
+        return;
+      }
+      const handoff = beginMachineRouteHandoff(switchSource);
+      const original = () => handoff.isCurrent() && available();
+      try {
+        if (switchSource) {
+          // A bad public address must not replace the user's connection.
+          await loadMachineSnapshot(profile, true, verify);
+          if (!original() || !await connectProfile(profile, undefined, original)) throw unavailable();
+        }
+        const gateway = gatewayRef.current, generation = gatewayGenerationRef.current;
+        const current = () => original() && gateway === gatewayRef.current && generation === gatewayGenerationRef.current
+          && connectionStateRef.current === "connected" && activeProfileRef.current !== undefined
+          && remoteMachineProfileKey(activeProfileRef.current) === key;
+        if (!gateway || !current()) throw unavailable();
+        await verify(gateway, snapshotRef.current);
+        if (!current()) throw unavailable();
+        validatePartnerSourceOwner(profile, snapshotRef.current);
+        const destination = networkLinkRoute(profile, generation, link);
+        await new Promise<void>(resolve => handoff.open(destination, current, resolve));
+        const committed = routeRef.current;
+        if (committed.kind !== "partners" || committed.groupMessage !== destination.groupMessage) throw unavailable();
+      } finally { handoff.release(); }
+    },
     openSourcePartnerTask,
     readSourcePartnerTasks: (sourceKey, partnerId, revision, signal, assistant) =>
       partnerDirectoryRef.current!.readTasks(sourceKey, partnerId, revision, signal, assistant),

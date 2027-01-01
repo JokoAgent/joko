@@ -6288,7 +6288,9 @@ async function openConversationApplicationWindow(
     completeExitQuitHandoffPending: desktopCompleteExitQuitHandoffPending
   })) throw new Error("Conversation windows are unavailable while the application is exiting.");
   const partnerOwner = "partnerWindow" in target ? target.partnerWindow : undefined;
-  if (partnerOwner !== undefined) {
+  // An explicit message position must open at that reply, even when a
+  // window for the room is already reading a different thread.
+  if (partnerOwner !== undefined && partnerOwner.messageLink === undefined) {
     for (const { window, owner } of partnerWindows.values()) {
       if (!window.isDestroyed() && owner.profileId === partnerOwner.profileId && owner.serverId === partnerOwner.serverId
         && owner.kind === partnerOwner.kind && owner.conversationId === partnerOwner.conversationId) {

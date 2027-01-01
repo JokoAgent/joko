@@ -10,8 +10,36 @@ import { StreamingMarkdown, Timeline } from "./Timeline.js";
 import { buildTaskSettingsLink } from "@joko/contracts";
 import type { AppController } from "../controller.js";
 import { translate } from "../i18n.js";
+import { SentMessageReferenceText } from "./TimelineReferenceContent.js";
 import { TaskSettingsLinkProvider } from "./TaskSettingsLink.js";
 import type { Translator } from "./types.js";
+
+it("keeps literal and authored group message links out of code, images and wrong generation tasks", async () => {
+  const session = { id: "original", generation: 1n };
+  const open = vi.fn(async () => {});
+  const state = { ready: true, connectionState: "connected", connectionGeneration: 3, activeProfile: {
+    id: "profile", serverId: "server-1", deviceId: "device", managedLocal: true
+  }, route: { kind: "session", sessionId: session.id }, snapshot: { sessions: [session] } };
+  const controller = { state, openNetworkMessageLink: open } as unknown as AppController;
+  const href = "joko://partner-group/network%3Ajoin%3Aroom?server=server-1&message=reply&sequence=17&thread=root";
+  const t: Translator = key => translate("en", key);
+  const render = async (generation = 1n) => act(async () => root.render(
+    <TaskSettingsLinkProvider controller={controller} session={{ ...session, generation }} blocked={false}>
+      <StreamingMarkdown streaming={false} text={"[Original reply](" + href + ") and " + href + "。 `" + href + "` ![image](" + href + ") [bad](" + href + "&profile=elsewhere)"} t={t} />
+      <SentMessageReferenceText text={href + " and [Thread](" + href + ")"} actions={{ ownerKey: "original", sessionId: session.id, t }} />
+    </TaskSettingsLinkProvider>));
+  await render();
+  const buttons = () => Array.from(host.querySelectorAll<HTMLButtonElement>(".timeline-reference-chip"));
+  expect(buttons().map(button => button.textContent)).toEqual(["Original reply", href, href, "Thread"]);
+  expect(host.querySelector('[src^="joko:"], [href^="joko:"]')).toBeNull();
+  await act(async () => buttons()[0]!.click());
+  await act(async () => { buttons()[1]!.dispatchEvent(new MouseEvent("auxclick", { bubbles: true, button: 1 })); });
+  await act(async () => { buttons()[2]!.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, key: "Enter", shiftKey: true })); });
+  await act(async () => { buttons()[3]!.dispatchEvent(new MouseEvent("click", { bubbles: true, ctrlKey: true })); });
+  expect(open.mock.calls).toEqual([[href, false], [href, true], [href, true], [href, true]]);
+  await render(2n);
+  expect(buttons().every(button => button.disabled)).toBe(true);
+});
 
 let root: Root;
 let host: HTMLDivElement;

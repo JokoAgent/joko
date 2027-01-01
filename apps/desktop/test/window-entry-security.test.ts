@@ -194,6 +194,13 @@ describe("trusted auxiliary window entries", () => {
     const entry = partnerWindowEntryUrl("joko://app/index.html?auth=old#/tasks/old", owner);
     expect(entry).toBe("joko://app/index.html?partnerWindow=group&bootPartner=network%3Ajoin-one%3Aroom&profile=connection%2Fone&server=node-one");
     expect(isAllowedPartnerWindowNavigation(entry, owner, policy)).toBe(true);
+    const messageLink = "joko://partner-group/network%3Ajoin-one%3Aroom?server=node-one&message=reply&sequence=17&thread=root";
+    // The verified native owner keeps the position out of the window URL.
+    expect(partnerWindowEntryUrl(entry, { ...owner, messageLink })).toBe(entry);
+    for (const bad of [{ ...owner, kind: "private" as const }, { ...owner, serverId: "node-two" },
+      { ...owner, conversationId: "network:host:room" }]) expect(() => partnerWindowEntryUrl(entry, { ...bad, messageLink })).toThrow();
+    expect(() => partnerWindowEntryUrl(entry, { ...owner, messageLink: messageLink + "&message=other" })).toThrow();
+
     expect(isAllowedPackagedBundleResource(entry, policy)).toBe(true);
     expect(isAllowedPrimaryWindowNavigation(entry, policy)).toBe(false);
     expect(isAllowedPartnerWindowNavigation(entry, { ...owner, serverId: "node-two" }, policy)).toBe(false);

@@ -1,4 +1,4 @@
-import { buildTaskSettingsLink, parseTaskSettingsLink, type TaskSettingsLink } from "@joko/contracts";
+import { buildTaskSettingsLink, parseNetworkMessageLink, parseTaskSettingsLink, type TaskSettingsLink } from "@joko/contracts";
 import { createContext, useContext, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { defaultUrlTransform } from "react-markdown";
 import { Settings } from "lucide-react";
@@ -7,12 +7,13 @@ import { desktopRemoteDesktopViewerOwner, openDesktopRemoteDesktopViewer } from 
 import type { SessionView } from "../model.js";
 import type { Translator } from "./types.js";
 import { Button, Modal } from "./ui.js";
+import { NetworkMessageLinkContext } from "./NetworkMessageLink.js";
 import { buildSettingsSearchDocuments, searchSettings, settingsSearchHash } from "./settings-search.js";
 
 /** Only our own anchor renderer may consume this scheme. All other URL
  * destinations keep react-markdown's normal policy, including images. */
 export function taskMarkdownUrl(url: string, key: string, node: { tagName: string }): string {
-  return key === "href" && node.tagName === "a" && parseTaskSettingsLink(url) ? url : defaultUrlTransform(url);
+  return key === "href" && node.tagName === "a" && (parseTaskSettingsLink(url) || parseNetworkMessageLink(url)) ? url : defaultUrlTransform(url);
 }
 
 export function taskSettingsHash(target: TaskSettingsLink, t: Translator): string | undefined {
@@ -113,7 +114,11 @@ export function TaskSettingsLinkProvider({ controller, session, blocked, childre
     } catch { /* No retry after an unconfirmed window request. */ }
     if (pending.current === ticket) { pending.current = undefined; setOpening("failed"); }
   };
-  return <TaskSettingsContext.Provider value={resolve}>{children}
+  const groupLinks = ready && !blocked && connectionState === "connected" && taskSource?.kind !== "joined" && !sessionAccess
+    && activeProfile && controller.state.snapshot.sessions.some(item => item.id === id && item.generation === generation)
+    ? controller.openNetworkMessageLink : undefined;
+  return <TaskSettingsContext.Provider value={resolve}>
+    <NetworkMessageLinkContext.Provider value={groupLinks}>{children}</NetworkMessageLinkContext.Provider>
     {picker && <Modal open size="small" title={picker.t("settings.remoteDesktop.open")} showClose onClose={dismiss}
       closeLabel={picker.t("common.close")} description={picker.t("settings.deviceControl.pairedDevices") + " · " + picker.target.page}>
       <div className="settings-list">

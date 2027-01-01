@@ -21,6 +21,66 @@ afterEach(async () => { await act(async () => root?.unmount()); root = undefined
 const first: ConnectionProfile = { id: "connection-a", serverId: "node-a", deviceId: "device-a", origin: "https://a.example", name: "A" };
 const second: ConnectionProfile = { id: "connection-b", serverId: "node-b", deviceId: "device-b", origin: "https://b.example", name: "B" };
 
+const replyLink = "joko://partner-group/network%3Ajoin%3Aroom?server=node-b&message=reply&sequence=17&thread=root";
+function roomApi(allowed: boolean) {
+  const room = { id: "room", joinId: "join", selfId: "me", hostServerId: "host", state: "active", revision: 3n,
+    availability: "available", members: [{ id: "me", kind: "human", state: allowed ? "joined" : "left" }] };
+  return {
+    listPartnerNetwork: async () => ({ rooms: [room] }),
+    getPartnerNetwork: async () => ({ snapshot: { room, history: { anchorSequence: 17n, threadRoot: { id: "root" },
+      entries: [{ message: { id: "reply", threadRootId: "root", sequence: 17n } }] } } })
+  };
+}
+
+it("proves a linked reply on its paired node before adoption and again on the active generation", async () => {
+  const view = await mount();
+  const calls: string[] = [];
+  let allowed = false;
+  view.network.mockImplementation((profile, active) => {
+    const api = roomApi(allowed);
+    return { ...api, listPartnerNetwork: async () => {
+      calls.push(profile.id + (active ? ":active" : ":source"));
+      return api.listPartnerNetwork();
+    } };
+  });
+  const follow = () => view.app()!.openNetworkMessageLink!(replyLink, false);
+  await act(async () => { await expect(follow()).rejects.toThrow(); await settle(); });
+  expect(view.app()!.state.activeProfile?.id).toBe(first.id);
+  expect(window.location.hash).toBe("#/partners");
+  allowed = true;
+  await act(async () => { await follow(); await settle(); });
+  expect(calls).toEqual(["connection-b:source", "connection-b:source", "connection-b:active"]);
+  expect(view.app()!.state.activeProfile?.id).toBe(second.id);
+  expect(view.app()!.state.route).toMatchObject({ kind: "partners", profileId: second.id, groupId: "network:join:room",
+    groupMessage: { messageId: "reply", threadRootId: "root", serverId: second.serverId, sequence: "17",
+      connectionGeneration: view.app()!.state.connectionGeneration } });
+  expect(window.location.hash).not.toContain("reply");
+});
+
+it("drops a revoked or superseded room link without handing a delayed result to the next page", async () => {
+  const view = await mount();
+  view.network.mockImplementation((_, active) => roomApi(!active));
+  await act(async () => { await expect(view.app()!.openNetworkMessageLink!(replyLink, false)).rejects.toThrow(); await settle(); });
+  expect(view.app()!.state.activeProfile?.id).toBe(second.id);
+  expect(window.location.hash).toBe("#/partners");
+  const started = Promise.withResolvers<void>(), finish = Promise.withResolvers<void>();
+  const api = roomApi(true);
+  view.network.mockReturnValue({ ...api, getPartnerNetwork: async () => {
+    started.resolve(); await finish.promise; return api.getPartnerNetwork();
+  } });
+  await act(async () => {
+    const opening = view.app()!.openNetworkMessageLink!(replyLink, false);
+    await started.promise;
+    view.app()!.navigate({ kind: "partners", groupId: "elsewhere" });
+    await settle();
+    finish.resolve();
+    await expect(opening).rejects.toThrow();
+    await settle();
+  });
+  expect(view.app()!.state.route).toMatchObject({ kind: "partners", groupId: "elsewhere" });
+  expect(view.app()!.state.machineRouteHandoffPending).toBeFalsy();
+});
+
 it("adopts the original node, revalidates its Partner and commits an explicit Partner task route through the real hash handoff", async () => {
   const view = await mount();
   await act(async () => { await view.app()!.openSourcePartner!(partnerSourceKey(second), "same-partner", "session"); await settle(); });
@@ -263,6 +323,7 @@ async function mount(drift = false, initializationState?: "pending" | "error", r
 }, withChannel = false, withRemoteStream = false) {
   const reads: string[] = [];
   const taskReads: string[] = [];
+  const network = vi.fn<(owner: ConnectionProfile, active: boolean) => unknown>();
   const linkReads = vi.fn();
   const readDraft = vi.fn(async () => undefined);
   const remoteStreams = new Map<string, (snapshot: AppSnapshot | undefined) => void>();
@@ -289,7 +350,7 @@ async function mount(drift = false, initializationState?: "pending" | "error", r
       }
     }, disconnect: () => undefined,
       taskSharingApi: () => undefined,
-      inputHandoffApi: () => undefined, providerSharingApi: () => undefined, partnerNetworkApi: () => undefined, partnerIdentityApi: () => undefined, providerGroupSettingsApi: () => undefined,
+      inputHandoffApi: () => undefined, providerSharingApi: () => undefined, partnerNetworkApi: () => network(value, active), partnerIdentityApi: () => undefined, providerGroupSettingsApi: () => undefined,
       partnerAutonomyApi: (ownerKey: string) => ({ readChannel: async (selection: PartnerChannelSelection) =>
         create(ReadPartnerChannelResponseSchema, { selection, messages: [{ cursor: 9n, text: value.serverId }] }),
         pinChannel: vi.fn(), ownerKey, glance: async (id: string) => {
@@ -326,7 +387,7 @@ async function mount(drift = false, initializationState?: "pending" | "error", r
   await vi.waitFor(() => expect(app?.state.ready).toBe(true));
   await act(async () => { await app!.connect(first); await settle(); });
   await vi.waitFor(() => expect(app?.state.connectionState).toBe("connected"));
-  return { app: () => app, reads, linkReads, taskReads, readDraft, remoteStreams };
+  return { app: () => app, reads, network, linkReads, taskReads, readDraft, remoteStreams };
 }
 function partner(owner: ConnectionProfile): PartnerProfileView { return { id: "same-partner", revision: 1n, profileVersion: 1n, displayName: "Partner", description: "", avatar: "mint-crane", identitySource: "private identity", templateId: "general", lifecycle: "active", initializationState: "ready", invitationStage: "ready", homeTargetId: "home-" + owner.serverId, canonicalSessionId: "session-" + owner.serverId,
   capabilities: { permissionMode: "ask", planMode: false, modelChain: [] }, usesDirectoryDefaults: true, createdAt: 1, updatedAt: 1,

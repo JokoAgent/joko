@@ -222,7 +222,7 @@ type PendingDesktopDeepLinkDelivery =
   | {
     readonly kind: "route";
     readonly delivery: JokoDesktopDeepLinkDelivery;
-    readonly navigation: Exclude<JokoDesktopDeepLinkNavigation, { readonly kind: "portable" | 'deviceInvitation' | 'deviceApproval' }>;
+    readonly navigation: Exclude<JokoDesktopDeepLinkNavigation, { readonly kind: "portable" | 'deviceInvitation' | 'deviceApproval' | "networkMessageLink" }>;
     readonly expectedHash: string;
     readonly sourceNavigationRevision: number;
     readonly rendererOccurrence: object;
@@ -1040,6 +1040,29 @@ function ApplicationWorkspace({ controller, initialInspectorSubagentFocusRequest
   }, [openPortableSessionImportFile, portableImportTargets.length, t]);
   const desktopDeepLinkDeliveryOrderRef = useRef(new DesktopDeepLinkDeliveryOrder());
   const desktopDeepLinkRendererOccurrenceRef = useRef<object | undefined>(undefined);
+  const [publicGroupDelivery, setPublicGroupDelivery] = useState<{
+    delivery: JokoDesktopDeepLinkDelivery; link: string; signal: AbortSignal; rendererOccurrence: object;
+  }>();
+  useEffect(() => {
+    if (!publicGroupDelivery || !state.ready || state.connectionState === "connecting") return;
+    const { delivery, link, signal, rendererOccurrence } = publicGroupDelivery;
+    setPublicGroupDelivery(undefined);
+    const current = () => !signal.aborted && desktopDeepLinkRendererOccurrenceRef.current === rendererOccurrence;
+    if (!current()) return;
+    const open = controllerRef.current.openNetworkMessageLink;
+    void (async () => {
+      try {
+        if (!open) throw new Error();
+        await open(link, false, signal);
+      } catch {
+        if (current()) setActionError(t("timeline.referenceUnavailable"));
+      } finally {
+        if (current()) void window.jokoDesktop?.deepLinks?.acknowledge({
+          documentOccurrence: delivery.documentOccurrence, deliveryOccurrence: delivery.deliveryOccurrence
+        }).catch(() => undefined);
+      }
+    })();
+  }, [publicGroupDelivery, state.ready, state.connectionState, t]);
   useEffect(() => {
     if (auxiliaryApplicationWindow) return;
     const api = window.jokoDesktop?.deepLinks;
@@ -1076,6 +1099,11 @@ function ApplicationWorkspace({ controller, initialInspectorSubagentFocusRequest
       }
       setDeviceReview(undefined);
       setPortableImportRequest(undefined);
+      if (navigation.kind === "networkMessageLink") {
+        setPendingDesktopDeepLinkDelivery(undefined);
+        setPublicGroupDelivery({ delivery, link: navigation.link, rendererOccurrence, signal });
+        return;
+      }
       const driver = navigation.kind === "settings" ? navigation.driver : undefined;
       const group = navigation.kind === "groupMessage" ? navigation : undefined;
       if (driver && !driverNoticeMatches(controllerRef.current.state, driver)
@@ -4474,7 +4502,9 @@ function BoundPartnerPane({ home, binding, live, target, workerReceipts, t, runA
       } finally { options?.onSettled?.(); }
     });
   }, [binding, profile, runAction, t, target.source]);
-  const input = useMemo(() => ({ binding, snapshot: live.snapshot, preferences: home.state.preferences, navigate }),
+  const input = useMemo(() => ({ binding, snapshot: live.snapshot, preferences: home.state.preferences, navigate,
+    openNetworkMessageLink: (value: string, newWindow: boolean, signal?: AbortSignal) =>
+      currentHome.current.openNetworkMessageLink!(value, newWindow, signal) }),
     [binding, live.snapshot, home.state.preferences, navigate]);
   const controller = useAppController(input);
   const settings = () => {

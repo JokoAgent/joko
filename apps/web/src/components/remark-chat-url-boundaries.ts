@@ -1,3 +1,4 @@
+import { parseNetworkMessageLink } from "@joko/contracts";
 import { advanceChatUrlContext, chatUrlEnd, createChatUrlContext, scanChatUrls } from "../chat-url-boundary.js";
 
 interface MarkdownNode {
@@ -19,6 +20,21 @@ export function remarkChatUrlBoundaries(): (tree: MarkdownNode) => void {
       const children: MarkdownNode[] = [];
       for (let index = 0; index < parent.children.length; index += 1) {
         const node = parent.children[index]!;
+        if (node.type === "text" && node.value?.includes("joko://partner-group/")) {
+          let cursor = 0;
+          for (const match of node.value.matchAll(/joko:\/\/partner-group\/[^\s"'<>，。！？；、）】]+/gu)) {
+            const url = match[0].replace(/[.,;:!?)\]}]+$/u, "");
+            if (!parseNetworkMessageLink(url)) continue;
+            if (match.index > cursor) children.push({ type: "text", value: node.value.slice(cursor, match.index) });
+            children.push({ type: "link", url, children: [{ type: "text", value: url }] });
+            cursor = match.index + url.length;
+          }
+          if (cursor) {
+            if (cursor < node.value.length) children.push({ type: "text", value: node.value.slice(cursor) });
+            advanceChatUrlContext(context, node.value);
+            continue;
+          }
+        }
         const child = literalLinkText(node);
         if (child !== undefined && node.url !== undefined) {
           restoreQueryClosers(node, child, parent.children[index + 1]);

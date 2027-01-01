@@ -21,6 +21,14 @@ import {
 } from "../src/deep-link.js";
 
 describe("Desktop public deep links", () => {
+  it("accepts only a bounded public group position without claiming a notification owner", () => {
+    const link = "joko://partner-group/network%3Ajoin%3Aroom?server=node-A&message=reply&sequence=17&thread=root";
+    expect(parseDesktopDeepLink(link)).toEqual({ kind: "networkMessageLink", link });
+    expect(desktopInboundOpenIntentFromArgv(["joko", link], "win32")).toEqual({ kind: "networkMessageLink", link });
+    for (const bad of [link + "&profile=elsewhere", link + "&deviceId=me", link + "&thread=x", link + "#fragment",
+      link.replace("thread=root", "thread=reply"), link.replace("17", "0")]) expect(parseDesktopDeepLink(bad)).toBeUndefined();
+  });
+
   it("accepts the public node identity in a copied Mobile task link without a local profile or address", () => {
     const value = "joko://task/task?message=message&event=event&server=node-A";
     expect(parseDesktopDeepLink(value)).toEqual({ kind: "session", sessionId: "task", messageId: "message", messageEventId: "event", serverId: "node-A" });

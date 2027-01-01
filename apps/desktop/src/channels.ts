@@ -1,4 +1,4 @@
-import { isWallpaperMode, parsePluginWallpaperInput } from "@joko/contracts";
+import { isWallpaperMode, parseNetworkMessageLink, parsePluginWallpaperInput } from "@joko/contracts";
 
 export const DESKTOP_CHANNELS = {
   windowMinimize: "joko:window:minimize",
@@ -472,11 +472,16 @@ export interface DesktopPartnerWindowOwner {
   readonly profileId: string;
   readonly serverId: string;
   readonly conversationId: string;
+  readonly messageLink?: string;
 }
 
 export function isDesktopPartnerWindowOwner(value: unknown): value is DesktopPartnerWindowOwner {
-  return plainRecordWithKeys(value, ["kind", "profileId", "serverId", "conversationId"])
-    && (value.kind === "private" || value.kind === "group")
+  const keys = ["kind", "profileId", "serverId", "conversationId"];
+  if (plainRecordWithKeys(value, [...keys, "messageLink"])) {
+    const link = parseNetworkMessageLink(value.messageLink);
+    if (!link || value.kind !== "group" || value.serverId !== link.serverId || value.conversationId !== link.groupId) return false;
+  } else if (!plainRecordWithKeys(value, keys)) return false;
+  return (value.kind === "private" || value.kind === "group")
     && boundedDragText(value.profileId, 256)
     && boundedDragText(value.serverId, 256)
     && boundedDragText(value.conversationId, 256);
@@ -703,6 +708,7 @@ export interface DesktopDriverNotice {
 
 export type DesktopDeepLinkNavigation =
   | import("@joko/contracts").PartnerNetworkAlertDestination
+  | { readonly kind: "networkMessageLink"; readonly link: string }
   | { readonly kind: 'deviceInvitation'; readonly invitation: string }
   | { readonly kind: 'deviceApproval'; readonly link: string }
   | {

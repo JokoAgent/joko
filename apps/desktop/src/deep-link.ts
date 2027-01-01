@@ -1,5 +1,5 @@
 import { posix, win32 } from "node:path";
-import { parseTaskShareInvitation } from "@joko/contracts";
+import { parseNetworkMessageLink, parseTaskShareInvitation } from "@joko/contracts";
 import { parseDeviceTarget, parseDeviceAuthorizationReview } from '@joko/connection-transport/device-authorization';
 
 import {
@@ -79,6 +79,9 @@ export function parseDesktopDeepLink(value: unknown): ParsedDesktopDeepLink | un
   if (url.protocol !== `${DESKTOP_DEEP_LINK_SCHEME}:` || url.username !== "" || url.password !== "" ||
     url.port !== "" || url.hash !== "") return undefined;
 
+  if (url.hostname === "partner-group") {
+    return parseNetworkMessageLink(value) ? Object.freeze({ kind: "networkMessageLink", link: value }) : undefined;
+  }
   if (url.hostname === "task" || url.hostname === "session") return parseSessionUrl(url);
   if (url.hostname === "settings") return parseSettingsUrl(url);
   if (url.hostname === "focus") return parseFocusUrl(url);
