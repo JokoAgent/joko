@@ -2197,6 +2197,49 @@ describe("Built-in conversation authority and execution", () => {
     expect(reader()).toEqual(before);
   });
 
+  it("keeps group history notification preferences personal, preserving unread, read positions and other members on replay", async () => {
+    const f = await fixture(), { owner, foreign, joined, host, room } = f;
+    await f.network.tick(); await finished(f);
+    const roomId = room.id, target = { roomId, joinId: joined.joinId };
+    const read = async () => (await foreign.snapshot(create(contract.GetPartnerNetworkRequestSchema, target), authority())).room!;
+    const set = (mode: string, expectedRevision: bigint, operationId = crypto.randomUUID(), actorId = "") =>
+      foreign.manage(create(contract.ManagePartnerNetworkRequestSchema,
+        { ...target, operationId, action: "notifications", notificationPreference: { mode, expectedRevision }, actorId }), authority());
+    const send = (text: string, threadRootId = "", mentionAll = false) => host.send(create(contract.SendPartnerNetworkRequestSchema,
+      { roomId, operationId: crypto.randomUUID(), text, threadRootId, mentionAll }), host.selfId);
+    const own = async () => (await owner.getPartnerNetwork({ roomId })).snapshot!.room!;
+    const main = send("Ordinary message"), original = await read();
+    expect(original.notifications).toMatchObject({ mode: "all", revision: 0n, inherited: true, mentioned: false });
+    expect(contract.partnerNetworkAttention(original)).toBe(true);
+    await expect(set("none", 0n, crypto.randomUUID(), room.selfId)).rejects.toMatchObject({ code: Code.InvalidArgument });
+    await expect(set("unrecognized", 0n)).rejects.toMatchObject({ code: Code.InvalidArgument });
+    const once = crypto.randomUUID(), explicit = await set("all", 0n, once);
+    expect(explicit.notifications).toMatchObject({ mode: "all", revision: 1n, inherited: false });
+    expect((await set("all", 0n, once)).readerRevision).toEqual(explicit.readerRevision);
+    await expect(set("mentions", 0n, once)).rejects.toMatchObject({ code: Code.Aborted });
+    await expect(set("mentions", 0n)).rejects.toMatchObject({ code: Code.Aborted });
+    const targeted = await set("mentions", 1n);
+    expect(contract.partnerNetworkAttention(targeted)).toBe(false);
+    expect(targeted).toMatchObject({ revision: original.revision, readSequence: original.readSequence, unread: true });
+    expect((await own()).notifications).toMatchObject({ mode: "all", inherited: true });
+    const reply = send("Everyone here", main.id, true);
+    expect(contract.partnerNetworkAttention(await read())).toBe(true);
+    const muted = await set("none", 2n);
+    expect(muted).toMatchObject({ unread: true, notifications: { mode: "none", revision: 3n, mentioned: true } });
+    expect(contract.partnerNetworkAttention(muted)).toBe(false);
+    expect((await set("all", 0n, once)).notifications).toEqual(muted.notifications);
+    await foreign.manage(create(contract.ManagePartnerNetworkRequestSchema,
+      { ...target, action: "mark-read", operationId: "notification-lane", threadRootId: main.id, throughSequence: reply.sequence }), authority());
+    const after = await read();
+    expect(after).toMatchObject({ unread: true, notifications: { mode: "none", revision: 3n, mentioned: false } });
+    expect(contract.partnerNetworkAttention(await set("all", 3n))).toBe(true);
+    await f.manage("archive");
+    await expect(set("none", 4n)).rejects.toMatchObject({ code: Code.PermissionDenied });
+    await f.manage("restore");
+    await f.manage("remove-member", joined.selfId);
+    await expect(set("all", 0n, once)).rejects.toBeDefined();
+  }, 30_000);
+
   it("limits group history message readers to the current author and the exact main or thread receipt", async () => {
     const f = await fixture(), { owner, host, foreign, joined, room } = f;
     await f.network.tick(); await finished(f);

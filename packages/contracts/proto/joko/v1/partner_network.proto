@@ -198,6 +198,18 @@ message PartnerNetworkRoom {
   // Shared group information, never a private companion instruction.
   string topic = 48;
   string description = 49;
+  // Personal to this membership. Unread remains independent of alert policy.
+  PartnerNetworkNotifications notifications = 50;
+}
+message PartnerNetworkNotifications {
+  string mode = 1; // all, mentions or none
+  bool inherited = 2;
+  uint64 revision = 3;
+  bool mentioned = 4;
+}
+message PartnerNetworkNotificationPreference {
+  string mode = 1;
+  uint64 expected_revision = 2;
 }
 message PartnerNetworkFailurePointer {
   string execution_id = 1;
@@ -494,6 +506,7 @@ message ManagePartnerNetworkRequest {
   PartnerNetworkMessageTarget message_target = 16;
   // mark-mentions-read never advances a main or thread cursor.
   repeated PartnerNetworkMentionRead seen_mentions = 17;
+  PartnerNetworkNotificationPreference notification_preference = 18;
 }
 message ManagePartnerNetworkResponse { PartnerNetworkRoom room = 1; }
 message ReactPartnerNetworkRequest { string operation_id = 1; string room_id = 2; string join_id = 3; string message_id = 4; string emoji = 5; bool add = 6; }
@@ -638,6 +651,7 @@ message PartnerNetworkGuestServiceManagePartnerNetworkRequest {
   PartnerNetworkMessageTarget message_target = 16;
   // mark-mentions-read never advances a main or thread cursor.
   repeated PartnerNetworkMentionRead seen_mentions = 17;
+  PartnerNetworkNotificationPreference notification_preference = 18;
 }
 message PartnerNetworkGuestServiceManagePartnerNetworkResponse { PartnerNetworkRoom room = 1; }
 message PartnerNetworkGuestServiceReactPartnerNetworkRequest { string operation_id = 1; string room_id = 2; string join_id = 3; string message_id = 4; string emoji = 5; bool add = 6; }

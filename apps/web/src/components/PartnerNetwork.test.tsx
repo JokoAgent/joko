@@ -20,7 +20,7 @@ const roots: Root[] = [];
 beforeEach(() => { vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true); vi.stubGlobal("crypto", webcrypto); localStorage.clear();
   Object.defineProperty(navigator, "locks", { configurable: true, value: locks }); });
 afterEach(async () => { await act(async () => { for (const root of roots.splice(0)) root.unmount(); }); document.body.replaceChildren(); localStorage.clear(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
-const room = create(wire.PartnerNetworkRoomSchema, { id: "room", name: "Shared room", hostServerId: "authority", hostOrigin: "https://authority.test", revision: 1n, state: "active", selfId: "human", availability: "available", replyMode: "all", speakingMode: "auto",
+const room = create(wire.PartnerNetworkRoomSchema, { id: "room", name: "Shared room", notifications: { mode: "all", inherited: true }, hostServerId: "authority", hostOrigin: "https://authority.test", revision: 1n, state: "active", selfId: "human", availability: "available", replyMode: "all", speakingMode: "auto",
   members: [{ id: "human", name: "Owner", kind: "human", role: "owner", state: "joined" }, { id: "partner", name: "Nova", kind: "partner", role: "member", state: "joined", ownerId: "human", guestAccess: "chat", accessRevision: 1n }] });
 const t = ((key: string) => key) as Translator;
 function setup() {
@@ -1015,6 +1015,30 @@ describe("Shared conversation UI receipts", () => {
   const issuedLink = (expiresAtMs = 0n) => create(wire.InvitePartnerNetworkResponseSchema, {
     invitation: "joko://conversation/join#issued", link: { id: "original", roomId: room.id, state: "active", reusable: true, expiresAtMs }
   });
+  it("saves group notifications even when choosing the inherited value and restores the current receipt after a conflict", async () => {
+    const f = setup(), current = create(wire.PartnerNetworkRoomSchema, { ...room, notifications: create(wire.PartnerNetworkNotificationsSchema, { mode: "mentions", inherited: true }) });
+    f.api.getPartnerNetwork.mockImplementation(async () => create(wire.GetPartnerNetworkResponseSchema, { snapshot: { room: current } }));
+    f.api.managePartnerNetwork.mockImplementationOnce(async () => {
+      current.notifications = create(wire.PartnerNetworkNotificationsSchema, { mode: "mentions", revision: 1n });
+      return create(wire.ManagePartnerNetworkResponseSchema, { room: current });
+    }).mockRejectedValueOnce(new Error("conflict"));
+    const view = await mount(<PartnerNetworkPage controller={f.controller} route="network:host:room" t={t} onOpenNavigation={() => {}} />);
+    await act(async () => { button("Group settings", view.element).click(); await settle(); });
+    const select = document.querySelector<HTMLSelectElement>('select[aria-label="Group notifications"]')!;
+    const choose = (mode: string) => act(async () => {
+      select.value = mode; select.dispatchEvent(new Event("change", { bubbles: true })); await settle();
+    });
+    expect(select.value).toBe("");
+    expect(select.selectedOptions[0]!.textContent).toContain("Group default");
+    await choose("mentions");
+    expect(f.api.managePartnerNetwork).toHaveBeenCalledWith(expect.objectContaining({ action: "notifications", expectedRevision: 0n,
+      notificationPreference: { mode: "mentions", expectedRevision: 0n } }), expect.anything());
+    expect(select.value).toBe("mentions");
+    await choose("none");
+    expect(select.value).toBe("mentions");
+    expect(document.body.textContent).toContain("Notification setting wasn’t saved");
+  });
+
   it("opens message readers for the author's own message, retries a failed query and keeps the original timeline", async () => {
     const f = setup();
     let fail = true;

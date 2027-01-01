@@ -12,6 +12,7 @@ export interface NetworkActor {
   id: string; kind: "human" | "partner"; name: string; ownerId: string; homeServerId: string; partnerId: string;
   role: "owner" | "admin" | "member"; state: "joined" | "left" | "removed";
   guestAccess: "none" | "chat" | "read-only-project" | "auto" | "tools"; accessRevision: number; description: string; nickname: string;
+  notifications?: { mode: "all" | "mentions" | "none"; revision: number };
   credentialDigest: string; joinedAfter: number; readSequence: number; readerRevision: number; unreadSequence: number; removedFromList: boolean;
   guestRequests?: NetworkGuestRequests;
   guestReplyCount?: number;
@@ -254,6 +255,8 @@ export class PartnerNetworkStore {
           && validIdleGuestReplyLimit(member.guestRequests.idleReplyLimit))
         && (member.avatarSha256 === undefined || member.state === "joined" && /^[a-f0-9]{64}$/u.test(member.avatarSha256))
         && validIdleGuestReplyLimit(member.guestReplyCount)
+        && (member.notifications === undefined || member.kind === "human" && ["all", "mentions", "none"].includes(member.notifications.mode)
+          && Number.isSafeInteger(member.notifications.revision) && member.notifications.revision >= 1)
         && Number.isSafeInteger(member.joinedAfter) && member.joinedAfter >= 0 && member.joinedAfter <= room.latestSequence
         && Number.isSafeInteger(member.readerRevision) && member.readerRevision >= 0
         && Number.isSafeInteger(member.readSequence) && member.readSequence >= 0 && Number.isSafeInteger(member.unreadSequence) && member.unreadSequence >= 0
@@ -841,8 +844,15 @@ export class PartnerNetworkStore {
   }
   reader(roomId: string, actorId: string, threadRootId: string): NetworkReader {
     const { actor } = this.assertJoined(roomId, actorId);
+    return this.#reader(roomId, actor, threadRootId);
+  }
+  #readerKey(actor: NetworkActor, threadRootId: string) {
+    return `read:${networkHash([actor.id, actor.credentialDigest, threadRootId])}`;
+  }
+  #reader(roomId: string, actor: NetworkActor, threadRootId: string): NetworkReader {
+    const actorId = actor.id;
     if (!threadRootId) return { format: 1, actorId, threadRootId, readSequence: actor.readSequence, following: false };
-    const value = this.#get<NetworkReader>(roomId, `read:${networkHash([actorId, threadRootId])}`);
+    const value = this.#get<NetworkReader>(roomId, this.#readerKey(actor, threadRootId));
     if (value && (value.format !== 1 || value.actorId !== actorId || value.threadRootId !== threadRootId || !Number.isSafeInteger(value.readSequence)
       || value.readSequence < 0 || typeof value.following !== "boolean")) throw new PartnerNetworkStoreError("invalid");
     return value ?? { format: 1, actorId, threadRootId, readSequence: 0, following: false };
@@ -864,20 +874,45 @@ export class PartnerNetworkStore {
     if (input.action === "follow-thread") {
       if (typeof input.following !== "boolean") throw new PartnerNetworkStoreError("invalid");
       // A follow toggle restates the reader position; it never marks unseen replies read.
-      this.#put(room.id, `read:${networkHash([actor.id, rootId])}`, { ...reader, following: input.following }); return;
+      this.#put(room.id, this.#readerKey(actor, rootId), { ...reader, following: input.following }); return;
     }
     const messages = this.messages(room.id);
     if (through > 0 && !messages.some(message => message.sequence === through && (message.id === rootId || message.threadRootId === rootId))) throw new PartnerNetworkStoreError("invalid");
     if (through > reader.readSequence) {
       this.#recordRange(room, actor, messages, rootId, reader.readSequence, through);
-      this.#put(room.id, `read:${networkHash([actor.id, rootId])}`, { ...reader, readSequence: through });
+      this.#put(room.id, this.#readerKey(actor, rootId), { ...reader, readSequence: through });
       actor.readerRevision++;
     }
   }
-  hasUnread(roomId: string, actorId: string): boolean {
-    this.assertJoined(roomId, actorId);
-    return this.messages(roomId).some(message => !message.deleted && message.authorId !== actorId && message.kind !== "member-joined"
-      && message.sequence > this.reader(roomId, actorId, message.threadRootId).readSequence);
+  setNotifications(roomId: string, actorId: string, operationId: string, mode: string, expectedRevision: number): NetworkRoom {
+    const { room, actor } = this.assertJoined(roomId, actorId);
+    this.#active(room);
+    if (mode !== "all" && mode !== "mentions" && mode !== "none") throw new PartnerNetworkStoreError("invalid");
+    this.operation(roomId, actorId, operationId, { action: "notifications", mode, expectedRevision,
+      membership: networkHash([actor.id, actor.credentialDigest]) }, () => {
+      if ((actor.notifications?.revision ?? 0) !== expectedRevision) throw new PartnerNetworkStoreError("changed");
+      if (actor.notifications?.mode !== mode) {
+        actor.notifications = { mode, revision: expectedRevision + 1 };
+        actor.readerRevision++;
+        this.#put("host", `room:${roomId}`, room);
+      }
+      return true;
+    });
+    return this.get(roomId);
+  }
+  unreadState(roomId: string, actorId: string) {
+    const { actor } = this.assertJoined(roomId, actorId), readers = new Map<string, NetworkReader>();
+    let unread = false, mentioned = false;
+    for (const message of this.messages(roomId)) {
+      if (message.deleted || message.authorId === actorId || message.kind === "member-joined" || message.sequence <= actor.joinedAfter) continue;
+      const root = message.threadRootId;
+      let reader = readers.get(root);
+      if (!reader) { reader = this.#reader(roomId, actor, root); readers.set(root, reader); }
+      if (message.sequence <= reader.readSequence) continue;
+      unread = true;
+      if (message.mentions.includes(actorId)) { mentioned = true; break; }
+    }
+    return { unread, mentioned };
   }
   message(roomId: string, messageId: string): NetworkMessage { const value = this.#get<NetworkMessage>(roomId, `message:${networkIdentity(messageId)}`); if (!value) throw new PartnerNetworkStoreError("not_found"); return clone(value); }
   #append(room: NetworkRoom, message: Omit<NetworkMessage, "id" | "sequence" | "createdAt" | "reactions" | "deleted" | "revision">): NetworkMessage {

@@ -235,6 +235,7 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
   const textEdit = !roomSignal.aborted ? contract.currentPartnerNetworkTextDraft(textDraft, room, messages) : undefined;
   useEffect(() => { if (textDraft && !textEdit) setTextDraft(undefined); }, [textDraft, textEdit]);
   const [topicEdit, setTopicEdit] = useState<contract.PartnerNetworkTopicRename>();
+  const [failedNotification, setFailedNotification] = useState<string>();
   const [profileDraft, setProfileDraft] = useState<contract.PartnerNetworkProfileEdit>();
   const profileEdit = members ? contract.currentPartnerNetworkProfileEdit(profileDraft, room) : undefined;
   useEffect(() => { if (profileDraft && !profileEdit) setProfileDraft(undefined); }, [profileDraft, profileEdit]);
@@ -376,7 +377,7 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
       entryTarget.current = { id: restore.id, offset: restore.offset, attempts: 0 };
     }
     setVisibleNotices([]); setFailureFocus(focus); focusRetries.current = 0;
-    setBusy(false); setError(undefined); setDenied(false); setMembers(false); setImage(undefined); setNicknames({}); setOwned([]);
+    setBusy(false); setError(undefined); setFailedNotification(undefined); setDenied(false); setMembers(false); setImage(undefined); setNicknames({}); setOwned([]);
     setCaret(undefined); setMemberQuery("");
     setReactionPicker("");
     setSnapshot(undefined); setMessages([]); setSelected(next); setLocalTasks([]); setTasksOpen(false);
@@ -491,6 +492,9 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
     avatar?: { value: contract.PartnerGroupAvatarSelection["value"]; signal: AbortSignal }) => {
     if (!api || !target || !room || busy || roomSignal.aborted) return;
     const type = typeof command === "string" ? command : command.action;
+    const preference = type === "notifications" ? contract.networkNotificationChange(room, value) : undefined;
+    if (type === "notifications" && !preference) return;
+    if (preference) setFailedNotification(undefined);
     const profileChange = type === "update-profile" ? profileEdit : undefined;
     if (type === "update-profile" && (!profileChange || !profileChange.profile.name.trim() || profileChange.expectedRevision !== room.revision)) return;
     const edit = type === "rename-topic" ? rename : undefined;
@@ -498,10 +502,11 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
     setBusy(true);
     const signal = avatar ? AbortSignal.any([roomSignal, avatar.signal]) : roomSignal;
     try { const response = await api.managePartnerNetwork({ ...target, operationId: randomUUID(), expectedRevision: room.revision, action: type, actorId, value, guestRequests,
-      ...(typeof command !== "string" && command),
+      ...preference, ...(typeof command !== "string" && command),
       ...(profileChange && { profile: profileChange.profile, expectedRevision: profileChange.expectedRevision, operationId: profileChange.operationId }),
       avatarSelection: avatar ? { value: avatar.value } : undefined, ...(["continue", "stop"].includes(type) ? { threadRootId: thread } : {}),
       ...(edit ? { threadRootId: edit.threadRootId, operationId: edit.operationId, expectedRevision: edit.expectedRevision, value: renamedTitle } : {}) }, { signal });
+      if (preference && response.room?.notifications?.mode !== value) throw new Error();
       if (!roomSignal.aborted && response.room) {
         if (type === "edit-message") setTextDraft(current => current?.attempt === command ? undefined : current);
         if (profileChange) setProfileDraft(current => current === profileChange ? undefined : current);
@@ -520,6 +525,11 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
     catch (reason) {
       if (avatar) throw reason;
       if (!signal.aborted) {
+        if (preference) {
+          await load();
+          if (!signal.aborted) setFailedNotification(value);
+          return;
+        }
         if (edit && contract.partnerMutationWasRejected(reason)) setTopicEdit(undefined);
         if (type === "edit-message" && contract.partnerMutationWasRejected(reason)) await load();
         setError(failure(reason));
@@ -1088,7 +1098,7 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
           <Pressable accessibilityRole="button" testID={item.joinId ? undefined : `partnerNetwork.hosted.${item.id}`}
             onPress={() => selectRoom(item)} style={styles.roomRowMain}>
             {item.avatarSha256 && picture(item)}<View style={styles.roomRowText}>
-            <Text style={[styles.title, { color: colors.ink }]}>{item.name}{pinned ? ` · ${mobileMessage(locale, "common.pinned")}` : ""}{item.unread ? ` · ${m.unread}` : ""}</Text>
+            <Text style={[styles.title, { color: colors.ink }]}>{item.name}{pinned ? ` · ${mobileMessage(locale, "common.pinned")}` : ""}{contract.partnerNetworkAttention(item) ? ` · ${m.unread}` : ""}</Text>
             <Text style={{ color: colors.muted }}>{item.availability === "denied" ? m.denied : item.state === "archived" ? m.archived : item.state === "dissolved" ? m.dissolved : item.members.filter(actor => actor.state === "joined").map(actor => contract.partnerNetworkActorName(actor, item)).join(" · ")}</Text></View>
           </Pressable>
           {(item.state === "active" || pinned) && button(mobileMessage(locale, pinned ? "common.unpin" : "common.pin"), () => {
@@ -1396,6 +1406,22 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
         {profileChanged && <Text accessibilityRole="alert" style={{ color: colors.ink }}>{m.profileChanged}</Text>}
         {profileEdit && button(profileChanged ? m.reloadProfile : m.cancel, () => setProfileDraft(undefined), busy)}
         {admin && button(m.save, () => { void action("update-profile"); }, !canEditProfile || !profileEdit || !profileFields.name.trim())}
+      </>}
+      {self?.state === "joined" && room?.notifications && <>
+        <Text style={{ color: colors.ink, fontWeight: "600" }}>{m.groupNotifications}</Text>
+        <Text style={{ color: colors.muted }}>{contract.networkNotificationLabel(room.notifications.mode, m)}
+          {room.notifications.inherited && ` · ${m.notifyInherited}`}</Text>
+        <View style={styles.actions}>{contract.networkNotificationModes.map(mode => {
+          const selected = !room.notifications!.inherited && mode === room.notifications!.mode;
+          const disabled = busy || selected || !foreground || room.state !== "active" || room.availability !== "available";
+          return <Pressable key={mode} accessibilityRole="button" disabled={disabled} accessibilityState={{ selected, disabled }}
+            style={[styles.button, { borderColor: selected ? colors.accent : colors.border }]} onPress={() => void action("notifications", "", mode)}>
+            <Text style={{ color: colors.ink }}>{contract.networkNotificationLabel(mode, m)}</Text>
+          </Pressable>;
+        })}</View>
+        <Text style={{ color: colors.muted }}>{contract.networkNotificationHint(room.notifications.mode, m)}</Text>
+        {failedNotification && (room.notifications.inherited || room.notifications.mode !== failedNotification)
+          && <Text accessibilityRole="alert" style={{ color: colors.negative }}>{m.notifyFailed}</Text>}
       </>}
       {admin && room?.state === "active" && !!room.chatMode && <>
         <Text style={{ color: colors.ink }}>{m.chatMode}</Text>

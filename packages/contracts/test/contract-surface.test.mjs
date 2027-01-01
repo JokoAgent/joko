@@ -1906,6 +1906,33 @@ test("local model migration distinguishes absent, explicitly empty and localized
   assert.deepEqual(roundTrip({ values }).descriptions.values, values);
 });
 
+test("group notifications carry only the personal revision and filter attention without clearing unread", () => {
+  const room = create(contract.PartnerNetworkRoomSchema, { id: "original", selfId: "reader", state: "active", revision: 14n,
+    availability: "available", unread: true, notifications: { mode: "mentions", revision: 2n, inherited: true },
+    members: [{ id: "reader", kind: "human", state: "joined" }] });
+  assert.equal(contract.partnerNetworkAttention(room), false);
+  room.notifications.mentioned = true;
+  assert.equal(contract.partnerNetworkAttention(room), true);
+  const preference = contract.networkNotificationChange(room, "mentions");
+  const encoded = toBinary(contract.ManagePartnerNetworkRequestSchema,
+    create(contract.ManagePartnerNetworkRequestSchema, { roomId: room.id, action: "notifications", ...preference }));
+  const wire = fromBinary(contract.PartnerNetworkGuestServiceManagePartnerNetworkRequestSchema, encoded);
+  assert.equal(wire.expectedRevision, 0n);
+  assert.equal(wire.notificationPreference.expectedRevision, 2n);
+  assert.equal(wire.notificationPreference.mode, "mentions");
+  room.notifications.inherited = false;
+  assert.equal(contract.networkNotificationChange(room, "mentions"), undefined);
+  room.notifications.mode = "none";
+  assert.equal(contract.partnerNetworkAttention(room), false);
+  assert.equal(room.unread, true);
+  room.notifications.mode = "all";
+  assert.equal(contract.partnerNetworkAttention(room), true);
+  room.availability = "denied";
+  assert.equal(contract.partnerNetworkAttention(room), false);
+  assert.equal(contract.networkNotificationChange(room, "none"), undefined);
+  assert.equal(contract.partnerNetworkDirectoryRoom(room).notifications, undefined);
+});
+
 test("message readers keep the current author and reject leaked lists, stale rooms and late confirmations", async () => {
   const room = create(contract.PartnerNetworkRoomSchema, { id: "original", joinId: "joined", selfId: "sender",
     hostServerId: "host", availability: "available", state: "active", revision: 3n, members: [{ id: "sender", kind: "human", state: "joined" }] });

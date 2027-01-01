@@ -110,8 +110,13 @@ export class PartnerNetworkHost {
   #origin(): string { return contract.taskShareOrigin(typeof this.options.origin === "string" ? this.options.origin : this.options.origin()); }
   #room(room: NetworkRoom, selfId: string, joinId = ""): contract.PartnerNetworkRoom {
     const result = networkRoom({ ...room, hostOrigin: this.#origin() }, selfId, joinId);
-    if (room.members.some(actor => actor.id === selfId && actor.state === "joined" && actor.kind === "human")) {
-      result.unread = this.storage.hasUnread(room.id, selfId);
+    const viewer = room.members.find(actor => actor.id === selfId && actor.state === "joined" && actor.kind === "human");
+    if (viewer) {
+      const { unread, mentioned } = this.storage.unreadState(room.id, selfId);
+      result.unread = unread;
+      if (room.state !== "dissolved") result.notifications = create(contract.PartnerNetworkNotificationsSchema, {
+        mode: viewer.notifications?.mode ?? "all", inherited: !viewer.notifications, revision: BigInt(viewer.notifications?.revision ?? 0), mentioned
+      });
       if (room.state === "active") result.pendingFailures = pendingNetworkFailures(this.storage, room.id, selfId);
       if (result.pendingFailures.length) result.unread = true;
     }
@@ -329,6 +334,13 @@ export class PartnerNetworkHost {
     if (request.action === "rename-topic" && request.partner) throw new PartnerNetworkStoreError("invalid");
     if (request.guestRequests !== undefined && request.action !== "set-guest-requests") throw new PartnerNetworkStoreError("invalid");
     if ((request.avatarSelection !== undefined) !== (request.action === "group-avatar" || request.action === "member-avatar")) throw new PartnerNetworkStoreError("invalid");
+    if ((request.action === "notifications") !== !!request.notificationPreference) throw new PartnerNetworkStoreError("invalid");
+    if (request.notificationPreference) {
+      if (request.actorId || request.throughSequence || request.value || request.following !== undefined || request.seenFailures.length
+        || request.seenMentions.length || request.threadRootId || request.partner || request.expectedRevision) throw new PartnerNetworkStoreError("invalid");
+      const { mode, expectedRevision } = request.notificationPreference;
+      return this.#room(this.storage.setNotifications(request.roomId, actorId, request.operationId, mode, networkInteger(expectedRevision)), actorId);
+    }
     if (request.action === "mark-mentions-read") {
       if (request.actorId || request.throughSequence || request.value || request.following !== undefined || request.seenFailures.length
         || request.threadRootId || request.partner || request.expectedRevision) throw new PartnerNetworkStoreError("invalid");

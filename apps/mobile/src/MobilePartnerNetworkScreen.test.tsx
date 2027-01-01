@@ -1192,6 +1192,26 @@ it("acknowledges personal mentions only after the actual mobile cell stays 60 pe
   } finally { vi.useRealTimers(); }
 });
 
+it("keeps group notifications personal and restores the mobile choice after a rejected save", async () => {
+  const f = fixture();
+  f.room.availability = "available";
+  f.room.notifications = create(contract.PartnerNetworkNotificationsSchema, { mode: "all", inherited: true });
+  f.manage.mockImplementationOnce(async () => {
+    f.room.notifications = create(contract.PartnerNetworkNotificationsSchema, { mode: "none", revision: 1n });
+    return create(contract.ManagePartnerNetworkResponseSchema, { room: f.room });
+  }).mockRejectedValueOnce(new Error("rejected"));
+  await mount(f); await click("Shared room"); await click("Group settings");
+  expect(document.body.textContent).toContain("All messages · Group default");
+  await click("Mute group");
+  expect(f.manage).toHaveBeenCalledWith(expect.objectContaining({ action: "notifications", expectedRevision: 0n,
+    notificationPreference: { mode: "none", expectedRevision: 0n } }), expect.anything());
+  expect(document.body.textContent).toContain("Silence notifications for this group");
+  await click("Mentions only");
+  expect(f.manage).toHaveBeenCalledWith(expect.objectContaining({ notificationPreference: { mode: "mentions", expectedRevision: 1n } }), expect.anything());
+  expect(document.body.textContent).toContain("Notification setting wasn’t saved");
+  expect(document.body.textContent).toContain("Silence notifications for this group");
+});
+
 it("keeps mobile message readers on the exact message and distinguishes sent from a restricted list", async () => {
   const f = fixture();
   f.room.availability = "available";
