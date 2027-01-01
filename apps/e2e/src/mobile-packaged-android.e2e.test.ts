@@ -1197,6 +1197,7 @@ async function runNativeScenario(): Promise<void> {
   const deviceId = mobileDevices[0]!.id, connectionId = mobileConnections[0]!.id;
   let photoGroups: ReturnType<typeof provisionNativeGroupPhotos> | undefined;
   const groups = () => photoGroups ??= provisionNativeGroupPhotos(manager, profile.id);
+  let inspectOfflineCreation: ((stage: string) => void) | undefined;
   const proofs = [
     ["imported history", verifyImportedHistory],
     ["protected Workspace PDF", () => verifyAndroidProtectedPdf(current, sessionId)],
@@ -1204,7 +1205,8 @@ async function runNativeScenario(): Promise<void> {
     ["unsaved Automation draft", () => verifyAndroidAutomationDraft(manager)],
     ["wallpaper appearance", () => verifyAndroidReadingAppearance(current, manager, profile.id)],
     ["runtime handoff", () => verifyAndroidRuntimeHandoff(current, manager, profile.id)],
-    ["offline task creation", () => verifyAndroidOfflineCreation(current, manager, profile.id, projectLabel, deviceId, connectionId)],
+    ["offline task creation", () => verifyAndroidOfflineCreation(current, manager, profile.id, projectLabel, deviceId, connectionId,
+      inspect => { inspectOfflineCreation = inspect; })],
     ["original group photos", () => verifyAndroidGroupPhotos(current, manager, groups, connectionId)],
     ["original group HTML", () => verifyAndroidGroupHtml(current, manager, groups, connectionId)],
     ["Android paired notifications", () => verifyAndroidDirectDelivery(current, manager, profile.id, connectionId)],
@@ -1230,6 +1232,9 @@ async function runNativeScenario(): Promise<void> {
       // Preserve the actual failing checkpoint even if a later proof exhausts
       // the outer job budget. Do not log account, password or input text.
       const failedStep = activeStep?.name;
+      if (failedStep === "restore-offline-task-creation" || failedStep === "update-local-group-photo" || failedStep === "update-network-group-photo") {
+        inspectOfflineCreation?.(failedStep);
+      }
       console.info(JSON.stringify({ phase: "android-proof-failure", label, step: failedStep,
         actions: activeStep?.actions.map(action => action.type), error: error instanceof Error ? error.name : "unknown" }));
       if (failedStep === "android-background-notification") {
@@ -1237,6 +1242,7 @@ async function runNativeScenario(): Promise<void> {
         await adb("shell", "cmd", "statusbar", "collapse").catch(() => undefined);
       }
       if (failedStep === "open-imported-history") await screenshot("cross-project-import-error").catch(() => undefined);
+      if (failedStep === "restore-offline-task-creation" && inspectOfflineCreation) await screenshot("offline-creation-error").catch(() => undefined);
       if (failedStep === "settle-restored-input") await screenshot("settled-input-error").catch(() => undefined);
       if (failedStep === "update-local-group-photo" || failedStep === "update-network-group-photo")
         await screenshot("group-settings-error").catch(() => undefined);
@@ -2639,7 +2645,7 @@ async function verifyAndroidRuntimeHandoff(current: OrchestratorE2eFixture, mana
 }
 
 async function verifyAndroidOfflineCreation(current: OrchestratorE2eFixture, manager: PairedClient, backendId: string,
-  projectLabel: string, deviceId: string, connectionId: string): Promise<void> {
+  projectLabel: string, deviceId: string, connectionId: string, observe: (inspect: (stage: string) => void) => void): Promise<void> {
   await beginStep("restore-offline-task-creation");
   const port = reversedPort!, targetId = current.targetId(backendId);
   const title = "Retained native offline task", text = "Keep the original offline sextant message";
@@ -2756,7 +2762,27 @@ async function verifyAndroidOfflineCreation(current: OrchestratorE2eFixture, man
   if (retry) await interaction("tap", () => tapNode(retry));
   const [created] = await waitFor(task, tasks => tasks.length === 1, "the original queued mobile creation", 40_000);
   const store = current.application.store;
-  const queued = await waitFor(async () => store.listQueueItems({ sessionId: created!.sessionId }), items => items.length === 1,
+  // An input arriving after the creation deadline can also change the next
+  // proof's Run inventory. Correlate that Run without replaying or excusing it.
+  const createdAt = Date.now(), sessionId = created!.sessionId;
+  observe(stage => {
+    try {
+      const queued = store.listQueueItems({ sessionId });
+      const first = queued.filter(row => row.body.text === text && row.operationId.endsWith("-first-input"));
+      const samePairing = first.filter(row => {
+        const input = store.getOperation(row.operationId);
+        const creation = store.getOperation(row.operationId.slice(0, -"-first-input".length));
+        return input?.connectionId === connectionId && creation?.connectionId === connectionId
+          && input.status === "completed" && creation.status === "completed";
+      });
+      console.info(JSON.stringify({ phase: "android-offline-creation-observation", stage, elapsedMs: Date.now() - createdAt,
+        queued: queued.length, matchingInputs: first.length, confirmedInputs: samePairing.length,
+        originalRuns: store.listRuns({ sessionId }).map(run => run.descriptor.id),
+        confirmedRuns: samePairing.map(row => row.runId),
+        dispatches: current.adapter(backendId).sendCalls.filter(input => input.text === text).length }));
+    } catch { console.info(JSON.stringify({ phase: "android-offline-creation-observation", stage, unavailable: true })); }
+  });
+  const queued = await waitFor(async () => store.listQueueItems({ sessionId }), items => items.length === 1,
     "the first input on the original project");
   const operationId = queued[0]!.operationId;
   expect(queued[0]!.body.text).toBe(text);
