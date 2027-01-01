@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
 import { act, createRef } from "react";
+import { locks } from "node:worker_threads";
 import { createRoot, type Root } from "react-dom/client";
 import Sortable, { type SortableEvent } from "sortablejs";
 import { afterEach, beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
@@ -251,6 +252,63 @@ describe("Sidebar organizer display controls", () => {
     expect(onNavigate).toHaveBeenCalledTimes(1);
     expect(view.container.querySelector(".sidebar-partner-tasks [data-session-id]")).toBeNull();
     expect(view.container.querySelectorAll('[data-session-id="assistant-work"]')).toHaveLength(1);
+  });
+
+  it("keeps local Partner hiding on Home and remote hiding on this device, including same IDs and an empty roster", async () => {
+    Object.defineProperty(navigator, "locks", { configurable: true, value: locks });
+    onTestFinished(() => { Reflect.deleteProperty(navigator, "locks"); });
+    const active = activeProfileMachineControl("local"), local = active.activeProfile!;
+    const peer = { id: "peer", deviceId: "other", serverId: "studio", name: "Studio", origin: "https://studio.example" };
+    const machineControl = { ...active, profiles: [local, peer], presenceByProfile: { local: "current", peer: "online" } as const };
+    const snapshot = { ...scheduleSnapshot([]), generation: 1n };
+    const row = { id: "same", revision: 3n, displayName: "Alex", description: "", pinnedAt: 400, activityAt: 100,
+      avatar: "mint-crane", lifecycle: "active", initializationState: "ready", unreadReplyCount: 0 };
+    const sources = machineControl.profiles.map(profile => ({
+      key: partnerSourceKey(profile), profileId: profile.id, name: profile.name, epoch: 5, status: "online",
+      rows: [{ ...row, hiddenAt: profile.id === peer.id ? 500 : undefined }]
+    }));
+    const setPartnerHidden = vi.fn(async (_id: string, _version: bigint, hide: boolean) => {
+      sources[0]!.rows[0]!.hiddenAt = hide ? 600 : undefined;
+    });
+    const controller = { state: { ready: true, connectionState: "connected", connectionGeneration: 1, activeProfile: local,
+      profiles: machineControl.profiles, route: { kind: "session", partnerId: row.id }, snapshot, partnerSources: sources },
+      setPartnerHidden, refreshPartnerSource: vi.fn(), navigate: vi.fn(), readSourcePartnerTasks: vi.fn(), openSourcePartnerTask: vi.fn() } as unknown as AppController;
+    const preferences = DEFAULT_UI_PREFERENCES.sidebarDisplayPreferences;
+    const view = await renderSidebar(preferences, vi.fn(), { snapshot, machineControl, partnerController: controller,
+      t: (key, values) => translate("en", key, values) });
+    const find = (profileId: string) => view.container.querySelector<HTMLButtonElement>(`[data-machine-profile="${profileId}"] .partner-group-directory-row`);
+    const press = async (label: string) => {
+      const target = [...document.querySelectorAll("button")].find(element =>
+        element.textContent === label || element.getAttribute("aria-label") === label);
+      await act(async () => { required(target ?? null).click(); await new Promise(resolve => setTimeout(resolve, 10)); });
+    };
+    const hide = async (profileId: string) => {
+      await act(async () => { required(find(profileId)).dispatchEvent(new MouseEvent("contextmenu", { bubbles: true })); });
+      await press("Hide from sidebar");
+      await view.rerender(preferences);
+      expect(find(profileId)).toBeNull();
+    };
+    await hide(peer.id);
+    expect(setPartnerHidden).not.toHaveBeenCalled();
+    expect(controller.navigate).not.toHaveBeenCalled();
+    expect(find(local.id)).not.toBeNull();
+    const key = "joko.hidden-remote-partners.v1:" + partnerSourceKey(local);
+    expect(JSON.parse(localStorage.getItem(key)!)).toEqual([JSON.stringify([partnerSourceKey(peer), row.id])]);
+    await hide(local.id);
+    expect(setPartnerHidden).toHaveBeenCalledExactlyOnceWith("same", 3n, true, expect.any(AbortSignal));
+    expect(controller.refreshPartnerSource).toHaveBeenCalledWith(partnerSourceKey(local));
+    expect(controller.navigate).toHaveBeenCalledExactlyOnceWith({ kind: "partners" });
+    await press("Hidden partners");
+    await press("Show Alex in the sidebar · Local");
+    await view.rerender(preferences);
+    expect(required(find(local.id)).querySelector(".sidebar-partner-pin")).not.toBeNull();
+    expect(find(peer.id)).toBeNull();
+    await press("Show Alex in the sidebar · Studio");
+    expect(find(peer.id)).not.toBeNull();
+    expect(document.querySelector('[role="dialog"]')).toBeNull();
+    expect(setPartnerHidden).toHaveBeenCalledTimes(2);
+    expect(setPartnerHidden).toHaveBeenLastCalledWith("same", 3n, false, expect.any(AbortSignal));
+    expect(JSON.parse(localStorage.getItem(key)!)).toEqual([]);
   });
 
   it.each([false, true])("pins the original Partner and activates the newer peer ahead of the same local ID (desktop %s)", async desktop => {

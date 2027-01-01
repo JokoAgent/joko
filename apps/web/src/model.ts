@@ -779,6 +779,7 @@ export interface PartnerDirectoryView {
 
 export interface PartnerProfileView {
   readonly pinnedAt?: number;
+  readonly hiddenAt?: number;
   readonly id: string;
   readonly revision: bigint;
   readonly profileVersion: bigint;
@@ -7914,6 +7915,7 @@ export interface OperationApi extends VoiceDictionaryPeerApi, PersonalDevelopmen
   retirePartnerCreation(requestId: string, signal?: AbortSignal): Promise<{ readonly directory: PartnerDirectoryView; readonly partner?: PartnerProfileView }>;
   updatePartner(partnerId: string, expectedRevision: bigint, patch: PartnerPatchView, signal?: AbortSignal): Promise<PartnerMutationView>;
   setPartnerPinned(partnerId: string, expectedRevision: bigint, pinned: boolean, signal?: AbortSignal): Promise<PartnerMutationView>;
+  setPartnerHidden(partnerId: string, expectedRevision: bigint, hidden: boolean, signal?: AbortSignal): Promise<PartnerMutationView>;
   setPartnerLifecycle(partnerId: string, expectedRevision: bigint, lifecycle: PartnerLifecycleView, signal?: AbortSignal): Promise<PartnerMutationView>;
   deletePartner(requestId: string, partnerId: string, expectedRevision: bigint, confirmName: string, signal?: AbortSignal): Promise<import("@joko/contracts").PartnerDeletionView>;
   getPartnerDeletion(requestId: string, signal?: AbortSignal): Promise<import("@joko/contracts").PartnerDeletionResult>;

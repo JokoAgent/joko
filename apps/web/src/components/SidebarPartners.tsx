@@ -1,4 +1,4 @@
-import { ChevronDown, ChevronRight, MessageSquare, Pin, Users } from "lucide-react";
+import { ChevronDown, ChevronRight, EyeOff, MessageSquare, Pin, Users } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type JSX, type ReactNode } from "react";
 import { confirmPartnerGlanceTask, partnerAutonomyMessages, partnerTaskGroups, readPartnerGlance, readPartnerTaskRows,
   samePartnerGlanceTask, type PartnerGlanceRow, type PartnerTaskMember } from "@joko/contracts";
@@ -17,6 +17,7 @@ import { PartnerAvatar, PartnerAvatarProvider } from "./PartnerAvatar.js";
 import { partnerListAttentionOnly, partnerListShowsIcons, SidebarConversationList, SidebarPartnerHeader, useGroupListView, useSidebarGroupsPresent } from "./SidebarPartnerView.js";
 import type { Translator } from "./types.js";
 import { IconButton } from "./ui.js";
+import { HiddenPartners, usePartnerVisibility } from "./PartnerVisibility.js";
 import { usePartnerDocumentForeground } from "./use-partner-working-status.js";
 
 const COLLAPSED_TASKS = 4;
@@ -35,7 +36,8 @@ export function useSidebarPartners(controller: AppController | undefined, list: 
   const remoteAvailable = !!controller?.readSourcePartnerTasks && !!controller.openSourcePartnerTask;
   const profiles = new Map((state?.profiles ?? []).map(profile => [partnerSourceKey(profile), profile]));
   if (activeKey && activeProfile) profiles.set(activeKey, activeProfile);
-  const entries = owner ? (state?.partnerSources ?? []).flatMap(source => {
+  const visibility = usePartnerVisibility(owner ? controller : undefined);
+  const allEntries = owner ? (state?.partnerSources ?? []).flatMap(source => {
     const profile = profiles.get(source.key);
     const local = source.key === activeKey;
     if (!profile || !local && !remoteAvailable || selection !== "all" && !selection.includes(profile.id)
@@ -55,6 +57,9 @@ export function useSidebarPartners(controller: AppController | undefined, list: 
     return [...partners, ...rooms];
   }).sort((left, right) => (right.row?.pinnedAt ?? 0) - (left.row?.pinnedAt ?? 0)
     || Number(right.local) - Number(left.local)) : [];
+  const hidden = allEntries.flatMap(entry => entry.row && visibility.hidden(entry.source, entry.row)
+    ? [{ source: entry.source, row: entry.row }] : []);
+  const entries = allEntries.filter(entry => !entry.row || !visibility.hidden(entry.source, entry.row));
   const api = useMemo(() => {
     if (owner === undefined) return undefined;
     try { return controllerRef.current?.partnerAutonomyApi?.(owner); } catch { return undefined; }
@@ -162,7 +167,7 @@ export function useSidebarPartners(controller: AppController | undefined, list: 
     setPage(undefined); setFailed(undefined);
     setExpansion(selected?.key === entryKey ? undefined : { owner, entryKey, showAll: false });
   };
-  return { owner, entries, active, visible, localAvailable: api !== undefined, selected, displayed, preview, confirm, toggle,
+  return { owner, entries, active, visible, hidden, visibility, localAvailable: api !== undefined, selected, displayed, preview, confirm, toggle,
     channel, channelApi: local ? api : page?.channels,
     toggleChannel: (id: string) => { opening.current?.abort(); setChannel(current => current === id ? undefined : id); },
     remoteGeneration: page?.key === key ? page?.remote?.generation : undefined,
@@ -187,7 +192,7 @@ export function SidebarPartners({ controller, navigation, list, change, t, onClo
   const [unfoldedOwner, setUnfoldedOwner] = useState<string>();
   const hasGroups = useSidebarGroupsPresent();
   if (!owner) return <SidebarConversationList t={t} />;
-  if (!entries.length && !hasGroups) return null;
+  if (!entries.length && !navigation.hidden.length && !hasGroups) return null;
   const unfolded = unfoldedOwner === owner;
   const showAll = () => {
     setUnfoldedOwner(owner);
@@ -213,6 +218,10 @@ export function SidebarPartners({ controller, navigation, list, change, t, onClo
         <div className="partner-group-pin-row">
           {row && button ? <PartnerConversationButton name={name} t={t} active={active?.key === key} activation={button}
             owner={JSON.stringify([owner, key, source.epoch, String(row.revision), row.pinnedAt])} pinned={!!row.pinnedAt}
+            actions={source.status === "online" ? [{ label: t("partners.hide"), icon: <EyeOff aria-hidden="true" />, run: () => {
+              setFailure(undefined);
+              void navigation.visibility.change(source, row, true).catch(() => setFailure({ owner, entryKey: key }));
+            } }] : undefined}
             title={icons ? [name, ...(!local ? [source.name] : []), row.latestReplyPreview].filter(Boolean).join(" · ") : undefined}
             onPin={source.status === "online" && controller.pinSourcePartner ? () => {
               setFailure(undefined);
@@ -261,6 +270,7 @@ export function SidebarPartners({ controller, navigation, list, change, t, onClo
   });
   return <SidebarConversationList t={t} partners={partners} unfolded={unfolded} showAll={showAll}
     toggle={{ label: unfolded ? m.less : m.more, click: () => setUnfoldedOwner(unfolded ? undefined : owner) }}
-    header={<SidebarPartnerHeader key={owner} list={list} change={change} showAll={showAll} t={t}
-      pinnedPartner={entries.some(entry => entry.source.status === "online" && !!entry.row?.pinnedAt)} />} />;
+    header={<><SidebarPartnerHeader key={owner} list={list} change={change} showAll={showAll} t={t}
+      pinnedPartner={entries.some(entry => entry.source.status === "online" && !!entry.row?.pinnedAt)} />
+      {navigation.hidden.length > 0 && <HiddenPartners key={"hidden:" + owner} entries={navigation.hidden} visibility={navigation.visibility} t={t} />}</>} />;
 }

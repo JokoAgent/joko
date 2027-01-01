@@ -456,6 +456,7 @@ service PartnerService {
   rpc RetirePartnerCreation(RetirePartnerCreationRequest) returns (RetirePartnerCreationResponse);
   rpc UpdatePartner(UpdatePartnerRequest) returns (UpdatePartnerResponse);
   rpc SetPartnerPinned(SetPartnerPinnedRequest) returns (SetPartnerPinnedResponse);
+  rpc SetPartnerHidden(SetPartnerHiddenRequest) returns (SetPartnerHiddenResponse);
   rpc SetPartnerLifecycle(SetPartnerLifecycleRequest) returns (SetPartnerLifecycleResponse);
   rpc DeletePartner(DeletePartnerRequest) returns (DeletePartnerResponse);
   rpc GetPartnerDeletion(GetPartnerDeletionRequest) returns (GetPartnerDeletionResponse);

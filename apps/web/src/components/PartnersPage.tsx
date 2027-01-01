@@ -6,6 +6,8 @@ import { PartnerMessagingPanel } from './PartnerMessagingPanel.js';
 import { ModelSpeedControl } from "./ModelSpeedControl.js";
 import {
   Archive,
+  Eye,
+  EyeOff,
   Pin,
   PinOff,
   ArrowDown,
@@ -224,11 +226,13 @@ export function PartnersPage({ controller, snapshot, focusPartnerId, preparation
       if (ownerRef.current === ownerKey) setPending(partner.id, false);
     }
   };
-  const pin = async (partner: PartnerProfileView): Promise<void> => {
+  const changeRoster = async (partner: PartnerProfileView, action: "pin" | "hide"): Promise<void> => {
     setPending(partner.id, true);
     setActionError(undefined);
     try {
-      const result = await latestControllerRef.current.setPartnerPinned(partner.id, partner.revision, !partner.pinnedAt);
+      const result = action === "pin"
+        ? await latestControllerRef.current.setPartnerPinned(partner.id, partner.revision, !partner.pinnedAt)
+        : await latestControllerRef.current.setPartnerHidden(partner.id, partner.revision, !partner.hiddenAt);
       if (ownerRef.current !== ownerKey) return;
       mergeMutation(result);
       const current = latestControllerRef.current, profile = current.state.activeProfile;
@@ -341,7 +345,8 @@ export function PartnersPage({ controller, snapshot, focusPartnerId, preparation
           } else controller.navigate({ kind: "partners", partnerId: partner.id }); }}
           onOpen={() => void openTask(partner)}
           onRetry={() => void retryInitialization(partner)}
-          onPin={() => void pin(partner)}
+          onPin={() => void changeRoster(partner, "pin")}
+          onHide={() => void changeRoster(partner, "hide")}
           onArchive={() => void mutateLifecycle(partner, partner.lifecycle === "archived" ? "active" : "archived")}
           onDelete={() => { deleteOwnerRef.current = ownerKey; setDeletePartner(partner); }}
           onRestart={() => { restartOwnerRef.current = ownerKey; setRestartPartner(partner); }}
@@ -400,7 +405,7 @@ export function PartnersPage({ controller, snapshot, focusPartnerId, preparation
   </main>;
 }
 
-function PartnerCard({ partner, controller, snapshot, workingOwner, pending, preparationTarget = false, t, onEdit, onOpen, onRetry, onPin, onArchive, onDelete, onRestart, onResume }: {
+function PartnerCard({ partner, controller, snapshot, workingOwner, pending, preparationTarget = false, t, onEdit, onOpen, onRetry, onPin, onHide, onArchive, onDelete, onRestart, onResume }: {
   readonly partner: PartnerProfileView;
   readonly controller: AppController;
   readonly snapshot: AppSnapshot;
@@ -412,6 +417,7 @@ function PartnerCard({ partner, controller, snapshot, workingOwner, pending, pre
   readonly onOpen: () => void;
   readonly onRetry: () => void;
   readonly onPin: () => void;
+  readonly onHide: () => void;
   readonly onArchive: () => void;
   readonly onDelete: () => void;
   readonly onRestart: () => void;
@@ -438,6 +444,8 @@ function PartnerCard({ partner, controller, snapshot, workingOwner, pending, pre
     <footer>
       {partner.lifecycle !== "archived" && <IconButton label={t(partner.pinnedAt ? "partnerGroup.unpin" : "partnerGroup.pin", { name: partner.displayName })}
         disabled={pending || !workingOwner} aria-pressed={!!partner.pinnedAt} onClick={onPin}>{partner.pinnedAt ? <PinOff /> : <Pin />}</IconButton>}
+      {partner.lifecycle !== "archived" && <IconButton label={t(partner.hiddenAt ? "partners.showInSidebar" : "partners.hideInSidebar", { name: partner.displayName })}
+        disabled={pending || !workingOwner} onClick={onHide}>{partner.hiddenAt ? <Eye /> : <EyeOff />}</IconButton>}
       {partner.lifecycle === "active" && partner.initializationState === "ready" && <Button
         {...partnerConversationButton(workingOwner && partner.canonicalSessionId ? controller.state.activeProfile : undefined,
           "private", partner.id, partner.displayName, t("session.openNewWindow"), onOpen).props}><MessageSquare aria-hidden="true" />{t("partners.openTask")}</Button>}

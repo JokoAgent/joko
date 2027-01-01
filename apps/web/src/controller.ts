@@ -6488,6 +6488,8 @@ export function useAppController(): AppController {
       gateway().updatePartner(partnerId, expectedRevision, patch, signal),
     setPartnerPinned: (partnerId, expectedRevision, pinned, signal) =>
       gateway().setPartnerPinned(partnerId, expectedRevision, pinned, signal),
+    setPartnerHidden: (partnerId, expectedRevision, hidden, signal) =>
+      gateway().setPartnerHidden(partnerId, expectedRevision, hidden, signal),
     setPartnerLifecycle: (partnerId, expectedRevision, lifecycle, signal) =>
       gateway().setPartnerLifecycle(partnerId, expectedRevision, lifecycle, signal),
     deletePartner: (requestId, partnerId, expectedRevision, confirmName, signal) =>

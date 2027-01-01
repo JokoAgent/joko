@@ -1103,6 +1103,7 @@ test("Partners exposes revision-fenced durable profiles without private home or 
     "retirePartnerCreation",
     "updatePartner",
     "setPartnerPinned",
+    "setPartnerHidden",
     "setPartnerLifecycle",
     "deletePartner",
     "getPartnerDeletion",
@@ -1156,6 +1157,10 @@ test("Partners exposes revision-fenced durable profiles without private home or 
   assert.equal(field(contract.SetPartnerPinnedRequestSchema, "pinned").proto.proto3Optional, true);
   assert.deepEqual([...fieldNames(contract.SetPartnerPinnedResponseSchema)], ["partner", "directory"]);
   assert.equal(field(contract.PartnerProfileSchema, "pinned_at").message.typeName, "google.protobuf.Timestamp");
+  assert.deepEqual([...fieldNames(contract.SetPartnerHiddenRequestSchema)], ["partner_id", "expected_revision", "hidden"]);
+  assert.equal(field(contract.SetPartnerHiddenRequestSchema, "hidden").proto.proto3Optional, true);
+  assert.deepEqual([...fieldNames(contract.SetPartnerHiddenResponseSchema)], ["partner", "directory"]);
+  assert.equal(field(contract.PartnerProfileSchema, "hidden_at").message.typeName, "google.protobuf.Timestamp");
   assert.equal(field(contract.PartnerProfileSchema, "canonical_session_id").proto.proto3Optional, true);
   assert.equal(field(contract.CreatePartnerRequestSchema, "request_id").number, 3);
   assert.equal(roundTrip(contract.CreatePartnerRequestSchema, { requestId: "creation-request-contract" }).requestId, "creation-request-contract");

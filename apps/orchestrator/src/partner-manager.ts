@@ -960,6 +960,13 @@ export class PartnerManager {
     });
   }
 
+  async setHidden(partnerId: string, expectedRevision: bigint, hidden: boolean, assertAccess: () => void): Promise<PartnerProfileRecord> {
+    return this.#serialized(partnerId, async () => {
+      assertAccess();
+      return this.#store.setHidden(partnerId, expectedRevision, hidden);
+    });
+  }
+
   async setLifecycle(
     partnerId: string,
     expectedRevision: bigint,

@@ -111,6 +111,21 @@ describe("Partner gateway", () => {
     expect(requests.at(-1)?.input).toMatchObject({ partnerId: "partner-one", expectedRevision: { value: 8n }, pinned: false });
     gateway.disconnect();
   });
+  it("accepts only the displayed Home visibility receipt, including explicit restoration", async () => {
+    const requests: Array<{ method: string; input: any; signal?: AbortSignal }> = [];
+    let hiddenAt: ReturnType<typeof timestamp> | undefined = timestamp(51n);
+    const gateway = connectedGateway(partnerTransport(method => method === "setPartnerHidden"
+      ? { partner: { ...profile(), hiddenAt }, directory: directory() } : partnerResponse(method), requests));
+    await gateway.connect();
+    expect((await gateway.setPartnerHidden("partner-one", 8n, true)).partner.hiddenAt).toBe(51_000);
+    await expect(gateway.setPartnerHidden("another", 8n, true)).rejects.toThrow();
+    await expect(gateway.setPartnerHidden("partner-one", 9n, true)).rejects.toThrow();
+    await expect(gateway.setPartnerHidden("partner-one", 8n, false)).rejects.toThrow();
+    hiddenAt = undefined;
+    expect((await gateway.setPartnerHidden("partner-one", 8n, false)).partner.hiddenAt).toBeUndefined();
+    expect(requests.at(-1)?.input).toMatchObject({ partnerId: "partner-one", expectedRevision: { value: 8n }, hidden: false });
+    gateway.disconnect();
+  });
   it("keeps the private-input switch independent of tool settings through generated owner requests", async () => {
     const requests: Array<{ method: string; input: any; signal?: AbortSignal }> = []; let inputHandoff: boolean | undefined;
     const gateway = connectedGateway(partnerTransport(method => {

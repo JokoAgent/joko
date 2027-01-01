@@ -12026,6 +12026,18 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     return result;
   }
 
+  async setPartnerHidden(partnerId: string, expectedRevision: bigint, hidden: boolean, signal?: AbortSignal): Promise<PartnerMutationView> {
+    const scope = this.captureActionScope(signal);
+    const response = await createClient(PartnerService, scope.transport).setPartnerHidden({
+      partnerId, expectedRevision: { value: expectedRevision }, hidden
+    }, { signal: scope.signal });
+    scope.signal.throwIfAborted();
+    const result = mapPartnerMutation(response.partner, response.directory);
+    if (result.partner.id !== partnerId || result.partner.revision !== expectedRevision || !!result.partner.hiddenAt !== hidden
+      || !["active", "paused"].includes(result.partner.lifecycle)) throw new GatewayError("The original Partner visibility was not confirmed.");
+    return result;
+  }
+
   async setPartnerLifecycle(
     partnerId: string,
     expectedRevision: bigint,
@@ -27115,9 +27127,12 @@ function mapPartnerProfile(value: ProtoPartnerProfile | undefined): PartnerProfi
   }
   const pinnedAt = value.pinnedAt && requiredContactTimestamp(value.pinnedAt, "Partner pin");
   if (pinnedAt !== undefined && (pinnedAt <= 0 || !["active", "paused"].includes(lifecycle))) throw new GatewayError("Invalid Partner pin.");
+  const hiddenAt = value.hiddenAt && requiredContactTimestamp(value.hiddenAt, "Partner visibility");
+  if (hiddenAt !== undefined && (hiddenAt <= 0 || !["active", "paused"].includes(lifecycle))) throw new GatewayError("Invalid Partner visibility.");
   return {
     id: value.partnerId,
     ...(pinnedAt === undefined ? {} : { pinnedAt }),
+    ...(hiddenAt === undefined ? {} : { hiddenAt }),
     revision: requiredPartnerRevision(value.revision, "Partner"),
     profileVersion: value.profileVersion,
     displayName: value.displayName,

@@ -140,6 +140,7 @@ CREATE TABLE partners (
   template_id TEXT NOT NULL,
   lifecycle TEXT NOT NULL CHECK (lifecycle IN ('active', 'paused', 'archived', 'deleted')),
   pinned_at INTEGER CHECK (pinned_at BETWEEN 1 AND 9007199254740991),
+  hidden_at INTEGER CHECK (hidden_at BETWEEN 1 AND 9007199254740991),
   initialization_state TEXT NOT NULL CHECK (initialization_state IN ('pending', 'ready', 'error')),
   invitation_stage TEXT NOT NULL CHECK (invitation_stage IN ('home', 'avatar', 'session', 'ready', 'failed')),
   initialization_error_code TEXT CHECK (initialization_error_code IS NULL OR initialization_error_code IN ('home_unavailable', 'avatar_unavailable', 'model_unavailable', 'session_unavailable', 'state_changed')),
@@ -893,7 +894,7 @@ export class PartnerStore {
       const at = this.#now();
       this.#database.prepare(`INSERT INTO partner_deletions(request_id, partner_id, home_target_id, session_ids_json, phase, created_at, updated_at)
         VALUES (?, ?, ?, ?, 'closing', ?, ?)`).run(requestId, partnerId, current.homeTargetId, JSON.stringify(sessionIds), at, at);
-      this.#database.prepare("UPDATE partners SET lifecycle = 'deleted', pinned_at = NULL, revision = ?, updated_at = ? WHERE id = ?")
+      this.#database.prepare("UPDATE partners SET lifecycle = 'deleted', pinned_at = NULL, hidden_at = NULL, revision = ?, updated_at = ? WHERE id = ?")
         .run(nextNumber(current.revision, "Partner revision"), at, partnerId);
       this.#database.prepare("DELETE FROM partner_pauses WHERE partner_id = ?").run(partnerId);
       this.#database.prepare(`UPDATE partner_delegations SET status = 'cancelled', revision = revision + 1,
@@ -1324,6 +1325,24 @@ export class PartnerStore {
     });
   }
 
+  setHidden(partnerId: string, expectedRevision: bigint, hidden: boolean): PartnerProfileRecord {
+    return this.#write(() => {
+      const current = this.getPartner(partnerId);
+      assertRevision(current, expectedRevision);
+      if (current.lifecycle !== "active" && current.lifecycle !== "paused") {
+        throw new PartnerStoreError("PARTNER_NOT_FOUND", "This Partner is not in the active directory.");
+      }
+      if ((current.hiddenAt !== undefined) === hidden) return current;
+      // Only the Home roster changes. Neither a turn nor an editor loses its revision.
+      const at = this.#now();
+      const result = this.#database.prepare("UPDATE partners SET hidden_at = ? WHERE id = ? AND revision = ?")
+        .run(hidden ? at : null, current.id, Number(current.revision));
+      if (Number(result.changes) !== 1) throw changed(current.id);
+      this.#bumpDirectory(at);
+      return this.getPartner(current.id);
+    });
+  }
+
   setLifecycle(partnerId: string, expectedRevision: bigint, lifecycle: PartnerLifecycle): PartnerProfileRecord {
     if (lifecycle === "deleted") throw new PartnerStoreError("PARTNER_INVALID", "Use the confirmed partner deletion action.");
     if (lifecycle === "paused") throw new PartnerStoreError("PARTNER_INVALID", "Use the owned Partner pause action.");
@@ -1339,7 +1358,7 @@ export class PartnerStore {
       }
       const at = this.#now();
       const result = this.#database.prepare(`
-        UPDATE partners SET revision = ?, lifecycle = ?, updated_at = ?, pinned_at = NULL WHERE id = ? AND revision = ?
+        UPDATE partners SET revision = ?, lifecycle = ?, updated_at = ?, pinned_at = NULL, hidden_at = NULL WHERE id = ? AND revision = ?
       `).run(nextNumber(current.revision, "Partner revision"), lifecycle, at, current.id, Number(current.revision));
       if (Number(result.changes) !== 1) throw changed(current.id);
       this.#bumpDirectory(at);
@@ -2107,6 +2126,7 @@ export class PartnerStore {
         revision: BigInt(safeInteger(row["revision"], "Partner revision")),
         profileVersion: positiveInteger(row["profile_version"], "Partner profile version"),
         ...(row["pinned_at"] === null ? {} : { pinnedAt: positiveInteger(row["pinned_at"], "Partner pin time") }),
+        ...(row["hidden_at"] === null ? {} : { hiddenAt: positiveInteger(row["hidden_at"], "Partner hide time") }),
         displayName: displayName(row["display_name"]),
         description: descriptionValue(row["description"]),
         avatar: avatarRecord(JSON.parse(stringValue(row["avatar_json"], "Partner avatar"))),

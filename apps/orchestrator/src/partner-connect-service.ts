@@ -283,6 +283,19 @@ export function createPartnerConnectService(
         });
       });
     },
+    setPartnerHidden: async (request, context) => {
+      assertPermissionOwner(context);
+      return partnerRpc(async () => {
+        const active = owner();
+        const partner = await active.setHidden(request.partnerId, fromProtoRevision(request.expectedRevision, "expected_revision"),
+          required(request.hidden, "hidden"), () => assertPermissionOwner(context));
+        assertPermissionOwner(context);
+        return create(contract.SetPartnerHiddenResponseSchema, {
+          partner: toProtoProfile(partner, activity(partner.id)),
+          directory: toProtoDirectory(active.directory())
+        });
+      });
+    },
     setPartnerLifecycle: async (request, context) => {
       authenticate(context); context.signal.throwIfAborted();
       return partnerRpc(async () => {
@@ -546,6 +559,7 @@ function toProtoProfile(
     createdAt: toProtoTimestamp(profile.createdAt),
     updatedAt: toProtoTimestamp(profile.updatedAt),
     ...(profile.pinnedAt === undefined ? {} : { pinnedAt: toProtoTimestamp(profile.pinnedAt) }),
+    ...(profile.hiddenAt === undefined ? {} : { hiddenAt: toProtoTimestamp(profile.hiddenAt) }),
     usesDirectoryDefaults: profile.usesDirectoryDefaults,
     activity: toProtoActivity(activity)
   });

@@ -565,6 +565,16 @@ describe("mounted Partner collaboration product chain", () => {
       expect((await profile()).pinnedAt).toEqual(pinnedAt);
       await order("Sasha", name);
       await partner.click({ button: "right" });
+      await page.getByRole("menuitem", { name: "Hide from sidebar", exact: true }).click();
+      await partner.waitFor({ state: "detached" });
+      const hidden = await profile();
+      expect(hidden.hiddenAt).toBeDefined();
+      expect(hidden.pinnedAt).toEqual(pinnedAt);
+      await sidebar.getByRole("button", { name: "Hidden partners", exact: true }).click();
+      await page.getByRole("button", { name: /^Show Sasha in the sidebar · /u }).click();
+      await order("Sasha", name);
+      expect((await profile()).hiddenAt).toBeUndefined();
+      await partner.click({ button: "right" });
       await page.getByRole("menuitem", { name: "Unpin Sasha", exact: true }).click();
       await partner.locator(".sidebar-partner-pin").waitFor({ state: "detached" });
       await order(name, "Sasha");

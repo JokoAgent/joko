@@ -250,6 +250,8 @@ message PartnerProfile {
   string description = 21;
   // Directory ordering on this Partner's Home. Independent of task pins.
   google.protobuf.Timestamp pinned_at = 22;
+  // Home roster only. Does not pause the Partner or hide it on other computers.
+  google.protobuf.Timestamp hidden_at = 23;
 }
 
 message PartnerActivity {
@@ -518,6 +520,17 @@ message SetPartnerPinnedRequest {
 }
 
 message SetPartnerPinnedResponse {
+  PartnerProfile partner = 1;
+  PartnerDirectory directory = 2;
+}
+
+message SetPartnerHiddenRequest {
+  string partner_id = 1;
+  Revision expected_revision = 2;
+  optional bool hidden = 3;
+}
+
+message SetPartnerHiddenResponse {
   PartnerProfile partner = 1;
   PartnerDirectory directory = 2;
 }

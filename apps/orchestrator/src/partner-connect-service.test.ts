@@ -62,6 +62,41 @@ afterEach(async () => {
 });
 
 describe("PartnerService", () => {
+  it("hides only the original Home roster entry, keeping its pin, profile, execution and read state", async () => {
+    const f = await createFixture();
+    let allowed = true;
+    const service = createPartnerConnectService(f.manager, () => {
+      if (!allowed) throw new ConnectError("Connection revoked.", Code.Unauthenticated);
+    });
+    const created = await f.manager.createPartner(partnerInput(f.partnerStore, "First"));
+    const partner = await f.manager.setPinned(created.id, created.revision, true, () => undefined);
+    const change = (hidden?: boolean, expected = partner.revision) => service.setPartnerHidden(create(contract.SetPartnerHiddenRequestSchema,
+      { partnerId: partner.id, expectedRevision: revision(expected), hidden }), context());
+    const before = f.partnerStore.directoryState(), versions = f.partnerStore.listProfileVersions(partner.id);
+    const activity = f.manager.activity(partner.id);
+    await expect(change()).rejects.toMatchObject({ code: Code.InvalidArgument });
+    await expect(change(true, partner.revision + 1n)).rejects.toMatchObject({ code: Code.Aborted });
+    const retired = change(true); allowed = false;
+    await expect(retired).rejects.toMatchObject({ code: Code.Unauthenticated });
+    allowed = true;
+    expect(f.partnerStore.directoryState()).toEqual(before);
+    const hidden = await change(true);
+    expect(hidden.partner?.hiddenAt).toBeDefined();
+    expect(hidden.directory?.revision?.value).toBe(before.revision + 1n);
+    expect(f.manager.getPartner(partner.id)).toEqual({ ...partner, hiddenAt: expect.any(Number) });
+    expect((await change(true)).directory?.revision).toEqual(hidden.directory?.revision);
+    const listed = create(contract.ListPartnersResponseSchema, await service.listPartners(create(contract.ListPartnersRequestSchema), context()));
+    expect(listed.partners.find(row => row.partnerId === partner.id)?.hiddenAt).toEqual(hidden.partner?.hiddenAt);
+    expect((await change(false)).partner?.hiddenAt).toBeUndefined();
+    expect(f.manager.getPartner(partner.id)).toEqual(partner);
+    expect(f.partnerStore.listProfileVersions(partner.id)).toEqual(versions);
+    expect(f.manager.activity(partner.id)).toEqual(activity);
+    await change(true);
+    const archived = await f.manager.setLifecycle(partner.id, partner.revision, "archived");
+    expect(archived.hiddenAt).toBeUndefined();
+    await expect(change(true, archived.revision)).rejects.toMatchObject({ code: Code.NotFound });
+  });
+
   it("pins a Partner on its original computer without changing profile, tasks or read state", async () => {
     const f = await createFixture();
     let allowed = true;

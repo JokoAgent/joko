@@ -1,9 +1,10 @@
-import { Bot, CircleAlert, MessageSquare, Pencil, Pin, PinOff, RefreshCcw } from "lucide-react";
+import { Bot, CircleAlert, Eye, EyeOff, MessageSquare, Pencil, Pin, PinOff, RefreshCcw } from "lucide-react";
 import { useRef, useState, type JSX } from "react";
 import type { AppController } from "../controller.js";
 import { partnerSourceKey, type PartnerSourceView } from "../partner-sources.js";
 import { partnerConversationButton } from "../partner-window-navigation.js";
 import { PartnerAvatar, PartnerAvatarProvider } from "./PartnerAvatar.js";
+import { usePartnerVisibility } from "./PartnerVisibility.js";
 import type { Translator } from "./types.js";
 import { Button, IconButton, Pill, Spinner } from "./ui.js";
 
@@ -17,6 +18,7 @@ export function PartnerSources({ controller, archived, t }: { readonly controlle
 
 function PartnerSourceSection({ controller, source, t }: { readonly controller: AppController; readonly source: PartnerSourceView; readonly t: Translator }): JSX.Element {
   const owner = `${source.key}:${source.epoch}`;
+  const visibility = usePartnerVisibility(controller);
   const ownerRef = useRef(source.key); ownerRef.current = source.key;
   const [pending, setPending] = useState<string>();
   const [failure, setFailure] = useState<{ readonly owner: string; readonly message: string }>();
@@ -47,6 +49,12 @@ function PartnerSourceSection({ controller, source, t }: { readonly controller: 
             void controller.pinSourcePartner!(source.key, source.epoch, row)
               .catch(() => setFailure({ owner: source.key, message: t("partners.actionFailed") })).finally(() => setPending(undefined));
           }}>{row.pinnedAt ? <PinOff /> : <Pin />}</IconButton>}
+          {visibility.owner && <IconButton label={t(visibility.hidden(source, row) ? "partners.showInSidebar" : "partners.hideInSidebar", { name: row.displayName })}
+            disabled={source.status !== "online" || pending !== undefined} onClick={() => {
+              setPending(row.id); setFailure(undefined);
+              void visibility.change(source, row, !visibility.hidden(source, row))
+                .catch(() => setFailure({ owner: source.key, message: t("partners.actionFailed") })).finally(() => setPending(undefined));
+            }}>{visibility.hidden(source, row) ? <Eye /> : <EyeOff />}</IconButton>}
           {row.initializationState !== "ready" && <Button disabled={source.status !== "online" || pending !== undefined}
           onClick={() => void open(row.id, "preparation")}><RefreshCcw aria-hidden="true" />{pending === row.id ? t("common.working") : t("partners.source.continuePreparation")}</Button>}
           <Button disabled={source.status !== "online" || pending !== undefined || row.initializationState !== "ready" || row.lifecycle !== "active"}
