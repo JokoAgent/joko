@@ -2375,21 +2375,32 @@ final class JokoConnectionUITests: XCTestCase {
         // the original Files window from exactly the frame exported as proof.
         let viewers = owner.descendants(matching: .any).matching(identifier: "files.diagram.viewer")
         let deadline = Date().addingTimeInterval(15)
+        let reader = viewers.firstMatch
+        var bounds: (screen: CGRect, frame: CGRect)?
+        var observations = 0, captures = 0
         var last = "no viewer"
         repeat {
             defer { Thread.sleep(forTimeInterval: 0.2) }
-            let count = viewers.count
-            last = "viewers=\(count)"
-            guard count == 1 else { continue }
-            let reader = viewers.firstMatch, screen = app.frame
-            guard let frame = try? reader.snapshot().frame, screen.width > 0, screen.height > 0,
-                  frame.width > screen.width * 0.7, frame.height > screen.height * 0.25,
-                  screen.contains(frame), reader.isHittable else { last += " (bounds or hit test)"; continue }
-            let capture = app.screenshot()
-            guard let pixels = capture.image.cgImage, (try? reader.snapshot().frame) == frame else {
-                last += " (frame changed)"
-                continue
+            // The renderer can exist before WebKit has painted the SVG. Avoid
+            // walking the whole accessibility tree again for each blank frame.
+            if bounds == nil {
+                observations += 1
+                let count = viewers.count
+                last = "viewers=\(count)"
+                guard count == 1 else { continue }
+                let screen = app.frame
+                guard let frame = try? reader.snapshot().frame, screen.width > 0, screen.height > 0,
+                      frame.width > screen.width * 0.7, frame.height > screen.height * 0.25,
+                      screen.contains(frame), reader.isHittable else { last += " (bounds or hit test)"; continue }
+                bounds = (screen, frame)
             }
+            guard let (screen, frame) = bounds else { continue }
+            let capture = app.screenshot()
+            captures += 1
+            // A relayout can move all the ink out of the old crop.
+            if captures.isMultiple(of: 4) { bounds = nil }
+            last = "capture=\(captures)"
+            guard let pixels = capture.image.cgImage else { continue }
             let sx = CGFloat(pixels.width) / screen.width, sy = CGFloat(pixels.height) / screen.height
             let crop = CGRect(x: (frame.minX - screen.minX) * sx, y: (frame.minY - screen.minY) * sy,
                               width: frame.width * sx, height: frame.height * sy).integral
@@ -2414,12 +2425,20 @@ final class JokoConnectionUITests: XCTestCase {
                   top < height / 2, bottom > height / 2, total * 10 >= across * down * 7 else { continue }
             let node = DiagramNode(reader: reader, width: across, height: down, pixels: total)
             guard matching(node) else { continue }
-            print("Workspace diagram \(phase): width=\(across) height=\(down) pixels=\(total)")
+            // Only admit and export the same frame with the original unique,
+            // hittable reader still in exactly the same Files window bounds.
+            guard viewers.count == 1, (try? reader.snapshot().frame) == frame,
+                  app.frame == screen, reader.isHittable else {
+                last += " (viewer or frame changed)"
+                bounds = nil
+                continue
+            }
+            print("Workspace diagram \(phase): width=\(across) height=\(down) pixels=\(total) observations=\(observations) captures=\(captures)")
             screenshot(phase, capture: capture)
             return node
         } while Date() < deadline
         throw NSError(domain: "JokoCI", code: 14, userInfo: [NSLocalizedDescriptionKey:
-            "Missing painted Mermaid node for \(phase). Last observation \(last)."])
+            "Missing painted Mermaid node for \(phase). observations=\(observations) captures=\(captures) last=\(last)."])
     }
 
     private func checkWorkspaceDiagram(returningTo title: String) throws {
