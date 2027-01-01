@@ -524,13 +524,17 @@ describe("mounted Partner collaboration product chain", () => {
     await page.locator(partnerCard(first.partnerId)).waitFor();
     await entry(first.partnerId).click();
     const localPane = page.locator(`[data-session-split-pane="${first.canonicalSessionId}"]`);
-    const localDraft = localPane.locator(".composer-rich-editor__content[contenteditable=true]");
+    const localDraft = localPane.locator(".composer[aria-busy=false] .composer-rich-editor__content[contenteditable=true]");
     await localDraft.fill("Local private draft");
+    const localSubmit = localPane.getByRole("button", { name: "Send", exact: true });
+    await waitFor(() => localSubmit.isEnabled(), value => value, "original local composer accepted its private input");
+    expect(await localDraft.innerText()).toContain("Local private draft");
     const original = page.url();
     const other = page.locator(".session-split-pane").filter({ has: page.locator(`.timeline[data-timeline-session-id="${remote.canonicalSessionId}"]`) });
     await page.locator(`.sidebar-partners [data-sidebar-partner-id="${remote.partnerId}"] .partner-group-directory-row[draggable=true]`).dragTo(localPane);
     await other.locator(".partner-conversation-identity").filter({ hasText: "Aster" }).waitFor({ timeout: 15_000 });
     expect(page.url()).toBe(original);
+    expect(await localDraft.innerText()).toContain("Local private draft");
     const editor = other.locator(".composer[aria-busy=false] .composer-rich-editor__content[contenteditable=true]");
     expect(await editor.innerText()).not.toContain("Local private draft");
     await editor.fill(text);
