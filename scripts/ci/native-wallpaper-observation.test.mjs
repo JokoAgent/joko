@@ -4,7 +4,7 @@ import { mkdtemp, rm, rmdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { observeRenderedWords, observeWallpaperFrame, observeWallpaperMotion, wallpaperTestWords, writeWallpaperTestImage } from "./native-wallpaper-observation.mjs";
+import { checkoutWallpaperWords, observeRenderedWords, observeWallpaperFrame, observeWallpaperMotion, wallpaperTestWords, writeWallpaperTestImage } from "./native-wallpaper-observation.mjs";
 
 const sharp = createRequire(new URL("../../apps/orchestrator/package.json", import.meta.url))("sharp");
 
@@ -93,6 +93,28 @@ test("requires the original four readable words in addition to strong wallpaper 
   assert.equal(wallpaperVisible, true);
   assert.deepEqual(textContrast, { QUARRY: 0, CEDAR: 0, GRANITE: 0, COBALT: 0 });
   assert.equal(passed, false);
+});
+
+test("requires both checkout words on the dark form and the original photo in both margins", async () => {
+  const width = 300, height = 600;
+  const frame = async (secondInk, right) => {
+    const data = Buffer.alloc(width * height * 3);
+    for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
+      const ink = x % 8 < 2 ? (y < height / 2 ? 210 : secondInk) : 36;
+      data.set(x < 15 ? [221, 12, 203] : x >= 285 && right ? [16, 212, 43] : [ink, ink, ink], (y * width + x) * 3);
+    }
+    return sharp(data, { raw: { width, height, channels: 3 } }).png().toBuffer();
+  };
+  const original = await frame(210, true), faint = await frame(60, true), missingMargin = await frame(210, false);
+  for (const [name, terms] of Object.entries(checkoutWallpaperWords)) {
+    const words = terms.map((text, i) => ({ text, bounds: [0.2, 0.3 + i * 0.3, 0.4, 0.06] }));
+    const check = async (png, transcript) => (await observeWallpaperFrame(png, 90, true, transcript, undefined, terms)).passed;
+    assert.equal(await check(original, words), true, name);
+    assert.equal(await check(original, words.slice(1)), false, name);
+    assert.equal(await check(faint, words), false, name);
+    assert.equal(await check(missingMargin, words), false, name);
+    assert.equal((await observeWallpaperFrame(original, 90, true, words)).passed, false, name);
+  }
 });
 
 test("requires real picture detail on both sides, rejects tint alone and still checks all four words when blurred", async t => {

@@ -5,6 +5,10 @@ import { pathToFileURL } from "node:url";
 
 const require = createRequire(new URL("../../apps/orchestrator/package.json", import.meta.url));
 export const wallpaperTestWords = ["QUARRY", "CEDAR", "GRANITE", "COBALT"];
+export const checkoutWallpaperWords = {
+  "branch-on-demand": ["WORKING", "DIRECTORY"],
+  "branch-synced": ["CHANGED", "FILES"]
+};
 
 export async function writeWallpaperTestImage(path, bands = false) {
   const sharp = require("sharp");
@@ -114,7 +118,7 @@ export async function observeWallpaperMotion(still, early, later, restored) {
   return { passed, frames };
 }
 
-export async function observeWallpaperFrame(path, visibility, dark, words, detail) {
+export async function observeWallpaperFrame(path, visibility, dark, words, detail, terms = wallpaperTestWords) {
   const sharp = require("sharp");
   const { data, info: { width, height } } = await sharp(path, { limitInputPixels: 16_000_000 })
     .toColourspace("srgb").removeAlpha().raw().toBuffer({ resolveWithObject: true });
@@ -155,14 +159,14 @@ export async function observeWallpaperFrame(path, visibility, dark, words, detai
   // isolated stripe cannot stand in for the two halves of the selected photo.
   const wallpaperVisible = chroma.every(expectedChroma) && marginCoverage.every(fraction => fraction >= 2 / 3)
     && innerChroma.every(value => visibility === 90 || value <= (visibility === 0 ? 12 : 40));
-  const textContrast = Object.fromEntries(wallpaperTestWords.map(term => {
+  const textContrast = Object.fromEntries(terms.map(term => {
     const word = words.find(entry => entry.text.toUpperCase() === term);
     return [term, word ? contrast(data, width, height, word, dark) : 0];
   }));
   const edges = detail ? differences.map(values => values.sort((a, b) => a - b)[Math.floor(values.length * 0.75)]) : undefined;
   const detailMatches = !edges || (visibility === 90 && edges.every(delta => detail === "blurred" ? delta <= 6 : delta >= 25));
   return { visibility, dark, chroma, innerChroma, marginCoverage, wallpaperVisible, textContrast, edges,
-    passed: wallpaperVisible && detailMatches && (visibility !== 90 || Object.values(textContrast).every(ratio => ratio >= 4.5)) };
+    passed: wallpaperVisible && detailMatches && (visibility !== 90 || terms.length > 0 && Object.values(textContrast).every(ratio => ratio >= 4.5)) };
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
@@ -175,6 +179,10 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
   else if (mode === "text-contrast" && path) {
     const [title, transcript] = options;
     process.stdout.write(JSON.stringify(await observeRenderedWords(path, title, JSON.parse(transcript))));
+  }
+  else if (mode === "checkout" && path && Object.hasOwn(checkoutWallpaperWords, options[0])) {
+    const [name, transcript] = options;
+    process.stdout.write(JSON.stringify(await observeWallpaperFrame(path, 90, true, JSON.parse(transcript), "sharp", checkoutWallpaperWords[name])));
   }
   else if (mode === "observe" && path && ["0", "12", "90"].includes(visibility) && ["light", "dark"].includes(theme) && words
     && (detail === undefined || detail === "sharp" || detail === "blurred" && theme === "light")) {

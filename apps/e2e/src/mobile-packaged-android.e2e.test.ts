@@ -106,7 +106,8 @@ const evidenceSteps = {
     "fresh-role-after-removal", "explicit-ask-and-original-group-remembered", "unchanged-pairing-goals-tasks-and-runs"] },
   "check-project-branches": { action: "worktree", assertions: ["original-paired-pi-project", "switch-and-undo-exact-commits",
     "on-demand-and-immediate", "legible-on-demand-explanation-over-wallpaper", "saved-and-cleared-source-on-original-node",
-    "one-commit-behind-before-explicit-sync", "one-paired-sync-receipt", "topic-updated-main-unchanged", "no-new-worktree-task-or-run"] },
+    "one-commit-behind-before-explicit-sync", "one-paired-sync-receipt", "legible-branch-status-over-wallpaper",
+    "topic-updated-main-unchanged", "no-new-worktree-task-or-run"] },
   "read-task-checkout": { action: "files", assertions: ["original-paired-phone", "checkout-only-file-visible", "no-project-only-file",
     "same-name-checkout-content", "synced-topic-commit-and-readme", "original-task-return", "no-run-or-queue-item"] },
   "switch-automation-computers": { action: "automation", assertions: ["both-authenticated-list-owners", "original-template-on-both-computers",
@@ -1949,7 +1950,7 @@ async function verifyAndroidProjectBranches(second: Awaited<ReturnType<typeof pr
   await press("Sync branch");
   await view.wait(item => shows(item, "Commits synced · 1"), "the completed phone branch sync");
   await view.scroll(item => shows(item, status(0)), "the updated local topic", "earlier", "newTask.form", true, true);
-  await screenshot("branch-synced");
+  await assertReadableWords("changed files", "branch-synced");
   await second.checkWorktree("synced");
   await press("Default source", false);
   await reveal("Default source", true);
@@ -3179,7 +3180,16 @@ async function assertReadableWords(title: string, name: EvidenceScreenshot): Pro
       const words = readAndroidOcrWords(await readAndroidScreenshotText(frame.file, true, segmentation));
       const result = JSON.parse(await runWallpaperObserver("text-contrast", path, title, JSON.stringify(words))) as { passed: boolean };
       console.info(JSON.stringify({ phase: name, screenshotSha256: frame.sha256, segmentation, result }));
-      if (result.passed) return true;
+      if (!result.passed) continue;
+      if (name === "branch-on-demand" || name === "branch-synced") {
+        const bytes = await readFile(path);
+        const width = bytes.readUInt32BE(16), height = bytes.readUInt32BE(20);
+        const bounds = words.map(({ text, x, y, w, h }) => ({ text, bounds: [x / width, y / height, w / width, h / height] }));
+        const observed = JSON.parse(await runWallpaperObserver("checkout", path, name, JSON.stringify(bounds))) as { passed: boolean };
+        console.info(JSON.stringify({ phase: name, screenshotSha256: frame.sha256, segmentation, observed }));
+        if (!observed.passed) continue;
+      }
+      return true;
     }
     return false;
   }, passed => passed, "legible text " + title, 25_000);

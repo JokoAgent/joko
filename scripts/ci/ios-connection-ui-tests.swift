@@ -1467,6 +1467,22 @@ final class JokoConnectionUITests: XCTestCase {
             waitForStableLayout(control, requireButton: true)
             return control
         }
+        func captureReading(_ label: String, _ name: String, _ terms: [String]) throws {
+            let matches = app.staticTexts.matching(NSPredicate(format: "label == %@", label))
+            let text = matches.firstMatch
+            wait(text, "exists == true", timeout: 25)
+            XCTAssertEqual(matches.count, 1)
+            let viewport = app.frame.insetBy(dx: 0, dy: app.frame.height * 0.12)
+            for _ in 0..<6 where !viewport.contains(text.frame) {
+                let offset = viewport.midY - text.frame.midY
+                let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.12, dy: offset > 0 ? 0.32 : 0.68))
+                let distance = max(-0.4 * app.frame.height, min(0.4 * app.frame.height, offset))
+                start.press(forDuration: 0.1, thenDragTo: start.withOffset(CGVector(dx: 0, dy: distance)),
+                            withVelocity: .slow, thenHoldForDuration: 0.2)
+            }
+            waitForStableLayout(text)
+            try captureWallpaperFrame(name, checkReading: true, terms: terms)
+        }
         tapPresentedButton(reveal("Switch project branch · main"))
         tapPresentedButton(reveal("mobile-topic"))
         let undo = reveal("Undo switch")
@@ -1478,7 +1494,8 @@ final class JokoConnectionUITests: XCTestCase {
         try observe("branch-restored")
         tapPresentedButton(reveal("Isolated Worktree", checked: false))
         _ = reveal("Check out on demand", checked: true)
-        screenshot("branch-on-demand")
+        try captureReading("Start from a fixed commit. The task can request a working directory when it needs one.",
+                           "branch-on-demand", ["WORKING", "DIRECTORY"])
         tapPresentedButton(reveal("Check out immediately", checked: false))
         _ = reveal("Check out immediately", checked: true)
         tapPresentedButton(reveal("mobile-topic", checked: false))
@@ -1490,7 +1507,7 @@ final class JokoConnectionUITests: XCTestCase {
         wait(app.staticTexts["Commits synced · 1"].firstMatch, "exists == true", timeout: 45)
         wait(app.staticTexts["Ahead 0 · Behind 0 · Changed files 0"].firstMatch, "exists == true")
         _ = reveal("Sync branch")
-        screenshot("branch-synced")
+        try captureReading("Ahead 0 · Behind 0 · Changed files 0", "branch-synced", ["CHANGED", "FILES"])
         try observe("branch-synced")
         tapPresentedButton(reveal("Default source", checked: false))
         _ = reveal("Default source", checked: true)
@@ -3269,9 +3286,9 @@ final class JokoConnectionUITests: XCTestCase {
                        "The original CEDAR code must be inside the paired timeline and hittable.")
     }
 
-    private func captureWallpaperFrame(_ name: String, checkReading: Bool) throws {
+    private func captureWallpaperFrame(_ name: String, checkReading: Bool,
+                                       terms: [String] = ["QUARRY", "CEDAR", "GRANITE", "COBALT"]) throws {
         // Wait on the painted letters as the formula lives in a separate, asynchronous WebView.
-        let terms = ["QUARRY", "CEDAR", "GRANITE", "COBALT"]
         for _ in 0..<8 {
             let frame = app.screenshot()
             guard let image = frame.image.cgImage else { continue }
@@ -3295,7 +3312,7 @@ final class JokoConnectionUITests: XCTestCase {
             return
         }
         screenshot(name + "-error", reportProgress: false)
-        XCTFail("The original quote, code, table and formula did not paint on a single native frame at \(name).")
+        XCTFail("The required words \(terms) did not paint on a single native frame at \(name).")
     }
 
     private func checkNarrowPartnerDirectory(returningTo task: XCUIElement) {

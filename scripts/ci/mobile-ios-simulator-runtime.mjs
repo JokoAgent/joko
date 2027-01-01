@@ -7,7 +7,7 @@ import { dirname, isAbsolute, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
-import { observeWallpaperFrame, observeWallpaperMotion, writeWallpaperTestImage } from "./native-wallpaper-observation.mjs";
+import { checkoutWallpaperWords, observeWallpaperFrame, observeWallpaperMotion, writeWallpaperTestImage } from "./native-wallpaper-observation.mjs";
 import { assertNoNativeModuleError, collectHostResources, collectRuntimeFailureDiagnostics, isSimulatorStartupTimeout, isUiRunnerAccessibilityStartupFailure,
   computerPhases, computerScreenshots, computerVerified,
   partnerWallpaperScreenshots, partnerWallpaperVerified,
@@ -1138,6 +1138,13 @@ async function runConnectionUiTests(app, metroLocation, expectedSha, expectedHas
         && protectedPdfScreenshots.every(name => steps.some(step => step.name === name && step.screenshotExported)) };
     const wallpaper = verifyWorkspacePdf ? { photoImport, sampleVerified: workspacePdf?.wallpaperSampleVerified === true,
       partnerVerified: partnerWallpaperVerified(groupObservations?.prepare, steps),
+      checkout: await Promise.all(Object.entries(checkoutWallpaperWords).map(async ([name, terms]) => {
+        const step = steps.find(item => item.name === name && item.screenshotExported);
+        if (!step) return { name, passed: false };
+        const frame = join(selectedScreenshots, `${name}.png`);
+        const { words } = JSON.parse(await command(join(evidence, "screen-text"), [frame, "--wallpaper-words"], { timeout: 10_000 }));
+        return { name, sha256: step.sha256, ...await observeWallpaperFrame(frame, 90, true, words, undefined, terms) };
+      })),
       motion: sceneFrames.every(name => steps.some(step => step.name === name && step.screenshotExported))
         ? await observeWallpaperMotion(...sceneFrames.map(name => join(selectedScreenshots, `${name}.png`)))
         : { passed: false },
@@ -1152,7 +1159,8 @@ async function runConnectionUiTests(app, metroLocation, expectedSha, expectedHas
       return { name, sha256: step.sha256, ...await observeWallpaperFrame(frame, visibility, theme === "dark", words) };
     })) } : undefined;
     if (wallpaper) wallpaper.passed = wallpaper.motion.passed && wallpaper.sampleVerified && wallpaper.partnerVerified
-      && photoImport?.result === "passed" && wallpaper.observations.every(observed => observed.passed);
+      && photoImport?.result === "passed" && wallpaper.observations.every(observed => observed.passed)
+      && wallpaper.checkout.every(observed => observed.passed);
     const handoffReceipt = workspacePdf?.runtimeHandoffReceipt;
     const handoffFrame = steps.find(step => step.name === runtimeHandoffScreenshot && step.screenshotExported);
     const handoffClosedFrame = steps.find(step => step.name === runtimeHandoffClosedScreenshot && step.screenshotExported);

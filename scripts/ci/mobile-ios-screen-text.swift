@@ -18,7 +18,7 @@ let lines: [[String: Any]] = (request.results ?? []).compactMap { observation in
 }
 var output: [String: Any] = ["lines": lines]
 if wallpaperWords {
-  let terms = ["QUARRY", "CEDAR", "GRANITE", "COBALT"]
+  let terms = ["QUARRY", "CEDAR", "GRANITE", "COBALT", "WORKING", "DIRECTORY", "CHANGED", "FILES"]
   output["words"] = (request.results ?? []).flatMap { observation -> [[String: Any]] in
     guard let candidate = observation.topCandidates(1).first else { return [] }
     return terms.compactMap { term -> [String: Any]? in
