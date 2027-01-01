@@ -67,23 +67,31 @@ public final class TerminalReader extends Instrumentation {
         sendStatus(1, ready);
     }
 
-    private static boolean focusTerminalDocument(AccessibilityNodeInfo surface, Rect output, Bundle result) {
-        // Chromium exposes a virtual document below the native WebView. The
-        // host can reject accessibility focus while that document accepts it.
-        AccessibilityNodeInfo document = surface.getChildCount() == 1 ? surface.getChild(0) : null;
-        if (document != null && document.getWindowId() == surface.getWindowId()
-                && document.isVisibleToUser() && !document.isPassword() && !document.isEditable()
-                && "app.joko.mobile".equals(String.valueOf(document.getPackageName()))
-                && "android.webkit.WebView".equals(String.valueOf(document.getClassName()))) {
-            Rect bounds = new Rect();
-            document.getBoundsInScreen(bounds);
-            if (!bounds.isEmpty() && output.contains(bounds)) {
-                result.putInt("documentChildren", document.getChildCount());
-                boolean focused = document.isAccessibilityFocused()
-                        || document.performAction(AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS);
-                result.putBoolean("documentFocused", focused);
-                if (focused) return true;
-            }
+    private static boolean focusTerminalDocument(Document selected, Rect output, Bundle result) {
+        // Chromium may expose a container between the original WebView and
+        // its accessibility document. Follow only the single-child chain
+        // in that output frame. Never act on a sibling WebView or an editor.
+        AccessibilityNodeInfo surface = selected.web;
+        ArrayList<AccessibilityNodeInfo> chain = new ArrayList<>();
+        AccessibilityNodeInfo node = surface;
+        Rect bounds = new Rect();
+        while (chain.size() < 8 && node.getChildCount() == 1) {
+            node = node.getChild(0);
+            if (node == null || node.getWindowId() != surface.getWindowId() || node.isPassword()
+                    || node.isEditable() || !node.isVisibleToUser()
+                    || !"app.joko.mobile".equals(String.valueOf(node.getPackageName()))) break;
+            node.getBoundsInScreen(bounds);
+            if (bounds.isEmpty() || !output.contains(bounds)) break;
+            chain.add(node);
+        }
+        result.putInt("documentDepth", chain.size());
+        for (int i = chain.size() - 1; i >= 0; i--) {
+            AccessibilityNodeInfo document = chain.get(i);
+            result.putInt("documentChildren", document.getChildCount());
+            boolean focused = document.isAccessibilityFocused()
+                    || document.performAction(AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS);
+            result.putBoolean("documentFocused", focused);
+            if (focused) return true;
         }
         return surface.isAccessibilityFocused() || surface.performAction(AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS);
     }
@@ -272,11 +280,11 @@ public final class TerminalReader extends Instrumentation {
                     // after the exact command has left the editor, without
                     // moving input focus or tapping any control a second time.
                     if (!entering && !focused) {
-                        focused = focusTerminalDocument(terminalSurface, output, result);
+                        focused = focusTerminalDocument(selected, output, result);
                     }
                     if (sending && matches == 0) {
-                        if (!outputFocused || selected.rows.size() <= 1) {
-                            outputFocused = focusTerminalDocument(terminalSurface, output, result);
+                        if (!outputFocused || selected.rows.size() <= result.getInt("documentDepth", 0)) {
+                            outputFocused = focusTerminalDocument(selected, output, result);
                         }
                         result.putBoolean("outputFocused", outputFocused);
                         result.putBoolean("afterSend", true);
