@@ -100,6 +100,7 @@ vi.mock("react-native", async () => {
   const element = (tag: string) => ({ accessibilityLabel, accessibilityRole, accessibilityState,
     accessibilityHint: _accessibilityHint, accessible: _accessible, onPress, disabled,
     keyboardShouldPersistTaps: _keyboard, contentContainerStyle: _container, nestedScrollEnabled: _nested, horizontal: _horizontal,
+    showsHorizontalScrollIndicator: _indicators,
     accessibilityLiveRegion: _live, accessibilityActions: _actions, onLongPress, onAccessibilityAction: _action, hitSlop: _hitSlop, numberOfLines: _numberOfLines, testID, ...props }: Record<string, unknown> & {
       children?: React.ReactNode;
       accessibilityLabel?: string;
@@ -347,6 +348,51 @@ function pairedGroupsFixture(taskTransport?: (profileId: string) => MobilePartne
   return { sources: () => sources, props, adopt, open, roster, groupRoster, first, second, apis,
     failSecond: () => { secondOffline = true; groupRoster.refresh(sources[1]!.key); } };
 }
+it("shares the exact home pins across expanded, collapsed and source rows, including a same-id joined room", async () => {
+  const values = new Map<string, string>();
+  const storage = { getItem: async (key: string) => values.get(key) ?? null,
+    setItem: vi.fn(async (key: string, value: string) => { values.set(key, value); }), removeItem: async (key: string) => { values.delete(key); } };
+  const joined = create(groupWire.PartnerNetworkRoomSchema, { id: "shared-group", name: "Joined group", hostServerId: "host",
+    joinId: "origin", selfId: "member", state: "active", availability: "available", updatedAtMs: 1n });
+  const f = pairedGroupsFixture(undefined, undefined, undefined, id => ({ list: async () => id === "first" ? [joined] : [], readAvatar: vi.fn() }));
+  const onOpen = vi.fn();
+  container = document.body.appendChild(document.createElement("div")); root = createRoot(container);
+  const show = () => act(async () => root.render(createElement(MobileHomePartners, {
+    roster: f.roster, groups: f.groupRoster, storage, colors, locale: "en", query: "", active: true, visible: true, canCreate: true, onOpen
+  })));
+  const hold = async (label: string) => {
+    const row = container.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`);
+    expect(row, label).toBeTruthy();
+    await act(async () => row!.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true })));
+  };
+  const groupOrder = () => Array.from(container.querySelectorAll("button[aria-label]"), button => button.getAttribute("aria-label")!)
+    .filter(label => /^(First|Second|Joined) group/u.test(label));
+  await show();
+  await act(async () => { await vi.waitFor(() => expect(f.groupRoster.snapshot.every(item => !!item.networkRooms)).toBe(true)); });
+  await press("Show all");
+  await hold("First group"); await press("Pin");
+  expect(groupOrder()).toEqual(["First group · Pinned", "Second group", "Joined group"]);
+  await press("Collapse Partners");
+  await hold("Joined group"); await press("Pin");
+  await hold("Second group"); await press("Pin");
+  expect(groupOrder()).toEqual(["Second group · Pinned", "Joined group · Pinned", "First group · Pinned"]);
+  expect(onOpen).not.toHaveBeenCalled();
+  await render(transport("directory-0"), undefined, undefined, undefined, undefined, undefined, undefined, undefined,
+    { ...f.props(), groupCreationStorage: storage });
+  const second = () => container.querySelector('[data-testid="partnerGroups.sourceItem.second.shared-group"]');
+  await vi.waitFor(async () => { await act(async () => {}); expect(second()?.getAttribute("aria-label")).toContain("Pinned"); });
+  await hold(second()!.getAttribute("aria-label")!); await press("Unpin");
+  expect(second()?.getAttribute("aria-label")).not.toContain("Pinned");
+  expect(f.open).not.toHaveBeenCalled();
+  await show();
+  await vi.waitFor(async () => { await act(async () => {}); expect(groupOrder()).toEqual(["Joined group · Pinned", "First group · Pinned", "Second group"]); });
+  await hold("Second group");
+  const calls = storage.setItem.mock.calls.length;
+  await act(async () => { f.failSecond(); await vi.waitFor(() => expect(f.groupRoster.snapshot[1]?.status).toBe("offline")); });
+  await press("Pin");
+  expect(storage.setItem).toHaveBeenCalledTimes(calls);
+  expect(onOpen).not.toHaveBeenCalled();
+});
 it("counts the live home groups once per source, separates personal mentions and opens the exact remote membership", async () => {
   const { roomPositionOwner } = await import("./mobile-network-reading");
   const remote = (name: string, count: bigint, mode: string, mentioned: boolean) => create(groupWire.PartnerNetworkRoomSchema, {

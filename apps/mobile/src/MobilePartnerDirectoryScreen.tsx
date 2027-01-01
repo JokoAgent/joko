@@ -55,7 +55,7 @@ import type { MobilePartnerGroupRoster, MobilePartnerGroupRosterShard, MobilePar
 import type { MobilePartnerOfflineConversation } from "./mobile-partner-offline-conversation";
 import { MobilePartnerOfflineConversationScreen } from "./MobilePartnerOfflineConversation";
 import type { MobileHomePartnerEntry } from "./MobileHomePartners";
-import { localPartnerGroupPinId, setMobileGroupPinned, useMobileGroupPins } from "./mobile-partner-group-pins";
+import { localPartnerGroupPinId, setMobileGroupPinned, useMobileGroupPins, useMobilePinActions } from "./mobile-partner-group-pins";
 import { mobileRadius, mobileReadingSurface } from "./mobile-surface-style";
 
 export interface MobilePartnerDirectoryScreenProps {
@@ -258,7 +258,10 @@ export function MobilePartnerDirectoryScreen({ colors, locale, transport, observ
   const groupCreation = !!groupEntry && groupMatches(groupEntry.selection) && groupEntry.groupId === undefined;
   const [groupChoosing, setGroupChoosing] = useState(false);
   const groups = useMobilePartnerGroups(groupApi, groupReceiptScope, selectedGroupId), groupCopy = partnerGroupMessages(locale);
-  const localGroupPins = useMobileGroupPins(groupCreationStorage, groupReceiptScope);
+  const sourcePins = useMobileGroupPins(groupCreationStorage, groupRoster
+    ? groupShards.map(item => item.source.key) : groupSourceKey ? [groupSourceKey] : []);
+  const localGroupPins = groupSourceKey ? sourcePins?.get(groupSourceKey) : undefined;
+  const pinActions = useMobilePinActions(rosterActive, locale);
   useEffect(() => { if (initialGroupSelection && groupMatches(initialGroupSelection)) {
     setGroupEntry({ selection: initialGroupSelection, groupId: initialGroupSelection.groupId }); onGroupOpened?.();
   } }, [initialGroupSelection, groupApi?.ownerKey, groupReceiptScope, groupSourceKey]);
@@ -352,10 +355,10 @@ export function MobilePartnerDirectoryScreen({ colors, locale, transport, observ
     ...visible.map(partner => ({ kind: "partner" as const, partner })),
     ...(!groupRoster && lifecycle === "active" ? groups.state.catalog?.groups.filter(group => !query.trim() || [group.name, ...group.members.map(member => member.name)].join(" ").toLocaleLowerCase(locale).includes(query.trim().toLocaleLowerCase(locale))).map(group => ({ kind: "group" as const, group })) ?? [] : [])
   ].sort((left, right) => {
-    const leftPin = left.kind === "group" ? localGroupPins.get(localPartnerGroupPinId(left.group.id)) : undefined;
-    const rightPin = right.kind === "group" ? localGroupPins.get(localPartnerGroupPinId(right.group.id)) : undefined;
+    const leftPin = left.kind === "group" ? localGroupPins?.get(localPartnerGroupPinId(left.group.id)) : undefined;
+    const rightPin = right.kind === "group" ? localGroupPins?.get(localPartnerGroupPinId(right.group.id)) : undefined;
     if (leftPin !== undefined || rightPin !== undefined) {
-      return (leftPin ?? Number.MAX_SAFE_INTEGER) - (rightPin ?? Number.MAX_SAFE_INTEGER);
+      return (rightPin ?? 0) - (leftPin ?? 0);
     }
     const time = (entry: Extract<Entry, { kind: "partner" | "group" }>) => entry.kind === "partner" ? entry.partner.activity.latestReplyAt ?? entry.partner.updatedAt : Number((entry.group.lastMessage?.createdAt ?? entry.group.updatedAt)?.seconds ?? 0n) * 1000;
     return time(right) - time(left);
@@ -373,7 +376,11 @@ export function MobilePartnerDirectoryScreen({ colors, locale, transport, observ
     const time = (entry: Exclude<Entry, { kind: "source" }>): number => entry.kind === "source-group" ? entry.row.updatedAt
       : entry.kind === "cached" ? entry.row.updatedAt : entry.kind === "group" ? Number((entry.group.lastMessage?.createdAt ?? entry.group.updatedAt)?.seconds ?? 0n) * 1000
         : entry.partner.activity.latestReplyAt ?? entry.partner.updatedAt;
-    if (current && catalog) result.push({ kind: "source", shard: current }, ...[...localEntries, ...groupEntries(current.source.key)].sort((a, b) => time(b) - time(a)));
+    const pinTime = (entry: Exclude<Entry, { kind: "source" }>) => entry.kind === "source-group"
+      ? sourcePins?.get(entry.shard.source.key)?.get(localPartnerGroupPinId(entry.row.groupId)) ?? 0 : 0;
+    const compare = (a: Exclude<Entry, { kind: "source" }>, b: Exclude<Entry, { kind: "source" }>) =>
+      pinTime(b) - pinTime(a) || time(b) - time(a);
+    if (current && catalog) result.push({ kind: "source", shard: current }, ...[...localEntries, ...groupEntries(current.source.key)].sort(compare));
     else if (localEntries.length) result.push(...localEntries);
     for (const shard of shards) {
       if (shard.source.current && catalog) continue;
@@ -390,10 +397,10 @@ export function MobilePartnerDirectoryScreen({ colors, locale, transport, observ
           && (!normalized || [row.displayName, row.preview].join(" ").normalize("NFKC").toLocaleLowerCase(locale).includes(normalized)))
           .map(row => ({ kind: "cached" as const, shard, row })));
       }
-      result.push(...sourceEntries.sort((a, b) => time(b) - time(a)));
+      result.push(...sourceEntries.sort(compare));
     }
     return result;
-  }, [roster, shards, catalog, localEntries, groupShards, lifecycle, query, locale]);
+  }, [roster, shards, catalog, localEntries, groupShards, lifecycle, query, locale, sourcePins]);
   const groupCreateTargets = groupShards.filter(shard => groupRoster?.transport(shard.source.key) !== undefined);
   const localGroupSelection = (groupId?: string): MobilePartnerGroupSelection | undefined => groupApi && groupReceiptScope
     ? { sourceKey: groupIdentity, receiptScope: groupReceiptScope, ownerKey: groupApi.ownerKey, profileId: "current", groupId } : undefined;
@@ -531,7 +538,7 @@ export function MobilePartnerDirectoryScreen({ colors, locale, transport, observ
     attachments={groupAttachments?.ownerKey === groups.view.api.ownerKey ? groupAttachments : undefined}
     incomingDraftStore={incomingDraftStore}
     onDeleted={deletedGroupId => {
-      void setMobileGroupPinned(groupCreationStorage, groupReceiptScope, localPartnerGroupPinId(deletedGroupId), false).catch(() => undefined);
+      void setMobileGroupPinned(groupCreationStorage, groupSourceKey, localPartnerGroupPinId(deletedGroupId), false).catch(() => undefined);
     }}
     onBack={() => setGroupEntry(undefined)} />;
   if (initialization) return <MobilePartnerInitializationScreen partnerId={initialization.partnerId}
@@ -559,6 +566,7 @@ export function MobilePartnerDirectoryScreen({ colors, locale, transport, observ
     {(groupRoster || groups.view) && <View style={styles.controls}><MobileGroupAction label={groupCopy.create} colors={colors}
       disabled={groupRoster ? !rosterActive || sourceOpening !== undefined || groupCreateTargets.length === 0 : groups.state.status !== "ready" || !catalog}
       onPress={() => { if (groupRoster) setGroupChoosing(true); else { const selection = localGroupSelection(); if (selection) setGroupEntry({ selection }); } }} testID="partnerGroups.create" /></View>}
+    <MobileActionSheet {...pinActions.sheet} colors={colors} locale={locale} />
     <MobileActionSheet visible={groupChoosing} colors={colors} locale={locale} onClose={() => setGroupChoosing(false)}
       items={groupCreateTargets.map(shard => ({ id: shard.source.key, label: mobileMessage(locale, "partnerGroups.sourceChoice", {
         name: shard.source.profile.displayName, origin: shard.source.profile.origin }), disabled: sourceOpening !== undefined || !rosterActive }))}
@@ -685,19 +693,28 @@ export function MobilePartnerDirectoryScreen({ colors, locale, transport, observ
           const preview = live ? working ? groupCopy.replying : group?.openPlan ? groupCopy.plan : row.preview || row.members.map(member => member.name).join(" · ")
             : `${mobileMessage(locale, "common.offline")} · ${row.preview || row.members.map(member => member.name).join(" · ")}`;
           const disabled = !live || !rosterActive || sourceOpening !== undefined || !onOpenGroupSource || !group || group.deleting;
+          const pinId = localPartnerGroupPinId(row.groupId), pins = sourcePins?.get(source.key);
+          const pinned = !!pins?.has(pinId);
+          const current = () => rosterActiveRef.current && !!groupRoster?.transport(source.key)
+            && !!groupRoster.snapshot.find(item => item.source.key === source.key)?.catalog?.groups.some(item => item.id === row.groupId && !item.deleting);
+          const pinProps = !disabled && pins ? pinActions.props(pinned, () => {
+            if (current()) void setMobileGroupPinned(groupCreationStorage, source.key, pinId, !pinned, current)
+              .catch(() => { if (current()) setActionError(groupCopy.unavailable); });
+          }) : undefined;
           const avatarSource = groupRoster?.transport(source.key);
           const fallback = <View style={[styles.groupAvatars, !live && readingSurface && styles.unavailable]}>{row.members.slice(0, 4).map(member => {
             const partner = partners.find(item => item.partnerId === member.partnerId), cached = cachedPartners.find(item => item.partnerId === member.partnerId);
             return <View key={member.partnerId} style={styles.groupAvatar}><MobilePartnerAvatar closeUp preset={partner?.avatar ?? cached?.avatar} fallbackName={member.name} partner={partner} colors={colors} size={26} /></View>;
           })}</View>;
           return <MobilePartnerAvatarProvider transport={roster?.transport(source.key)?.avatar}>
-            <Pressable accessibilityRole="button" accessibilityLabel={`${row.name} · ${groupCopy.groups}${indicator ? ` · ${groupCopy.unread}` : ""}${!live ? ` · ${mobileMessage(locale, "common.offline")}` : ""}`}
+            <Pressable {...pinProps} accessibilityRole="button" accessibilityLabel={`${row.name} · ${groupCopy.groups}${pinned ? ` · ${mobileMessage(locale, "common.pinned")}` : ""}${indicator ? ` · ${groupCopy.unread}` : ""}${!live ? ` · ${mobileMessage(locale, "common.offline")}` : ""}`}
               accessibilityHint={groupCountLabel(indicator, locale)} accessibilityState={{ disabled }} disabled={disabled} onPress={() => openGroupSource(source, row.groupId)}
               testID={`partnerGroups.sourceItem.${source.profile.profileId}.${row.groupId}`} style={[styles.row, readingSurface, !live && !readingSurface && styles.unavailable]}>
               <MobilePartnerGroupAvatar owner={avatarSource?.readAvatar ? avatarSource : undefined} groupKey={row.groupId} digest={group?.avatarSha256}
                 read={signal => avatarSource!.readAvatar!(row.groupId, group!.avatarSha256!, signal)} fallback={fallback} />
               <View style={[styles.rowBody, { borderBottomWidth: index === entries.length - 1 ? 0 : StyleSheet.hairlineWidth, borderColor: colors.border }]}>
                 <View style={styles.titleRow}><Text style={[styles.name, styles.grow, { color: colors.ink }]} numberOfLines={1}>{row.name}</Text>
+                  {pinned && <Text style={{ color: colors.muted }}>{mobileMessage(locale, "common.pinned")}</Text>}
                   {sourceOpening === JSON.stringify([source.key, row.groupId]) ? <ActivityIndicator color={colors.muted} />
                     : <Text style={[styles.time, { color: colors.muted }]}>{working ? groupCopy.replying : formatTime(row.updatedAt, locale)}</Text>}</View>
                 <View style={styles.previewRow}><Text style={[styles.preview, { color: colors.muted }]} numberOfLines={1}>{preview}</Text>
@@ -731,11 +748,11 @@ export function MobilePartnerDirectoryScreen({ colors, locale, transport, observ
         }
         if (entry.kind === "group") {
           const pinId = localPartnerGroupPinId(entry.group.id);
-          const pinned = localGroupPins.has(pinId);
+          const pinned = localGroupPins?.has(pinId) ?? false;
           return <MobilePartnerGroupRow group={entry.group} partners={catalog?.partners ?? []} colors={colors} locale={locale} api={groups.view?.api}
             pinned={pinned}
-            onTogglePin={groupCreationStorage && groupReceiptScope ? () => {
-              void setMobileGroupPinned(groupCreationStorage, groupReceiptScope, pinId, !pinned).catch(() => undefined);
+            onTogglePin={groupCreationStorage && groupSourceKey && localGroupPins ? () => {
+              void setMobileGroupPinned(groupCreationStorage, groupSourceKey, pinId, !pinned).catch(() => setActionError(groupCopy.unavailable));
             } : undefined}
             disabled={!groups.view || groups.state.status !== "ready" || entry.group.deleting} onOpen={() => { const selection = localGroupSelection(entry.group.id); if (selection) setGroupEntry({ selection, groupId: entry.group.id }); }} />;
         }

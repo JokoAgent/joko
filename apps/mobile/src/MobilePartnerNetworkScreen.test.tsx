@@ -130,7 +130,7 @@ function fixture() {
   return { room, rows, disk, storage, send, manage, media, api };
 }
 async function mount(f: ReturnType<typeof fixture>, api = f.api, theme: typeof colors & { canvas?: string } = colors,
-  share?: { initialHomeGroup?: import("./mobile-partner-network").MobileHomeNetworkSelection; onHomeGroupOpened?(): void; notification?: import("./mobile-network-alerts").MobileNetworkNotice; onNotificationOpened?(): void; initialShareId?: string; incomingDraftStore?: MobileComposerDraftStore; onShareOpened?(): void; onOpenTask?(id: string, owner: string, signal: AbortSignal): Promise<void> }) { const container = document.createElement("div"); document.body.append(container); const root = createRoot(container); roots.push(root);
+  share?: { pinScope?: string; initialHomeGroup?: import("./mobile-partner-network").MobileHomeNetworkSelection; onHomeGroupOpened?(): void; notification?: import("./mobile-network-alerts").MobileNetworkNotice; onNotificationOpened?(): void; initialShareId?: string; incomingDraftStore?: MobileComposerDraftStore; onShareOpened?(): void; onOpenTask?(id: string, owner: string, signal: AbortSignal): Promise<void> }) { const container = document.createElement("div"); document.body.append(container); const root = createRoot(container); roots.push(root);
   const setForeground = (foreground: boolean) => act(async () => {
     root.render(<MobilePartnerNetworkScreen {...share} api={api} storage={f.storage} colors={theme} locale="en" foreground={foreground} onBack={() => {}} />);
     await pause();
@@ -1221,6 +1221,26 @@ it("acknowledges personal mentions only after the actual mobile cell stays 60 pe
   } finally { vi.useRealTimers(); }
 });
 
+it("reads the home pin for the original membership after reconnecting and drops it on rejoin or different pairing", async () => {
+  const f = fixture();
+  f.room.availability = "available"; f.room.joinId = "joined";
+  const { setMobileGroupPinned, federatedPartnerNetworkPinId, readMobileGroupPins } = await import("./mobile-partner-group-pins");
+  const pinScope = "original-phone", pinId = federatedPartnerNetworkPinId(f.room);
+  await setMobileGroupPinned(f.storage, pinScope, pinId, true);
+  const active = await mount(f, { ...f.api, ownerKey: "live:7" }, colors, { pinScope });
+  expect(active.container.textContent).toContain("Shared room · Pinned");
+  const different = await mount(f, f.api, colors, { pinScope: "other-phone" });
+  expect(different.container.textContent).not.toContain("Pinned");
+  const rejoined = { ...f.api, listPartnerNetwork: async () => create(contract.ListPartnerNetworkResponseSchema, {
+    rooms: [{ ...f.room, joinId: "replacement" }]
+  }) };
+  const replaced = await mount(f, rejoined, colors, { pinScope });
+  expect(replaced.container.textContent).not.toContain("Pinned");
+  expect(active.container.textContent).toContain("Shared room · Pinned");
+  await click("Unpin", active.container);
+  expect((await readMobileGroupPins(f.storage, pinScope)).has(pinId)).toBe(false);
+  expect(f.manage).not.toHaveBeenCalled();
+});
 it("opens a home selection only on its original connection and refuses a replaced member in the first page", async () => {
   const f = fixture(), onHomeGroupOpened = vi.fn();
   f.room.availability = "available"; f.room.joinId = "original";

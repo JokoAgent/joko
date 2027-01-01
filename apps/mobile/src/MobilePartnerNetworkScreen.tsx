@@ -148,14 +148,14 @@ function MobileHiddenGroups({ api, colors, m, refresh, foreground }: {
   </>;
 }
 
-export function MobilePartnerNetworkScreen({ api, directory, colors, locale, foreground, storage,
+export function MobilePartnerNetworkScreen({ api, directory, colors, locale, foreground, storage, pinScope,
   initialShareId, onShareOpened, incomingDraftStore, initialHomeGroup, onHomeGroupOpened, notification, onNotificationOpened, onBack, onOpenTask }: {
   onOpenTask?(sessionId: string, ownerKey: string, signal: AbortSignal): Promise<void>;
   initialShareId?: string; onShareOpened?(): void; incomingDraftStore?: GroupShareStore;
   initialHomeGroup?: import("./mobile-partner-network").MobileHomeNetworkSelection; onHomeGroupOpened?(): void;
   notification?: import("./mobile-network-alerts").MobileNetworkNotice; onNotificationOpened?(): void;
   api?: MobilePartnerNetworkApi; colors: MobilePartnersColors; locale: MobileSupportedLocale; foreground: boolean;
-  directory?: MobilePartnerDirectoryTransport; storage: contract.PartnerNetworkOutboxStorage; onBack(): void;
+  pinScope?: string; directory?: MobilePartnerDirectoryTransport; storage: contract.PartnerNetworkOutboxStorage; onBack(): void;
 }) {
   const keyboard = useMobileKeyboardState();
   const { bottom } = useSafeAreaInsets();
@@ -254,7 +254,8 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
   useEffect(() => { setTopicEdit(undefined); setTextDraft(undefined); }, [roomSignal]);
   const [, refreshReactions] = useState(0), [reactionPicker, setReactionPicker] = useState("");
   const recentScope = api?.ownerKey.replace(/:\d+$/u, "");
-  const pins = useMobileGroupPins(storage, recentScope);
+  const sourcePins = useMobileGroupPins(storage, pinScope ? [pinScope] : []);
+  const pins = pinScope ? sourcePins?.get(pinScope) : undefined;
   const recents = useMemo(() => recentScope ? new contract.PartnerReactionRecents(storage, recentScope, () => refreshReactions(value => value + 1)) : undefined, [storage, recentScope]);
   const [fullPicker, setFullPicker] = useState(false);
   useEffect(() => { setFullPicker(false); if (reactionPicker) void recents?.load(); }, [reactionPicker, recents]);
@@ -519,7 +520,7 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
         if (profileChange) setProfileDraft(current => current === profileChange ? undefined : current);
         if (edit) setTopicEdit(undefined);
         if (["leave", "remove-list", "archive", "dissolve"].includes(type)) {
-          void setMobileGroupPinned(storage, recentScope, federatedPartnerNetworkPinId(room), false).catch(() => undefined);
+          void setMobileGroupPinned(storage, pinScope, federatedPartnerNetworkPinId(room), false).catch(() => undefined);
         }
         if (["leave", "remove-list", "archive"].includes(type)) selectRoom();
         else {
@@ -1101,7 +1102,7 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
       renderItem={({ item }) => {
         const indicator = contract.partnerNetworkIndicator(item);
         const pinId = federatedPartnerNetworkPinId(item);
-        const pinned = pins.has(pinId);
+        const pinned = pins?.has(pinId) ?? false;
         return <View style={[styles.row, styles.roomRow, readingSurface, { borderColor: colors.border }]}>
           <Pressable accessibilityRole="button" testID={item.joinId ? undefined : `partnerNetwork.hosted.${item.id}`}
             accessibilityHint={groupCountLabel(indicator, locale)} onPress={() => selectRoom(item)} style={styles.roomRowMain}>
@@ -1111,8 +1112,8 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
             <MobileGroupCount indicator={indicator} colors={colors} locale={locale} />
           </Pressable>
           {(item.state === "active" || pinned) && button(mobileMessage(locale, pinned ? "common.unpin" : "common.pin"), () => {
-            void setMobileGroupPinned(storage, recentScope, pinId, !pinned).catch(() => setError(m.unavailable));
-          }, !recentScope)}
+            void setMobileGroupPinned(storage, pinScope, pinId, !pinned).catch(() => setError(m.unavailable));
+          }, !pinScope || !pins)}
         </View>;
       }} /></>
       : <>{thread ? !deletedThread && snapshot?.readerStateSupported && button(snapshot.threadFollowing ? m.following : m.follow, () => { void followThread(); }, !canSend || busy)

@@ -3,7 +3,7 @@ import {
   CodeHostPullRequestProjectionSchema,
   CodeHostPullRequestState
 } from "@joko/contracts";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   federatedPartnerNetworkPinId,
   localPartnerGroupPinId,
@@ -14,6 +14,22 @@ import {
 import { projectMobileTaskPullRequests } from "./mobile-task-pull-requests";
 
 describe("mobile local vs federated group pins", () => {
+  it("keeps an expired menu and a failed write from changing the next source read", async () => {
+    let saved: string | null = null, release!: () => void, current = true;
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    const storage = { getItem: vi.fn(async () => saved).mockImplementationOnce(async () => { await pending; return saved; }),
+      setItem: vi.fn(async (_key: string, value: string) => { saved = value; }) };
+    const stale = setMobileGroupPinned(storage, "paired", "room", true, () => current);
+    const queued = readMobileGroupPins(storage, "paired");
+    current = false; release(); await stale;
+    expect((await queued).size).toBe(0);
+    expect(storage.setItem).not.toHaveBeenCalled();
+    storage.setItem.mockRejectedValueOnce(new Error("Full"));
+    await expect(setMobileGroupPinned(storage, "paired", "room", true)).rejects.toThrow("Full");
+    expect((await readMobileGroupPins(storage, "paired")).size).toBe(0);
+    await setMobileGroupPinned(storage, "paired", "room", true);
+    expect((await readMobileGroupPins(storage, "paired")).has("room")).toBe(true);
+  });
   it("keeps local group pins and federated room pins distinct, serializes concurrent pin writes, and cleans up on unpin", async () => {
     const store = new Map<string, string>();
     const storage = {
@@ -38,10 +54,8 @@ describe("mobile local vs federated group pins", () => {
       setMobileGroupPinned(storage, scope, federatedId, true)
     ]);
     const pins = await readMobileGroupPins(storage, scope);
-    expect(pins).toEqual([federatedId, localId]);
-
-    const pinMap = new Map(pins.map((id, rank) => [id, rank] as const));
-    expect(orderMobilePinnedGroups(["other", localId, federatedId, "tail"], pinMap, (id) => id)).toEqual([
+    expect(pins.get(federatedId)).toBeGreaterThan(pins.get(localId)!);
+    expect(orderMobilePinnedGroups(["other", localId, federatedId, "tail"], pins, (id) => id)).toEqual([
       federatedId,
       localId,
       "other",
@@ -50,11 +64,11 @@ describe("mobile local vs federated group pins", () => {
 
     // Different connection scope is isolated
     await setMobileGroupPinned(storage, "node-2:profile-2", localPartnerGroupPinId("beta"), true);
-    expect(await readMobileGroupPins(storage, scope)).toEqual([federatedId, localId]);
+    expect(await readMobileGroupPins(storage, scope)).toEqual(pins);
 
     // Cleanup on leave / archive / delete removes only that exact group/room pin
     await setMobileGroupPinned(storage, scope, federatedId, false);
-    expect(await readMobileGroupPins(storage, scope)).toEqual([localId]);
+    expect(await readMobileGroupPins(storage, scope)).toEqual(new Map([[localId, pins.get(localId)]]));
   });
 });
 

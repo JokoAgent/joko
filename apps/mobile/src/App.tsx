@@ -1444,6 +1444,7 @@ export function App() {
                     setPage("task");
                   }} /> :
                 page === "partner-network" ? <MobilePartnerNetworkScreen key={client.partnerNetworkPresentationKey() ?? "offline"} api={client.partnerNetworkApi()}
+                  pinScope={client.partnerRosterSources().find(source => source.current)?.key}
                   onOpenTask={async (id, owner, signal) => {
                     if (signal.aborted || client.partnerNetworkApi()?.ownerKey !== owner) return;
                     await client.select(id, signal);
