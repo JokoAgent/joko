@@ -22,7 +22,8 @@ import { CredentialVault } from "./credential-vault.js";
 import { PartnerNetworkHost, parsePartnerNetworkInvitation } from "./partner-network-host.js";
 import { HomeNetworkInputs } from "./partner-network-home-inputs.js";
 import { PartnerNetworkHome, createPartnerNetworkRemote, partnerNetworkOrigin, type PartnerNetworkRemoteOptions } from "./partner-network-home.js";
-import { PartnerNetworkRuntime } from "./partner-network-runtime.js";
+import { PartnerNetworkRuntime, networkPushSource } from "./partner-network-runtime.js";
+import { MobilePushCoordinator, type MobilePushDeliveryInput, type MobilePushProviderPort } from "./mobile-push.js";
 import { TaskModelGroups } from "./task-model-groups.js";
 import { ProviderGroupDirectory } from "./provider-group-directory.js";
 import { ProviderGroupQuotaReader } from "./provider-group-quota.js";
@@ -70,6 +71,7 @@ class ConversationAdapter extends FakeBackendAdapter {
 }
 const authority = () => ({ signal: new AbortController().signal, deviceId: "foreign-browser", assertCurrent() {} });
 async function fixture(options: {
+  readonly mobileProvider?: MobilePushProviderPort;
   readonly adapterKind?: string;
   readonly withPlanWorkspaces?: boolean;
   readonly importedProfile?: boolean;
@@ -117,12 +119,15 @@ async function fixture(options: {
     changedFiles: async () => [],
     trashGroup: async () => {}
   }) : undefined;
-  const f = { root, store, profiles, artifacts, vault, adapter, sessions, lanes, lanePath, laneStore, partner, host, home, partners, workspaces, planWorkspaces, taskGroupReplies,
-    network: network = new PartnerNetworkRuntime({ host, home, profiles, store, laneStore, lanes, routes, adapters: () => allAdapters, artifacts,
+  const mobilePush = options.mobileProvider && new MobilePushCoordinator({
+    store, vault, serverId, provider: options.mobileProvider, network: networkPushSource(() => ({ home, host }))
+  });
+  const f = { root, store, profiles, artifacts, vault, adapter, sessions, lanes, lanePath, laneStore, partner, host, home, partners, workspaces, planWorkspaces, taskGroupReplies, mobilePush,
+    network: network = new PartnerNetworkRuntime({ host, home, profiles, store, laneStore, lanes, routes, adapters: () => allAdapters, artifacts, mobilePush,
       assistantRoot: join(root, "group-assistant"), companionModels: id => partners.routineModels(id), memory: new MakerMemoryController({ store, partnerProfiles: profiles }), ...(planWorkspaces ? { planWorkspaces } : {}) }),
     server: undefined as Awaited<ReturnType<typeof createPublicServer>> | undefined };
   sessions.setExtensionNativeToolAuthorization((id, runId) => f.network.nativeToolAuthorization(id, runId));
-  cleanups.push(async () => { await f.server?.close(); await f.network.close(); await sessions.dispose(); profiles.close(); store.close(); await rm(root, { recursive: true, force: true }); });
+  cleanups.push(async () => { await f.server?.close(); await f.network.close(); await mobilePush?.close(); await sessions.dispose(); profiles.close(); store.close(); await rm(root, { recursive: true, force: true }); });
   const connections = new ConnectionManager(store), challenge = connections.issuePairing("Room owner"), paired = connections.completePairing({ challengeId: challenge.id, code: challenge.code, connectionName: "Room owner" });
   const config = { publicOrigin: host.options.origin, allowInsecureLoopback: true, allowInsecureLan: false, corsOrigins: [], webDirectory: join(root, "no-web"), dataDirectory: root };
   f.server = await createPublicServer({ serverId, config, store, connections, artifacts, blobTransfers: {}, artifactRepository: {}, workspaces,
@@ -2195,6 +2200,56 @@ describe("Built-in conversation authority and execution", () => {
     await expect(foreign.snapshot(create(contract.GetPartnerNetworkRequestSchema, { roomId: room.id, joinId: joined.joinId, history: query }), authority()))
       .rejects.toMatchObject({ code: Code.InvalidArgument });
     expect(reader()).toEqual(before);
+  });
+
+  it.each([false, true])("dispatches group history alerts from the original host and joined Home (revoked before send=%s)", async revoked => {
+    const sends: MobilePushDeliveryInput[] = [];
+    const mobileProvider: MobilePushProviderPort = { send: async (input, _signal, current) => {
+      if (!current!()) return { outcome: "failed", code: "RETIRED" };
+      sends.push(input); return { outcome: "delivered", code: "SENT" };
+    } };
+    const f = await fixture({ mobileProvider }), { host, room, store, joined, foreign, network, mobilePush } = f;
+    await network.tick(); await finished(f);
+    const device = store.createConnection({ id: "phone", name: "Phone", authKeyDigest: "phone-digest",
+      device: { defaultName: "Phone", kind: "mobile", platform: "ios", appVersion: "1.0.0" } });
+    mobilePush!.register({ connectionId: device.id, deviceId: device.deviceId, expectedDeviceRevision: store.getDevice(device.deviceId).revision,
+      environment: "apns_sandbox", locale: "en", deviceToken: "phone-token", registrationId: "phone-registration",
+      revocationSecret: "z".repeat(43), groupPreviewEnabled: true });
+    mobilePush!.start();
+    const sent = await foreign.send(create(contract.SendPartnerNetworkRequestSchema,
+      { operationId: "mobile-alert", roomId: room.id, joinId: joined.joinId, text: "On the host" }), authority());
+    await network.tick();
+    await vi.waitFor(() => expect(sends.map(row => row.kind)).toEqual(["group-message"]));
+    expect(sends[0]).toMatchObject({ title: "Shared room", body: "Guest: On the host",
+      intent: `joko://partner-group/network%3Ahost%3A${room.id}?server=room-authority&message=${sent.id}&sequence=${sent.sequence}` });
+    await mobilePush!.close();
+    await finished(f);
+    const recipient = new OperationalStore(join(f.root, "guest-device.db"));
+    cleanups.push(async () => { recipient.close(); });
+    const phone = recipient.createConnection({ id: "guest-phone", name: "Guest phone", authKeyDigest: "guest-digest",
+      device: { defaultName: "Guest phone", kind: "mobile", platform: "ios", appVersion: "1.0.0" } });
+    const guest = new MobilePushCoordinator({ store: recipient, vault: f.vault, serverId: "foreign-home", provider: mobileProvider,
+      network: networkPushSource(() => ({ host, home: foreign })) });
+    cleanups.push(() => guest.close());
+    guest.register({ connectionId: phone.id, deviceId: phone.deviceId, expectedDeviceRevision: recipient.getDevice(phone.deviceId).revision,
+      environment: "apns_sandbox", locale: "en", deviceToken: "guest-token", registrationId: "guest-registration",
+      revocationSecret: "h".repeat(43) });
+    guest.observeNetworkRooms(await foreign.refresh());
+    expect(recipient.listMobilePushDeliveries()).toEqual([]);
+    const reply = host.send(create(contract.SendPartnerNetworkRequestSchema, {
+      roomId: room.id, operationId: "mobile-thread", text: "On the joined Home", threadRootId: sent.id, mentionAll: true
+    }), host.selfId);
+    guest.observeNetworkRooms(await foreign.refresh());
+    const status = () => recipient.listMobilePushDeliveries().find(item => item.network?.messageId === reply.id)?.status;
+    expect(status()).toBe("pending");
+    if (revoked) await f.manage("remove-member", joined.selfId);
+    guest.start();
+    await vi.waitFor(() => expect(status()).toBe(revoked ? "failed" : "delivered"));
+    expect(sends.map(row => row.intent)).toHaveLength(revoked ? 1 : 2);
+    if (!revoked) {
+      expect(sends[1]!.intent).toBe(`joko://partner-group/network%3A${joined.joinId}%3A${room.id}?server=foreign-home&message=${reply.id}&sequence=${reply.sequence}&thread=${sent.id}`);
+      expect(sends[1]!.body).toBeUndefined();
+    }
   });
 
   it("projects group history alerts for this membership only while the original unread message remains eligible", async () => {

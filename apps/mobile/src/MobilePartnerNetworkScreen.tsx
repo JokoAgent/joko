@@ -151,9 +151,10 @@ function MobileHiddenGroups({ api, colors, m, refresh, foreground }: {
 }
 
 export function MobilePartnerNetworkScreen({ api, directory, colors, locale, foreground, storage,
-  initialShareId, onShareOpened, incomingDraftStore, onBack, onOpenTask }: {
+  initialShareId, onShareOpened, incomingDraftStore, notification, onNotificationOpened, onBack, onOpenTask }: {
   onOpenTask?(sessionId: string, ownerKey: string, signal: AbortSignal): Promise<void>;
   initialShareId?: string; onShareOpened?(): void; incomingDraftStore?: GroupShareStore;
+  notification?: import("./mobile-network-alerts").MobileNetworkNotice; onNotificationOpened?(): void;
   api?: MobilePartnerNetworkApi; colors: MobilePartnersColors; locale: MobileSupportedLocale; foreground: boolean;
   directory?: MobilePartnerDirectoryTransport; storage: contract.PartnerNetworkOutboxStorage; onBack(): void;
 }) {
@@ -553,6 +554,13 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
   const [sendDelay, setSendDelay] = useState(0);
   useEffect(() => contract.observePartnerNetworkCooldown(topic.until, setSendDelay), [topic.until]);
   const picker = api?.attachmentPicker;
+  useEffect(() => {
+    if (!notification || !foreground || roomSignal.aborted) return;
+    onNotificationOpened?.();
+    if (notification.ownerKey !== api?.ownerKey) { setError(m.unavailable); return; }
+    const { position, room: original } = notification;
+    selectRoom(original, position.threadRootId, undefined, position.messageId, position.sequence);
+  }, [notification, foreground, api?.ownerKey]);
   useEffect(() => {
     if (!initialShareId || !picker || !rooms || !foreground) return;
     onShareOpened?.();

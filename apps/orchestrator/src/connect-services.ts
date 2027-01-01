@@ -2221,10 +2221,11 @@ export function createConnectServices(application: OrchestratorApplication, proj
         deviceToken: request.deviceToken,
         registrationId: request.registrationId,
         revocationSecret: request.revocationSecret,
-        previewEnabled: request.previewEnabled
+        previewEnabled: request.previewEnabled,
+        groupPreviewEnabled: request.groupPreviewEnabled
       });
       return {
-        registration: toProtoMobilePushRegistration(registered.registration, registered.previewEnabled),
+        registration: toProtoMobilePushRegistration(registered.registration, registered.previewEnabled, registered.groupPreviewEnabled),
         revocationTicket: create(contract.MobilePushRevocationTicketSchema, {
           serverId: coordinator.serverId,
           registrationId: registered.registration.id,
@@ -9928,7 +9929,7 @@ function nativeMobilePushLocale(value: contract.MobilePushLocale): MobilePushReg
 }
 
 function toProtoMobilePushRegistration(
-  record: MobilePushRegistrationRecord, previewEnabled: boolean
+  record: MobilePushRegistrationRecord, previewEnabled: boolean, groupPreviewEnabled: boolean
 ): contract.MobilePushRegistration {
   return create(contract.MobilePushRegistrationSchema, {
     registrationId: record.id,
@@ -9949,7 +9950,7 @@ function toProtoMobilePushRegistration(
             : contract.MobilePushLocale.KO,
     expiresAt: toProtoTimestamp(record.expiresAt),
     version: toProtoEntityVersion(record.revision, 0, record.updatedAt),
-    previewEnabled
+    previewEnabled, groupPreviewEnabled
   });
 }
 

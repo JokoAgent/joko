@@ -1,7 +1,7 @@
 import type { MobileState } from "./mobile-client";
 import type { MobileHomeSearchMatch } from "./home-navigation";
 import { timelineRows } from "./timeline";
-import { taskLinkSourceProfileId, type ExtensionCardSessionTarget } from "@joko/contracts";
+import { taskLinkSourceProfileId, type ExtensionCardSessionTarget, type NetworkMessagePosition } from "@joko/contracts";
 
 export const mobileNativeIntentMaximumCharacters = 4_096;
 export const mobileNativeIntentIdentityMaximumCharacters = 256;
@@ -18,7 +18,7 @@ export type MobileNativeIntent =
       readonly messageId?: string;
       readonly messageEventId?: string;
     }
-  | { readonly kind: "group"; readonly groupId: string; readonly profileId?: string; readonly serverId?: string }
+  | { readonly kind: "group"; readonly groupId: string; readonly profileId?: string; readonly serverId?: string; readonly position?: NetworkMessagePosition }
   | { readonly kind: "settings" }
   | { readonly kind: "focus"; readonly source?: string };
 
@@ -62,7 +62,7 @@ export interface MobileNativeIntentRuntime {
   snapshot(): MobileNativeIntentSnapshot;
   connectProfile(profileId: string): Promise<void>;
   selectSession(sessionId: string): Promise<void>;
-  loadGroup?(groupId: string): Promise<void>;
+  loadGroup?(groupId: string, position?: NetworkMessagePosition): Promise<void>;
   showGroup?(groupId: string): void;
   loadAround(eventId: string): Promise<void>;
   loadOlder(): Promise<void>;
@@ -137,8 +137,18 @@ export function parseMobileNativeIntent(value: unknown): MobileNativeIntent | un
   }
   if (url.hostname === "task") return parseSessionIntent(url);
   if (url.hostname === "partner-group") {
-    if (!exactQuery(url, ["profile", "server"])) return undefined;
     const groupId = oneEncodedPathComponent(url.pathname), profileId = optionalIdentityQuery(url, "profile");
+    if (groupId?.startsWith("network:")) {
+      if (!exactQuery(url, ["server", "message", "sequence", "thread"]) || !boundedIdentity(groupId)
+        || !/^network:[A-Za-z0-9-]+:[A-Za-z0-9-]+$/u.test(groupId)) return;
+      const serverId = optionalIdentityQuery(url, "server"), messageId = optionalIdentityQuery(url, "message");
+      const thread = optionalIdentityQuery(url, "thread"), sequence = url.searchParams.get("sequence");
+      if (!serverId || !messageId || thread === false || thread === messageId || !sequence
+        || !/^[1-9][0-9]{0,15}$/u.test(sequence) || !Number.isSafeInteger(Number(sequence))) return;
+      return Object.freeze({ kind: "group", groupId, serverId,
+        position: Object.freeze({ messageId, sequence: BigInt(sequence), threadRootId: thread ?? "" }) });
+    }
+    if (!exactQuery(url, ["profile", "server"])) return undefined;
     const serverId = optionalIdentityQuery(url, "server");
     if (!boundedIdentity(groupId) || profileId === false || serverId === false) return undefined;
     return Object.freeze({ kind: "group", groupId, ...(profileId === undefined ? {} : { profileId }),
@@ -325,7 +335,10 @@ export async function executeMobileNativeIntent(
   if (intent.kind === "group") {
     const unavailable = () => { runtime.showPage("home"); runtime.showRecovery("group-unavailable"); return "group-unavailable" as const; };
     if (snapshot.status !== "connected" || !runtime.loadGroup || !runtime.showGroup) return unavailable();
-    try { await runtime.loadGroup(intent.groupId); } catch { return current() ? unavailable() : "retired"; }
+    try {
+      if (intent.position) await runtime.loadGroup(intent.groupId, intent.position);
+      else await runtime.loadGroup(intent.groupId);
+    } catch { return current() ? unavailable() : "retired"; }
     if (!current()) return "retired";
     const latest = runtime.snapshot(); if (!profileMatches(latest) || latest.status !== "connected") return unavailable();
     runtime.showGroup(intent.groupId); return "group";
@@ -496,7 +509,8 @@ function boundedText(value: unknown, maximum: number): value is string {
 function mobileNativeIntentFingerprint(intent: MobileNativeIntent): string {
   if (intent.kind === "settings") return "settings";
   if (intent.kind === "focus") return `focus\u001f${intent.source ?? ""}`;
-  if (intent.kind === "group") return ["group", intent.groupId, intent.profileId ?? "", intent.serverId ?? ""].join("\u001f");
+  if (intent.kind === "group") return ["group", intent.groupId, intent.profileId ?? "", intent.serverId ?? "",
+    intent.position?.messageId ?? "", intent.position?.threadRootId ?? "", intent.position?.sequence.toString() ?? ""].join("\u001f");
   return ["session", intent.sessionId, intent.profileId ?? "", intent.messageId ?? "", intent.messageEventId ?? "", intent.serverId ?? ""]
     .join("\u001f");
 }

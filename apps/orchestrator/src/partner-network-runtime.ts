@@ -59,6 +59,27 @@ export interface PartnerNetworkOwnerTaskScope {
   readonly actorId: string; readonly ownerId: string; readonly sourceMessageId: string; readonly accessRevision: string;
   readonly executionId: string; readonly executionLease: string; assertCurrent(): void;
 }
+export function networkPushSource(
+  source: () => { home: PartnerNetworkHome; host: PartnerNetworkHost } | undefined
+): NonNullable<import("./mobile-push.js").MobilePushCoordinatorOptions["network"]> {
+  return {
+    // A cached remote directory can predate pairing. A joined room establishes
+    // its initial position only after the next authenticated peer refresh.
+    rooms: () => source()?.host.list() ?? [],
+    read: async (target, signal) => {
+      signal.throwIfAborted();
+      const network = source();
+      if (!network) throw new Error("Group conversations are unavailable.");
+      const request = create(contract.GetPartnerNetworkRequestSchema, { roomId: target.roomId, joinId: target.joinId,
+        threadRootId: target.threadRootId, afterSequence: target.sequence - 1n });
+      return target.joinId ? network.home.snapshot(request, { signal, assertCurrent: () => signal.throwIfAborted() })
+        : network.host.snapshot(request, network.host.selfId);
+    },
+    current: target => target.joinId ? source()?.home.currentRoom(target.joinId, target.roomId)
+      : source()?.host.list().find(room => room.id === target.roomId)
+  };
+}
+
 /** The room authority dispatches only to a companion's exact home service. */
 export class PartnerNetworkRuntime {
   readonly #diagnostics = new PartnerNetworkFailureDiagnostics();
@@ -82,6 +103,7 @@ export class PartnerNetworkRuntime {
   #tickFlight: Promise<void> | undefined;
   constructor(readonly options: { readonly host: PartnerNetworkHost; readonly home: PartnerNetworkHome;
     readonly profiles: PartnerStore; readonly store: OperationalStore; readonly laneStore: PartnerGroupStore;
+    readonly mobilePush?: Pick<import("./mobile-push.js").MobilePushCoordinator, "observeNetworkRooms">;
     readonly taskConversations?: Pick<import("./task-group-conversations.js").TaskGroupConversations, "refresh">;
     readonly lanes: PartnerGroupSessionRuntime; readonly routes: ModelRouteCatalog; readonly adapters: () => readonly BackendAdapter[];
     readonly memory?: Pick<MakerMemoryController, "groupGuestMemorySnapshot">;
@@ -249,6 +271,7 @@ export class PartnerNetworkRuntime {
     try {
       await this.#drainCompletions();
       const rooms = [...this.options.host.list(), ...await this.options.home.refresh({ signal: this.#lifetime.signal, assertCurrent: () => this.#lifetime.signal.throwIfAborted() })];
+      this.options.mobilePush?.observeNetworkRooms(rooms);
       if (this.options.taskConversations && !this.#following) {
         const flight = this.options.taskConversations.refresh(rooms, this.#lifetime.signal).finally(() => {
           this.#following = undefined;

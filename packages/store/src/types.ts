@@ -216,6 +216,7 @@ export interface PutMobilePushRegistrationInput {
   readonly environment: MobilePushEnvironment;
   readonly locale: MobilePushLocale;
   readonly previewEnabled?: boolean;
+  readonly groupPreviewEnabled?: boolean;
   readonly tokenDigest: string;
   readonly sealedToken: SealedMobilePushCredential;
   readonly revocationSecretDigest: string;
@@ -226,13 +227,30 @@ export interface PutMobilePushRegistrationInput {
 
 export type MobilePushDeliveryStatus = "pending" | "dispatching" | "delivered" | "failed" | "unknown";
 
-export interface MobilePushDeliveryRecord {
+export interface NetworkPushTarget {
+  readonly roomId: string;
+  readonly joinId: string;
+  readonly hostServerId: string;
+  readonly memberId: string;
+  readonly preferenceRevision: bigint;
+  readonly messageId: string;
+  readonly threadRootId: string;
+  readonly sequence: bigint;
+}
+
+export type MobilePushDeliveryRecord = ({
+  readonly kind: "group-message";
+  readonly network: NetworkPushTarget;
+  readonly sessionId?: never;
+} | {
+  readonly kind: "done" | "awaiting" | "error";
+  readonly sessionId: string;
+  readonly network?: never;
+}) & {
   readonly id: string;
   readonly registrationId: string;
-  readonly sessionId: string;
   readonly groupId?: string;
   readonly groupTitle?: string;
-  readonly kind: "done" | "awaiting" | "error";
   readonly subjectCursor: bigint;
   readonly subjectGeneration: number;
   readonly messageId?: string;

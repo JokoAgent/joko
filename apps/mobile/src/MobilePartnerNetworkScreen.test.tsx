@@ -129,7 +129,7 @@ function fixture() {
   return { room, rows, disk, storage, send, manage, media, api };
 }
 async function mount(f: ReturnType<typeof fixture>, api = f.api, theme: typeof colors & { canvas?: string } = colors,
-  share?: { initialShareId?: string; incomingDraftStore?: MobileComposerDraftStore; onShareOpened?(): void; onOpenTask?(id: string, owner: string, signal: AbortSignal): Promise<void> }) { const container = document.createElement("div"); document.body.append(container); const root = createRoot(container); roots.push(root);
+  share?: { notification?: import("./mobile-network-alerts").MobileNetworkNotice; onNotificationOpened?(): void; initialShareId?: string; incomingDraftStore?: MobileComposerDraftStore; onShareOpened?(): void; onOpenTask?(id: string, owner: string, signal: AbortSignal): Promise<void> }) { const container = document.createElement("div"); document.body.append(container); const root = createRoot(container); roots.push(root);
   const setForeground = (foreground: boolean) => act(async () => {
     root.render(<MobilePartnerNetworkScreen {...share} api={api} storage={f.storage} colors={theme} locale="en" foreground={foreground} onBack={() => {}} />);
     await pause();
@@ -1193,6 +1193,24 @@ it("acknowledges personal mentions only after the actual mobile cell stays 60 pe
     await advance(1200);
     expect(f.manage).toHaveBeenCalledTimes(1);
   } finally { vi.useRealTimers(); }
+});
+
+it("opens a group notification on the original mobile page and refuses another connection owner", async () => {
+  const f = fixture();
+  f.room.availability = "available";
+  const position = { messageId: "floor", sequence: 610n, threadRootId: "thread" };
+  const getPartnerNetwork = vi.fn(async (request: MessageInitShape<typeof contract.GetPartnerNetworkRequestSchema>) =>
+    create(contract.GetPartnerNetworkResponseSchema, { snapshot: { room: f.room, readingAfterSequence: request.afterSequence,
+      messages: request.threadRootId ? [{ id: "thread", sequence: 5n, text: "Original topic" },
+        { id: "floor", sequence: 610n, threadRootId: "thread", text: "Full personal reply", authorName: "Peer" }] : [] } }));
+  const onNotificationOpened = vi.fn();
+  const api = { ...f.api, getPartnerNetwork };
+  await mount(f, api, colors, { notification: { room: f.room, position, ownerKey: "foreign" }, onNotificationOpened });
+  expect(getPartnerNetwork).not.toHaveBeenCalled();
+  const view = await mount(f, api, colors, { notification: { room: f.room, position, ownerKey: f.api.ownerKey }, onNotificationOpened });
+  expect(onNotificationOpened).toHaveBeenCalledTimes(2);
+  expect(getPartnerNetwork).toHaveBeenCalledWith(expect.objectContaining({ threadRootId: "thread", afterSequence: 609n }), expect.anything());
+  expect(view.container.textContent).toContain("Full personal reply");
 });
 
 it("keeps group notifications personal and restores the mobile choice after a rejected save", async () => {

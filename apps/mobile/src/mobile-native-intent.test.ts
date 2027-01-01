@@ -98,6 +98,29 @@ describe("mobile public native intents", () => {
     expect(delivery.isCurrent(old)).toBe(false);
   });
 
+  it("keeps the original group notification position through profile resolution and distinguishes separate replies", async () => {
+    const groupId = "network:join:room", prefix = "joko://partner-group/network%3Ajoin%3Aroom?";
+    const url = prefix + "server=server-1&message=reply&sequence=301&thread=thread";
+    for (const query of ["server=a", "message=b&sequence=1", "server=a&message=b&sequence=1&thread=b",
+      "server=a&message=b&sequence=00", "server=a&message=b&sequence=9007199254740992", "server=a&message=b&sequence=2&profile=foreign",
+      "server=a&message=b&sequence=1&sequence=2"]) expect(parseMobileNativeIntent(prefix + query)).toBeUndefined();
+    const intent = parseMobileNotificationResponseIntent({ notification: { request: { trigger: { type: "push",
+      remoteMessage: { data: { intent: url } } } } } });
+    expect(intent).toBe(url);
+    const f = harness(intent!, snapshot({ status: "connected", activeProfileId: "B", savedProfileIds: ["A", "B"],
+      savedSources: [{ profileId: "A", serverId: "server-1" }, { profileId: "B", serverId: "server-2" }] }));
+    f.fake.onConnect = profileId => { f.fake.state = { ...f.fake.state, activeProfileId: profileId }; };
+    f.runtime.loadGroup = vi.fn(async () => {});
+    f.runtime.showGroup = vi.fn();
+    await expect(executeMobileNativeIntent(f.claim, f.delivery, f.runtime)).resolves.toBe("group");
+    expect(f.fake.connectProfile).toHaveBeenCalledExactlyOnceWith("A");
+    expect(f.runtime.loadGroup).toHaveBeenCalledExactlyOnceWith(groupId, { messageId: "reply", threadRootId: "thread", sequence: 301n });
+    expect(f.runtime.showGroup).toHaveBeenCalledExactlyOnceWith(groupId);
+    f.delivery.complete(f.claim);
+    expect(f.delivery.offer(url)).toBe(false);
+    expect(f.delivery.offer(url.replace("reply&sequence=301", "next&sequence=302"))).toBe(true);
+  });
+
   it("parses the bounded group handoff and rejects task-only query fields", () => {
     expect(parseMobileNativeIntent("joko://partner-group/group-one")).toEqual({ kind: "group", groupId: "group-one" });
     expect(parseMobileNativeIntent("joko://partner-group/group-one?profile=node-one")).toEqual({ kind: "group", groupId: "group-one", profileId: "node-one" });

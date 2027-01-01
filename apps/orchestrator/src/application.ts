@@ -224,7 +224,7 @@ import { PartnerGroupStore, PartnerNetworkStore } from "@joko/store";
 import { PartnerGroupSessionRuntime } from "./partner-group-runtime.js";
 import { PartnerNetworkHost } from "./partner-network-host.js";
 import { PartnerNetworkHome } from "./partner-network-home.js";
-import { PartnerNetworkRuntime } from "./partner-network-runtime.js";
+import { PartnerNetworkRuntime, networkPushSource } from "./partner-network-runtime.js";
 import { PartnerIdentityDirectory } from "./partner-identity-directory.js";
 import { PartnerGroupManager } from "./partner-group-manager.js";
 import { PartnerGroupWorkspaces } from "./partner-group-workspaces.js";
@@ -1116,6 +1116,7 @@ export async function createOrchestratorApplication(
   });
   await credentials.initialize();
   const mobilePush = new MobilePushCoordinator({
+    network: networkPushSource(() => partnerNetwork?.options),
     store,
     vault: credentialVault,
     serverId,
@@ -4118,7 +4119,7 @@ export async function createOrchestratorApplication(
     endpointPublicKey: linkspanIdentity.publicKey, mediaDirectory: join(config.dataDirectory, "partner-network-media"), partner: networkPartner, artifacts });
   const networkHome = new PartnerNetworkHome({ store, directory: join(config.dataDirectory, "credentials", "partner-network"), serverId,
     vault: credentialVault, partner: networkPartner, allowInsecureLan: config.allowInsecureLan });
-  partnerNetwork = new PartnerNetworkRuntime({ host: networkHost, home: networkHome, profiles: partnerStore, store,
+  partnerNetwork = new PartnerNetworkRuntime({ host: networkHost, home: networkHome, mobilePush, profiles: partnerStore, store,
     taskConversations,
     laneStore: networkLaneStore, lanes: partnerNetworkLanes, routes: modelRoutes, adapters: () => backendInstances.availableAdapters(), artifacts,
     assistantRoot: join(config.dataDirectory, "group-assistant"), defaultModel: () => appDefaultModels?.current(),

@@ -127,7 +127,8 @@ import {
   mobileVoicePreferences,
   mobileUpdates
 } from "./storage";
-import nativeNotifications, { prepareAndroidTaskNotificationChannel } from "./native-notifications";
+import { loadNetworkNotice, reconcileNetworkNotices, type MobileNetworkNotice } from "./mobile-network-alerts";
+import nativeNotifications, { presentedGroupNotifications, prepareAndroidTaskNotificationChannel } from "./native-notifications";
 import { mobilePushMessages } from "./mobile-push-messages";
 import { useMobileHomeViewPreference } from "./mobile-home-view-preference";
 import { MobilePushController } from "./mobile-push-controller";
@@ -771,7 +772,23 @@ export function App() {
   const handleReadingPosition = useCallback((position: MobileTaskReadingPosition) => {
     setHomeReadingPosition(current => current === position ? undefined : current);
   }, []);
+  const [foreground, setForeground] = useState(AppState.currentState === "active");
   const [incomingNetworkId, setIncomingNetworkId] = useState<string>();
+  const [networkNotice, setNetworkNotice] = useState<MobileNetworkNotice>();
+  useEffect(() => {
+    if (!foreground || push.status === "loading" || push.status === "unsupported-platform" || state.status === "starting") return;
+    const scope = new AbortController();
+    const update = () => reconcileNetworkNotices(presentedGroupNotifications, {
+      enabled: push.enabled && push.status !== "permission-denied",
+      authority: () => client.mobilePushAuthority(), api: () => client.partnerNetworkApi()
+    }, scope.signal);
+    let timer: ReturnType<typeof setTimeout>;
+    const poll = () => { void update().catch(() => true).then(pending => {
+      if (!scope.signal.aborted && push.enabled && pending) timer = setTimeout(poll, 5000);
+    }); };
+    poll();
+    return () => { scope.abort(); clearTimeout(timer); };
+  }, [foreground, state.status, state.activeProfileId, push.status, push.enabled]);
   const groupDraftStore = incomingShare.busy || incomingShare.batch?.status === "ready" && incomingShare.batch.claim?.destinationKind === "partner_group"
     ? undefined : mobileComposerDrafts;
   const [nativeIntentGroupSelection, setNativeIntentGroupSelection] = useState<MobilePartnerGroupSelection>();
@@ -794,7 +811,6 @@ export function App() {
     ? deviceTerminal : undefined;
   const backFromDeviceTerminal = () => { setDeviceTerminal(undefined); setPage("device"); };
   const [remoteDesktopEntry, setRemoteDesktopEntry] = useState<MobileRemoteDesktopEntry>();
-  const [foreground, setForeground] = useState(AppState.currentState === "active");
   const deviceWake = useMobileDeviceWake(foreground && (page === "devices" || page === "device")
     ? client.deviceWakeTransport() : undefined, randomUUID, state.owner?.devices);
   useEffect(() => {
@@ -1049,6 +1065,8 @@ export function App() {
       ? new AbortController() : undefined;
     let messagePage: { readonly profileId: string | undefined; readonly sessionId: string | undefined } | undefined;
     let groupSelection: MobilePartnerGroupSelection | undefined;
+    let groupNotice: MobileNetworkNotice | undefined;
+    const navigationRevision = externalNavigationRevisionRef.current;
     void executeMobileNativeIntent(claim, {
       isCurrent: candidate => delivery.isCurrent(candidate) && history?.signal.aborted !== true
         && (messagePage === undefined || (nativeIntentHistoryRef.current === history && AppState.currentState === "active"
@@ -1061,10 +1079,24 @@ export function App() {
         finally { nativeIntentConnectingRef.current = false; }
       },
       selectSession: (sessionId) => client.select(sessionId),
-      loadGroup: async groupId => { const profileId = client.state.activeProfileId; if (!profileId) throw new Error("The group owner is unavailable.");
+      loadGroup: async (groupId, position) => {
+        if (position) {
+          const api = client.partnerNetworkApi();
+          if (!api) throw new Error("The group owner is unavailable.");
+          groupNotice = await loadNetworkNotice(api, groupId, position);
+          return;
+        }
+        const profileId = client.state.activeProfileId; if (!profileId) throw new Error("The group owner is unavailable.");
         groupSelection = await client.openPartnerGroupRosterSource(profileId, groupId, new AbortController().signal);
       },
-      showGroup: groupId => { if (!groupSelection || groupSelection.groupId !== groupId || !client.partnerGroupSourceClaimCurrent(groupSelection)) return;
+      showGroup: groupId => {
+        if (groupNotice) {
+          if (client.partnerNetworkApi()?.ownerKey !== groupNotice.ownerKey || AppState.currentState !== "active"
+            || navigationRevision !== externalNavigationRevisionRef.current) return;
+          setRemoteDesktopEntry(undefined); setIncomingNetworkId(undefined); setNetworkNotice(groupNotice); setPage("partner-network");
+          return;
+        }
+        if (!groupSelection || groupSelection.groupId !== groupId || !client.partnerGroupSourceClaimCurrent(groupSelection)) return;
         setRemoteDesktopEntry(undefined); setNativeIntentGroupSelection(groupSelection); setPage("partner-directory");
       },
       loadAround: (eventId) => client.around(eventId, history?.signal, { allowNewer: true }),
@@ -1414,6 +1446,7 @@ export function App() {
                     await client.select(id, signal);
                     if (!signal.aborted && client.partnerNetworkApi()?.ownerKey === owner && client.state.selectedId === id) setPage("task");
                   }}
+                  notification={networkNotice} onNotificationOpened={() => setNetworkNotice(undefined)}
                   initialShareId={incomingNetworkId} incomingDraftStore={groupDraftStore} onShareOpened={() => setIncomingNetworkId(undefined)}
                   directory={client.partnerDirectoryTransport()} colors={colors} locale={locale.effectiveLocale} foreground={foreground}
                   storage={mobilePlainStorage} onBack={() => { setIncomingNetworkId(undefined); setPage("partner-directory"); }} /> :
@@ -1489,7 +1522,7 @@ export function App() {
                   onThemeChange={(preference) => mobileThemePreferences.setPreference(preference)}
                   onLocaleChange={(preference) => mobileLocalePreferences.setPreference(preference)}
                   onPushEnabledChange={(enabled) => mobilePush.setEnabled(enabled)}
-                  onPushPreviewEnabledChange={(enabled) => mobilePush.setPreviewEnabled(enabled)}
+                  onPushPreviewEnabledChange={(enabled, source) => mobilePush.setPreviewEnabled(enabled, source)}
                   onDiagnosticsEnabledChange={(enabled) => mobileDiagnostics.setEnabled(enabled)}
                   onDiagnosticsClear={() => mobileDiagnostics.clear()}
                   onDiagnosticsExport={() => mobileDiagnostics.export({

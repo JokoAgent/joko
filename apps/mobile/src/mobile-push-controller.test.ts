@@ -37,6 +37,7 @@ function clientFixture(initial = authority()) {
     locale: "en" | "zh-CN" | "zh-TW" | "ja" | "ko";
     deviceToken: string;
     previewEnabled?: boolean;
+    groupPreviewEnabled?: boolean;
   }) => {
     void owner;
     void input;
@@ -210,6 +211,26 @@ describe("MobilePushController", () => {
     expect(fixture.notifications.requestPermissionsAsync).not.toHaveBeenCalled();
     expect(fixture.client.registerMobilePush).toHaveBeenCalledTimes(1);
     expect(fixture.controller.snapshot.status).toBe("registered");
+  });
+
+  it("keeps group preview permission independent through restart, a lost revocation receipt and retry", async () => {
+    const f = controllerFixture({ enabled: true });
+    await f.controller.start(() => true);
+    const original = f.client.registerMobilePush.mock.calls[0]![1];
+    expect(original).toMatchObject({ previewEnabled: false, groupPreviewEnabled: false });
+    await f.controller.setPreviewEnabled(true, "group");
+    expect(f.client.registerMobilePush.mock.calls[1]![1]).toEqual({ ...original, groupPreviewEnabled: true });
+    f.controller.stop();
+    const next = controllerFixture({ persisted: f.storage });
+    await next.controller.start(() => true);
+    expect(next.controller.snapshot).toMatchObject({ groupPreviewEnabled: true, previewEnabled: false });
+    next.client.registerMobilePush.mockRejectedValueOnce(new Error("reply lost"));
+    await next.controller.setPreviewEnabled(false, "group");
+    expect(next.controller.snapshot).toMatchObject({ groupPreviewEnabled: false, status: "error" });
+    await next.controller.reconcile();
+    expect(next.client.registerMobilePush.mock.calls.slice(1).map(([, input]) => input)).toEqual([original, original]);
+    expect(next.storage.store.snapshot.registrations[0]).toMatchObject({ groupPreviewEnabled: false, confirmed: true });
+    next.controller.stop();
   });
 
   it("syncs the explicit preview preference on the original registration and restores it after reopening", async () => {
@@ -398,6 +419,10 @@ describe("MobilePushController", () => {
     expect(prepareAndroidChannel.mock.invocationCallOrder[0]).toBeLessThan(fixture.notifications.requestPermissionsAsync.mock.invocationCallOrder[0]!);
     expect(fixture.client.registerMobilePush).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
       environment: "fcm", deviceToken: "private-native-token"
+    }), expect.any(AbortSignal));
+    await fixture.controller.setPreviewEnabled(true, "group");
+    expect(fixture.client.registerMobilePush).toHaveBeenLastCalledWith(expect.anything(), expect.objectContaining({
+      environment: "fcm", previewEnabled: false, groupPreviewEnabled: true
     }), expect.any(AbortSignal));
     const intent = "joko://task/original-fcm-task?server=server-1";
     fixture.notifications.emitResponse({ notification: { request: { identifier: "fcm-original",

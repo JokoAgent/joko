@@ -3,6 +3,7 @@ import { readFileSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 
+import { create } from "@bufbuild/protobuf";
 import * as contract from "@joko/contracts";
 import { OperationalStore } from "@joko/store";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -214,6 +215,87 @@ describe("mobile push Orchestrator boundary", () => {
     expect(sends[1]?.intent).toBe("joko://task/session-1?server=server-1");
   });
 
+  it("rechecks a queued group message on each phone without task ownership or implicit preview consent", async () => {
+    const f = await createFixture(), { store } = f;
+    const android = store.createConnection({ id: "android", name: "Phone", authKeyDigest: "android-digest",
+      device: { defaultName: "Phone", kind: "mobile", platform: "android", appVersion: "1.0.0" } });
+    const room = create(contract.PartnerNetworkRoomSchema, { id: "room", name: "Original Team", joinId: "join", selfId: "member",
+      hostServerId: "peer", state: "active", availability: "available", notifications: { mode: "all", revision: 1n },
+      revision: 9n, latestSequence: 300n, members: [{ id: "member", kind: "human", state: "joined" }] });
+    const sends: MobilePushDeliveryInput[] = [];
+    const network = {
+      rooms: () => [room], current: () => room,
+      read: vi.fn(async () => create(contract.PartnerNetworkSnapshotSchema, { room, messages: [{
+        id: "reply", threadRootId: "thread", sequence: 301n, authorId: "other", authorName: "Casey", text: "Private **reply**", revision: 1
+      }] }))
+    };
+    const provider: MobilePushProviderPort = { send: async (value, _signal, current) => {
+      expect(current!()).toBe(true);
+      sends.push(value);
+      return { outcome: "delivered", code: "SENT" };
+    } };
+    const coordinator = () => new MobilePushCoordinator({ store, vault: f.vault, serverId: "server-1", now: () => 1_000,
+      network, provider, fcmProvider: provider });
+    const source = coordinator();
+    const iPhone = { connectionId: f.connection.id, deviceId: f.connection.deviceId, expectedDeviceRevision: f.deviceRevision,
+      environment: "apns_sandbox" as const, locale: "en" as const, deviceToken: "apple-token", registrationId: "ios-notice",
+      revocationSecret: "z".repeat(43), previewEnabled: true };
+    source.register(iPhone);
+    source.register({ connectionId: android.id, deviceId: android.deviceId, expectedDeviceRevision: store.getDevice(android.deviceId).revision,
+      environment: "fcm", locale: "zh-CN", deviceToken: "android-token", registrationId: "android-notice",
+      revocationSecret: "y".repeat(43), groupPreviewEnabled: true });
+    source.observeNetworkRooms([room]);
+    room.latestSequence = 301n; room.revision++; room.unread = true;
+    room.notifications!.alerts.push(create(contract.PartnerNetworkAlertSchema, { sequence: 301n, messageId: "reply", threadRootId: "thread", messageRevision: 1 }));
+    source.observeNetworkRooms([room]); source.observeNetworkRooms([room]);
+    const pending = store.listMobilePushDeliveries();
+    expect(pending).toHaveLength(2);
+    expect(pending.every(item => item.kind === "group-message" && item.sessionId === undefined && item.status === "pending")).toBe(true);
+    expect(JSON.stringify(pending, (_k, value) => typeof value === "bigint" ? String(value) : value)).not.toMatch(/Casey|Private|Original Team|apple-token/u);
+    expect(store.enqueueNetworkMessagePush(pending[0]!.registrationId, pending[0]!.network!)).toBe(0);
+    await source.close();
+    const next = coordinator(); cleanups.push(() => next.close());
+    next.start();
+    await vi.waitFor(() => expect(store.listMobilePushDeliveries().every(row => row.status === "delivered")).toBe(true));
+    expect(sends).toHaveLength(2);
+    const intent = "joko://partner-group/network%3Ajoin%3Aroom?server=server-1&message=reply&sequence=301&thread=thread";
+    const apple = sends.find(item => item.token === "apple-token")!;
+    expect(apple).toMatchObject({ intent, kind: "group-message" });
+    expect(apple.title).toBeUndefined(); expect(apple.body).toBeUndefined();
+    expect(JSON.parse(buildApnsMobilePushPayload(apple).toString())).toMatchObject({ aps: { alert: { title: "New group message" } }, intent });
+    expect(sends.find(item => item.token === "android-token")).toMatchObject({ intent, title: "Original Team", body: "Casey: Private reply" });
+    expect(network.read).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(["read", "muted", "revoked", "edited before dispatch", "retired phone"])(
+    "suppresses a group message that is %s after enqueue", async reason => {
+      const f = await createFixture(), { store } = f;
+      const room = create(contract.PartnerNetworkRoomSchema, { id: "room", hostServerId: "server-1", selfId: "me", state: "active",
+        availability: "available", notifications: { mode: "all" }, revision: 1n, members: [{ id: "me", kind: "human", state: "joined" }] });
+      const send = vi.fn<MobilePushProviderPort["send"]>();
+      const coordinator = new MobilePushCoordinator({ store, vault: f.vault, serverId: "server-1", now: () => 1_000, provider: { send },
+        network: { rooms: () => [room], current: () => room, read: async () => {
+          if (reason === "read") room.unread = false;
+          if (reason === "muted") { room.notifications!.mode = "none"; room.notifications!.revision++; }
+          if (reason === "revoked") room.members[0]!.state = "removed";
+          if (reason === "edited before dispatch") room.notifications!.alerts[0]!.messageRevision++;
+          return create(contract.PartnerNetworkSnapshotSchema, { room, messages: [{ id: "message", sequence: 1n, authorId: "other", revision: 1 }] });
+        } }
+      });
+      cleanups.push(() => coordinator.close());
+      coordinator.register({ connectionId: f.connection.id, deviceId: f.connection.deviceId, expectedDeviceRevision: f.deviceRevision,
+        environment: "apns_sandbox", locale: "en", deviceToken: "ios-token", registrationId: "ios-notice", revocationSecret: "m".repeat(43) });
+      coordinator.observeNetworkRooms([room]);
+      room.latestSequence++; room.revision++; room.unread = true;
+      room.notifications!.alerts.push(create(contract.PartnerNetworkAlertSchema, { sequence: 1n, messageId: "message", messageRevision: 1 }));
+      coordinator.observeNetworkRooms([room]);
+      expect(store.listMobilePushDeliveries()).toHaveLength(1);
+      if (reason === "retired phone") coordinator.unregisterAuthenticated("ios-notice", f.connection.id);
+      coordinator.start();
+      await vi.waitFor(() => expect(store.listMobilePushDeliveries().filter(item => item.status !== "failed")).toHaveLength(0));
+      expect(send).not.toHaveBeenCalled();
+    });
+
   it("persists and deduplicates settled group steps through the original worker with a group intent", async () => {
     const fixture = await createFixture(), sends: MobilePushDeliveryInput[] = [];
     const coordinator = new MobilePushCoordinator({ store: fixture.store, vault: fixture.vault, serverId: "server-1", now: () => 1_000,
@@ -372,7 +454,7 @@ describe("mobile push Orchestrator boundary", () => {
         connectionId: fixture.connection.id,
         deviceId: fixture.connection.deviceId,
         expectedDeviceRevision: fixture.deviceRevision
-      }), previewEnabled: true },
+      }), previewEnabled: true, groupPreviewEnabled: true },
       "Bearer valid"
     );
     expect(registered.registration).toMatchObject({
@@ -380,7 +462,7 @@ describe("mobile push Orchestrator boundary", () => {
       connectionId: fixture.connection.id,
       deviceId: fixture.connection.deviceId,
       provider: contract.MobilePushProvider.APNS,
-      previewEnabled: true
+      previewEnabled: true, groupPreviewEnabled: true
     });
     expect(registered.revocationTicket).toMatchObject({
       serverId: "server-1",

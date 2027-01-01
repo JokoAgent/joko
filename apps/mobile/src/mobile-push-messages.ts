@@ -1,7 +1,12 @@
+export function groupPreviewCopy(locale: string) {
+  return locale === "zh-CN" ? { label: "显示群消息预览", detail: "允许这部手机的推送通知显示群名、发言人和简短内容。" }
+    : { label: "Show group message previews", detail: "Include the group, sender and a short excerpt in push notifications on this phone." };
+}
+
 const en = {
-  "settings.notifications.title": "Task notifications",
-  "settings.notifications.toggle": "Notify when a task needs attention",
-  "settings.notifications.description": "Receive a notification when a task finishes, fails, or waits for you.",
+  "settings.notifications.title": "Task and group notifications",
+  "settings.notifications.toggle": "Notify me about tasks and groups",
+  "settings.notifications.description": "Receive task updates and messages that match each group’s notification settings.",
   "settings.notifications.preview": "Show reply previews",
   "settings.notifications.previewDescription": "Include a task title and short reply in completion notifications on this phone.",
   "settings.notifications.loading": "Loading notification settings…",
@@ -19,9 +24,9 @@ const en = {
 export const mobilePushMessages = {
   en,
   "zh-CN": {
-    "settings.notifications.title": "任务通知",
-    "settings.notifications.toggle": "任务需要处理时通知我",
-    "settings.notifications.description": "当任务完成、失败或等待你处理时接收通知。",
+    "settings.notifications.title": "任务和群消息通知",
+    "settings.notifications.toggle": "接收任务和群消息通知",
+    "settings.notifications.description": "接收任务完成、失败和待处理提醒。群消息按各群的通知设置提醒。",
     "settings.notifications.preview": "显示回复预览",
     "settings.notifications.previewDescription": "在这部手机的任务完成通知中显示标题和简短回复。",
     "settings.notifications.loading": "正在载入通知设置…",

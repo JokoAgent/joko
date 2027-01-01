@@ -35,6 +35,7 @@ export type MobilePushControllerError = "storage" | "token" | "sync" | "retireme
 export interface MobilePushControllerState {
   readonly enabled: boolean;
   readonly previewEnabled?: boolean;
+  readonly groupPreviewEnabled?: boolean;
   readonly saving: boolean;
   readonly status: MobilePushControllerStatus;
   readonly error?: MobilePushControllerError;
@@ -56,6 +57,7 @@ export interface MobilePushClientPort {
     readonly deviceToken: string;
     readonly ticket: MobilePushRevocationTicket;
     readonly previewEnabled?: boolean;
+    readonly groupPreviewEnabled?: boolean;
   }, signal?: AbortSignal): Promise<{ readonly expiresAt: number }>;
   unregisterMobilePush(record: MobilePushStoredRegistration, signal?: AbortSignal): Promise<void>;
 }
@@ -96,6 +98,7 @@ export class MobilePushController {
   #activeController: AbortController | undefined;
   #enabled = false;
   #previewEnabled = false;
+  #groupPreviewEnabled = false;
   #foreground = true;
   #interactive = true;
   #generation = 0;
@@ -176,6 +179,7 @@ export class MobilePushController {
       this.#hydrated = true;
       this.#enabled = snapshot.enabled;
       this.#previewEnabled = this.#platform === "ios" && snapshot.previewEnabled;
+      this.#groupPreviewEnabled = snapshot.groupPreviewEnabled;
       this.#publish({
         enabled: this.#enabled,
         saving: false,
@@ -283,14 +287,17 @@ export class MobilePushController {
     return this.#enqueue(() => this.#reconcileNow());
   }
 
-  setPreviewEnabled(enabled: boolean): Promise<void> {
+  setPreviewEnabled(enabled: boolean, source: "task" | "group" = "task"): Promise<void> {
     return this.#enqueue(async () => {
-      if (this.#platform !== "ios" || !this.#hydrated || !this.#enabled) {
-        throw new Error("Notification previews require enabled iOS task notifications.");
+      if ((source === "task" && this.#platform !== "ios") || !this.#supported || !this.#hydrated || !this.#enabled) {
+        throw new Error("Notification previews require enabled notifications on this phone.");
       }
       this.#publish({ ...this.#state, saving: true, error: undefined });
       try {
-        if (this.#previewEnabled !== enabled) {
+        if (source === "group" && this.#groupPreviewEnabled !== enabled) {
+          await this.#deviceStore.setGroupPreviewEnabled(enabled);
+          this.#groupPreviewEnabled = enabled;
+        } else if (source === "task" && this.#previewEnabled !== enabled) {
           await this.#deviceStore.setPreviewEnabled(enabled);
           this.#previewEnabled = enabled;
         }
@@ -392,6 +399,7 @@ export class MobilePushController {
       if (!this.#serverConfirmationRequired && record?.confirmed && record.retirementRoute
         && record.environment === this.#environment && record.locale === this.#locale
         && (record.previewEnabled === true) === this.#previewEnabled
+        && (record.groupPreviewEnabled === true) === this.#groupPreviewEnabled
         && record.tokenDigest === tokenDigest && record.expiresAt > this.#now() + RENEWAL_WINDOW_MS) {
         this.#publish({ enabled: true, saving: this.#state.saving, status: "registered" });
         return;
@@ -421,14 +429,14 @@ export class MobilePushController {
         };
       }
       if (!current()) return;
-      record = { ...record, previewEnabled: this.#previewEnabled, retirementRoute: this.#client.captureMobilePushRetirementRoute(authority) };
+      record = { ...record, previewEnabled: this.#previewEnabled, groupPreviewEnabled: this.#groupPreviewEnabled, retirementRoute: this.#client.captureMobilePushRetirementRoute(authority) };
       await this.#deviceStore.putRegistration(record);
       if (!current()) return;
       const result = await this.#client.registerMobilePush(authority, {
         environment: this.#environment,
         locale: this.#locale,
         deviceToken: token,
-        previewEnabled: this.#previewEnabled,
+        previewEnabled: this.#previewEnabled, groupPreviewEnabled: this.#groupPreviewEnabled,
         ticket: ticketOf(record)
       }, controller.signal);
       if (!current()) return;
@@ -490,7 +498,8 @@ export class MobilePushController {
   }
 
   #publish(next: MobilePushControllerState): void {
-    this.#state = this.#platform === "ios" ? Object.freeze({ ...next, previewEnabled: this.#previewEnabled }) : Object.freeze(next);
+    this.#state = Object.freeze({ ...next, ...(this.#supported ? { groupPreviewEnabled: this.#groupPreviewEnabled } : {}),
+      ...(this.#platform === "ios" ? { previewEnabled: this.#previewEnabled } : {}) });
     for (const listener of this.#listeners) listener();
   }
 }

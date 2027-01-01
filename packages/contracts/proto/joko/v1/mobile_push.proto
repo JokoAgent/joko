@@ -48,6 +48,7 @@ message MobilePushRegistration {
   google.protobuf.Timestamp expires_at = 7;
   EntityVersion version = 8;
   bool preview_enabled = 9;
+  bool group_preview_enabled = 10;
 }
 
 // A narrowly-scoped credential that can only delete one exact registration
@@ -84,6 +85,8 @@ message RegisterMobilePushRequest {
   string revocation_secret = 9;
   // An explicit opt-in to short ordinary task previews on this registration.
   bool preview_enabled = 10;
+  // Separate consent to show names and short message previews for joined groups.
+  bool group_preview_enabled = 11;
 }
 
 message RegisterMobilePushResponse {

@@ -244,6 +244,7 @@ import type {
   CollaborationWorkerRecord,
   CollaborationWorkerStatus,
   MobilePushDeliveryRecord,
+  NetworkPushTarget,
   MobilePushRegistrationRecord,
   ModelPriceOverrideRecord,
   NativeSessionDerivationRecord,
@@ -571,6 +572,7 @@ export function messagingConversationContextAad(
 }
 const MESSAGE_SEARCH_RRF_K = 60;
 const MOBILE_PUSH_PREVIEW_SETTING_KEY = "mobile-push-preview.v1";
+const GROUP_PUSH_PREVIEW_SETTING_KEY = "group-push-preview.v1";
 const MOBILE_PUSH_PROVIDERS: readonly MobilePushProvider[] = ["apns", "fcm"];
 const ACTIVE_MOBILE_PUSH_DEVICE_SQL = `
   connection.state = 'active' AND connection.device_id = registration.device_id
@@ -2327,6 +2329,10 @@ export class OperationalStore {
     ).all() as Row[]).map(mobilePushRegistrationFromRow);
   }
 
+  groupPushPreviewEnabled(registration: Pick<MobilePushRegistrationRecord, "id" | "connectionId">): boolean {
+    return this.findSetting("connection", registration.connectionId, GROUP_PUSH_PREVIEW_SETTING_KEY)?.value === registration.id;
+  }
+
   mobilePushPreviewEnabled(registration: Pick<MobilePushRegistrationRecord, "id" | "connectionId">): boolean {
     return this.findSetting("connection", registration.connectionId, MOBILE_PUSH_PREVIEW_SETTING_KEY)?.value === registration.id;
   }
@@ -2439,6 +2445,11 @@ export class OperationalStore {
       } else {
         this.deleteSetting("connection", connection.id, MOBILE_PUSH_PREVIEW_SETTING_KEY);
       }
+      if (input.groupPreviewEnabled === true) {
+        this.setSetting("connection", connection.id, GROUP_PUSH_PREVIEW_SETTING_KEY, id, now);
+      } else {
+        this.deleteSetting("connection", connection.id, GROUP_PUSH_PREVIEW_SETTING_KEY);
+      }
       return this.getMobilePushRegistration(id);
     });
   }
@@ -2503,6 +2514,33 @@ export class OperationalStore {
   }
 
   /** The private group owner supplies the settled step identity; ordinary lane attention stays silent. */
+  /** A shared-room notice is independent of task lifetimes. No preview bytes
+   * or peer credentials are copied into the delivery queue. */
+  enqueueNetworkMessagePush(registrationId: string, target: NetworkPushTarget): number {
+    return this.write(() => {
+      const now = this.now();
+      if (target.sequence < 1n || target.preferenceRevision < 0n) throw new StoreError("Invalid group message position.");
+      const insert = this.database.prepare(`INSERT OR IGNORE INTO mobile_push_deliveries(
+        id,registration_id,kind,network_room_id,network_join_id,network_host_id,network_member_id,
+        network_preference_revision,network_message_id,network_thread_id,subject_cursor,subject_generation,
+        status,available_at,attempts,created_at,updated_at,revision
+      ) VALUES (?,?,'group-message',?,?,?,?,?,?,?,?,0,'pending',?,0,?,?,?)`);
+      const registration = this.database.prepare(`
+        SELECT registration.id FROM mobile_push_registrations AS registration
+        JOIN connections AS connection ON connection.id = registration.connection_id
+        JOIN devices AS device ON device.id = registration.device_id
+        WHERE registration.id = ? AND registration.expires_at > ? AND ${ACTIVE_MOBILE_PUSH_DEVICE_SQL}
+      `).get(boundedPrivateIdentity(registrationId, "Mobile push registration"), now);
+      if (!registration) return 0;
+      return Number(insert.run(this.idFactory(), registrationId,
+          boundedPrivateIdentity(target.roomId, "Network room"), target.joinId && boundedPrivateIdentity(target.joinId, "Network membership"),
+          boundedPrivateIdentity(target.hostServerId, "Network host"), boundedPrivateIdentity(target.memberId, "Network member"),
+          asSqlInteger(target.preferenceRevision), boundedPrivateIdentity(target.messageId, "Network message"),
+          target.threadRootId && boundedPrivateIdentity(target.threadRootId, "Network thread"),
+          asSqlInteger(target.sequence), now, now, now, asSqlInteger(this.requireActiveRevision())).changes);
+    });
+  }
+
   enqueuePartnerGroupStepPush(input: { readonly groupId: string; readonly groupTitle: string; readonly sourceSessionId: string;
     readonly subjectSequence: bigint; readonly kind: "done" | "awaiting" | "error" }): number {
     return this.write(() => {
@@ -2587,10 +2625,10 @@ export class OperationalStore {
         JOIN mobile_push_registrations AS registration ON registration.id = delivery.registration_id
         JOIN connections AS connection ON connection.id = registration.connection_id
         JOIN devices AS device ON device.id = registration.device_id
-        JOIN product_sessions AS session ON session.id = delivery.session_id
+        LEFT JOIN product_sessions AS session ON session.id = delivery.session_id
         WHERE delivery.status = 'pending' AND delivery.available_at <= ?
-          AND session.hidden = 0
-          AND (delivery.group_id IS NOT NULL OR (session.archived = 0 AND session.deleted_at IS NULL))
+          AND (delivery.kind = 'group-message' OR (session.hidden = 0
+            AND (delivery.group_id IS NOT NULL OR (session.archived = 0 AND session.deleted_at IS NULL))))
           AND registration.expires_at > ?
           AND registration.provider IN (SELECT value FROM json_each(?))
           AND ${ACTIVE_MOBILE_PUSH_DEVICE_SQL}
@@ -2634,11 +2672,11 @@ export class OperationalStore {
       JOIN mobile_push_registrations AS registration ON registration.id = delivery.registration_id
       JOIN connections AS connection ON connection.id = registration.connection_id
       JOIN devices AS device ON device.id = registration.device_id
-      JOIN product_sessions AS session ON session.id = delivery.session_id
+      LEFT JOIN product_sessions AS session ON session.id = delivery.session_id
       WHERE delivery.id = ? AND delivery.status = 'dispatching' AND delivery.claim_token = ? AND delivery.outcome_code IS NULL
         AND registration.revision = ? AND registration.expires_at > ?
-        AND session.hidden = 0
-        AND (delivery.group_id IS NOT NULL OR (session.archived = 0 AND session.deleted_at IS NULL))
+        AND (delivery.kind = 'group-message' OR (session.hidden = 0
+          AND (delivery.group_id IS NOT NULL OR (session.archived = 0 AND session.deleted_at IS NULL))))
         AND (delivery.kind <> 'done' OR delivery.group_id IS NOT NULL OR NOT EXISTS (
           SELECT 1 FROM targets WHERE id = session.project_id AND json_type(metadata_json, '$.projectNotificationsMuted') = 'true'
         ))
@@ -2677,7 +2715,7 @@ export class OperationalStore {
         return undefined;
       }
       let retryBlocked: string | undefined;
-      if (outcome === "retry") {
+      if (outcome === "retry" && current.kind !== "group-message") {
         const session = this.getSession(current.sessionId).descriptor;
         if (session.hidden) retryBlocked = "TASK_HIDDEN";
         else if (current.outcomeCode === "INPUT_HANDOFF_CLOSED" || current.outcomeCode === "PROJECT_MUTED") retryBlocked = current.outcomeCode;
@@ -2723,9 +2761,10 @@ export class OperationalStore {
       JOIN mobile_push_registrations AS registration ON registration.id = delivery.registration_id
       JOIN connections AS connection ON connection.id = registration.connection_id
       JOIN devices AS device ON device.id = registration.device_id
-      JOIN product_sessions AS session ON session.id = delivery.session_id
-      WHERE delivery.status = 'pending' AND registration.expires_at > ? AND session.hidden = 0
-        AND (delivery.group_id IS NOT NULL OR (session.archived = 0 AND session.deleted_at IS NULL))
+      LEFT JOIN product_sessions AS session ON session.id = delivery.session_id
+      WHERE delivery.status = 'pending' AND registration.expires_at > ?
+        AND (delivery.kind = 'group-message' OR (session.hidden = 0
+          AND (delivery.group_id IS NOT NULL OR (session.archived = 0 AND session.deleted_at IS NULL))))
         AND registration.provider IN (SELECT value FROM json_each(?))
         AND ${ACTIVE_MOBILE_PUSH_DEVICE_SQL}
     `).get(this.now(), JSON.stringify(providers)) as Row | undefined;
@@ -24946,9 +24985,17 @@ function mobilePushDeliveryFromRow(row: Row): MobilePushDeliveryRecord {
       stringValue(row["registration_id"]),
       "Stored mobile push registration ID"
     ),
-    sessionId: stringValue(row["session_id"]),
+    ...(row["kind"] === "group-message" ? {
+      kind: "group-message" as const, network: {
+        roomId: stringValue(row["network_room_id"]), joinId: stringValue(row["network_join_id"]),
+        hostServerId: stringValue(row["network_host_id"]), memberId: stringValue(row["network_member_id"]),
+        preferenceRevision: toBigInt(row["network_preference_revision"]), messageId: stringValue(row["network_message_id"]),
+        threadRootId: stringValue(row["network_thread_id"]), sequence: toBigInt(row["subject_cursor"])
+      }
+    } : {
+      sessionId: stringValue(row["session_id"]), kind: enumValue(row["kind"], ["done", "awaiting", "error"] as const)
+    }),
     ...(groupId === undefined ? {} : { groupId, groupTitle: groupTitle! }),
-    kind: enumValue(row["kind"], ["done", "awaiting", "error"] as const),
     subjectCursor: toBigInt(row["subject_cursor"]),
     subjectGeneration: numberValue(row["subject_generation"]),
     ...(messageId === undefined ? {} : { messageId, messageEventId: messageEventId! }),

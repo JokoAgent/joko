@@ -1029,6 +1029,19 @@ describe("MobileSettingsScreen", () => {
     expect(storage.setItem).not.toHaveBeenCalled();
   });
 
+  it("keeps group notification previews off until this phone opts in separately", async () => {
+    const view = mount({ push: { status: "registered", enabled: true, previewEnabled: true, saving: false } });
+    const preview = () => view.container.querySelector<HTMLInputElement>('input[aria-label="Show group message previews"]');
+    expect(preview()?.checked).toBe(false);
+    await act(async () => preview()?.click());
+    expect(view.onPushPreviewEnabledChange).toHaveBeenCalledExactlyOnceWith(true, "group");
+    view.rerender({ push: { status: "registered", enabled: true, groupPreviewEnabled: true, saving: true } });
+    expect(preview()?.disabled).toBe(true);
+    expect(preview()?.checked).toBe(true);
+    view.rerender({ push: readyPush });
+    expect(preview()).toBeNull();
+  });
+
   it("offers reply previews only on the supported task notification settings", async () => {
     const view = mount({ push: { status: "disabled", enabled: false, saving: false } });
     const preview = () => view.container.querySelector<HTMLInputElement>('input[aria-label="Show reply previews"]');

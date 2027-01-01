@@ -50,6 +50,7 @@ import type { MobileVoiceDictionaryReadOnlyController } from "./mobile-voice-dic
 import type { MobileVoicePreferencesStoreState } from "./mobile-voice-preferences-store";
 import { MobileUpdateSettingsSection, type MobileUpdateActions } from "./MobileUpdateSurface";
 import type { MobileUpdateControllerState } from "./mobile-update-controller";
+import { groupPreviewCopy } from "./mobile-push-messages";
 import type { MobilePushControllerState } from "./mobile-push-controller";
 import type { MobileVoiceSettingsTransport } from "./mobile-voice-service-settings";
 import type { MobileVoiceServiceDraft } from "./MobileVoiceServiceSettings";
@@ -98,7 +99,7 @@ export interface MobileSettingsScreenProps {
   readonly onThemeChange: (preference: MobileThemePreference) => Promise<void>;
   readonly onLocaleChange: (preference: MobileLocalePreference) => Promise<void>;
   readonly onPushEnabledChange: (enabled: boolean) => Promise<void>;
-  readonly onPushPreviewEnabledChange: (enabled: boolean) => Promise<void>;
+  readonly onPushPreviewEnabledChange: (enabled: boolean, source?: "task" | "group") => Promise<void>;
   readonly onDiagnosticsEnabledChange: (enabled: boolean) => Promise<void>;
   readonly onDiagnosticsClear: () => Promise<void>;
   readonly onDiagnosticsExport: () => Promise<void>;
@@ -587,6 +588,20 @@ export function MobileSettingsScreen(props: MobileSettingsScreenProps) {
             setLocalError("");
             setNotice("");
             void onPushPreviewEnabledChange(value).catch(() => setLocalError(t("settings.notifications.error")));
+          }} />
+      </View>}
+      {push.status !== "unsupported-platform" && <View style={styles.toggleRow}>
+        <View style={styles.fill}>
+          <Text style={[styles.label, { color: colors.ink }]}>{groupPreviewCopy(locale.effectiveLocale).label}</Text>
+          <Text style={[styles.caption, { color: colors.muted }]}>{groupPreviewCopy(locale.effectiveLocale).detail}</Text>
+        </View>
+        <Switch accessibilityLabel={groupPreviewCopy(locale.effectiveLocale).label} value={push.groupPreviewEnabled === true}
+          disabled={!push.enabled || push.status === "loading" || push.saving}
+          trackColor={{ false: colors.border, true: colors.accent }} thumbColor={colors.surface}
+          onValueChange={(value) => {
+            setLocalError("");
+            setNotice("");
+            void onPushPreviewEnabledChange(value, "group").catch(() => setLocalError(t("settings.notifications.error")));
           }} />
       </View>}
       {push.error && <ErrorNotice colors={colors} text={t(push.error === "retirement"

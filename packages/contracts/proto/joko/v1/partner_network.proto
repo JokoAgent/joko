@@ -213,6 +213,7 @@ message PartnerNetworkAlert {
   string message_id = 1;
   string thread_root_id = 2;
   uint64 sequence = 3;
+  uint32 message_revision = 4;
 }
 message PartnerNetworkNotificationPreference {
   string mode = 1;

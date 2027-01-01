@@ -35,16 +35,19 @@ export interface MobilePushStoredRegistration {
   readonly confirmed: boolean;
   readonly expiresAt: number;
   readonly previewEnabled?: boolean;
+  readonly groupPreviewEnabled?: boolean;
   readonly retirementRoute?: MobilePushRetirementRoute;
 }
 
 export interface MobilePushDeviceSnapshot {
   readonly enabled: boolean;
   readonly previewEnabled: boolean;
+  readonly groupPreviewEnabled: boolean;
   readonly registrations: readonly MobilePushStoredRegistration[];
 }
 
 const ENABLED_KEY = "joko.mobile.push.enabled.v1";
+const GROUP_PREVIEW_KEY = "joko.mobile.push.group-preview.v1";
 const PREVIEW_KEY = "joko.mobile.push.preview.v1";
 const REGISTRATIONS_KEY = "joko.mobile.push.registrations.v1";
 const MAXIMUM_REGISTRATIONS = 32;
@@ -58,6 +61,7 @@ const RECORD_KEYS = Object.freeze([
 export class MobilePushDeviceStore {
   #enabled = false;
   #previewEnabled = false;
+  #groupPreviewEnabled = false;
   #hydrated = false;
   #registrations: MobilePushStoredRegistration[] = [];
 
@@ -68,19 +72,20 @@ export class MobilePushDeviceStore {
 
   get snapshot(): MobilePushDeviceSnapshot {
     if (!this.#hydrated) throw new Error("Mobile push device state has not been loaded.");
-    return Object.freeze({ enabled: this.#enabled, previewEnabled: this.#previewEnabled, registrations: Object.freeze([...this.#registrations]) });
+    return Object.freeze({ enabled: this.#enabled, previewEnabled: this.#previewEnabled, groupPreviewEnabled: this.#groupPreviewEnabled, registrations: Object.freeze([...this.#registrations]) });
   }
 
   async hydrate(): Promise<MobilePushDeviceSnapshot> {
-    const [enabledRaw, previewRaw, secureAvailable] = await Promise.all([
+    const [enabledRaw, previewRaw, groupPreviewRaw, secureAvailable] = await Promise.all([
       this.plain.getItem(ENABLED_KEY),
       this.plain.getItem(PREVIEW_KEY),
+      this.plain.getItem(GROUP_PREVIEW_KEY),
       this.secure.isAvailable()
     ]);
     if (enabledRaw !== null && enabledRaw !== "0" && enabledRaw !== "1") {
       throw new Error("The saved notification preference is invalid.");
     }
-    if (previewRaw !== null && previewRaw !== "0" && previewRaw !== "1") {
+    if ([previewRaw, groupPreviewRaw].some(value => value !== null && value !== "0" && value !== "1")) {
       throw new Error("The saved notification preview preference is invalid.");
     }
     if (!secureAvailable) throw new Error("Secure notification registration storage is unavailable.");
@@ -88,6 +93,7 @@ export class MobilePushDeviceStore {
     const registrations = registrationsRaw === null ? [] : parseRegistrations(registrationsRaw);
     this.#enabled = enabledRaw === "1";
     this.#previewEnabled = previewRaw === "1";
+    this.#groupPreviewEnabled = groupPreviewRaw === "1";
     this.#registrations = registrations;
     this.#hydrated = true;
     return this.snapshot;
@@ -103,6 +109,12 @@ export class MobilePushDeviceStore {
     this.#assertHydrated();
     await this.plain.setItem(PREVIEW_KEY, enabled ? "1" : "0");
     this.#previewEnabled = enabled;
+  }
+
+  async setGroupPreviewEnabled(enabled: boolean): Promise<void> {
+    this.#assertHydrated();
+    await this.plain.setItem(GROUP_PREVIEW_KEY, enabled ? "1" : "0");
+    this.#groupPreviewEnabled = enabled;
   }
 
   async putRegistration(record: MobilePushStoredRegistration): Promise<void> {
@@ -155,8 +167,8 @@ function parseRegistrations(raw: string): MobilePushStoredRegistration[] {
 function parseRegistration(value: unknown): MobilePushStoredRegistration {
   if (!plainObject(value) || !exactKeys(value, [
     ...RECORD_KEYS,
-    ...["retirementRoute", "previewEnabled"].filter(key => Object.hasOwn(value, key))
-  ]) || (Object.hasOwn(value, "previewEnabled") && typeof value.previewEnabled !== "boolean")) {
+    ...["retirementRoute", "previewEnabled", "groupPreviewEnabled"].filter(key => Object.hasOwn(value, key))
+  ]) || ["previewEnabled", "groupPreviewEnabled"].some(key => Object.hasOwn(value, key) && typeof value[key] !== "boolean")) {
     throw new Error("A saved notification registration is invalid.");
   }
   const profileId = identity(value.profileId);
@@ -190,6 +202,7 @@ function parseRegistration(value: unknown): MobilePushStoredRegistration {
     confirmed: value.confirmed,
     expiresAt,
     ...(typeof value.previewEnabled === "boolean" ? { previewEnabled: value.previewEnabled } : {}),
+    ...(typeof value.groupPreviewEnabled === "boolean" ? { groupPreviewEnabled: value.groupPreviewEnabled } : {}),
     ...(value.retirementRoute === undefined ? {} : { retirementRoute: parseRetirementRoute(value.retirementRoute, origin) })
   });
 }

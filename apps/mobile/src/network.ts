@@ -214,6 +214,7 @@ export interface MobilePushRegistrationInput {
   readonly deviceToken: string;
   readonly ticket: MobilePushRevocationTicket;
   readonly previewEnabled?: boolean;
+  readonly groupPreviewEnabled?: boolean;
 }
 
 export interface MobilePushRegistrationResult {
@@ -3081,7 +3082,7 @@ export const mobileNetwork: MobileNetwork = {
     const environment = wireMobilePushEnvironment(input.environment);
     const provider = input.environment === "fcm" ? MobilePushProvider.FCM : MobilePushProvider.APNS;
     const locale = wireMobilePushLocale(input.locale);
-    const previewEnabled = input.previewEnabled === true;
+    const previewEnabled = input.previewEnabled === true, groupPreviewEnabled = input.groupPreviewEnabled === true;
     const response = await createClient(ConnectionService, credentialTransport(credential)).registerMobilePush({
       connectionId: credential.connectionId,
       deviceId: credential.deviceId,
@@ -3092,7 +3093,7 @@ export const mobileNetwork: MobileNetwork = {
       deviceToken: normalizedMobilePushToken(input.deviceToken),
       registrationId: ticket.registrationId,
       revocationSecret: ticket.secret,
-      previewEnabled
+      previewEnabled, groupPreviewEnabled
     }, options(signal));
     const registration = response.registration;
     const returnedTicket = response.revocationTicket;
@@ -3102,7 +3103,8 @@ export const mobileNetwork: MobileNetwork = {
       || registration.registrationId !== ticket.registrationId
       || registration.connectionId !== credential.connectionId || registration.deviceId !== credential.deviceId
       || registration.provider !== provider || registration.environment !== environment
-      || registration.locale !== locale || registration.previewEnabled !== previewEnabled || returnedTicket.serverId !== ticket.serverId
+      || registration.locale !== locale || registration.previewEnabled !== previewEnabled
+      || registration.groupPreviewEnabled !== groupPreviewEnabled || returnedTicket.serverId !== ticket.serverId
       || returnedTicket.registrationId !== ticket.registrationId || returnedTicket.secret !== ticket.secret) {
       throw new Error("The Joko node returned an invalid mobile push registration.");
     }

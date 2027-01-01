@@ -903,7 +903,7 @@ export class PartnerNetworkStore {
   unreadState(roomId: string, actorId: string) {
     const { room, actor } = this.assertJoined(roomId, actorId), readers = new Map<string, NetworkReader>();
     const mode = actor.notifications?.mode ?? "all";
-    const alerts: { messageId: string; threadRootId: string; sequence: number }[] = [];
+    const alerts: { messageId: string; threadRootId: string; sequence: number; messageRevision: number }[] = [];
     let unread = false, mentioned = false;
     for (const message of this.messages(roomId).reverse()) {
       if (message.deleted || message.authorId === actorId || message.kind === "member-joined" || message.sequence <= actor.joinedAfter) continue;
@@ -918,7 +918,7 @@ export class PartnerNetworkStore {
         || !addressed && (mode === "mentions" || root && !reader.following)
         || message.kind === "capability-notice") continue;
       if (message.assistantReplyTo && this.message(room.id, message.assistantReplyTo).authorId !== actorId) continue;
-      alerts.push({ messageId: message.id, threadRootId: root, sequence: message.sequence });
+      alerts.push({ messageId: message.id, threadRootId: root, sequence: message.sequence, messageRevision: message.revision });
     }
     return { unread, mentioned, alerts: alerts.reverse() };
   }
