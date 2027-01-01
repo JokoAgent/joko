@@ -21,6 +21,7 @@ import {
   PermissionMode,
   QueueDeliveryMode,
   RunState,
+  ScheduleSessionMode,
   SearchSessionMessagesRequestSchema,
   SearchSessionMessagesResponseSchema,
   SessionAttentionAcknowledgementIntent,
@@ -49,6 +50,7 @@ import {
   archiveMutation,
   cloneMutation,
   compactMutation,
+  createManualScheduleMutation,
   createSessionMutation,
   deleteMutation,
   editQueuedInputMutation,
@@ -67,11 +69,13 @@ import {
   resolvePermissionMutation,
   resumeQueueMutation,
   retryRunMutation,
+  scheduleIdFrom,
   sendInputMutation,
   setQueueInteractionLockMutation,
   setQueueItemEditLockMutation,
   sessionIdFrom,
-  submit
+  submit,
+  triggerScheduleMutation
 } from "./operations.js";
 
 const mountedTimelineIt = process.env.JOKO_BROWSER_EXECUTABLE?.trim()
@@ -1055,6 +1059,79 @@ describe("session host, durable events, and reconnect semantics", () => {
       expect(tasks.every(id => !store.getSession(id).descriptor.archived)).toBe(true);
       expect(store.getSession(changed).descriptor.projectId).toBe(destinationId);
     }
+  });
+
+  mountedTimelineIt("archives only generated tasks from the original automation menu and leaves both schedules intact", { timeout: 90_000 }, async () => {
+    fixture = await OrchestratorE2eFixture.start({ webDirectory: process.env.JOKO_MOUNTED_WEB_DIR! });
+    const { clients, connectionId } = await fixture.pair("Automation owner");
+    const backendId = fixture.adapter().id, targetId = fixture.targetId();
+    const { store } = fixture.application;
+    const bound = sessionIdFrom(await submit(clients.operation, connectionId,
+      createSessionMutation({ backendId, targetId, displayName: "Keep bound task" })));
+    const boundSchedule = scheduleIdFrom(await submit(clients.operation, connectionId, createManualScheduleMutation({
+      backendId, targetId, sessionId: bound, sessionMode: ScheduleSessionMode.BOUND, text: "Use the existing task"
+    })));
+    const scheduleId = scheduleIdFrom(await submit(clients.operation, connectionId, createManualScheduleMutation({
+      backendId, targetId, sessionMode: ScheduleSessionMode.FRESH, text: "Make an independent task"
+    })));
+    for (const count of [1, 2]) {
+      expect((await submit(clients.operation, connectionId, triggerScheduleMutation(scheduleId))).state).toBe(OperationState.SUCCEEDED);
+      await waitFor(() => clients.scheduler.listScheduleRunHistory({ scheduleId }),
+        result => result.history.length === count && result.history.every(run => run.state === RunState.SUCCEEDED),
+        "the automation's independent tasks to finish");
+    }
+    const ids = (await clients.scheduler.listScheduleRunHistory({ scheduleId })).history.map(run => run.sessionId);
+    expect(new Set(ids).size).toBe(2);
+    const original = [scheduleId, boundSchedule].map(id => store.getSchedule(id));
+    browser = await chromium.launch({ executablePath: process.env.JOKO_BROWSER_EXECUTABLE!, headless: true });
+    const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, locale: "en-US" });
+    await page.goto(fixture.baseUrl);
+    await pairMountedNode(page, fixture, "Review automation tasks");
+    const submitted: SubmitOperationRequest[] = [];
+    page.on("request", request => {
+      if (!request.url().endsWith("/joko.v1.OperationService/SubmitOperation")) return;
+      const bytes = request.postDataBuffer();
+      if (!bytes) return;
+      const operation = fromBinary(SubmitOperationRequestSchema, bytes);
+      if (operation.mutation?.payload.case === "archiveSession") submitted.push(operation);
+    });
+    const group = page.locator(`.sidebar-main-view [data-schedule-group-id="${scheduleId}"]`);
+    const review = async () => {
+      await group.hover();
+      await group.locator(".schedule-session-group__menu summary").click();
+      await group.getByRole("menuitem", { name: "Archive all tasks", exact: true }).click();
+      const dialog = page.getByRole("dialog", { name: "Archive tasks in E2E unattended schedule?", exact: true });
+      await dialog.getByText("Tasks to archive: 2", { exact: true }).waitFor();
+      expect(await dialog.locator(".delete-dialog__sessions li").count()).toBe(2);
+      expect(await dialog.getByText("Keep bound task", { exact: true }).count()).toBe(0);
+      return dialog;
+    };
+    const initial = await review();
+    await initial.getByRole("button", { name: "Cancel", exact: true }).click();
+    await initial.waitFor({ state: "detached" });
+    expect(submitted).toHaveLength(0);
+    expect(ids.every(id => !store.getSession(id).descriptor.archived)).toBe(true);
+    const confirmed = await review();
+    const revisions = new Map(ids.map(id => [id, store.getSession(id).revision]));
+    await confirmed.getByRole("button", { name: "Archive task", exact: true }).click();
+    await page.getByText("Tasks archived: 2.", { exact: true }).waitFor();
+    expect(submitted).toHaveLength(2);
+    for (const request of submitted) {
+      const payload = request.mutation!.payload;
+      if (payload.case !== "archiveSession") throw new Error("Missing archive mutation.");
+      const id = payload.value.sessionId;
+      expect(revisions.has(id)).toBe(true);
+      expect(payload.value).toMatchObject({ archived: true, taskBatch: { group: {
+        case: "schedule", value: { scheduleId, scheduleRevision: { value: original[0]!.revision } }
+      } } });
+      expect(request.mutation!.preconditions).toMatchObject([{
+        entity: { kind: EntityKind.SESSION, id }, expectedRevision: { value: revisions.get(id) }
+      }]);
+      revisions.delete(id);
+    }
+    expect(ids.every(id => store.getSession(id).descriptor.archived)).toBe(true);
+    expect(store.getSession(bound).descriptor.archived).toBe(false);
+    expect([scheduleId, boundSchedule].map(id => store.getSchedule(id))).toEqual(original);
   });
 
   mountedTimelineIt("keeps a clean sidebar selection on cancellation and archives only the original reviewed pins", { timeout: 90_000 }, async () => {
