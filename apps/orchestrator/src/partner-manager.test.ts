@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import { existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -498,6 +499,46 @@ describe("PartnerManager", () => {
     finally { adapter.release(); await deletion; }
     expect(fixture.manager.getDeletion("deletion-pending-dispatch")?.phase).toBe("completed"); expect(send).toHaveBeenCalledOnce();
   });
+  it.each([true, false])("applies the confirmed project choice to a real Git checkout (keep %s)", { timeout: 40_000 }, async keepLocalProject => {
+    const f = await createFixture(undefined, undefined, undefined, [], undefined, true);
+    const partner = await f.manager.createPartner(createInput(f.partnerStore, "Checkout owner"));
+    const target = f.operationalStore.getTarget(partner.homeTargetId).descriptor;
+    const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, encoding: "utf8", windowsHide: true }).trim();
+    const home = target.workspaceRoot;
+    git(home, "init", "--quiet", "-b", "main");
+    writeFileSync(join(home, "tracked.txt"), "Project contents");
+    git(home, "add", "tracked.txt");
+    git(home, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test", "-c", "commit.gpgsign=false",
+      "commit", "--quiet", "-m", "Create the original partner project");
+    const sessionId = "partner-checkout";
+    const worktree = await f.worktrees!.acquire({ sessionId, target });
+    const original = git(home, "rev-parse", "HEAD");
+    expect(git(worktree.path, "rev-parse", "HEAD")).toBe(original);
+    expect(git(home, "worktree", "list", "--porcelain").match(/^worktree /gmu)).toHaveLength(2);
+    const canonical = f.operationalStore.getSession(partner.canonicalSessionId!).descriptor;
+    f.operationalStore.createSession({ ...canonical, id: sessionId, worktree,
+      binding: { ...canonical.binding, nativeSessionId: sessionId, opaqueRef: sessionId } });
+    const choice = { requestId: "delete-checkout-owner", partnerId: partner.id, expectedRevision: partner.revision,
+      keepLocalProject, confirmName: partner.displayName };
+    const result = await f.manager.deletePartner(choice);
+    expect(result).toMatchObject({ phase: "completed", keepLocalProject });
+    expect(await f.manager.deletePartner(choice)).toEqual(result);
+    expect(existsSync(worktree.path)).toBe(keepLocalProject);
+    expect(existsSync(home)).toBe(keepLocalProject);
+    const after = f.operationalStore.getSession(sessionId).descriptor;
+    expect(after.archived).toBe(true);
+    expect(after.deletedAt === undefined).toBe(keepLocalProject);
+    if (keepLocalProject) {
+      expect(git(worktree.path, "rev-parse", "HEAD")).toBe(original);
+      expect(readFileSync(join(worktree.path, "tracked.txt"), "utf8")).toBe("Project contents");
+      expect(git(home, "worktree", "list", "--porcelain").match(/^worktree /gmu)).toHaveLength(2);
+      expect(f.operationalStore.getTarget(target.id).descriptor).toMatchObject({ trusted: false, managed: false });
+    } else {
+      expect(after.worktree?.state).not.toBe("active");
+      expect(f.worktrees!.listRecycleStatus()).toEqual([]);
+    }
+  });
+
   it.each([true, false])("applies the confirmed project choice to history and owned worktrees (keep %s)", async keepLocalProject => {
     const fixture = await createFixture(undefined, undefined, undefined, [], undefined, true);
     const release = vi.spyOn(fixture.worktrees!, "release").mockResolvedValue(undefined);
@@ -1425,7 +1466,8 @@ async function createFixture(
     ingestRoots: [directory]
   });
   await artifacts.initialize();
-  const worktrees = withWorktrees ? new SessionWorktreeCoordinator({ store: operationalStore, workspaces: new WorkspaceService(),
+  const workspaces = withWorktrees ? new WorkspaceService() : undefined;
+  const worktrees = workspaces ? new SessionWorktreeCoordinator({ store: operationalStore, workspaces,
     storageRoot: join(directory, "worktrees") }) : undefined;
   await worktrees?.initialize();
   const sessionHost = new SessionHost(
@@ -1462,6 +1504,8 @@ async function createFixture(
   });
   cleanups.push(async () => {
     await sessionHost.dispose();
+    worktrees?.dispose();
+    await workspaces?.close();
     partnerStore.close();
     operationalStore.close();
     rmSync(directory, { recursive: true, force: true });
