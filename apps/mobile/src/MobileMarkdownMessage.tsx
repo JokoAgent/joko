@@ -193,12 +193,13 @@ const MobilePlainMarkdownMessage = memo(function MobilePlainMarkdownMessage({ te
     const value = inline.type === "image" ? inline.alt || mobileMessage(locale, "markdown.image")
       : inline.type === "math" ? latexToUnicodeApproximation(inline.text) : inline.text;
     const conversation = inline.type === "link" && /^(?:joko:\/\/(?:task|partner-group)\/|#\/tasks\/)/iu.test(inline.url);
-    const destination = conversation ? conversationLinks?.(inline.url, inline.text) : undefined;
-    const external = inline.type === "link" && /^(?:https?:\/\/|joko:\/\/(?:session|project)\/)/iu.test(inline.url);
-    const pathCandidate = inline.type === "link" && !inline.bare && (openPath || retryPath) ? classifyChatPathLinkTarget(inline.url) : undefined;
+    const project = inline.type === "link" && /^joko:\/\/project\//iu.test(inline.url);
+    const destination = conversation || project ? conversationLinks?.(inline.url, inline.text) : undefined;
+    const external = inline.type === "link" && /^(?:https?:\/\/|joko:\/\/session\/)/iu.test(inline.url);
+    const pathCandidate = inline.type === "link" && !project && !inline.bare && (openPath || retryPath) ? classifyChatPathLinkTarget(inline.url) : undefined;
     const attachment = inline.type === "link" && inline.url.startsWith("#joko-attachment-");
     const settings = inline.type === "link" && inline.url.startsWith("joko://settings-link/");
-    const actionablePath = conversation ? destination?.open : settings
+    const actionablePath = project ? undefined : conversation ? destination?.open : settings
       ? taskSettings && parseTaskSettingsLink(inline.url)?.deviceId === taskSettings.serverId ? () => taskSettings.open(inline.url) : undefined
       : attachment ? resolveGroupAttachment?.(inline.url) : inline.type !== "image"
       ? openPath ?? (key && pathCandidate && retryPath ? () => retryPath(key) : undefined)
@@ -218,7 +219,7 @@ const MobilePlainMarkdownMessage = memo(function MobilePlainMarkdownMessage({ te
         mobileMarkdownInlineHasMark(inline, "strong") && styles.strong,
         mobileMarkdownInlineHasMark(inline, "emphasis") && styles.emphasis,
         codeReference && [styles.inlineCode, { backgroundColor: colors.wallpaper?.raisedBackground ?? colors.background }],
-        (external || destination) && { color: colors.accent },
+        (external || destination?.open) && { color: colors.accent },
         linked && { textDecorationLine: struck ? "underline line-through" : "underline" },
         struck && !linked && styles.strike,
         inline.type === "image" && { color: colors.muted }

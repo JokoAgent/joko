@@ -1,16 +1,16 @@
 import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useState, type ReactNode } from "react";
 import { AppState, Text } from "react-native";
-import { parseConversationLink, taskLinkSourceProfileId, taskMessageReferenceHref } from "@joko/contracts";
+import { parseConversationLink, parsePublicProjectLink, TargetState, taskLinkSourceProfileId, taskMessageReferenceHref } from "@joko/contracts";
 import type { MobileClient, MobileState } from "./mobile-client";
 import type { MobileSupportedLocale } from "./mobile-locale-preference";
 import { mobileMessage } from "./mobile-messages";
 import { visitMobileMarkdownInlines } from "./mobile-markdown";
-import { parseMobileComposerRouteHref } from "./mobile-composer-route-links";
+import { parseMobileComposerRouteHref, shortMobileComposerReferenceId } from "./mobile-composer-route-links";
 import { buildMobileMessageDeepLink, mobileLinkedMessage, mobileLinkedMessages, mobileLinkedSessionKey } from "./mobile-native-intent";
 import { mobileMessageLinkLabel } from "./mobile-message-link-label";
 
 type LinkTarget = NonNullable<ReturnType<typeof parseConversationLink>>;
-type ResolveLink = (href: string, label: string) => { title: ReactNode; open(): void } | undefined;
+type ResolveLink = (href: string, label: string) => { title: ReactNode; open?(): void } | undefined;
 type LinkClient = Pick<MobileClient, "state" | "taskHeaderSourceKey" | "readCachedMessageLinkLabel">;
 
 export const MobileConversationLinks = createContext<ResolveLink | undefined>(undefined);
@@ -66,6 +66,15 @@ export function MobileConversationLinksProvider({ children, client, state, sourc
     if (!sourceKey || !currentOwner(state)) return;
     let rows: ReturnType<typeof mobileLinkedMessages> | undefined;
     return (href, label) => {
+      const explicit = label.trim() && label.trim() !== href ? label.trim() : "";
+      const project = parsePublicProjectLink(href);
+      if (project) {
+        const profile = taskLinkSourceProfileId(state.saved, state.activeProfileId, undefined, project.serverId);
+        const targets = profile === state.activeProfileId && state.node?.serverId === project.serverId
+          ? state.owner!.targets.filter(row => row.targetId === project.projectId) : [];
+        const name = targets.length === 1 && targets[0]!.state === TargetState.ACTIVE ? targets[0]!.displayName.trim() : "";
+        return { title: explicit || name || shortMobileComposerReferenceId(project.projectId) };
+      }
       const address = conversationAddress(href, state);
       if (!address) return;
       const target = parseConversationLink(address);
@@ -73,7 +82,6 @@ export function MobileConversationLinksProvider({ children, client, state, sourc
       const profile = destination(state, target);
       if (!profile) return;
       const local = profile === state.activeProfileId;
-      const explicit = label.trim() && label.trim() !== href ? label.trim() : "";
       let title: ReactNode = explicit;
       if (target.kind === "session" && target.messageId) {
         title = "";
@@ -122,7 +130,7 @@ export function MobileSelectableConversationLinks({ text, accent }: { readonly t
   if (!resolve) return null;
   return Array.from(links, ([url, label]) => {
     const link = resolve(url, label);
-    return link && <Text key={url} accessibilityRole="link" onPress={link.open}
+    return link?.open && <Text key={url} accessibilityRole="link" onPress={link.open}
       style={{ color: accent, textDecorationLine: "underline", paddingVertical: 8 }}>{link.title}</Text>;
   });
 }

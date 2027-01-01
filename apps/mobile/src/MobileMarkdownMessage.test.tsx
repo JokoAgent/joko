@@ -2,7 +2,7 @@
 import { act, createElement, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { create } from "@bufbuild/protobuf";
-import { EventSchema, MessageRole } from "@joko/contracts";
+import { EventSchema, MessageRole, TargetState } from "@joko/contracts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MobileMarkdownMessage } from "./MobileMarkdownMessage";
 import { MobileConversationLinksProvider } from "./MobileConversationLinks";
@@ -101,6 +101,39 @@ vi.mock("react-native", () => {
 describe("native message Markdown", () => {
   beforeEach(() => { vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true); });
   afterEach(() => { vi.unstubAllGlobals(); });
+  it("labels the original project only and never sends internal projects to the OS or file resolver", async () => {
+    const container = document.createElement("div"), root = createRoot(container);
+    const colors = { surface: "#fff", background: "#fafafa", ink: "#111", muted: "#666", border: "#ccc", accent: "#f90", negative: "#c33" };
+    const href = "joko://project/work%2Fone?server=node";
+    const text = href + "， [Plan](" + href + ") " + href.replace("=node", "=other") + "。";
+    const project = { targetId: "work/one", displayName: "Engine", state: TargetState.ACTIVE };
+    const state = { status: "connected", activeProfileId: "local", node: { serverId: "node" }, selectedId: "current",
+      saved: [{ profileId: "local", serverId: "node" }, { profileId: "remote", serverId: "other" }],
+      owner: { sessions: [{ sessionId: "current" }], targets: [project] } } as unknown as MobileState;
+    const client = { state, taskHeaderSourceKey: vi.fn(() => "lease"), readCachedMessageLinkLabel: vi.fn() };
+    const navigate = vi.fn(), retry = vi.fn();
+    const show = async (value: string) => {
+      await act(async () => root.render(<MobileConversationLinksProvider client={client} state={client.state} sourceKey="lease"
+        navigate={navigate} locale="en"><MobileMarkdownMessage colors={colors} locale="en" ownerKey="task"
+        onRetryPath={retry} text={value} /></MobileConversationLinksProvider>));
+      expect(container.querySelector('[role="link"]')).toBeNull();
+    };
+    openUrl.mockClear();
+    try {
+      await show(text);
+      expect(container.textContent).toBe("Engine， Plan work/one。");
+      client.state = { ...state, taskSource: { kind: "joined" } } as MobileState;
+      await show(text);
+      expect(container.textContent).not.toContain("Engine");
+      await show("[bad](" + href + "&server=node) [private](joko://project/hidden)");
+      expect(container.textContent).toBe("bad private");
+      expect(navigate).not.toHaveBeenCalled();
+      expect(retry).not.toHaveBeenCalled();
+      expect(openUrl).not.toHaveBeenCalled();
+      expect(client.readCachedMessageLinkLabel).not.toHaveBeenCalled();
+    } finally { await act(async () => root.unmount()); }
+  });
+
   it("opens exact task, message and group addresses in the owner app and preserves selectable source offsets", async () => {
     const container = document.createElement("div"), root = createRoot(container);
     const colors = { surface: "#fff", background: "#fafafa", ink: "#111", muted: "#666", border: "#ccc", accent: "#f90", negative: "#c33" };

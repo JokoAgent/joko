@@ -1107,7 +1107,7 @@ function findNextInlineToken(
         'g',
       ),
       (match) => {
-        const url = /^joko:\/\/(?:settings-link|task|partner-group)\//u.test(match[2]) ? match[2] : trimUrlPunctuation(match[2]);
+        const url = /^joko:\/\/(?:settings-link|task|partner-group|project)\//u.test(match[2]) ? match[2] : trimUrlPunctuation(match[2]);
         return {
           type: 'link' as const,
           text: match[1],
@@ -1152,18 +1152,13 @@ function findNextInlineToken(
       text: match[2],
     }), 1),
     // 裸链接:http(s) 走共享 BARE_HTTP_URL_RE_SOURCE + clipBareHttpAutolink
-    // （CJK/全角标点/包裹括号/尾部句读同一套）；会话/项目深链沿用 joko:// 协议。project
-    // 白名单含尾部负向前瞻
-    // (白名单 ∪ `'(`):旧编码产出的链接可能含裸 `'` `(`,白名单在此截断
-    // 会得到指错项目的前缀匹配——匹配终止处紧跟 `'` / `(` 时整段拒绝;
-    // 前瞻并入白名单字符本身,回溯出的短前缀必败,等效原子组(与桌面注释
-    // 同一推导,review P2)。
+    // 保留完整的公开项目地址，让阅读器在原节点校验后显示标题。
     (() => {
       const raw = matchRegex(
         input,
         from,
         new RegExp(
-          `(?:${BARE_HTTP_URL_RE_SOURCE}|(?:joko://(?:task|partner-group)/|#/tasks/)[^\\s"'<>，。！？；、）】]+|(?:${DEEP_LINK_SCHEME_GROUP})://session/[A-Za-z0-9%~_-]+(?:\\?[A-Za-z0-9%&=~._-]*[A-Za-z0-9%~_-])?|(?:${DEEP_LINK_SCHEME_GROUP})://project/[A-Za-z0-9%~._!*-]+(?![A-Za-z0-9%~._!*('-]))`,
+          `(?:${BARE_HTTP_URL_RE_SOURCE}|(?:joko://(?:task|partner-group|project)/|#/tasks/)[^\\s"'<>，。！？；、）】]+|(?:${DEEP_LINK_SCHEME_GROUP})://session/[A-Za-z0-9%~_-]+(?:\\?[A-Za-z0-9%&=~._-]*[A-Za-z0-9%~_-])?)`,
           'g',
         ),
         (match) => {
@@ -1176,16 +1171,13 @@ function findNextInlineToken(
                 ),
                 cutPathBrackets: false,
               })
-            : /^(?:joko:\/\/(?:task|partner-group)\/|#\/tasks\/)/u.test(rawHref)
+            : /^(?:joko:\/\/(?:task|partner-group|project)\/|#\/tasks\/)/u.test(rawHref)
               ? rawHref.replace(/[.,;:!?)\]}]+$/u, '')
               : trimUrlPunctuation(rawHref);
           return { type: 'link' as const, text: href, url: href };
         },
       );
-      // 剥掉的尾部句读要留在正文里:matchRegex 的 end 按未剥原文推进,而
-      // project 白名单含 `.`(`!` 同理),`…%2Frepo.` 的句号会被吞掉不再
-      // 渲染(session / http 形态靠正则末字符排除句读,此处
-      // 天然 no-op)。end 收缩到剥后长度,句读作为 text 回流。
+      // 剥掉的尾部句读留在正文里。
       if (raw && raw.inline.type === 'link') {
         return { ...raw, end: raw.index + raw.inline.url.length };
       }
