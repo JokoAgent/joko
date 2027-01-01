@@ -2359,9 +2359,23 @@ describe("Built-in conversation authority and execution", () => {
     expect(delivered().every(row => !/Answer [34]/u.test(row.body.text))).toBe(true);
   }, 30_000);
 
-  it.each(["local", "joined"])("uses a private companion for group history writes only under the original %s Home grant", async mode => {
+  it.each([["local", "canonical"], ["joined", "canonical"], ["local", "topic"], ["joined", "topic"]] as const)(
+    "uses a private companion for group history writes only under the original %s Home grant in its %s session", async (mode, source) => {
     const f = await fixture(), { store, sessions, adapter, taskGroupReplies, host, partner, paired } = f;
-    const roomId = f.room.id, sessionId = partner.canonicalSessionId!, home = mode === "local" ? f.home : f.foreign;
+    const roomId = f.room.id, parent = store.getSession(partner.canonicalSessionId!).descriptor;
+    const home = mode === "local" ? f.home : f.foreign;
+    let sessionId = parent.id;
+    if (source === "topic") {
+      const event = store.appendEvent({ backendId: parent.backendId, targetId: parent.targetId, sessionId: parent.id,
+        generation: parent.binding.generation, traceId: "topic-origin", payload: { type: "message_complete", role: "assistant",
+          blocks: [{ kind: "text", text: "Discuss the original review" }] } });
+      const root = store.findVisibleSessionMessageOrigin({ sessionId, eventId: event.id })!;
+      const topic = await f.partners.ensureTopic({ operationId: "review-in-topic", connection: paired.connection,
+        partnerId: partner.id, expectedRevision: partner.revision, root: { sessionId, generation: parent.binding.generation,
+          eventId: root.eventId, messageId: root.messageId }, assertCurrent() {} });
+      sessionId = topic.link.sessionId;
+      expect(sessionId).not.toBe(parent.id);
+    }
     const remote = await f.foreign.manage(create(contract.ManagePartnerNetworkRequestSchema, { roomId,
       joinId: f.joined.joinId, action: "add-partner", actorId: partner.id, operationId: "add-on-second-home",
       expectedRevision: BigInt(host.storage.get(roomId).revision) }), authority());
@@ -2391,6 +2405,12 @@ describe("Built-in conversation authority and execution", () => {
     const ask = { ...address, as_teammate: true, text: "Review this", mention_actor_ids: [self.id, other.id],
       follow_replies: true, idempotency_key: "original" };
     expect((await call("get_group", address)).isError).toBe(false);
+    if (source === "topic") {
+      const rebound = await provider.callTool("call_tool", { name: "send_group_message", args: ask }, undefined,
+        { ...context, sessionId: parent.id, requestIdentity: crypto.randomUUID() });
+      expect(rebound.isError).toBe(true);
+      expect(host.storage.messages(roomId).some(message => message.text === ask.text)).toBe(false);
+    }
     expect((await call("send_group_message", { ...ask, actor_id: other.id })).isError).toBe(true);
     expect((await call("send_group_message", { ...ask, mention_all: true })).isError).toBe(true);
     const before = host.storage.executions(roomId);
@@ -2429,6 +2449,7 @@ describe("Built-in conversation authority and execution", () => {
     await refresh();
     await vi.waitFor(() => expect(store.listQueueItems({ sessionId, states: ["completed"] })).toHaveLength(2));
     expect(store.listQueueItems({ sessionId }).filter(row => row.body.text.includes("Reviewed"))).toHaveLength(1);
+    if (source === "topic") expect(store.listQueueItems({ sessionId: parent.id })).toHaveLength(0);
     if (mode === "local") await f.manage("remove-partner", self.id);
     else {
       await expect(f.manage("remove-partner", self.id)).rejects.toMatchObject({ code: Code.PermissionDenied });
