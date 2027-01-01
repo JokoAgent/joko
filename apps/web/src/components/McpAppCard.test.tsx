@@ -133,7 +133,7 @@ it("routes granted App links through the original task's settings, room and pair
   const session = { id: "task", generation: 1n };
   const app = { ...base, state: { ...base.state, ready: true, connectionGeneration: 5, navigationRevision: 7,
     profiles: [base.state.activeProfile, { id: "paired", serverId: "two" }], route: { kind: "session", sessionId: session.id },
-    snapshot: { generation: 1n, sessions: [session] } }, navigate: vi.fn(), openNetworkMessageLink: vi.fn(), openMachineSession: vi.fn()
+    snapshot: { generation: 1n, sessions: [session] } }, navigate: vi.fn(), openConversationLink: vi.fn(), openMachineSession: vi.fn()
   } as unknown as AppController;
   await act(async () => f.root.render(<TaskSettingsLinkProvider controller={app} session={session} blocked={false}>
     <McpAppTimelineProvider controller={app}><McpAppCard card={card} locale="en" t={t} /></McpAppTimelineProvider>
@@ -144,7 +144,7 @@ it("routes granted App links through the original task's settings, room and pair
     serverId: "two", messageId: "reply", messageEventId: "sent", isCurrent: expect.any(Function)
   });
   expect(app.navigate).toHaveBeenCalledExactlyOnceWith({ kind: "settings" }, { exactHash: "#/settings/providers", isCurrent: expect.any(Function) });
-  expect(app.openNetworkMessageLink).toHaveBeenCalledExactlyOnceWith(group, false);
+  expect(app.openConversationLink).toHaveBeenCalledExactlyOnceWith(group, false);
   expect(app.openHttpLink).toHaveBeenCalledExactlyOnceWith("https://example.test/");
   const guard = vi.mocked(app.openMachineSession).mock.calls[0]![2]!.isCurrent!;
   expect(guard()).toBe(true);

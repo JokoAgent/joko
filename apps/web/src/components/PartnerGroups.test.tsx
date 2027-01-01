@@ -130,6 +130,24 @@ it("updates and resets the original group avatar from its mounted settings", asy
   expect(f.api.update).toHaveBeenLastCalledWith(expect.objectContaining({ id: f.group.id }), { avatarSelection: { value: { case: "reset", value: true } } }, expect.any(AbortSignal));
   expect(dialog.querySelector("img.partner-group-photo")).toBeNull();
 });
+it("preserves mentions and literal paths beside public task and thread links in the user's own group message", async () => {
+  const f = fixture(), openConversationLink = vi.fn(async () => {});
+  const task = "joko://task/target?server=node-one&message=one";
+  const thread = "joko://partner-group/network%3Ajoin%3Aroom?server=node-one&message=reply&sequence=17&thread=root";
+  f.setMessages([create(wire.PartnerGroupMessageSchema, { id: "index", sequence: 6n, kind: wire.PartnerGroupMessageKind.MESSAGE,
+    authorKind: wire.PartnerGroupAuthorKind.USER, content: "@Alex [Report](" + task + ") " + thread + "。 [Local](./notes.md)" })]);
+  await act(async () => {
+    root.render(<PartnerGroupPage controller={{ ...f.controller, openConversationLink }} groupId={f.group.id} t={t} onOpenNavigation={() => undefined} />);
+    await settle();
+  });
+  const body = host.querySelector(".partner-group-user-bubble")!;
+  expect(body.querySelector(".partner-group-mention")?.textContent).toBe("@Alex");
+  expect(body.textContent).toContain("[Local](./notes.md)");
+  expect(body.querySelectorAll(".timeline-reference-chip")).toHaveLength(2);
+  await act(async () => { button("Report", body).click(); button(thread, body).click(); });
+  expect(openConversationLink.mock.calls).toEqual([[task, false], [thread, false]]);
+});
+
 it("retains an authenticated text attachment preview through snapshots and retires it on connection replacement", async () => {
   const f = fixture();
   vi.mocked(f.controller.partnerGroupApi).mockImplementation(ownerKey => ({ ...f.api, ownerKey }));

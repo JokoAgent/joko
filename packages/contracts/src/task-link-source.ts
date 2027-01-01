@@ -1,3 +1,5 @@
+import { parseNetworkMessageLink } from "./partner-network-link.js";
+
 export interface ExtensionCardSessionTarget {
   readonly sessionId: string;
   readonly serverId?: string;
@@ -67,4 +69,18 @@ function optionalIdentityQuery(url: URL, key: string): string | undefined | fals
 function boundedIdentity(value: unknown): value is string {
   return typeof value === "string" && value.length >= 1 && value.length <= 256 && value.trim() === value
     && !/[\u0000-\u001f\u007f]/u.test(value);
+}
+
+/** Accept only the public conversation addresses produced by task and group sharing. */
+export function parseConversationLink(value: unknown) {
+  if (typeof value !== "string" || value.length > 4096 || /[\s\p{Cc}#\\]|%(?![\da-f]{2})/iu.test(value)) return;
+  const link = parseNetworkMessageLink(value);
+  if (link) return { kind: "groupMessage", link } as const;
+  if (!/^joko:\/\/task\/[^/?]+(?:\?.+)?$/u.test(value)) return;
+  let url: URL;
+  try { url = new URL(value); } catch { return; }
+  const task = parseTaskLinkTarget(url);
+  if (!task || [task.sessionId, task.serverId, task.messageId, task.messageEventId]
+    .some(field => field && /[\p{Cc}\uFFFD]/u.test(field))) return;
+  return task;
 }

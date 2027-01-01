@@ -1,7 +1,9 @@
-import { buildNetworkMessageLink, networkGroupRoute } from "@joko/contracts";
+import { buildNetworkMessageLink, networkGroupRoute, PermissionMode } from "@joko/contracts";
 import type { ElectronApplication, Page } from "playwright-core";
 import { expect } from "vitest";
 import type { PairedClient } from "./connect-clients.js";
+import { createSessionMutation, sessionIdFrom, submit } from "./operations.js";
+import { REAL_PI_MODEL_ID, REAL_PI_PROVIDER_ID } from "./real-pi-fixture.js";
 
 export async function publishGroupLink(manager: PairedClient, serverId: string) {
   const api = manager.clients.partnerNetwork;
@@ -21,7 +23,13 @@ export async function publishGroupLink(manager: PairedClient, serverId: string) 
   const invalid = buildNetworkMessageLink({ serverId, groupId: networkGroupRoute(target),
     position: { ...position, sequence: position.sequence + 1n } });
   await send(source.id, "[Review the report](" + href + ") and [Incorrect position](" + invalid + ")");
-  return { target, source, answer, href };
+  const task = sessionIdFrom(await submit(manager.clients.operation, manager.connectionId, createSessionMutation({
+    backendId: "pi", targetId: "workspace-real-pi", displayName: "Original report task", permissionMode: PermissionMode.AUTO,
+    providerId: REAL_PI_PROVIDER_ID, modelId: REAL_PI_MODEL_ID
+  })));
+  const address = "joko://task/" + encodeURIComponent(task) + "?server=" + encodeURIComponent(serverId);
+  await send(source.id, "[Open the report task](" + address + ")");
+  return { target, source, answer, href, task, address };
 }
 
 export async function followGroupLink(page: Page, fixture: Awaited<ReturnType<typeof publishGroupLink>>, application?: ElectronApplication) {
@@ -32,6 +40,13 @@ export async function followGroupLink(page: Page, fixture: Awaited<ReturnType<ty
   const button = original.getByRole("button", { name: "Review the report", exact: true });
   await button.waitFor();
   expect(await button.getAttribute("title")).toBe(href);
+  const taskLink = original.getByRole("button", { name: "Open the report task", exact: true });
+  await taskLink.waitFor();
+  expect(await taskLink.getAttribute("title")).toBe(fixture.address);
+  const verifyTask = async (view: Page) => {
+    await view.locator('.timeline[data-timeline-session-id="' + fixture.task + '"]').waitFor();
+    expect(new URL(view.url()).hash).toContain("/tasks/" + encodeURIComponent(fixture.task));
+  };
   const previous = page.url();
   const verify = async (view: Page) => {
     const message = view.locator(".partner-network-thread .partner-network-mention-target");
@@ -51,6 +66,14 @@ export async function followGroupLink(page: Page, fixture: Awaited<ReturnType<ty
     expect(query.has("messageLink")).toBe(false);
     expect(page.url()).toBe(previous);
     await separate.close();
+    const [separateTask] = await Promise.all([
+      application.waitForEvent("window", { timeout: 30_000 }),
+      taskLink.click({ button: "middle", noWaitAfter: true })
+    ]);
+    await verifyTask(separateTask);
+    expect(new URL(separateTask.url()).searchParams.get("bootSession")).toBe(fixture.task);
+    expect(page.url()).toBe(previous);
+    await separateTask.close();
   }
   const bad = original.getByRole("button", { name: "Incorrect position", exact: true });
   await bad.click();
@@ -59,4 +82,7 @@ export async function followGroupLink(page: Page, fixture: Awaited<ReturnType<ty
   await button.click();
   await verify(page);
   expect(new URL(page.url()).hash).toBe("#/partners/groups/" + encodeURIComponent(networkGroupRoute(target)));
+  await page.locator(".sidebar-partners .partner-group-directory-row").filter({ hasText: source.name }).click();
+  await taskLink.click();
+  await verifyTask(page);
 }

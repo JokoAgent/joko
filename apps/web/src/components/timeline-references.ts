@@ -1,4 +1,4 @@
-import { parseNetworkMessageLink } from "@joko/contracts";
+import { parseConversationLink } from "@joko/contracts";
 import { parseComposerRouteReference } from "./composer-paste-pipeline.js";
 import { canonicalWorkspaceRelativePath, type WorkspacePathStyle } from "./workspace-tree-state.js";
 import { workspaceFilesHash } from "../workspace-files-navigation.js";
@@ -6,7 +6,7 @@ import { scanChatUrls } from "../chat-url-boundary.js";
 import type { TimelineInputMentionRangeView, TimelineInputMentionView } from "../model.js";
 
 export type TimelineReferenceTarget =
-  | { readonly kind: "networkMessage"; readonly href: string }
+  | { readonly kind: "conversationLink"; readonly href: string }
   | { readonly kind: "external"; readonly href: string }
   | { readonly kind: "session"; readonly href: string; readonly sessionId: string; readonly messageId?: string; readonly eventId?: string }
   | { readonly kind: "project"; readonly href: string; readonly projectId: string }
@@ -16,12 +16,12 @@ export type SentMessageReferenceSegment =
   | { readonly kind: "text"; readonly text: string }
   | { readonly kind: "reference"; readonly text: string; readonly target: TimelineReferenceTarget; readonly mention: boolean };
 
-const SENT_REFERENCE_PATTERN = /\[([^\]\n]{1,240})\]\(([^)\s]{1,2048})\)|(?:joko:\/\/partner-group\/[^\s"'<>，。！？；、）】]+|joko:\/\/app[^\s"'<>]*?#\/(?:tasks|projects)\/[^\s"'<>]+|#\/(?:tasks|projects)\/[^\s"'<>]+|https?:\/\/)/giu;
+const SENT_REFERENCE_PATTERN = /\[([^\]\n]{1,240})\]\(([^)\s]{1,2048})\)|(?:joko:\/\/(?:partner-group|task)\/[^\s"'<>，。！？；、）】]+|joko:\/\/app[^\s"'<>]*?#\/(?:tasks|projects)\/[^\s"'<>]+|#\/(?:tasks|projects)\/[^\s"'<>]+|https?:\/\/)/giu;
 const TRAILING_REFERENCE_PUNCTUATION = /[.,;:!?]+$/u;
 
 export function resolveTimelineReference(rawValue: string, sessionId: string, pathStyle: WorkspacePathStyle = "win32"): TimelineReferenceTarget | undefined {
   const value = rawValue.trim();
-  if (value.startsWith("joko://partner-group/")) return parseNetworkMessageLink(value) ? { kind: "networkMessage", href: value } : undefined;
+  if (value.startsWith("joko://task/") || value.startsWith("joko://partner-group/")) return parseConversationLink(value) ? { kind: "conversationLink", href: value } : undefined;
   const external = safeExternalUrl(value);
   if (external !== undefined) return { kind: "external", href: external };
 
@@ -53,7 +53,8 @@ export function resolveTimelineReference(rawValue: string, sessionId: string, pa
   };
 }
 
-export function parseSentMessageReferences(text: string, sessionId: string, pathStyle: WorkspacePathStyle = "win32"): readonly SentMessageReferenceSegment[] {
+/** Group text has no task workspace. Leave all but public conversation links literal there. */
+export function parseSentMessageReferences(text: string, sessionId: string | undefined, pathStyle: WorkspacePathStyle = "win32"): readonly SentMessageReferenceSegment[] {
   const result: SentMessageReferenceSegment[] = [];
   SENT_REFERENCE_PATTERN.lastIndex = 0;
   let cursor = 0;
@@ -76,12 +77,14 @@ export function parseSentMessageReferences(text: string, sessionId: string, path
       consumedText = rawTarget;
       SENT_REFERENCE_PATTERN.lastIndex = url.end;
     } else if (markdownHref === undefined) {
-      const trimmed = rawTarget.startsWith("joko://partner-group/") ? rawTarget.replace(/[.,;:!?)\]}]+$/u, "") : trimReferencePunctuation(rawTarget);
+      const trimmed = (rawTarget.startsWith("joko://task/") || rawTarget.startsWith("joko://partner-group/")) ? rawTarget.replace(/[.,;:!?)\]}]+$/u, "") : trimReferencePunctuation(rawTarget);
       consumedText = consumedText.slice(0, consumedText.length - (rawTarget.length - trimmed.length));
       rawTarget = trimmed;
       SENT_REFERENCE_PATTERN.lastIndex = match.index + consumedText.length;
     }
-    const target = resolveTimelineReference(rawTarget, sessionId, pathStyle);
+    const target = sessionId === undefined
+      ? parseConversationLink(rawTarget) ? { kind: "conversationLink" as const, href: rawTarget } : undefined
+      : resolveTimelineReference(rawTarget, sessionId, pathStyle);
     if (target === undefined) continue;
     if (match.index > cursor) result.push({ kind: "text", text: text.slice(cursor, match.index) });
     result.push({

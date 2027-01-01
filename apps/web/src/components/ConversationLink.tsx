@@ -1,13 +1,13 @@
 import { createContext, useContext, useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { MessagesSquare } from "lucide-react";
+import { MessageSquare, MessagesSquare } from "lucide-react";
 import type { AppController } from "../controller.js";
 import { preventMiddleClickAutoscroll } from "../session-window-navigation.js";
 import type { Translator } from "./types.js";
 
-export const NetworkMessageLinkContext = createContext<AppController["openNetworkMessageLink"]>(undefined);
+export const ConversationLinkContext = createContext<AppController["openConversationLink"]>(undefined);
 
-export function NetworkMessageButton({ href, children, t }: { href: string; children: ReactNode; t: Translator }) {
-  const open = useContext(NetworkMessageLinkContext);
+export function ConversationLinkButton({ href, children, t }: { href: string; children: ReactNode; t: Translator }) {
+  const open = useContext(ConversationLinkContext);
   const pending = useRef<object | undefined>(undefined);
   const [failed, setFailed] = useState(false);
   useLayoutEffect(() => {
@@ -37,7 +37,7 @@ export function NetworkMessageButton({ href, children, t }: { href: string; chil
         event.currentTarget.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true }));
       }
     }}>
-    <MessagesSquare aria-hidden="true" /><span>{children}</span>
+    {href.startsWith("joko://task/") ? <MessageSquare aria-hidden="true" /> : <MessagesSquare aria-hidden="true" />}<span>{children}</span>
     {(!open || failed) && <small role="status">{t("timeline.referenceUnavailable")}</small>}
   </button>;
 }

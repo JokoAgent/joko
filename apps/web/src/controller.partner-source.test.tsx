@@ -21,6 +21,35 @@ afterEach(async () => { await act(async () => root?.unmount()); root = undefined
 const first: ConnectionProfile = { id: "connection-a", serverId: "node-a", deviceId: "device-a", origin: "https://a.example", name: "A" };
 const second: ConnectionProfile = { id: "connection-b", serverId: "node-b", deviceId: "device-b", origin: "https://b.example", name: "B" };
 
+it("opens public task and message links only on the confirmed saved machine", async () => {
+  const view = await mount();
+  const link = "joko://task/same-independent?server=node-b&message=original&event=sent";
+  for (const invalid of [link + "&profile=connection-a", link.replace("node-b", "unknown"),
+    link.replace("same-independent", "missing"), link + "&message=other"]) {
+    await act(async () => { await expect(view.app()!.openConversationLink!(invalid, false)).rejects.toThrow(); await settle(); });
+    expect(view.app()!.state.activeProfile?.id).toBe(first.id);
+    expect(window.location.hash).toBe("#/partners");
+  }
+  await act(async () => { await view.app()!.openConversationLink!(link, false); await settle(); });
+  expect(view.app()!.state.activeProfile?.id).toBe(second.id);
+  expect(view.app()!.state.route).toMatchObject({ kind: "session", sessionId: "same-independent", profileId: second.id,
+    serverId: second.serverId, messageId: "original", messageEventId: "sent" });
+});
+
+it("carries the clipboard profile and exact anchor into a separate task window without changing the parent", async () => {
+  const view = await mount(), open = vi.fn(async () => ({ opened: true }));
+  vi.stubGlobal("jokoDesktop", { capabilities: ["session.windows"], sessionWindows: { open } });
+  const link = "joko://task/same-independent?profile=connection-b&message=m&event=e";
+  await act(async () => {
+    await expect(view.app()!.openConversationLink!(link.replace("same-independent", "session-node-a"), true)).rejects.toThrow();
+    await view.app()!.openConversationLink!(link, true);
+    await settle();
+  });
+  expect(open).toHaveBeenCalledExactlyOnceWith({ sessionId: "same-independent", profileId: second.id, messageId: "m", messageEventId: "e" });
+  expect(view.app()!.state.activeProfile?.id).toBe(first.id);
+  expect(window.location.hash).toBe("#/partners");
+});
+
 const replyLink = "joko://partner-group/network%3Ajoin%3Aroom?server=node-b&message=reply&sequence=17&thread=root";
 function roomApi(allowed: boolean) {
   const room = { id: "room", joinId: "join", selfId: "me", hostServerId: "host", state: "active", revision: 3n,
@@ -43,7 +72,7 @@ it("proves a linked reply on its paired node before adoption and again on the ac
       return api.listPartnerNetwork();
     } };
   });
-  const follow = () => view.app()!.openNetworkMessageLink!(replyLink, false);
+  const follow = () => view.app()!.openConversationLink!(replyLink, false);
   await act(async () => { await expect(follow()).rejects.toThrow(); await settle(); });
   expect(view.app()!.state.activeProfile?.id).toBe(first.id);
   expect(window.location.hash).toBe("#/partners");
@@ -60,7 +89,7 @@ it("proves a linked reply on its paired node before adoption and again on the ac
 it("drops a revoked or superseded room link without handing a delayed result to the next page", async () => {
   const view = await mount();
   view.network.mockImplementation((_, active) => roomApi(!active));
-  await act(async () => { await expect(view.app()!.openNetworkMessageLink!(replyLink, false)).rejects.toThrow(); await settle(); });
+  await act(async () => { await expect(view.app()!.openConversationLink!(replyLink, false)).rejects.toThrow(); await settle(); });
   expect(view.app()!.state.activeProfile?.id).toBe(second.id);
   expect(window.location.hash).toBe("#/partners");
   const started = Promise.withResolvers<void>(), finish = Promise.withResolvers<void>();
@@ -69,7 +98,7 @@ it("drops a revoked or superseded room link without handing a delayed result to 
     started.resolve(); await finish.promise; return api.getPartnerNetwork();
   } });
   await act(async () => {
-    const opening = view.app()!.openNetworkMessageLink!(replyLink, false);
+    const opening = view.app()!.openConversationLink!(replyLink, false);
     await started.promise;
     view.app()!.navigate({ kind: "partners", groupId: "elsewhere" });
     await settle();

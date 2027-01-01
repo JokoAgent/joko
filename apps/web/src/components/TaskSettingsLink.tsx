@@ -1,4 +1,4 @@
-import { buildTaskSettingsLink, taskLinkSourceProfileId, parseMcpAppNavigation, parseNetworkMessageLink, parseTaskSettingsLink, type TaskSettingsLink } from "@joko/contracts";
+import { buildTaskSettingsLink, taskLinkSourceProfileId, parseMcpAppNavigation, parseConversationLink, parseTaskSettingsLink, type TaskSettingsLink } from "@joko/contracts";
 import { createContext, useContext, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { defaultUrlTransform } from "react-markdown";
 import { Settings } from "lucide-react";
@@ -7,13 +7,13 @@ import { desktopRemoteDesktopViewerOwner, openDesktopRemoteDesktopViewer } from 
 import type { SessionView } from "../model.js";
 import type { Translator } from "./types.js";
 import { Button, Modal } from "./ui.js";
-import { NetworkMessageLinkContext } from "./NetworkMessageLink.js";
+import { ConversationLinkContext } from "./ConversationLink.js";
 import { buildSettingsSearchDocuments, searchSettings, settingsSearchHash } from "./settings-search.js";
 
 /** Only our own anchor renderer may consume this scheme. All other URL
  * destinations keep react-markdown's normal policy, including images. */
 export function taskMarkdownUrl(url: string, key: string, node: { tagName: string }): string {
-  return key === "href" && node.tagName === "a" && (parseTaskSettingsLink(url) || parseNetworkMessageLink(url)) ? url : defaultUrlTransform(url);
+  return key === "href" && node.tagName === "a" && (parseTaskSettingsLink(url) || parseConversationLink(url)) ? url : defaultUrlTransform(url);
 }
 
 export function taskSettingsHash(target: TaskSettingsLink, t: Translator): string | undefined {
@@ -117,9 +117,9 @@ export function TaskSettingsLinkProvider({ controller, session, blocked, childre
     } catch { /* No retry after an unconfirmed window request. */ }
     if (pending.current === ticket) { pending.current = undefined; setOpening("failed"); }
   };
-  const groupLinks = ready && !blocked && connectionState === "connected" && taskSource?.kind !== "joined" && !sessionAccess
+  const conversationLinks = ready && !blocked && connectionState === "connected" && taskSource?.kind !== "joined" && !sessionAccess
     && activeProfile && controller.state.snapshot.sessions.some(item => item.id === id && item.generation === generation)
-    ? controller.openNetworkMessageLink : undefined;
+    ? controller.openConversationLink : undefined;
   const openAppLink = useMemo<OpenTaskAppLink | undefined>(() => {
     if (!activeProfile || !eligible) return;
     return async (sessionId, value, t) => {
@@ -141,8 +141,8 @@ export function TaskSettingsLinkProvider({ controller, session, blocked, childre
         if (!open) throw unavailable();
         open();
       } else if (target.kind === "groupMessage") {
-        if (target.link.serverId !== activeProfile.serverId || !app.openNetworkMessageLink) throw unavailable();
-        await app.openNetworkMessageLink(value, false);
+        if (target.link.serverId !== activeProfile.serverId || !app.openConversationLink) throw unavailable();
+        await app.openConversationLink(value, false);
       } else {
         const serverId = target.serverId ?? activeProfile.serverId;
         const profileId = taskLinkSourceProfileId(app.state.profiles.map(row => ({ profileId: row.id, serverId: row.serverId })),
@@ -155,7 +155,7 @@ export function TaskSettingsLinkProvider({ controller, session, blocked, childre
   }, [activeProfile, connectionGeneration, eligible, generation, id, navigationRevision, resolve]);
   return <TaskSettingsContext.Provider value={resolve}>
     <TaskAppNavigation.Provider value={openAppLink}>
-      <NetworkMessageLinkContext.Provider value={groupLinks}>{children}</NetworkMessageLinkContext.Provider>
+      <ConversationLinkContext.Provider value={conversationLinks}>{children}</ConversationLinkContext.Provider>
     </TaskAppNavigation.Provider>
     {picker && <Modal open size="small" title={picker.t("settings.remoteDesktop.open")} showClose onClose={dismiss}
       closeLabel={picker.t("common.close")} description={picker.t("settings.deviceControl.pairedDevices") + " · " + picker.target.page}>

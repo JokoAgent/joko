@@ -1049,7 +1049,7 @@ function ApplicationWorkspace({ controller, initialInspectorSubagentFocusRequest
     setPublicGroupDelivery(undefined);
     const current = () => !signal.aborted && desktopDeepLinkRendererOccurrenceRef.current === rendererOccurrence;
     if (!current()) return;
-    const open = controllerRef.current.openNetworkMessageLink;
+    const open = controllerRef.current.openConversationLink;
     void (async () => {
       try {
         if (!open) throw new Error();
@@ -4503,8 +4503,8 @@ function BoundPartnerPane({ home, binding, live, target, workerReceipts, t, runA
     });
   }, [binding, profile, runAction, t, target.source]);
   const input = useMemo(() => ({ binding, snapshot: live.snapshot, preferences: home.state.preferences, navigate,
-    openNetworkMessageLink: (value: string, newWindow: boolean, signal?: AbortSignal) =>
-      currentHome.current.openNetworkMessageLink!(value, newWindow, signal) }),
+    openConversationLink: (value: string, newWindow: boolean, signal?: AbortSignal) =>
+      currentHome.current.openConversationLink!(value, newWindow, signal) }),
     [binding, live.snapshot, home.state.preferences, navigate]);
   const controller = useAppController(input);
   const settings = () => {

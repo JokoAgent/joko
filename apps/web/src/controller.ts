@@ -11,7 +11,7 @@ import { DeviceKind, equalSetupProviderReview, SetupMcpCredentialOfferSchema, Se
   SetupBuiltinCredentialOfferSchema, SetupBuiltinCredentialSchema, SetupBuiltinCredentialTransferState,
   SetupPluginCredentialOfferSchema, SetupPluginCredentialSchema, SetupPluginCredentialTransferState, setupPluginCredentialId,
   SetupProviderCredentialOfferSchema, SetupProviderCredentialTransferState,
-  SetupSshEnrollmentState, SetupSshHostSchema, parseNetworkMessageLink, taskLinkSourceProfileId } from '@joko/contracts';
+  SetupSshEnrollmentState, SetupSshHostSchema, parseConversationLink, parseNetworkMessageLink, taskLinkSourceProfileId } from '@joko/contracts';
 import { translate } from "./i18n.js";
 import { currentHistoryForkTarget } from "./message-history-fork.js";
 import { createConnectTransport } from '@joko/connection-transport';
@@ -148,7 +148,7 @@ import { bindTaskInputRecovery, offlineTaskInputSessionKey, replayOfflineTaskInp
 import { offlineCreationTargetKey, offlineDialogueBackendKey, offlineDialogueDestination, queuedCreationDraft, queuedTaskCreationView, replayQueuedTaskCreations, type QueuedTaskCreationPresentation, type QueuedTaskCreationView } from "./offline-task-creation.js";
 import type { DelayedNewSessionDraft } from "./new-session-flow.js";
 import { sessionDraftSurface } from "./session-draft-surface.js";
-import { isSessionApplicationWindow, validSessionWindowId } from "./session-window-navigation.js";
+import { isSessionApplicationWindow, openSessionWindowFallback, validSessionWindowId } from "./session-window-navigation.js";
 import { networkLinkRoute, verifyNetworkMessageLink } from "./network-message-link.js";
 import { partnerApplicationWindowIdentity, partnerWindowMatchesProfile } from "./partner-window-navigation.js";
 import { emptySnapshot } from "./model.js";
@@ -318,7 +318,7 @@ export interface RemotePartnerPaneInput {
   readonly snapshot: AppSnapshot;
   readonly preferences: UiPreferences;
   readonly navigate: AppController["navigate"];
-  readonly openNetworkMessageLink?: AppController["openNetworkMessageLink"];
+  readonly openConversationLink?: AppController["openConversationLink"];
 }
 
 export interface RemoteMachineLiveSnapshot {
@@ -471,7 +471,7 @@ export interface AppController extends OperationApi {
   openMachineCatalog(profileId: string, tab: "extensions" | "skills", signal?: AbortSignal): Promise<boolean>;
   openMachineSchedules(profileId: string, scheduleId?: string, serverId?: string): Promise<void>;
   readonly multiDeviceSchedules?: MultiDeviceScheduleApi;
-  openNetworkMessageLink?(value: string, newWindow: boolean, signal?: AbortSignal): Promise<void>;
+  openConversationLink?(value: string, newWindow: boolean, signal?: AbortSignal): Promise<void>;
   openMachineSession(profileId: string, sessionId: string, messageTarget?: MachineSessionMessageTarget): Promise<void>;
   readRemoteSession?(profileId: string, sessionId: string, signal?: AbortSignal): Promise<SessionView | undefined>;
   renameRemoteSession?(profileId: string, sessionId: string, name: string): Promise<void>;
@@ -5998,19 +5998,29 @@ export function useAppController(pane?: RemotePartnerPaneInput): AppController {
     openMachineSchedules,
     multiDeviceSchedules,
     openMachineSession,
-    openNetworkMessageLink: async (value, newWindow, signal) => {
+    openConversationLink: async (value, newWindow, signal) => {
       const unavailable = () => new Error(translate(resolveLocalePreference(preferencesRef.current.locale, systemLocale), "timeline.referenceUnavailable"));
-      const link = parseNetworkMessageLink(value);
-      if (!link || state.sessionAccess || state.taskSource?.kind === "joined" || !state.ready) throw unavailable();
+      const target = parseConversationLink(value);
+      if (!target || state.sessionAccess || state.taskSource?.kind === "joined" || !state.ready) throw unavailable();
+      signal?.throwIfAborted();
+      const serverId = target.kind === "session" ? target.serverId : target.link.serverId;
+      const explicit = target.kind === "session" ? target.profileId : undefined;
       const embedded = paneRef.current;
       if (embedded) {
-        if (!embedded.binding.isCurrent() || !embedded.openNetworkMessageLink || link.serverId !== embedded.binding.profile.serverId) throw unavailable();
-        return embedded.openNetworkMessageLink(value, newWindow, signal);
+        const owner = embedded.binding.profile;
+        if (!embedded.binding.isCurrent() || !embedded.openConversationLink
+          || serverId !== undefined && serverId !== owner.serverId || explicit !== undefined && explicit !== owner.id) throw unavailable();
+        // An unqualified task belongs to the pane that displayed the link.
+        const address = new URL(value);
+        if (target.kind === "session") {
+          address.searchParams.set("profile", owner.id);
+          address.searchParams.set("server", owner.serverId);
+        }
+        return embedded.openConversationLink(address.href, newWindow, signal);
       }
-      signal?.throwIfAborted();
       const active = activeProfileRef.current, profiles = profilesRef.current;
       const id = taskLinkSourceProfileId(profiles.map(profile => ({ profileId: profile.id, serverId: profile.serverId })),
-        active?.id, undefined, link.serverId);
+        active?.id, explicit, serverId);
       const profile = profiles.find(row => row.id === id);
       if (!profile || machineCacheRevoked(profile)) throw unavailable();
       const fixed = !!partnerWindowOwnerRef.current || isSessionApplicationWindow(window.location);
@@ -6020,6 +6030,26 @@ export function useAppController(pane?: RemotePartnerPaneInput): AppController {
       const scope = signal ? AbortSignal.any([signal, timeout]) : timeout;
       const available = () => !scope.aborted && !machineCacheRevoked(profile)
         && profilesRef.current.some(row => remoteMachineProfileKey(row) === key);
+      if (target.kind === "session") {
+        const { sessionId, messageId, messageEventId } = target;
+        if (!fixed && !newWindow) {
+          return openMachineSession(profile.id, sessionId, { serverId: profile.serverId, messageId, messageEventId, isCurrent: available });
+        }
+        const generation = gatewayGenerationRef.current, revision = navigationRevisionRef.current;
+        if (fixed && active?.id !== profile.id) throw unavailable();
+        const snapshot = await loadMachineSnapshot(profile, true);
+        if (!available() || generation !== gatewayGenerationRef.current || revision !== navigationRevisionRef.current
+          || !snapshot.sessions.some(row => row.id === sessionId)) throw unavailable();
+        const desktop = window.jokoDesktop;
+        const anchor = messageId === undefined ? undefined : { messageId, ...(messageEventId === undefined ? {} : { messageEventId }) };
+        if (desktop?.capabilities.includes("session.windows")) {
+          await desktop.sessionWindows.open({ sessionId, profileId: profile.id, ...anchor });
+        } else if (!desktop) {
+          openSessionWindowFallback(window.location, sessionId, profile.id, anchor);
+        } else throw unavailable();
+        return;
+      }
+      const link = target.link;
       const verify = async (gateway: OrchestratorGateway, snapshot: AppSnapshot) => {
         if (!available()) throw unavailable();
         validatePartnerSourceOwner(profile, snapshot);

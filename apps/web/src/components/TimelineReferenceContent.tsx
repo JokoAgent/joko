@@ -1,6 +1,6 @@
 import { downloadArtifactUrl } from "../artifact-download.js";
 import { parseTaskSettingsLink } from "@joko/contracts";
-import { NetworkMessageButton } from "./NetworkMessageLink.js";
+import { ConversationLinkButton } from "./ConversationLink.js";
 import { TaskSettingsButton } from "./TaskSettingsLink.js";
 import { Clipboard, Download, FileText, Folder, FolderKanban, Globe2, Link2, MessageSquare, PanelRight } from "lucide-react";
 import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -278,7 +278,7 @@ function TimelineReferenceLink({ target, actions, mention = false, anchorProps, 
     const ownerWindow = event.currentTarget.ownerDocument.defaultView;
     if (ownerWindow !== null) ownerWindow.location.hash = target.href;
   };
-  if (target.kind === "networkMessage") return <NetworkMessageButton href={target.href} t={actions.t}>{children}</NetworkMessageButton>;
+  if (target.kind === "conversationLink") return <ConversationLinkButton href={target.href} t={actions.t}>{children}</ConversationLinkButton>;
   const icon = target.kind === "workspace"
     ? target.directory ? <Folder aria-hidden="true" /> : <FileText aria-hidden="true" />
     : target.kind === "session"

@@ -14,18 +14,21 @@ import { SentMessageReferenceText } from "./TimelineReferenceContent.js";
 import { TaskSettingsLinkProvider } from "./TaskSettingsLink.js";
 import type { Translator } from "./types.js";
 
-it("keeps literal and authored group message links out of code, images and wrong generation tasks", async () => {
+it.each([
+  "joko://partner-group/network%3Ajoin%3Aroom?server=server-1&message=reply&sequence=17&thread=root",
+  "joko://task/other?event=sent&message=first&profile=profile",
+  "joko://task/other?message=first&event=sent&server=server-1"
+])("keeps literal and authored conversation links out of code, images and wrong generation tasks (%s)", async href => {
   const session = { id: "original", generation: 1n };
   const open = vi.fn(async () => {});
   const state = { ready: true, connectionState: "connected", connectionGeneration: 3, activeProfile: {
     id: "profile", serverId: "server-1", deviceId: "device", managedLocal: true
   }, route: { kind: "session", sessionId: session.id }, snapshot: { sessions: [session] } };
-  const controller = { state, openNetworkMessageLink: open } as unknown as AppController;
-  const href = "joko://partner-group/network%3Ajoin%3Aroom?server=server-1&message=reply&sequence=17&thread=root";
+  const controller = { state, openConversationLink: open } as unknown as AppController;
   const t: Translator = key => translate("en", key);
   const render = async (generation = 1n) => act(async () => root.render(
     <TaskSettingsLinkProvider controller={controller} session={{ ...session, generation }} blocked={false}>
-      <StreamingMarkdown streaming={false} text={"[Original reply](" + href + ") and " + href + "。 `" + href + "` ![image](" + href + ") [bad](" + href + "&profile=elsewhere)"} t={t} />
+      <StreamingMarkdown streaming={false} text={"[Original reply](" + href + ") and " + href + "。 `" + href + "` ![image](" + href + ") [bad](" + href + "&unsupported=elsewhere)"} t={t} />
       <SentMessageReferenceText text={href + " and [Thread](" + href + ")"} actions={{ ownerKey: "original", sessionId: session.id, t }} />
     </TaskSettingsLinkProvider>));
   await render();
