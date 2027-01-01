@@ -2898,7 +2898,13 @@ describe("incremental event projection", () => {
   it("refreshes observer views from authority when a native marker changes or clears the active prefix", () => {
     const raw = create(SnapshotSchema, { generation: 1n, resumeCursor: { generation: 1n, sequence: 0n } });
     const event = create(EventSchema, { eventId: "branch-marker", cursor: { generation: 1n, sequence: 1n }, identity: { sessionId: "session-1" }, payload: { kind: { case: "nativeSessionChanged", value: { productSessionId: "session-1", opaqueNativeReference: "native-ref" } } } });
-    expect(projectSnapshotEvent(raw, mapSnapshot(raw), event).refresh).toBe("authoritative");
+    const projected = projectSnapshotEvent(raw, mapSnapshot(raw), event);
+    expect(projected.refresh).toBe("authoritative");
+    expect(projected.snapshot.timelineNativeMarkerBySession?.get("session-1"))
+      .toBe(JSON.stringify(["1", "1", "0", "branch-marker"]));
+    const reset = create(EventSchema, { eventId: "reset", cursor: { generation: 1n, sequence: 2n }, identity: { sessionId: "session-1" },
+      payload: { kind: { case: "sessionReset", value: { productSessionId: "session-1" } } } });
+    expect(projectSnapshotEvent(projected.rawSnapshot, projected.snapshot, reset).snapshot.timelineNativeMarkerBySession?.has("session-1")).toBe(false);
   });
 
   it("keeps the live Pi answer visible once until its native history marker publishes the branch", () => {

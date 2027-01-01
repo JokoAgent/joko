@@ -1379,6 +1379,44 @@ describe("Desktop system handoff App boundary", () => {
     await fixture.dispose();
   });
 
+  it.each(["branch", "deletion", "connection"] as const)("keeps a selected reply through a late observed marker but drops it on a new %s", async change => {
+    vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (this: HTMLElement) {
+      return this.classList.contains("timeline") ? 600 : 0;
+    });
+    vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockImplementation(function (this: HTMLElement) {
+      return this.classList.contains("timeline") ? 720 : 0;
+    });
+    const task = session("original-task");
+    const item = timelineItem("Original Pi plugin evidence");
+    const initial = connectedState({ route: { kind: "session", sessionId: task.id }, sessions: [task] });
+    const replacement = deferred<Awaited<ReturnType<AppController["loadSessionTimelinePage"]>>>();
+    const loadSessionTimelinePage = vi.fn<AppController["loadSessionTimelinePage"]>()
+      .mockResolvedValueOnce({ items: [item], nativeMarkers: ["first", "second"] })
+      .mockReturnValue(replacement.promise);
+    const fixture = renderApp(initial, { loadSessionTimelinePage });
+    await fixture.render();
+    const text = fixture.container.querySelector(".message-assistant__body p")!.firstChild!;
+    expect(text.textContent).toBe(item.text);
+    const selection = document.getSelection()!;
+    selection.setBaseAndExtent(text, 8, text, 19);
+    for (const [revision, marker] of [[1n, "first"], [2n, "second"]] as const) {
+      await fixture.render({ ...initial, snapshot: { ...initial.snapshot,
+        timelineHistoryRevisionBySession: new Map([[task.id, revision]]),
+        timelineNativeMarkerBySession: new Map([[task.id, marker]]) } });
+      expect(fixture.container.querySelector(".message-assistant__body p")?.firstChild).toBe(text);
+      expect(selection.toString()).toBe(" Pi plugin ");
+    }
+    expect(loadSessionTimelinePage).toHaveBeenCalledTimes(3);
+    await fixture.render({ ...initial, connectionGeneration: change === "connection" ? 2 : 1,
+      snapshot: { ...initial.snapshot, timelineHistoryRevisionBySession: new Map([[task.id, 3n]]),
+        timelineNativeMarkerBySession: change === "deletion" ? undefined : new Map([[task.id, change === "branch" ? "unseen" : "second"]]) } });
+    expect(text.isConnected).toBe(false);
+    expect(fixture.container.textContent).not.toContain(item.text);
+    await act(async () => replacement.resolve({ items: [] }));
+    expect(fixture.container.textContent).not.toContain(item.text);
+    await fixture.dispose();
+  });
+
   it("resolves an unconsumed message link against the new history revision", async () => {
     const task = session("task-a");
     const linkedMessage = timelineItem("shared-message");

@@ -2229,6 +2229,7 @@ export interface TimelineHistoryCursorView {
 export interface TimelineHistoryPageView {
   readonly items: readonly TimelineItemView[];
   readonly nextBeforeCursor?: TimelineHistoryCursorView;
+  readonly nativeMarkers?: readonly string[];
 }
 
 export interface TimelineWorkspaceDiffView extends WorkspaceDiffView {
@@ -6060,6 +6061,8 @@ export interface AppSnapshot {
    * explicitly invalidate the affected session's separately loaded history.
    */
   readonly timelineHistoryRevisionBySession: ReadonlyMap<string, bigint>;
+  /** Only the exact native event that invalidated this Session's history. */
+  readonly timelineNativeMarkerBySession?: ReadonlyMap<string, string>;
   readonly timelineMessageDeletionBySession?: ReadonlyMap<string, {
     readonly previousRevision: bigint;
     readonly revision: bigint;

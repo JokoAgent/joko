@@ -2805,6 +2805,7 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
       timelineHistoryRevisionBySession: sameGeneration
         ? this.#snapshot?.timelineHistoryRevisionBySession ?? new Map<string, bigint>()
         : new Map<string, bigint>(),
+      timelineNativeMarkerBySession: sameGeneration ? this.#snapshot?.timelineNativeMarkerBySession : undefined,
       timelineMessageDeletionBySession: sameGeneration ? this.#snapshot?.timelineMessageDeletionBySession : undefined
     };
     this.#rawSnapshot = raw;
@@ -9759,8 +9760,10 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
       }),
       limit: Math.min(Math.max(Math.trunc(limit), 1), 500)
     }, this.#abort === undefined ? undefined : { signal: this.#abort.signal });
+    const nativeMarkers = beforeCursor ? [] : response.events.flatMap(event => nativeTimelineMarker(event, sessionId) ?? []);
     return {
       items: buildTimeline(response.events, this.isLocalUserInput).get(sessionId) ?? [],
+      ...(nativeMarkers.length && { nativeMarkers }),
       ...(response.nextBeforeCursor === undefined ? {} : {
         nextBeforeCursor: {
           opaqueToken: response.nextBeforeCursor.opaqueToken,
@@ -16237,13 +16240,20 @@ export function projectSnapshotEvent(
     case "browserActivity":
     case "objectiveLifecycle":
       break;
-    case "nativeSessionChanged":
+    case "nativeSessionChanged": {
       // A marker can remove the whole active prefix; only the service owns
       // which durable events remain visible on this native branch.
-      ({ rawSnapshot: raw, snapshot: projected } = retireTimelineHistory(raw, projected,
-        kind.value.productSessionId || event.identity?.sessionId || undefined, cursor?.sequence));
+      const sessionId = kind.value.productSessionId || event.identity?.sessionId || undefined;
+      ({ rawSnapshot: raw, snapshot: projected } = retireTimelineHistory(raw, projected, sessionId, cursor?.sequence));
+      const marker = sessionId && nativeTimelineMarker(event, sessionId);
+      if (sessionId && marker) {
+        const markers = new Map(projected.timelineNativeMarkerBySession);
+        markers.set(sessionId, marker);
+        projected = { ...projected, timelineNativeMarkerBySession: markers };
+      }
       refresh = "authoritative";
       break;
+    }
   }
 
   if (kind.case === "runChanged" || kind.case === "messageCompleted" || kind.case === "runDone") {
@@ -16251,6 +16261,13 @@ export function projectSnapshotEvent(
   }
   if (diagnosticsChanged) projected = { ...projected, diagnostics: collectDiagnostics(raw) };
   return { rawSnapshot: raw, snapshot: projected, refresh };
+}
+
+function nativeTimelineMarker(event: Event, sessionId: string): string | undefined {
+  const kind = event.payload?.kind;
+  if (kind?.case !== "nativeSessionChanged" || !event.eventId || !event.cursor || event.cursor.sequence <= 0n
+    || kind.value.productSessionId !== sessionId || event.identity?.sessionId !== sessionId) return undefined;
+  return JSON.stringify([String(event.cursor.generation), String(event.cursor.sequence), String(event.identity.generation), event.eventId]);
 }
 
 function retireTimelineHistory(raw: Snapshot, snapshot: AppSnapshot, sessionId?: string, revision = snapshot.cursor): {
@@ -16261,13 +16278,15 @@ function retireTimelineHistory(raw: Snapshot, snapshot: AppSnapshot, sessionId?:
     ? new Set([...raw.sessions.map((session) => session.sessionId), ...snapshot.timelineBySession.keys()])
     : new Set([sessionId]);
   const timelineBySession = new Map(snapshot.timelineBySession);
+  const markers = new Map(snapshot.timelineNativeMarkerBySession);
   let next = snapshot;
   for (const id of sessionIds) {
     timelineBySession.delete(id);
+    markers.delete(id);
     next = withTimelineHistoryInvalidation(next, id, revision);
   }
   return { rawSnapshot: { ...raw, timeline: raw.timeline.filter((event) => !sessionIds.has(event.identity?.sessionId ?? "")) },
-    snapshot: { ...next, timelineBySession } };
+    snapshot: { ...next, timelineBySession, timelineNativeMarkerBySession: markers } };
 }
 
 function projectTerminalRun(

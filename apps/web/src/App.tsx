@@ -243,6 +243,7 @@ const JOKO_PRODUCT_FEEDBACK_URL = "https://github.com/JokoAgent/joko/issues/new"
 const JOKO_DOCUMENTATION_URL = "https://github.com/JokoAgent/joko";
 
 interface ActiveTimelineHistory {
+  readonly nativePage?: { readonly owner: string; readonly markers: readonly string[]; readonly items: readonly TimelineItemView[] };
   readonly workerOwner?: string;
   readonly ownerKey?: string;
   readonly sourceVersion?: string;
@@ -254,6 +255,21 @@ interface ActiveTimelineHistory {
   readonly initialized: boolean;
   readonly loading: boolean;
   readonly error?: string;
+}
+
+// Hydration can publish a native branch marker to the event stream *after*
+// the corresponding history response was rendered. Keep only the actual
+// first page that contains this exact marker, never a merged or cached prefix.
+function nativePageOwner(state: ControllerState, session: SessionView | undefined) {
+  const connection = authenticatedConnectionKey(state);
+  if (!connection || !session || state.sessionAccess || state.taskSource?.kind === "joined") return undefined;
+  return JSON.stringify([connection, session.id, String(session.generation)]);
+}
+
+function confirmedNativePage(state: ControllerState, session: SessionView | undefined, history?: ActiveTimelineHistory) {
+  const page = history?.nativePage;
+  const marker = session && state.snapshot.timelineNativeMarkerBySession?.get(session.id);
+  return page && marker && page.owner === nativePageOwner(state, session) && page.markers.includes(marker) ? page : undefined;
 }
 
 interface SplitMessageFork extends MessageForkCompletion {
@@ -574,7 +590,11 @@ function ApplicationWorkspace({ controller, initialInspectorSubagentFocusRequest
   const timelineHistoryCacheRef = useRef(new TimelineHistoryCache());
   const timelineHistoryConnectionRef = useRef(state.connectionState);
   useEffect(() => { timelineHistoryCacheRef.current.clear(); }, [state.activeProfile?.id, state.activeProfile?.origin, state.activeProfile?.serverId]);
-  useEffect(() => { if (timelineHistory?.initialized && !timelineHistory.loading && !timelineHistory.error) timelineHistoryCacheRef.current.set(timelineHistory); }, [timelineHistory]);
+  useEffect(() => {
+    if (!timelineHistory?.initialized || timelineHistory.loading || timelineHistory.error) return;
+    const { nativePage: _page, ...cached } = timelineHistory;
+    timelineHistoryCacheRef.current.set(cached);
+  }, [timelineHistory]);
   const promptRecommendationOwnerRef = useRef<{ readonly initialized: boolean; readonly key?: string }>({ initialized: false });
   const promptRecommendationConnectionOwner = state.activeProfile === undefined ? undefined : JSON.stringify([state.activeProfile.serverId, state.activeProfile.id]);
   const promptRecommendationOwner = promptRecommendationOwnerKey(state.ready && state.connectionState === "connected" ? state.activeProfile : undefined, {
@@ -1748,6 +1768,7 @@ function ApplicationWorkspace({ controller, initialInspectorSubagentFocusRequest
   ): Promise<void> => {
     const state = controllerRef.current.state;
     const selected = sessionForTaskRoute(state, sessionId);
+    const nativeOwner = nativePageOwner(state, selected);
     const ownerKey = timelineHistoryOwnerKey(state.activeProfile, generation, sessionId, selected?.generation ?? 0n, historyRevision);
     const workerOwner = workerPaneOwner(authenticatedConnectionKey(state), selected);
     const sourceVersion = JSON.stringify([selected?.updatedAt, selected?.activeRunId, selected?.state]);
@@ -1763,6 +1784,7 @@ function ApplicationWorkspace({ controller, initialInspectorSubagentFocusRequest
       || current.historyRevision !== historyRevision
       ? {
           sessionId, generation, historyRevision, ownerKey, sourceVersion: current?.sourceVersion,
+          nativePage: confirmedNativePage(state, selected, previous),
           items: current?.sessionId === sessionId && current.generation === generation && current.historyRevision === historyRevision
             ? current.items : [],
           ...(current?.nextBeforeCursor === undefined ? {} : { nextBeforeCursor: current.nextBeforeCursor }),
@@ -1801,6 +1823,8 @@ function ApplicationWorkspace({ controller, initialInspectorSubagentFocusRequest
           ownerKey,
           workerOwner,
           sourceVersion,
+          nativePage: reset && nativeOwner && page.nativeMarkers?.length
+            ? { owner: nativeOwner, markers: page.nativeMarkers, items: page.items } : undefined,
           items: reset ? mergeTimelineWindows(page.items, current.items) : mergeTimelineWindows(current.items, page.items),
           ...(nextBeforeCursor === undefined ? {} : { nextBeforeCursor }),
           initialized: true,
@@ -1812,7 +1836,7 @@ function ApplicationWorkspace({ controller, initialInspectorSubagentFocusRequest
       setTimelineHistory((current) => current?.ownerKey !== ownerKey || current?.sessionId !== sessionId || current.generation !== generation
         || current.historyRevision !== historyRevision
         ? current
-        : { ...current, loading: false, ...(searchOwner !== undefined && currentMessageDeepLinkRef.current !== searchOwner
+        : { ...current, nativePage: undefined, loading: false, ...(searchOwner !== undefined && currentMessageDeepLinkRef.current !== searchOwner
           ? {} : { error: messageOf(error, "Unable to load task history.") }) });
     }
   }, []);
@@ -1866,7 +1890,8 @@ function ApplicationWorkspace({ controller, initialInspectorSubagentFocusRequest
     }).catch(() => false);
   }, [activeHistory, activeTaskPaneScope, pendingDesktopDeepLinkDelivery, portableImportRequest?.id,
     state.connectionState, state.navigationRevision, state.route, visibleSplitTasks]);
-  const activeHistoryItems = activeHistory?.items;
+  const activeHistoryItems = activeHistory?.initialized || activeHistory?.items.length
+    ? activeHistory.items : confirmedNativePage(state, activeSession, timelineHistory)?.items;
   const recentAndHistoricalTimeline = useMemo(
     () => activeHistoryItems === undefined
       ? recentActiveTimeline
@@ -4336,11 +4361,14 @@ function SplitSessionPaneHost({ controller, sessionId, foregroundVisible, worker
   controllerRef.current = controller;
   const [history, setHistory] = useState<ActiveTimelineHistory>();
   const historyRevision = snapshot.timelineHistoryRevisionBySession.get(sessionId) ?? 0n;
+  const nativeOwner = nativePageOwner(controller.state, session);
   const requestPage = useCallback(async (beforeCursor: TimelineHistoryCursorView | undefined, reset: boolean): Promise<void> => {
     const generation = snapshot.generation;
+    const state = controllerRef.current.state;
     setHistory((current) => reset || current?.sessionId !== sessionId || current.generation !== generation
       || current.historyRevision !== historyRevision
-      ? { sessionId, generation, historyRevision, items: [], initialized: false, loading: true }
+      ? { sessionId, generation, historyRevision, items: [], initialized: false, loading: true,
+        nativePage: confirmedNativePage(state, session, current) }
       : { ...current, loading: true });
     try {
       const page = await controllerRef.current.loadSessionTimelinePage(sessionId, beforeCursor, 240);
@@ -4351,6 +4379,8 @@ function SplitSessionPaneHost({ controller, sessionId, foregroundVisible, worker
           sessionId,
           generation,
           historyRevision,
+          nativePage: reset && nativeOwner && page.nativeMarkers?.length
+            ? { owner: nativeOwner, markers: page.nativeMarkers, items: page.items } : undefined,
           items: reset ? page.items : mergeTimelineWindows(current.items, page.items),
           ...(page.nextBeforeCursor === undefined ? {} : { nextBeforeCursor: page.nextBeforeCursor }),
           initialized: true,
@@ -4361,9 +4391,9 @@ function SplitSessionPaneHost({ controller, sessionId, foregroundVisible, worker
       setHistory((current) => current?.sessionId !== sessionId || current.generation !== generation
         || current.historyRevision !== historyRevision
         ? current
-        : { ...current, loading: false, error: messageOf(error, t("error.unexpected")) });
+        : { ...current, nativePage: undefined, loading: false, error: messageOf(error, t("error.unexpected")) });
     }
-  }, [historyRevision, sessionId, snapshot.generation, t]);
+  }, [historyRevision, nativeOwner, sessionId, snapshot.generation, t]);
   useEffect(() => {
     if (session === undefined || connectionState !== "connected") return;
     void requestPage(undefined, true);
@@ -4376,7 +4406,9 @@ function SplitSessionPaneHost({ controller, sessionId, foregroundVisible, worker
     : undefined;
   useViewedWorkerAttention(controller, session, currentHistory, foregroundVisible, workerReceipts);
   if (session === undefined) return null;
-  const timeline = currentHistory?.items === undefined ? recent : mergeTimelineWindows(recent, currentHistory.items);
+  const pageItems = currentHistory?.initialized || currentHistory?.items.length
+    ? currentHistory.items : confirmedNativePage(controller.state, session, history)?.items;
+  const timeline = pageItems === undefined ? recent : mergeTimelineWindows(recent, pageItems);
   const target = snapshot.targets.find((candidate) => candidate.id === session.targetId);
   const backend = snapshot.backends.find((candidate) => candidate.id === session.backendId);
   const reviewer = reviewRunForReviewerSession(snapshot.reviewRuns, session.id);
