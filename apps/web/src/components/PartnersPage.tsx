@@ -118,11 +118,11 @@ export function PartnersPage({ controller, snapshot, focusPartnerId, preparation
   const rootRef = useRef<HTMLElement>(null);
   const preparation = preparationProp === true || controller.state.route?.kind === "partners" && controller.state.route.preparation === true;
   const requestedSourceProfile = controller.state.route?.kind === "partners" ? controller.state.route.profileId : undefined;
-  const deletion = controller.state.route?.kind === "partners" ? controller.state.route.deletion : undefined;
+  const selection = controller.state.route?.kind === "partners" ? controller.state.route.rosterSelection : undefined;
   const ownerKey = JSON.stringify([controller.state.activeProfile?.serverId, controller.state.activeProfile?.id,
     controller.state.activeProfile?.origin, controller.state.activeProfile?.deviceId, controller.state.connectionGeneration,
     controller.state.connectionState, snapshot.generation.toString(), requestedSourceProfile, focusPartnerId, preparation,
-    deletion?.sourceKey, deletion?.partnerId, deletion?.revision]);
+    selection?.kind, selection?.sourceKey, selection?.partnerId, selection?.revision]);
   const foreground = usePartnerDocumentForeground();
   const ownerRef = useRef(ownerKey);
   ownerRef.current = ownerKey;
@@ -270,11 +270,11 @@ export function PartnersPage({ controller, snapshot, focusPartnerId, preparation
   };
 
   const catalogCurrent = catalogOwnerRef.current === ownerKey;
-  const deletionTarget = deletion && catalogCurrent && controller.state.connectionState === "connected"
-    && controller.state.activeProfile && partnerSourceKey(controller.state.activeProfile) === deletion.sourceKey
-    && controller.state.connectionGeneration === deletion.connectionGeneration && snapshot.generation.toString() === deletion.serviceGeneration
-    ? catalog?.partners.find(item => item.id === deletion.partnerId && item.revision.toString() === deletion.revision
-      && item.displayName === deletion.name && item.lifecycle === "active" && item.initializationState === "ready") : undefined;
+  const rosterTarget = selection && catalogCurrent && controller.state.connectionState === "connected"
+    && controller.state.activeProfile && partnerSourceKey(controller.state.activeProfile) === selection.sourceKey
+    && controller.state.connectionGeneration === selection.connectionGeneration && snapshot.generation.toString() === selection.serviceGeneration
+    ? catalog?.partners.find(item => item.id === selection.partnerId && item.revision.toString() === selection.revision
+      && item.displayName === selection.name && item.lifecycle === "active" && item.initializationState === "ready") : undefined;
   const selected = !preparation && catalogCurrent && (requestedSourceProfile === undefined || requestedSourceProfile === controller.state.activeProfile?.id)
     ? catalog?.partners.find((partner) => partner.id === focusPartnerId) : undefined;
   const visible = catalogCurrent ? catalog?.partners.filter((partner) => showArchived ? partner.lifecycle === "archived" : ["active", "paused"].includes(partner.lifecycle)) ?? [] : [];
@@ -303,13 +303,13 @@ export function PartnersPage({ controller, snapshot, focusPartnerId, preparation
     {importOwner === ownerKey && creationCatalogCurrent && <PartnerImportDialog key={`import:${ownerKey}`} controller={controller} ownerKey={ownerKey}
       foreground={foreground && controller.state.connectionState === "connected"} t={t} onClose={() => { setImportOwner(undefined); load(); }}
       onCreated={result => { if (ownerRef.current === ownerKey && result.canonicalSessionId) { setImportOwner(undefined); load(); controller.navigate({ kind: "session", sessionId: result.canonicalSessionId }); } }} />}
-    {deletion && catalogCurrent && !deletionTarget && <p className="partner-page-error" role="alert">{t("partners.actionFailed")}
+    {selection && catalogCurrent && !rosterTarget && <p className="partner-page-error" role="alert">{t("partners.actionFailed")}
       <Button onClick={() => controller.navigate({ kind: "partners" }, { replace: true })}>{t("common.close")}</Button></p>}
     <PartnerDeletionPanel key={`deletion:${ownerKey}`} controller={controller} ownerKey={ownerKey} foreground={foreground}
-      partner={deletionTarget ?? (deleteOwnerRef.current === ownerKey ? deletePartner : undefined)} pending={catalogOwnerRef.current === ownerKey ? catalog?.pendingDeletions ?? [] : []}
+      partner={selection?.kind === "delete" ? rosterTarget : (deleteOwnerRef.current === ownerKey ? deletePartner : undefined)} pending={catalogOwnerRef.current === ownerKey ? catalog?.pendingDeletions ?? [] : []}
       t={t} onClose={() => {
         setDeletePartner(undefined);
-        if (deletion) controller.navigate({ kind: "partners" }, { replace: true });
+        if (selection?.kind === "delete") controller.navigate({ kind: "partners" }, { replace: true });
       }}
       onChanged={() => { setReload((value) => value + 1); if (focusPartnerId) controller.navigate({ kind: "partners" }); }} />
     <PartnerRestartPanel key={`restart:${ownerKey}`} controller={controller} ownerKey={ownerKey} foreground={foreground}
@@ -365,6 +365,15 @@ export function PartnersPage({ controller, snapshot, focusPartnerId, preparation
           onResume={() => { resumeOwnerRef.current = ownerKey; setResumePartner(partner); }}
         />)}{visible.length === 0 && <div className="partner-empty"><Bot aria-hidden="true" /><h2>{showArchived ? t("partners.noArchived") : t("partners.empty")}</h2><p>{t("partners.emptyBody")}</p>{!showArchived && <Button tone="primary" onClick={() => setCreating(true)}>{t("partners.invite")}</Button>}</div>}</section>}
     <PartnerSources controller={controller} archived={showArchived} t={t} />
+    {catalog && rosterTarget && selection?.kind === "duplicate" && <PartnerCopyDialog key={`copy:${ownerKey}`} source={rosterTarget}
+      partners={catalog.partners} directory={catalog.directory} controller={controller} snapshot={snapshot} ownerKey={ownerKey} t={t}
+      onClose={() => controller.navigate({ kind: "partners" }, { replace: true })}
+      onCreated={result => {
+        mergeMutation(result);
+        const profile = controller.state.activeProfile;
+        if (profile) void controller.refreshPartnerSource?.(partnerSourceKey(profile));
+        controller.navigate({ kind: "partners", partnerId: result.partner.id }, { replace: true });
+      }} />}
     {catalog !== undefined && creationCatalogCurrent && <PartnerInviteDialog
       key={ownerKey}
       open={creating}
@@ -484,8 +493,57 @@ function retainCurrentCatalog(current: PartnerCatalogState | undefined, incoming
   }) };
 }
 
-function PartnerInviteDialog({ open, nearby, directory, snapshot, controller, ownerKey, t, onClose, onCreated }: {
+function partnerCopyName(source: string, partners: readonly PartnerProfileView[]) {
+  const taken = new Set(partners.map(row => row.displayName.trim().toLowerCase()));
+  for (let n = 2; n < 100; n++) {
+    const suffix = "-" + n;
+    const name = source.trim().slice(0, 200 - suffix.length).replace(/[\uD800-\uDBFF]$/u, "") + suffix;
+    if (!taken.has(name.toLowerCase())) return name;
+  }
+  throw new Error("No available Partner copy name.");
+}
+
+function PartnerCopyDialog({ source, partners, directory, controller, snapshot, ownerKey, t, onClose, onCreated }: {
+  source: PartnerProfileView; partners: readonly PartnerProfileView[]; directory: PartnerDirectoryView;
+  controller: AppController; snapshot: AppSnapshot; ownerKey: string; t: Translator;
+  onClose(): void; onCreated(result: PartnerMutationView): void;
+}) {
+  const [draft, setDraft] = useState<PartnerDraftView>();
+  const [failed, setFailed] = useState(false);
+  // Capture only the displayed profile. An ordinary directory refresh must
+  // never replace the user's edits, or copy a new revision without review.
+  const original = useRef({ source, partners, controller });
+  useEffect(() => {
+    const abort = new AbortController();
+    const prepare = async () => {
+      const { source: row, partners: rows, controller: app } = original.current;
+      const displayName = partnerCopyName(row.displayName, rows);
+      let avatar: PartnerDraftView["avatar"];
+      if (typeof row.avatar === "string") avatar = row.avatar;
+      else {
+        const data = await app.readPartnerAvatar(row.id, row.revision, row.avatar, abort.signal);
+        const prefix = "data:" + row.avatar.mimeType + ";base64,";
+        if (!data.startsWith(prefix)) throw new Error("Unexpected Partner image.");
+        avatar = { base64: data.slice(prefix.length) };
+        if (!partnerAvatarInput(avatar)) throw new Error("Invalid Partner image.");
+      }
+      if (!abort.signal.aborted) setDraft({ displayName, avatar, description: row.description, templateId: row.templateId,
+        identitySource: row.identitySource, usesDirectoryDefaults: row.usesDirectoryDefaults,
+        ...(!row.usesDirectoryDefaults && { capabilities: row.capabilities }) });
+    };
+    void prepare().catch(() => { if (!abort.signal.aborted) setFailed(true); });
+    return () => abort.abort();
+  }, []);
+  if (!draft) return <Modal open showClose closeLabel={t("common.close")} title={t("partners.duplicate")} onClose={onClose}>
+    {failed ? <p role="alert">{t("partners.duplicateFailed")}</p> : <Spinner />}
+  </Modal>;
+  return <PartnerInviteDialog open copy={draft} nearby={partners.flatMap(p => typeof p.avatar === "string" ? [p.avatar] : [])}
+    directory={directory} controller={controller} snapshot={snapshot} ownerKey={ownerKey} t={t} onClose={onClose} onCreated={onCreated} />;
+}
+
+function PartnerInviteDialog({ open, copy, nearby, directory, snapshot, controller, ownerKey, t, onClose, onCreated }: {
   readonly open: boolean;
+  readonly copy?: PartnerDraftView;
   readonly directory: PartnerDirectoryView;
   readonly snapshot: AppSnapshot;
   readonly controller: AppController;
@@ -495,7 +553,7 @@ function PartnerInviteDialog({ open, nearby, directory, snapshot, controller, ow
   readonly nearby: readonly string[];
   readonly onCreated: (result: PartnerMutationView) => void;
 }): JSX.Element {
-  const initial = (): PartnerDraftView => inviteDraft(directory, snapshot, nearby);
+  const initial = (): PartnerDraftView => copy ?? inviteDraft(directory, snapshot, nearby);
   const [draft, setDraft] = useState<PartnerDraftView>(initial);
   const [formDirectory, setFormDirectory] = useState(directory);
   const [submitting, setSubmitting] = useState(false);
@@ -533,7 +591,7 @@ function PartnerInviteDialog({ open, nearby, directory, snapshot, controller, ow
         receiptStoreRef.current = store;
         setReceipts(pending);
         setReceiptUnavailable(false);
-        if (pending.length === 0) setDraft(inviteDraft(inputRef.current.directory, inputRef.current.snapshot, inputRef.current.nearby));
+        if (pending.length === 0) setDraft(copy ?? inviteDraft(inputRef.current.directory, inputRef.current.snapshot, inputRef.current.nearby));
       } catch {
         receiptStoreRef.current = undefined;
         setReceiptUnavailable(true);
@@ -554,7 +612,7 @@ function PartnerInviteDialog({ open, nearby, directory, snapshot, controller, ow
       ownerWindow.removeEventListener("pagehide", retire);
       ownerWindow.removeEventListener("pageshow", activate);
     };
-  }, [open, ownerKey]);
+  }, [open, ownerKey, copy]);
   useEffect(() => {
     if (directory.revision > formDirectory.revision) setFormDirectory(directory);
   }, [directory, formDirectory.revision]);
@@ -675,7 +733,8 @@ function PartnerInviteDialog({ open, nearby, directory, snapshot, controller, ow
     description: template.description,
     identitySource: template.identitySource
   }));
-  return <Modal open={open} title={t("partners.inviteTitle")} description={t("partners.inviteBody")} size="large" onClose={submitting || avatarPreparing ? () => undefined : onClose}>
+  return <Modal open={open} title={t(copy ? "partners.duplicate" : "partners.inviteTitle")}
+    description={t(copy ? "partners.duplicateBody" : "partners.inviteBody")} size="large" onClose={submitting || avatarPreparing ? () => undefined : onClose}>
     {permissionConfirmation.dialog}
     <form ref={(node) => { formRef.current = node; permissionConfirmation.rootRef.current = node; }} className="partner-editor" onSubmit={(event) => { event.preventDefault(); submit(); }}>
       <fieldset disabled={locked}><legend>{t("partners.template")}</legend><div className="partner-template-grid">{formDirectory.templates.map((template) => <button type="button" key={template.id} className={cx(draft.templateId === template.id && "is-selected")} aria-pressed={draft.templateId === template.id} onClick={() => selectTemplate(template)}><strong>{template.displayName}</strong><span>{template.description}</span></button>)}</div></fieldset>

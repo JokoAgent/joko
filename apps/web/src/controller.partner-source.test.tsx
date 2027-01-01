@@ -39,13 +39,14 @@ it("carries a deletion review only from the displayed paired source into its aut
   await act(async () => {
     await expect(view.app()!.openSourcePartner!(key, "same-partner", { ...review, epoch: source.epoch + 1 })).rejects.toThrow();
     await expect(view.app()!.openSourcePartner!(key, "same-partner", { ...review, revision: 2n })).rejects.toThrow();
+    await expect(view.app()!.openSourcePartner!(key, "same-partner", { ...review, kind: "duplicate" })).rejects.toThrow("original computer");
     await view.app()!.openSourcePartner!(key, "same-partner", review);
     await settle();
   });
   await vi.waitFor(() => expect(view.app()!.state.route.kind).toBe("partners"));
   const state = view.app()!.state;
   expect(state.activeProfile?.id).toBe(second.id);
-  expect(state.route).toEqual({ kind: "partners", deletion: { partnerId: "same-partner", sourceKey: key,
+  expect(state.route).toEqual({ kind: "partners", rosterSelection: { kind: "delete", partnerId: "same-partner", sourceKey: key,
     connectionGeneration: state.connectionGeneration, serviceGeneration: String(state.snapshot.generation), revision: "1", name: "Partner" } });
   expect(window.location.hash).toBe("#/partners");
 });

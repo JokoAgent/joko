@@ -616,6 +616,25 @@ describe("mounted Partner collaboration product chain", () => {
       await review.getByRole("button", { name: "Cancel", exact: true }).click();
       await review.waitFor({ state: "detached" });
       expect((await profile()).canonicalSessionId).toBe(sasha.canonicalSessionId);
+      await partner.click({ button: "right" });
+      await page.getByRole("menuitem", { name: "Duplicate partner", exact: true }).click();
+      const copy = page.getByRole("dialog", { name: "Duplicate partner", exact: true });
+      await copy.locator("input[required]").waitFor();
+      expect(await copy.locator("input[required]").inputValue()).toBe("Sasha-2");
+      await copy.getByRole("button", { name: "Invite partner", exact: true }).click();
+      await copy.waitFor({ state: "detached" });
+      const copies = (await owner.clients.partner.listPartners({})).partners.filter(row => row.displayName === "Sasha-2");
+      expect(copies).toHaveLength(1);
+      const duplicate = copies[0]!, original = await profile();
+      expect(duplicate.partnerId).not.toBe(original.partnerId);
+      expect(duplicate.identitySource).toBe(original.identitySource);
+      expect(duplicate.capabilities).toEqual(original.capabilities);
+      expect(duplicate.avatar).toEqual(original.avatar);
+      expect(required(duplicate.canonicalSessionId, "copy session")).not.toBe(sasha.canonicalSessionId);
+      expect(duplicate.homeTargetId).toBeTruthy();
+      expect(duplicate.homeTargetId).not.toBe(original.homeTargetId);
+      expect(duplicate.pinnedAt).toBeUndefined();
+      expect(duplicate.hiddenAt).toBeUndefined();
     } finally { await guest.close({ removeRoot: true }); }
   });
 

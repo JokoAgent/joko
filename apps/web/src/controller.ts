@@ -217,10 +217,11 @@ export type ToolsTab = "browser" | "extensions" | "skills" | "resources" | "mcp"
 const TOOLS_TABS: readonly ToolsTab[] = ["browser", "extensions", "skills", "resources", "mcp", "activity"];
 
 type PartnerDestination = "session" | "settings" | "preparation" |
-  { readonly kind: "delete"; readonly epoch: number; readonly revision: bigint; readonly name: string };
+  { readonly kind: "delete" | "duplicate"; readonly epoch: number; readonly revision: bigint; readonly name: string };
 
-// Passed once by an authenticated list click. No URL can request a deletion dialog.
-interface PartnerDeletionSelection {
+// Passed once by an authenticated list click. A URL cannot start a roster action.
+interface PartnerRosterSelection {
+  readonly kind: "delete" | "duplicate";
   readonly sourceKey: string;
   readonly connectionGeneration: number;
   readonly serviceGeneration: string;
@@ -237,7 +238,7 @@ export type AppRoute =
   | { readonly kind: "projects"; readonly projectId?: string }
   | { readonly kind: "taskInbox" }
   | { readonly kind: "productFeedback"; readonly sessionId?: string }
-  | { readonly kind: "partners"; readonly partnerId?: string; readonly profileId?: string; readonly preparation?: boolean; readonly groupId?: string; readonly groupSettings?: boolean; readonly groupMessage?: import("@joko/contracts").PartnerNetworkAlertDestination; readonly deletion?: PartnerDeletionSelection }
+  | { readonly kind: "partners"; readonly partnerId?: string; readonly profileId?: string; readonly preparation?: boolean; readonly groupId?: string; readonly groupSettings?: boolean; readonly groupMessage?: import("@joko/contracts").PartnerNetworkAlertDestination; readonly rosterSelection?: PartnerRosterSelection }
   | { readonly kind: "schedules"; readonly scheduleId?: string; readonly profileId?: string; readonly serverId?: string }
   | { readonly kind: "tools"; readonly profileId?: string; readonly tab?: ToolsTab; readonly extensionId?: string; readonly recommendationNonce?: string }
   | { readonly kind: "extensionMainView"; readonly extensionId: string; readonly profileId?: string; readonly serverId?: string }
@@ -261,7 +262,7 @@ interface MachineSessionRouteOwner {
 }
 
 interface NavigationHashHandoff {
-  readonly deletion?: PartnerDeletionSelection;
+  readonly rosterSelection?: PartnerRosterSelection;
   readonly groupMessage?: import("@joko/contracts").PartnerNetworkAlertDestination;
   readonly openAtLatest?: true;
   readonly targetHash: string;
@@ -1091,7 +1092,7 @@ export function useAppController(): AppController {
         }
         commitRoute(next.kind === "partners" && handoff.groupMessage && next.groupId === handoff.groupMessage.groupId
           ? { ...next, groupMessage: handoff.groupMessage, profileId: handoff.groupMessage.profileId }
-          : next.kind === "partners" && handoff.deletion ? { ...next, deletion: handoff.deletion }
+          : next.kind === "partners" && handoff.rosterSelection ? { ...next, rosterSelection: handoff.rosterSelection }
           : next.kind === "session" && handoff.openAtLatest ? { ...next, openAtLatest: true } : next);
         handoff.finish?.();
         return;
@@ -2447,7 +2448,7 @@ export function useAppController(): AppController {
           targetHash: hash,
           ...(effectiveRoute.kind === "session" && effectiveRoute.openAtLatest ? { openAtLatest: true } : {}),
           ...(effectiveRoute.kind === "partners" && effectiveRoute.groupMessage ? { groupMessage: effectiveRoute.groupMessage } : {}),
-          ...(effectiveRoute.kind === "partners" && effectiveRoute.deletion ? { deletion: effectiveRoute.deletion } : {}),
+          ...(effectiveRoute.kind === "partners" && effectiveRoute.rosterSelection ? { rosterSelection: effectiveRoute.rosterSelection } : {}),
           rollbackHash: window.location.hash,
           requestId,
           signal,
@@ -2523,6 +2524,9 @@ export function useAppController(): AppController {
       if (profile === undefined || !profilesRef.current.some(candidate => partnerSourceKey(candidate) === sourceKey)) throw new Error("The Partner source is no longer saved on this client.");
       const preparing = destination === "preparation";
       const review = typeof destination === "object" ? destination : undefined;
+      if (review?.kind === "duplicate" && (!activeProfileRef.current || partnerSourceKey(activeProfileRef.current) !== sourceKey)) {
+        throw new Error("Open this Partner on its original computer before duplicating it.");
+      }
       if (review && !directory.getSources().some(source => source.key === sourceKey && source.epoch === review.epoch
         && source.status === "online" && source.rows.some(row => row.id === partnerId && row.revision === review.revision
           && row.displayName === review.name))) throw new Error("The selected Partner is no longer available.");
@@ -2530,7 +2534,7 @@ export function useAppController(): AppController {
       const originalPartner = preparing ? await directory.resolvePreparationProfile(sourceKey, partnerId, abort.signal) : resolved!.partner;
       if (!current()) return;
       if (review && (review.revision !== originalPartner.revision || review.name !== originalPartner.displayName)) {
-        throw new Error("The selected Partner changed. Refresh the directory before deletion.");
+        throw new Error("The selected Partner changed. Refresh the directory.");
       }
       if (activeProfileRef.current === undefined || partnerSourceKey(activeProfileRef.current) !== sourceKey || connectionStateRef.current !== "connected") {
         if (!await connectProfile(profile, undefined, current)) return;
@@ -2546,9 +2550,9 @@ export function useAppController(): AppController {
         || (preparing && verifiedPartner.profileVersion < originalPartner.profileVersion)
         || (!preparing && resolved!.link.sessionId !== verified!.link.sessionId)) throw new Error("The Partner relationship changed while connecting. Refresh before opening it.");
       if (review && (review.revision !== verifiedPartner.revision || review.name !== verifiedPartner.displayName)) {
-        throw new Error("The selected Partner changed. Refresh the directory before deletion.");
+        throw new Error("The selected Partner changed. Refresh the directory.");
       }
-      navigate(review ? { kind: "partners", deletion: { sourceKey, partnerId, connectionGeneration: generation,
+      navigate(review ? { kind: "partners", rosterSelection: { kind: review.kind, sourceKey, partnerId, connectionGeneration: generation,
         serviceGeneration: snapshotRef.current.generation.toString(), revision: review.revision.toString(), name: review.name } }
         : preparing ? { kind: "partners", partnerId, profileId: profile.id, preparation: true }
         : destination === "settings" ? { kind: "partners", partnerId, profileId: profile.id } : { kind: "session", profileId: profile.id, partnerId, sessionId: verified!.session.id }, {

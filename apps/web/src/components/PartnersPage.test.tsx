@@ -713,7 +713,7 @@ describe("PartnersPage", () => {
       serviceGeneration: String(base.state.snapshot.generation) };
     const remove = vi.fn();
     const view = await mount({ partners: [selected], controllerOverrides: { deletePartner: remove,
-      state: { ...base.state, route: { kind: "partners", deletion } } } });
+      state: { ...base.state, route: { kind: "partners", rosterSelection: { ...deletion, kind: "delete" } } } } });
     const dialog = document.querySelector<HTMLElement>('[role="dialog"]');
     if (mode === "current") {
       expect(dialog?.textContent).toContain(active.name);
@@ -833,6 +833,41 @@ describe("PartnersPage", () => {
     const avatar = createPartner.mock.calls[0]![1].avatar;
     if (typeof avatar !== "string") throw new Error("Missing invited portrait");
     expect(decodePartnerPortrait(avatar)).toMatchObject({ glasses: "candy", frameColor: "jade" });
+  });
+
+  it.each(["preset", "photo", "unreadable"] as const)("duplicates the selected profile into an independent invitation with its own name and receipt (%s)", async mode => {
+    const base = controller(), active = base.state.activeProfile!;
+    const image = { mimeType: "image/png" as const, sha256: "a".repeat(64), byteLength: 4 };
+    const original = partner({ description: "Release owner", pinnedAt: 500, usesDirectoryDefaults: false,
+      avatar: mode === "preset" ? "mint-crane" : image, capabilities: { ...capabilities(), inputHandoff: false } });
+    const selection = { kind: "duplicate" as const, sourceKey: JSON.stringify([active.serverId, active.id, active.deviceId, active.origin]),
+      partnerId: original.id, name: original.displayName, revision: String(original.revision), connectionGeneration: 1,
+      serviceGeneration: String(base.state.snapshot.generation) };
+    const readPartnerAvatar = vi.fn(async () => {
+      if (mode === "unreadable") throw new Error("The original photo changed");
+      return "data:image/png;base64,AQIDBA==";
+    });
+    const createPartner = vi.fn(async () => ({ partner: partner({ id: "new", displayName: "Aster-3", canonicalSessionId: "new-task",
+      homeTargetId: "new-home" }), directory: { ...directory(), revision: 5n } }));
+    const view = await mount({ partners: [original, partner({ id: "other", displayName: "aster-2", lifecycle: "archived" })],
+      createPartner, controllerOverrides: { readPartnerAvatar, state: { ...base.state, route: { kind: "partners", rosterSelection: selection } } } });
+    const modal = required(document.querySelector<HTMLElement>('[role="dialog"]'));
+    expect(createPartner).not.toHaveBeenCalled();
+    if (mode !== "preset") expect(readPartnerAvatar).toHaveBeenCalledWith(original.id, original.revision, image, expect.any(AbortSignal));
+    if (mode === "unreadable") {
+      expect(modal.textContent).toContain("partners.duplicateFailed");
+      expect(modal.querySelector("form")).toBeNull();
+      return;
+    }
+    expect(modal.querySelector<HTMLInputElement>("input[required]")?.value).toBe("Aster-3");
+    await act(async () => { button(modal, "partners.invite").click(); await settle(); });
+    expect(createPartner).toHaveBeenCalledExactlyOnceWith(4n, {
+      displayName: "Aster-3", avatar: mode === "preset" ? original.avatar : { base64: "AQIDBA==" },
+      description: original.description, templateId: original.templateId, identitySource: original.identitySource,
+      usesDirectoryDefaults: false, capabilities: original.capabilities
+    }, expect.any(String), expect.any(AbortSignal));
+    expect(view.navigate).toHaveBeenCalledWith({ kind: "partners", partnerId: "new" }, { replace: true });
+    expect(localStorage.length).toBe(0);
   });
 
   it("invites from a template and archives then restores the same durable profile", async () => {

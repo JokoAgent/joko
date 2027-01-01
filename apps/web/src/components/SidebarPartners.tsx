@@ -1,4 +1,4 @@
-import { ChevronDown, ChevronRight, EyeOff, MessageSquare, Pin, Trash2, Users } from "lucide-react";
+import { ChevronDown, ChevronRight, Copy, EyeOff, MessageSquare, Pin, Trash2, Users } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type JSX, type ReactNode } from "react";
 import { confirmPartnerGlanceTask, partnerAutonomyMessages, partnerTaskGroups, readPartnerGlance, readPartnerTaskRows,
   samePartnerGlanceTask, type PartnerGlanceRow, type PartnerTaskMember } from "@joko/contracts";
@@ -205,6 +205,13 @@ export function SidebarPartners({ controller, navigation, list, change, t, onClo
     catch { setFailure({ owner, entryKey }); }
   };
   const partners = visible.map(({ key, source, row, profile, local, name }) => {
+    const review = (kind: "duplicate" | "delete") => {
+      if (!row || !controller.openSourcePartner) return;
+      setFailure(undefined);
+      void controller.openSourcePartner(source.key, row.id, {
+        kind, epoch: source.epoch, revision: row.revision, name: row.displayName
+      }).then(onClose).catch(() => setFailure({ owner, entryKey: key }));
+    };
     const button = row && partnerConversationButton(source.status === "online" ? profile : undefined, "private",
       row.id, row.displayName, t("session.openNewWindow"), () => void openPartner(source.key, row.id, key));
     const status = row && source.attention?.get(row.id);
@@ -221,12 +228,9 @@ export function SidebarPartners({ controller, navigation, list, change, t, onClo
             actions={source.status === "online" ? [{ label: t("partners.hide"), icon: <EyeOff aria-hidden="true" />, run: () => {
               setFailure(undefined);
               void navigation.visibility.change(source, row, true).catch(() => setFailure({ owner, entryKey: key }));
-            } }, ...(controller.openSourcePartner ? [{ label: t("common.delete"), icon: <Trash2 aria-hidden="true" />, run: () => {
-              setFailure(undefined);
-              void controller.openSourcePartner!(source.key, row.id, {
-                kind: "delete", epoch: source.epoch, revision: row.revision, name: row.displayName
-              }).then(onClose).catch(() => setFailure({ owner, entryKey: key }));
-            } }] : [])] : undefined}
+            } },
+            ...(local && controller.openSourcePartner ? [{ label: t("partners.duplicate"), icon: <Copy aria-hidden="true" />, run: () => review("duplicate") }] : []),
+            ...(controller.openSourcePartner ? [{ label: t("common.delete"), icon: <Trash2 aria-hidden="true" />, run: () => review("delete") }] : [])] : undefined}
             title={icons ? [name, ...(!local ? [source.name] : []), row.latestReplyPreview].filter(Boolean).join(" · ") : undefined}
             onPin={source.status === "online" && controller.pinSourcePartner ? () => {
               setFailure(undefined);
