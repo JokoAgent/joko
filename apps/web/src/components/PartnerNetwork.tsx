@@ -144,7 +144,7 @@ export function PartnerNetworkSection({ controller, partners }: { controller: Ap
     ? controller.state.activeProfile
     : undefined;
   const dragHint = translate(controller.state.effectiveLocale, "session.openNewWindow");
-  const filteredRooms = directory.rooms?.filter(room => !room.removedFromList && (history || room.state === "active") && [room.name, ...room.members.map(member => wire.partnerNetworkActorName(member, room))].some(value => value.toLocaleLowerCase().includes(search.toLocaleLowerCase())));
+  const filteredRooms = directory.rooms?.filter(room => !room.removedFromList && (history || room.state === "active") && [room.name, room.topic, room.description, ...room.members.map(member => wire.partnerNetworkActorName(member, room))].some(value => value.toLocaleLowerCase().includes(search.toLocaleLowerCase())));
   const rooms = filteredRooms === undefined ? undefined : orderedGroups(filteredRooms, pins, networkPinId);
   return <section className="partner-groups-section partner-network-section" aria-label={m.title}>
     <header><h2><Users aria-hidden="true" />{m.title}</h2>{directory.rooms !== undefined && <div>
@@ -318,7 +318,7 @@ function NetworkEntry({ api, m, kind, partners, owner, onClose, onJoined }: { ap
     finally { if (!signal.aborted) setBusy(false); }
   };
   return <Modal open showClose closeLabel={m.close} title={kind === "create" ? m.create : m.join} onClose={() => { if (!busy) onClose(); }}><form className="partner-group-form" onSubmit={event => { event.preventDefault(); void act(); }}>
-    {kind === "create" ? <><label>{m.name}<input autoFocus value={name} maxLength={120} onChange={event => setName(event.target.value)} /></label><fieldset><legend>{m.addPartner}</legend>{partners.filter(partner => partner.lifecycle === "active" && partner.initializationState === "ready").map(partner =>
+    {kind === "create" ? <><label>{m.name}<input autoFocus value={name} maxLength={40} onChange={event => setName(event.target.value)} /></label><fieldset><legend>{m.addPartner}</legend>{partners.filter(partner => partner.lifecycle === "active" && partner.initializationState === "ready").map(partner =>
       <label className="partner-group-check" key={partner.id}><input type="checkbox" checked={selected.includes(partner.id)} disabled={selected.length >= 6 && !selected.includes(partner.id)} onChange={event => setSelected(value => event.target.checked ? [...value, partner.id] : value.filter(id => id !== partner.id))} />{partner.displayName}</label>)}</fieldset>
       <label className="partner-group-check"><input type="checkbox" checked={enableAssistant} disabled={busy}
         onChange={event => setEnableAssistant(event.currentTarget.checked)} />{m.assistant}</label><small>{m.assistantHint}</small></>
@@ -415,6 +415,9 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
   const [failureList, setFailureList] = useState(false);
   const room = snapshot?.room, self = room?.members.find(member => member.id === room.selfId), allowed = room?.state === "active" && self?.state === "joined";
   const pollingStopped = room?.state === "dissolved" || room?.state === "archived";
+  const [profileDraft, setProfileDraft] = useState<wire.PartnerNetworkProfileEdit>();
+  const profileEdit = settings ? wire.currentPartnerNetworkProfileEdit(profileDraft, room) : undefined;
+  useEffect(() => { if (profileDraft && !profileEdit) setProfileDraft(undefined); }, [profileDraft, profileEdit]);
   const [topicEdit, setTopicEdit] = useState<wire.PartnerNetworkTopicRename>();
   const rename = wire.currentPartnerNetworkTopicRename(topicEdit, room, messages);
   const renamedTitle = wire.partnerNetworkTopicTitle(rename?.draft ?? "");
@@ -642,14 +645,18 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
   const manage = async (action: string, actorId = "", value = "", guestRequests?: Omit<wire.PartnerNetworkGuestRequests, "$typeName">,
     avatar?: { value: wire.PartnerGroupAvatarSelection["value"]; signal: AbortSignal }) => {
     if (!room || busy || lifetime.current.signal.aborted) return;
+    const profileChange = action === "update-profile" ? profileEdit : undefined;
+    if (action === "update-profile" && (!profileChange || !profileChange.profile.name.trim() || profileChange.expectedRevision !== room.revision)) return;
     const edit = action === "rename-topic" ? rename : undefined;
     if (action === "rename-topic" && (!edit || !renamedTitle || renamedTitle === edit.original)) return;
     setBusy(true); setError(undefined);
     const signal = avatar ? AbortSignal.any([lifetime.current.signal, avatar.signal]) : lifetime.current.signal;
     try { const result = await api.managePartnerNetwork({ ...target, operationId: action === "share-thread" ? `thread-share:${value}` : randomUuid(), expectedRevision: action === "share-thread" ? 0n : room.revision, action, actorId, value, guestRequests,
+      ...(profileChange && { profile: profileChange.profile, expectedRevision: profileChange.expectedRevision, operationId: profileChange.operationId }),
       avatarSelection: avatar ? { value: avatar.value } : undefined, ...(action === "stop" ? { threadRootId: thread } : {}),
       ...(edit ? { threadRootId: edit.threadRootId, operationId: edit.operationId, expectedRevision: edit.expectedRevision, value: renamedTitle } : {}) }, { signal });
       if (!lifetime.current.signal.aborted && result.room) {
+        if (profileChange) setProfileDraft(current => current === profileChange ? undefined : current);
         if (edit) setTopicEdit(undefined);
         if (["archive", "dissolve", "leave", "remove-list"].includes(action)) void setGroupPinned(profile, networkPinId(room), false).catch(() => undefined);
         const updated = result.room;
@@ -1040,7 +1047,7 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
       {!thread && !topic.post && !room?.singleSpeaker && <Button type="button" disabled={!allowed || busy || snapshot?.plans.some(plan => ["running", "waiting"].includes(plan.status))} onClick={() => setDivision(value => !value)}>{planCopy.divide}</Button>}
       <div><label className="button">{m.upload}<input type="file" multiple disabled={!allowed || busy} onChange={event => { void upload(Array.from(event.target.files ?? [])); event.target.value = ""; }} /></label>{snapshot?.canContinue && <Button type="button" disabled={!allowed || busy} onClick={() => { void manage("continue", "", thread); }}>{m.continue}</Button>}<IconButton type="button" label={m.stop} disabled={!allowed || busy} onClick={() => { void manage("stop"); }}><Square /></IconButton>{room?.singleSpeaker && ["owner", "admin"].includes(self?.role ?? "") && snapshot?.executions.some(job => ["queued", "running"].includes(job.status) && job.requesterId !== room.selfId && !room.members.some(actor => actor.id === job.actorId && actor.ownerId === room.selfId)) && <Button type="button" disabled={!allowed || busy} onClick={() => { if (window.confirm(m.destructive)) void manage("stop", "", "all"); }}>{m.stopAll}</Button>}<Button type="submit" tone="primary" disabled={!allowed || topic.blocked || sendDelay > 0 || !journalReady || busy || outgoing.length > 8000 || !outgoing.trim() && !attachments.length && !picked.length}><Send aria-hidden="true" />{topic.post ? m.newTopic : m.send}</Button></div>
     </form>}
-    {settings && room && <NetworkSettings localTasks={localTasks} onTask={sessionId => {
+    {settings && room && <NetworkSettings profileEdit={profileEdit} setProfileDraft={setProfileDraft} localTasks={localTasks} onTask={sessionId => {
       const signal = lifetime.current.signal;
       if (signal.aborted || !wire.isJoinedPartnerNetworkGroup(room)) return;
       setSettings(false);
@@ -1244,11 +1251,16 @@ function NetworkInvitations({ api, target, room, m, busy }: {
   </>;
 }
 
-function NetworkSettings({ localTasks, onTask, applications, total, api, target, room, partners, m, locale, busy, manage, changeAvatar, onClose }: { applications: readonly wire.PartnerNetworkJoinApplication[]; total: number; api: PartnerNetworkApi; target: { roomId: string; joinId: string }; room: wire.PartnerNetworkRoom; partners: readonly PartnerProfileView[]; m: Copy; locale: string; busy: boolean; manage(action: string, actorId?: string, value?: string, guestRequests?: Omit<wire.PartnerNetworkGuestRequests, "$typeName">): Promise<void>;
+function NetworkSettings({ profileEdit, setProfileDraft, localTasks, onTask, applications, total, api, target, room, partners, m, locale, busy, manage, changeAvatar, onClose }: { applications: readonly wire.PartnerNetworkJoinApplication[]; total: number; api: PartnerNetworkApi; target: { roomId: string; joinId: string }; room: wire.PartnerNetworkRoom; partners: readonly PartnerProfileView[]; m: Copy; locale: string; busy: boolean; manage(action: string, actorId?: string, value?: string, guestRequests?: Omit<wire.PartnerNetworkGuestRequests, "$typeName">): Promise<void>;
+  profileEdit?: wire.PartnerNetworkProfileEdit; setProfileDraft(value?: wire.PartnerNetworkProfileEdit): void;
   localTasks: readonly wire.PartnerNetworkLocalTask[]; onTask(id: string): void;
   changeAvatar(value: wire.PartnerGroupAvatarSelection["value"], signal: AbortSignal, actorId?: string): Promise<void>; onClose(): void }) {
   const self = room.members.find(actor => actor.id === room.selfId), admin = self?.state === "joined" && ["owner", "admin"].includes(self.role), owner = self?.role === "owner";
-  const [name, setName] = useState(room.name);
+  const details = profileEdit?.profile ?? room;
+  const changed = !!profileEdit && profileEdit.expectedRevision !== room.revision;
+  const editable = admin && room.availability === "available" && room.state !== "dissolved" && !busy && !changed;
+  const editProfile = (change: Partial<wire.PartnerNetworkProfileFields>) =>
+    setProfileDraft(wire.editPartnerNetworkProfile(room, profileEdit, change, randomUuid()));
   const [address, setAddress] = useState(room.publicAddress ?? "");
   useEffect(() => setAddress(room.publicAddress ?? ""), [room.publicAddress]);
   const [memberQuery, setMemberQuery] = useState("");
@@ -1260,7 +1272,14 @@ function NetworkSettings({ localTasks, onTask, applications, total, api, target,
   return <Modal open showClose closeLabel={m.close} title={m.settings} onClose={onClose}><div className="partner-group-form">
     {admin && room.state === "active" && room.supportsGroupAvatar && <PartnerGroupAvatarSettings m={wire.partnerGroupMessages(locale)} busy={busy} avatar={room.avatarSha256}
       picture={<NetworkAvatar api={api} room={room} />} update={changeAvatar} />}
-    <label>{m.name}<input value={name} disabled={!admin || room.state === "dissolved" || busy} onChange={event => setName(event.target.value)} /></label><Button disabled={!admin || busy || name === room.name} onClick={() => { void manage("rename", "", name); }}>{m.save}</Button>
+    <label>{m.name}<input value={details.name} maxLength={40} readOnly={!editable} onChange={event => editProfile({ name: event.target.value })} /></label>
+    <label>{m.groupTopic}<input value={details.topic} maxLength={250} readOnly={!editable} onChange={event => editProfile({ topic: event.target.value })} /></label>
+    <label>{m.groupBackground}<textarea rows={6} value={details.description} maxLength={2000} readOnly={!editable}
+      onChange={event => editProfile({ description: event.target.value })} /></label>
+    {admin && <small>{details.description.length}/2000</small>}
+    {changed && <p role="alert">{m.profileChanged}</p>}
+    {profileEdit && <Button tone="ghost" disabled={busy} onClick={() => setProfileDraft(undefined)}>{changed ? m.reloadProfile : m.cancel}</Button>}
+    {admin && <Button disabled={!editable || !profileEdit || !details.name.trim()} onClick={() => { void manage("update-profile"); }}>{m.save}</Button>}
     {admin && room.state === "active" && !!room.chatMode && <>
       <label>{m.chatMode}<select value={room.chatMode} disabled={busy} onChange={event => {
         const mode = event.currentTarget.value;

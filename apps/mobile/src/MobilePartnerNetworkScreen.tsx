@@ -164,7 +164,7 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
   const [snapshot, setSnapshot] = useState<contract.PartnerNetworkSnapshot>(), [messages, setMessages] = useState<contract.PartnerNetworkMessage[]>([]), [error, setError] = useState<string>(), [denied, setDenied] = useState(false), [busy, setBusy] = useState(false), [draft, setDraft] = useState(""), [mentions, setMentions] = useState<string[]>([]), [members, setMembers] = useState(false), [history, setHistory] = useState(false), [image, setImage] = useState<MobileComposerImageEditorSession>();
   const [retained, setRetained] = useState<readonly contract.PartnerNetworkOutboxEntry[]>([]), [journalReady, setJournalReady] = useState(false);
   const [address, setAddress] = useState("");
-  const [name, setName] = useState(""), [owned, setOwned] = useState<readonly MobilePartnerDirectoryProfile[]>([]);
+  const [owned, setOwned] = useState<readonly MobilePartnerDirectoryProfile[]>([]);
   const [inviteOwner, setInviteOwner] = useState<string>();
   useLayoutEffect(() => {
     if (!foreground || denied || selected || inviteOwner !== api?.ownerKey) setInviteOwner(undefined);
@@ -230,6 +230,15 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
   const room = denied ? undefined : snapshot?.room ?? selected, self = room?.members.find(actor => actor.id === room.selfId), admin = self?.state === "joined" && ["owner", "admin"].includes(self.role), canSend = self?.state === "joined" && room?.state === "active" && !!snapshot;
   const target = room ? { roomId: room.id, joinId: room.joinId } : undefined;
   const [topicEdit, setTopicEdit] = useState<contract.PartnerNetworkTopicRename>();
+  const [profileDraft, setProfileDraft] = useState<contract.PartnerNetworkProfileEdit>();
+  const profileEdit = members ? contract.currentPartnerNetworkProfileEdit(profileDraft, room) : undefined;
+  useEffect(() => { if (profileDraft && !profileEdit) setProfileDraft(undefined); }, [profileDraft, profileEdit]);
+  const profileFields = profileEdit?.profile ?? room;
+  const profileChanged = !!profileEdit && profileEdit.expectedRevision !== room?.revision;
+  const canEditProfile = !!admin && !busy && !profileChanged && room?.availability === "available" && room.state !== "dissolved";
+  const editProfile = (change: Partial<contract.PartnerNetworkProfileFields>) => {
+    if (room && canEditProfile) setProfileDraft(contract.editPartnerNetworkProfile(room, profileEdit, change, randomUUID()));
+  };
   const rename = foreground && !roomSignal.aborted ? contract.currentPartnerNetworkTopicRename(topicEdit, room, messages) : undefined;
   const renamedTitle = contract.partnerNetworkTopicTitle(rename?.draft ?? "");
   useEffect(() => { if (topicEdit && !rename) setTopicEdit(undefined); }, [topicEdit, rename]);
@@ -475,14 +484,18 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
   const action = async (type: string, actorId = "", value = "", guestRequests?: Omit<contract.PartnerNetworkGuestRequests, "$typeName">,
     avatar?: { value: contract.PartnerGroupAvatarSelection["value"]; signal: AbortSignal }) => {
     if (!api || !target || !room || busy || roomSignal.aborted) return;
+    const profileChange = type === "update-profile" ? profileEdit : undefined;
+    if (type === "update-profile" && (!profileChange || !profileChange.profile.name.trim() || profileChange.expectedRevision !== room.revision)) return;
     const edit = type === "rename-topic" ? rename : undefined;
     if (type === "rename-topic" && (!edit || !renamedTitle || renamedTitle === edit.original)) return;
     setBusy(true);
     const signal = avatar ? AbortSignal.any([roomSignal, avatar.signal]) : roomSignal;
     try { const response = await api.managePartnerNetwork({ ...target, operationId: randomUUID(), expectedRevision: room.revision, action: type, actorId, value, guestRequests,
+      ...(profileChange && { profile: profileChange.profile, expectedRevision: profileChange.expectedRevision, operationId: profileChange.operationId }),
       avatarSelection: avatar ? { value: avatar.value } : undefined, ...(["continue", "stop"].includes(type) ? { threadRootId: thread } : {}),
       ...(edit ? { threadRootId: edit.threadRootId, operationId: edit.operationId, expectedRevision: edit.expectedRevision, value: renamedTitle } : {}) }, { signal });
       if (!roomSignal.aborted && response.room) {
+        if (profileChange) setProfileDraft(current => current === profileChange ? undefined : current);
         if (edit) setTopicEdit(undefined);
         if (["leave", "remove-list", "archive", "dissolve"].includes(type)) {
           void setMobileGroupPinned(storage, recentScope, federatedPartnerNetworkPinId(room), false).catch(() => undefined);
@@ -932,7 +945,7 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
   return <MobileKeyboardAvoidingView style={[styles.screen, { backgroundColor: colors.canvas ?? colors.background }]} keyboard={keyboard} consumedBottomInset={bottom} enabled={!members} behavior="padding"><View style={[styles.header, readingSurface]}>
     {button(mobileMessage(locale, "common.back"), back, false, backLabel)}
     {room?.avatarSha256 && picture(room, 32)}<Text accessibilityRole="header" testID={room && !room.joinId && !thread ? "partnerNetwork.hostedTitle." + room.id : undefined}
-      style={[styles.title, { color: colors.ink }]}>{thread ? m.replies : room?.name ?? m.title}</Text>{selected ? button(m.settings, () => { setName(room?.name ?? ""); setAddress(room?.publicAddress ?? ""); setMembers(true); }, !room) : button(m.refresh, () => { void load(); }, !api)}</View>
+      style={[styles.title, { color: colors.ink }]}>{thread ? m.replies : room?.name ?? m.title}</Text>{selected ? button(m.settings, () => { setProfileDraft(undefined); setAddress(room?.publicAddress ?? ""); setMembers(true); }, !room) : button(m.refresh, () => { void load(); }, !api)}</View>
     {error && <Text accessibilityRole="alert" style={[styles.notice, readingSurface, { color: colors.negative }]}>{error}</Text>}
     {failures.error && !error && <Text style={[styles.notice, readingSurface, { color: colors.muted }]}>{m.unavailable}</Text>}
     {!api && <Text style={[styles.notice, readingSurface, { color: colors.muted }]}>{m.unavailable}</Text>}
@@ -1217,7 +1230,21 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
       {members && api && foreground && room && (admin || room.allowMemberInvites || room.publicAddress) && room.joinVerification !== "closed" && snapshot?.room && contract.isJoinedPartnerNetworkGroup(room) &&
         <MobilePartnerNetworkInviteSettings key={JSON.stringify([api.ownerKey, federatedPartnerNetworkPinId(room), room.selfId, room.publicAddress])}
           api={api} room={room} colors={colors} locale={locale} busy={busy} refresh={() => { void load(); }} />}
-      <TextInput accessibilityLabel={m.name} value={name} maxLength={120} onChangeText={setName} editable={admin && !busy && room?.state !== "dissolved"} style={[styles.input, { color: colors.ink, borderColor: colors.border }]} />{admin && button(m.save, () => { void action("rename", "", name); }, busy || !name.trim() || name === room?.name)}
+      {profileFields && <>
+        <Text style={{ color: colors.ink }}>{m.name}</Text>
+        <TextInput accessibilityLabel={m.name} value={profileFields.name} maxLength={40} editable={canEditProfile}
+          onChangeText={value => editProfile({ name: value })} style={[styles.input, { color: colors.ink, borderColor: colors.border }]} />
+        <Text style={{ color: colors.ink }}>{m.groupTopic}</Text>
+        <TextInput accessibilityLabel={m.groupTopic} value={profileFields.topic} maxLength={250} editable={canEditProfile}
+          onChangeText={value => editProfile({ topic: value })} style={[styles.input, { color: colors.ink, borderColor: colors.border }]} />
+        <Text style={{ color: colors.ink }}>{m.groupBackground}</Text>
+        <TextInput accessibilityLabel={m.groupBackground} value={profileFields.description} maxLength={2000} editable={canEditProfile}
+          multiline onChangeText={value => editProfile({ description: value })} style={[styles.input, { minHeight: 88, textAlignVertical: "top", color: colors.ink, borderColor: colors.border }]} />
+        {admin && <Text style={{ color: colors.ink }}>{profileFields.description.length}/2000</Text>}
+        {profileChanged && <Text accessibilityRole="alert" style={{ color: colors.ink }}>{m.profileChanged}</Text>}
+        {profileEdit && button(profileChanged ? m.reloadProfile : m.cancel, () => setProfileDraft(undefined), busy)}
+        {admin && button(m.save, () => { void action("update-profile"); }, !canEditProfile || !profileEdit || !profileFields.name.trim())}
+      </>}
       {admin && room?.state === "active" && !!room.chatMode && <>
         <Text style={{ color: colors.ink }}>{m.chatMode}</Text>
         <View style={styles.actions}>{button(m.standardMode, () => { void action("chat-mode", "", "standard"); }, busy || room.chatMode === "standard")}

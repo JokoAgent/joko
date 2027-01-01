@@ -26,7 +26,7 @@ export interface NetworkGuestRequests {
   readonly idleReplyLimitEnabled?: boolean;
 }
 export interface NetworkRoom {
-  format: 1; id: string; name: string; hostServerId: string; hostOrigin: string; revision: number;
+  format: 1; id: string; name: string; topic: string; description: string; hostServerId: string; hostOrigin: string; revision: number;
   state: "active" | "archived" | "dissolved"; members: NetworkActor[]; latestSequence: number;
   replyMode: "all" | "mentioned"; speakingMode: "auto" | "sequential"; updatedAt: number; organizerId?: string;
   assistantEnabled?: boolean; assistantRevision?: number;
@@ -194,6 +194,9 @@ export class PartnerNetworkStore {
   }
   get(id: string): NetworkRoom { const room = this.#get<NetworkRoom>("host", `room:${networkIdentity(id)}`); if (!room) throw new PartnerNetworkStoreError("not_found"); return this.#check(room); }
   #check(room: NetworkRoom): NetworkRoom {
+    networkText(room.name, 40);
+    networkText(room.topic, 250, true);
+    networkText(room.description, 2000, true);
     if (room.format !== 1 || !Number.isSafeInteger(room.revision) || room.revision < 1 || !Array.isArray(room.members)
       || !["active", "archived", "dissolved"].includes(room.state) || !Number.isSafeInteger(room.latestSequence) || room.latestSequence < 0
       || (room.publicAddress !== undefined || room.publicAddressId !== undefined)
@@ -287,7 +290,7 @@ export class PartnerNetworkStore {
   create(input: { operationId: string; serverId: string; origin: string; name: string; displayName: string; partners: readonly { id: string; name: string; description: string }[]; singleSpeaker?: boolean; enableAssistant?: boolean }): NetworkRoom {
     const actorId = networkHumanId(input.serverId);
     return this.operation("host", actorId, input.operationId, input, () => {
-      const room: NetworkRoom = { format: 1, id: randomUUID(), name: networkText(input.name.trim(), 120), hostServerId: networkIdentity(input.serverId),
+      const room: NetworkRoom = { format: 1, id: randomUUID(), name: networkText(input.name.trim(), 40), topic: "", description: "", hostServerId: networkIdentity(input.serverId),
         assistantEnabled: input.enableAssistant === true, assistantRevision: 1,
         hostOrigin: input.origin, revision: 1, state: "active", latestSequence: 0, replyMode: "all", speakingMode: "auto", singleSpeaker: input.singleSpeaker !== false, updatedAt: this.now(),
         members: [{ id: actorId, kind: "human", name: networkText(input.displayName.trim(), 128), ownerId: actorId, homeServerId: input.serverId, partnerId: "",
@@ -443,10 +446,15 @@ export class PartnerNetworkStore {
   }
   manage(input: { operationId: string; roomId: string; actorId: string; expectedRevision: number; action: string; targetId: string; value: string; throughSequence: number;
     partner?: { id: string; name: string; description: string }; threadRootId?: string; following?: boolean;
-    guestRequests?: NetworkGuestRequests; avatar?: PartnerGroupAvatarAsset | null }): NetworkRoom {
+    guestRequests?: NetworkGuestRequests; avatar?: PartnerGroupAvatarAsset | null; profile?: Pick<NetworkRoom, "name" | "topic" | "description"> }): NetworkRoom {
     const current = this.get(input.roomId), restoring = input.action === "restore-list";
     const actor = this.member(current, input.actorId, input.action !== "remove-list");
     const { avatar, ...body } = input;
+    if (input.action === "update-profile") {
+      this.#admin(actor);
+      if (!input.profile || input.targetId || input.value || input.throughSequence || input.threadRootId
+        || input.following !== undefined || input.partner || input.guestRequests) throw new PartnerNetworkStoreError("invalid");
+    } else if (input.profile) throw new PartnerNetworkStoreError("invalid");
     if (input.action === "group-avatar" || input.action === "member-avatar") {
       if (input.action === "member-avatar") this.assertMemberAvatarOwner(input.roomId, input.actorId, input.targetId);
       else { this.#admin(actor); this.#active(current); }
@@ -485,7 +493,7 @@ export class PartnerNetworkStore {
         return actor.readerRevision === previous ? room : this.#put("host", `room:${room.id}`, room);
       }
       this.#revision(room, input.expectedRevision);
-      if (["rename", "archive", "restore", "dissolve", "remove-member", "set-role", "member-invites", "member-partners", "reply-mode", "speaking-mode", "organizer"].includes(input.action)) this.#admin(actor);
+      if (["archive", "restore", "dissolve", "remove-member", "set-role", "member-invites", "member-partners", "reply-mode", "speaking-mode", "organizer"].includes(input.action)) this.#admin(actor);
       if (room.state === "dissolved" && input.action !== "leave") throw new PartnerNetworkStoreError("denied");
       switch (input.action) {
         case "restore-list":
@@ -493,7 +501,13 @@ export class PartnerNetworkStore {
           if (actor.removedFromList !== true) throw new PartnerNetworkStoreError("changed", "This group is no longer hidden.");
           actor.removedFromList = false;
           break;
-        case "rename": room.name = networkText(input.value.trim(), 120); break;
+        case "update-profile": {
+          const profile = input.profile!;
+          room.name = networkText(profile.name.trim(), 40);
+          room.topic = networkText(profile.topic, 250, true);
+          room.description = networkText(profile.description, 2000, true);
+          break;
+        }
         case "member-avatar": {
           if (!target) throw new PartnerNetworkStoreError("denied");
           const key = memberPhotoKey(target.id);

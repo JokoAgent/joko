@@ -670,8 +670,8 @@ describe("mounted Partner collaboration product chain", () => {
     const room = required((await owner.createPartnerNetwork({
       operationId: crypto.randomUUID(), name: "Original group", displayName: "Owner"
     })).room, "group");
-    const manage = async (action: string, expectedRevision: bigint, value = "") => required((await owner.managePartnerNetwork({
-      operationId: crypto.randomUUID(), roomId: room.id, expectedRevision, action, value
+    const manage = async (action: string, expectedRevision: bigint, profile?: { name: string; topic: string; description: string }) => required((await owner.managePartnerNetwork({
+      operationId: crypto.randomUUID(), roomId: room.id, expectedRevision, action, profile
     })).room, "managed group");
     const hidden = await manage("remove-list", room.revision);
     browser = await chromium.launch({ executablePath: requiredEnvironment("JOKO_BROWSER_EXECUTABLE"), headless: true });
@@ -689,7 +689,7 @@ describe("mounted Partner collaboration product chain", () => {
     const dialog = page.getByRole("dialog", { name: "Hidden groups", exact: true });
     const restore = (name: string) => dialog.getByRole("button", { name: "Restore to list · " + name, exact: true });
     await restore(room.name).waitFor();
-    const renamed = await manage("rename", hidden.revision, "Current group");
+    const renamed = await manage("update-profile", hidden.revision, { name: "Current group", topic: "Design", description: "New decisions" });
     await restore(room.name).click();
     await dialog.getByRole("alert").filter({ hasText: /group changed/i }).waitFor();
     await restore(renamed.name).waitFor();
@@ -700,7 +700,8 @@ describe("mounted Partner collaboration product chain", () => {
     await directory.locator(".partner-group-directory-row").filter({ hasText: renamed.name }).waitFor();
     expect(requests).toEqual([hidden, renamed].map(row => ["restore-list", room.id, room.selfId, row.revision].join("/")));
     expect((await owner.listPartnerNetwork({})).rooms).toMatchObject([
-      { id: room.id, name: renamed.name, revision: renamed.revision + 1n, removedFromList: false, readSequence: hidden.readSequence }
+      { id: room.id, name: renamed.name, topic: "Design", description: "New decisions",
+        revision: renamed.revision + 1n, removedFromList: false, readSequence: hidden.readSequence }
     ]);
   });
 

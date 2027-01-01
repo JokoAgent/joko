@@ -119,7 +119,7 @@ describe("authority-owned single-speaker groups", () => {
     const secondDevice = new PartnerNetworkStore(f.db); expect(secondDevice.reader(f.room.id, guest, root.id)).toMatchObject({ readSequence: through, following: true });
     expect(secondDevice.reader(f.room.id, f.ownerId, root.id)).toMatchObject({ readSequence: 0, following: false });
     f.manage("remove-member", f.ownerId, { targetId: guest, expectedRevision });
-    expect(() => f.manage("rename", f.ownerId, { value: "Stale", expectedRevision })).toThrow();
+    expect(() => f.manage("update-profile", f.ownerId, { profile: { name: "Stale", topic: "", description: "" }, expectedRevision })).toThrow();
     expect(() => secondDevice.reader(f.room.id, guest, root.id)).toThrow();
   });
 });

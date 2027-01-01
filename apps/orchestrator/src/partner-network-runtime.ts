@@ -910,7 +910,8 @@ export class PartnerNetworkRuntime {
           : work.job.accessMode === "auto"
             ? "This group grants auto-capped tool access for other members. Unrestricted owner bypass permissions and private memory are unavailable; existing approvals apply."
             : "Existing owner tool policies and approval rules still apply.",
-      `<group-data>${JSON.stringify({ group: { id: work.snapshot.room!.id, name: work.snapshot.room!.name },
+      `<group-data>${JSON.stringify({ group: { id: work.snapshot.room!.id, name: work.snapshot.room!.name,
+        topic: work.snapshot.room!.topic, description: work.snapshot.room!.description },
         members: work.snapshot.room!.members.map(actor => ({ id: actor.id, kind: actor.kind, name: actor.nickname || actor.name, ownerId: actor.ownerId })),
         currentRequest: toJson(contract.PartnerNetworkMessageSchema, assistant ? { ...source, task: undefined, sharedReply: undefined, threadPreview: undefined } : source),
         ...(assistant ?? { messages: work.snapshot.messages.map(message => toJson(contract.PartnerNetworkMessageSchema, { ...message, sharedReply: undefined, threadPreview: undefined, task: message.task ? { ...message.task, sessionId: "" } : undefined,

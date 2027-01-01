@@ -1906,6 +1906,28 @@ test("local model migration distinguishes absent, explicitly empty and localized
   assert.deepEqual(roundTrip({ values }).descriptions.values, values);
 });
 
+test("a group profile edit retains the opening revision and never changes membership or a later room", () => {
+  const room = create(contract.PartnerNetworkRoomSchema, { id: "original", name: "Team", topic: "Planning", description: "Notes",
+    hostServerId: "host", joinId: "join", selfId: "owner", revision: 3n, availability: "available", state: "active",
+    members: [{ id: "owner", kind: "human", role: "admin", state: "joined" }] });
+  const edit = contract.editPartnerNetworkProfile(room, undefined, { topic: "Design" }, "first");
+  const refreshed = { ...room, revision: 5n, name: "Changed elsewhere" };
+  const later = contract.editPartnerNetworkProfile(refreshed, edit, { description: "" }, "second");
+  assert.deepEqual(later.profile, { name: "Team", topic: "Design", description: "" });
+  assert.equal(later.expectedRevision, 3n);
+  assert.equal(later.operationId, "second");
+  for (const change of [{ id: "other" }, { joinId: "new" }, { hostServerId: "other" }, { selfId: "other" },
+    { availability: "denied" }, { state: "dissolved" }, { members: [{ ...room.members[0], role: "member" }] }, later.profile]) {
+    assert.equal(contract.currentPartnerNetworkProfileEdit(later, { ...refreshed, ...change }), undefined);
+  }
+  const request = create(contract.ManagePartnerNetworkRequestSchema, { roomId: room.id, joinId: room.joinId,
+    action: "update-profile", expectedRevision: later.expectedRevision, operationId: later.operationId, profile: later.profile });
+  const remote = fromBinary(contract.PartnerNetworkGuestServiceManagePartnerNetworkRequestSchema,
+    toBinary(contract.ManagePartnerNetworkRequestSchema, request));
+  assert.deepEqual(remote.profile, request.profile);
+  assert.equal(remote.expectedRevision, 3n);
+});
+
 test("owner and guest history queries preserve zero cursors, media absence and same-time boundaries on the wire", () => {
   const owner = contract.GetPartnerNetworkRequestSchema;
   const guest = contract.PartnerNetworkGuestServiceGetPartnerNetworkRequestSchema;

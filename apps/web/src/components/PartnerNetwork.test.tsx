@@ -1015,6 +1015,35 @@ describe("Shared conversation UI receipts", () => {
   const issuedLink = (expiresAtMs = 0n) => create(wire.InvitePartnerNetworkResponseSchema, {
     invitation: "joko://conversation/join#issued", link: { id: "original", roomId: room.id, state: "active", reusable: true, expiresAtMs }
   });
+  it("edits the group topic and background together, then keeps them readable after losing manager access", async () => {
+    const f = setup();
+    const profile = { name: "Review", topic: "Design", description: "First decision\nSecond decision" };
+    const updated = create(wire.PartnerNetworkRoomSchema, { ...room, ...profile, revision: 2n });
+    const reader = create(wire.PartnerNetworkRoomSchema, { ...updated, revision: 3n,
+      members: updated.members.map(member => member.id === room.selfId ? { ...member, role: "member" } : member) });
+    f.api.managePartnerNetwork.mockImplementationOnce(async () => {
+      f.api.getPartnerNetwork.mockResolvedValue(create(wire.GetPartnerNetworkResponseSchema, { snapshot: { room: reader } }));
+      return create(wire.ManagePartnerNetworkResponseSchema, { room: updated });
+    });
+    const view = await mount(<PartnerNetworkPage controller={f.controller} route="network:host:room" t={t} onOpenNavigation={() => {}} />);
+    await act(async () => { button("Group settings", view.element).click(); await settle(); });
+    const field = (name: string) => [...document.querySelectorAll("label")].find(label =>
+      label.textContent?.startsWith(name))!.querySelector<HTMLInputElement | HTMLTextAreaElement>("input,textarea")!;
+    expect(field("Group name").maxLength).toBe(40);
+    expect(field("Group topic").maxLength).toBe(250);
+    expect(field("Group background").maxLength).toBe(2000);
+    await fill(field("Group name"), profile.name);
+    await fill(field("Group topic"), profile.topic);
+    await fill(field("Group background"), profile.description);
+    await act(async () => { button("Save").click(); await settle(); });
+    expect(f.api.managePartnerNetwork).toHaveBeenCalledOnce();
+    expect(f.api.managePartnerNetwork.mock.calls[0]?.[0]).toMatchObject({ action: "update-profile",
+      roomId: room.id, expectedRevision: room.revision, profile });
+    expect(field("Group topic").value).toBe(profile.topic);
+    expect(field("Group background").value).toBe(profile.description);
+    expect(field("Group background").readOnly).toBe(true);
+  });
+
   const openInvitations = async (f: ReturnType<typeof setup>) => {
     const view = await mount(<PartnerNetworkPage controller={f.controller} route="network:host:room" t={t} onOpenNavigation={() => {}} />);
     await act(async () => { button("Group settings", view.element).click(); await settle(); });

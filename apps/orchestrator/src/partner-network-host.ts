@@ -24,6 +24,7 @@ function networkApplication(row: ReturnType<PartnerNetworkStore["reviewJoin"]>["
 export function networkRoom(room: NetworkRoom, selfId: string, joinId = ""): contract.PartnerNetworkRoom {
   const self = room.members.find(member => member.id === selfId);
   return create(contract.PartnerNetworkRoomSchema, { id: room.id, name: room.name, hostServerId: room.hostServerId, hostOrigin: room.hostOrigin,
+    ...(self?.state === "joined" && { topic: room.topic, description: room.description }),
     revision: BigInt(room.revision), state: room.state,
     members: room.members.map(actor => networkActor(actor, room, self?.state === "joined" ? selfId : undefined)), latestSequence: BigInt(room.latestSequence),
     readSequence: BigInt(self?.readSequence ?? 0), readerRevision: BigInt(self?.readerRevision ?? 0),
@@ -257,6 +258,7 @@ export class PartnerNetworkHost {
     return this.storage.readAvatar(request.roomId, actorId, request.sha256, request.actorId);
   }
   async manage(request: contract.ManagePartnerNetworkRequest, actorId: string, local: boolean, assertCurrent = () => {}): Promise<contract.PartnerNetworkRoom> {
+    if ((request.action === "update-profile") !== !!request.profile || request.profile && request.partner) throw new PartnerNetworkStoreError("invalid");
     if (request.action === "rename-topic" && request.partner) throw new PartnerNetworkStoreError("invalid");
     if (request.guestRequests !== undefined && request.action !== "set-guest-requests") throw new PartnerNetworkStoreError("invalid");
     if ((request.avatarSelection !== undefined) !== (request.action === "group-avatar" || request.action === "member-avatar")) throw new PartnerNetworkStoreError("invalid");
@@ -284,6 +286,7 @@ export class PartnerNetworkHost {
     }
     return this.#room(this.storage.manage({ operationId: request.operationId, roomId: request.roomId, actorId, expectedRevision: networkInteger(request.expectedRevision),
       action: request.action, targetId: request.actorId, value: request.value, throughSequence: networkInteger(request.throughSequence), threadRootId: request.threadRootId,
+      ...(request.profile && { profile: { name: request.profile.name, topic: request.profile.topic, description: request.profile.description } }),
       ...(request.following !== undefined ? { following: request.following } : {}), ...(partner ? { partner } : {}), ...(avatar !== undefined ? { avatar } : {}),
       ...(request.guestRequests === undefined ? {} : { guestRequests: { trustedOnly: request.guestRequests.trustedOnly,
         trustedMemberIds: request.guestRequests.trustedMemberIds, allowGuestMemory: request.guestRequests.allowGuestMemory,

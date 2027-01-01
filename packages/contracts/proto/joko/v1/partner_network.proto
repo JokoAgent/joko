@@ -186,6 +186,9 @@ message PartnerNetworkRoom {
   optional uint32 assistant_revision = 46;
   // Only this member's main and thread read cursors. Reading never edits the room.
   uint64 reader_revision = 47;
+  // Shared group information, never a private companion instruction.
+  string topic = 48;
+  string description = 49;
 }
 message PartnerNetworkFailurePointer {
   string execution_id = 1;
@@ -399,12 +402,17 @@ message SendPartnerNetworkRequest {
   bool share_to_main = 17;
 }
 message SendPartnerNetworkResponse { PartnerNetworkMessage message = 1; }
+message PartnerNetworkRoomProfile {
+  string name = 1;
+  string topic = 2;
+  string description = 3;
+}
 message ManagePartnerNetworkRequest {
   string operation_id = 1;
   string room_id = 2;
   string join_id = 3;
   uint64 expected_revision = 4;
-  // rename, archive, restore, dissolve, leave, remove-list, restore-list,
+  // update-profile, archive, restore, dissolve, leave, remove-list, restore-list,
   // remove-member, set-role, nickname, add-partner, remove-partner, set-access, set-guest-requests,
   // revoke-link, mark-read, stop, continue, reply-mode, speaking-mode, group-avatar, member-avatar.
   // rename-topic uses thread_root_id for the original message and value for its nonempty title.
@@ -418,6 +426,7 @@ message ManagePartnerNetworkRequest {
   repeated PartnerNetworkFailurePointer seen_failures = 12;
   PartnerNetworkGuestRequests guest_requests = 13;
   PartnerGroupAvatarSelection avatar_selection = 14;
+  PartnerNetworkRoomProfile profile = 15;
 }
 message ManagePartnerNetworkResponse { PartnerNetworkRoom room = 1; }
 message ReactPartnerNetworkRequest { string operation_id = 1; string room_id = 2; string join_id = 3; string message_id = 4; string emoji = 5; bool add = 6; }
@@ -541,7 +550,7 @@ message PartnerNetworkGuestServiceManagePartnerNetworkRequest {
   string room_id = 2;
   string join_id = 3;
   uint64 expected_revision = 4;
-  // rename, archive, restore, dissolve, leave, remove-list, restore-list,
+  // update-profile, archive, restore, dissolve, leave, remove-list, restore-list,
   // remove-member, set-role, nickname, add-partner, remove-partner, set-access, set-guest-requests,
   // revoke-link, mark-read, stop, continue, reply-mode, speaking-mode, group-avatar, member-avatar.
   // rename-topic uses thread_root_id for the original message and value for its nonempty title.
@@ -555,6 +564,7 @@ message PartnerNetworkGuestServiceManagePartnerNetworkRequest {
   repeated PartnerNetworkFailurePointer seen_failures = 12;
   PartnerNetworkGuestRequests guest_requests = 13;
   PartnerGroupAvatarSelection avatar_selection = 14;
+  PartnerNetworkRoomProfile profile = 15;
 }
 message PartnerNetworkGuestServiceManagePartnerNetworkResponse { PartnerNetworkRoom room = 1; }
 message PartnerNetworkGuestServiceReactPartnerNetworkRequest { string operation_id = 1; string room_id = 2; string join_id = 3; string message_id = 4; string emoji = 5; bool add = 6; }

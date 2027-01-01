@@ -1160,9 +1160,17 @@ it("keeps the room author's long-press mention reachable with a 44-point target"
   expect(f.send.mock.calls[0]?.[0].mentions).toEqual(["partner"]);
 });
 it("keeps owner settings reachable and hides last-owner leave until transfer or dissolution", async () => {
-  const f = fixture(); await mount(f); await click("Shared room"); await click("Group settings");
+  const f = fixture();
+  f.room.availability = "available";
+  await mount(f); await click("Shared room"); await click("Group settings");
   expect(document.querySelector('[role="dialog"]')?.textContent).toContain("Invite my companion"); expect(Array.from(document.querySelectorAll("button")).some(button => button.textContent === "Leave group")).toBe(false);
-  await fill("Renamed", "Group name"); await click("Save"); expect(f.manage).toHaveBeenCalledWith(expect.objectContaining({ action: "rename", value: "Renamed", roomId: "room", expectedRevision: 1n }), expect.anything());
+  await fill("Renamed", "Group name");
+  await fill("Original topic", "Group topic");
+  await fill("Context for everyone", "Group background");
+  await click("Save");
+  expect(f.manage).toHaveBeenCalledWith(expect.objectContaining({ action: "update-profile",
+    profile: { name: "Renamed", topic: "Original topic", description: "Context for everyone" },
+    roomId: "room", expectedRevision: 1n }), expect.anything());
 });
 it.each([0, 5])("preserves the remaining external room recipient when deleting the @all at offset %i", async start => {
   const f = fixture();
