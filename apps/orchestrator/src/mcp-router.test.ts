@@ -528,16 +528,22 @@ describe("McpRouter", () => {
 
   it("binds an MCP initialization issue to the current registration and clears it on a successful retry", async () => {
     const f = await fixture({ clientFactory: new SdkMcpClientFactory(2_000) });
-    let blocked = true;
+    let rejectInitialize = true;
+    const attempts: boolean[] = [];
     const server = createServer(async (request, response) => {
-      if (blocked) {
-        response.writeHead(401, { "www-authenticate": 'Bearer realm="private-realm"' }).end("private-error");
-        return;
-      }
+      // The service transport can still be opening its optional GET stream
+      // when the model peer starts. Challenge only the intended handshake.
       if (request.method !== "POST") { response.writeHead(405).end(); return; }
       let raw = "";
       for await (const chunk of request) raw += String(chunk);
       const message = JSON.parse(raw);
+      if (message.method === "initialize") {
+        attempts.push(rejectInitialize);
+        if (rejectInitialize) {
+          response.writeHead(401, { "www-authenticate": 'Bearer realm="private-realm"' }).end("private-error");
+          return;
+        }
+      }
       if (message.id === undefined) { response.writeHead(202).end(); return; }
       const result = message.method === "initialize" ? { protocolVersion: message.params.protocolVersion,
         serverInfo: { name: "fixture", version: "1" }, capabilities: { tools: {} } }
@@ -553,7 +559,7 @@ describe("McpRouter", () => {
       const failed = await f.router.upsert(input);
       expect(failed).toMatchObject({ state: "error", initializeIssue: { category: Category.BEARER_CHALLENGE, httpStatus: 401 } });
       expect(failed.error).not.toContain("private");
-      blocked = false;
+      rejectInitialize = false;
       const connected = await f.router.restart(input.id);
       expect(connected.state).toBe("connected");
       expect(connected.initializeIssue).toBeUndefined();
@@ -568,16 +574,21 @@ describe("McpRouter", () => {
         try { await Promise.all([proxy.connect(remote), client.connect(local)]); }
         finally { await client.close(); await proxy.close(); }
       };
-      blocked = true;
+      rejectInitialize = true;
       await expect(handshake()).rejects.toThrow("MCP_INITIALIZE_FAILED BEARER_CHALLENGE HTTP 401");
-      expect(f.router.get(input.id).initializeIssue?.category).toBe(Category.BEARER_CHALLENGE);
-      blocked = false;
+      expect(f.router.get(input.id)).toMatchObject({ state: "connected",
+        initializeIssue: { category: Category.BEARER_CHALLENGE, httpStatus: 401 } });
+      rejectInitialize = false;
       await handshake();
       expect(f.router.get(input.id).initializeIssue).toBeUndefined();
-      await f.router.restart(input.id);
-      blocked = true;
-      await expect(handshake()).rejects.toThrow();
+      expect(attempts).toEqual([true, false, true, false]);
+      expect((await f.router.restart(input.id)).state).toBe("connected");
+      // The old snapshot still owns its model channel. Its 401 must not
+      // overwrite the new registration's successful initialization.
+      rejectInitialize = true;
+      await expect(handshake()).rejects.toThrow("MCP_INITIALIZE_FAILED BEARER_CHALLENGE HTTP 401");
       expect(f.router.get(input.id).initializeIssue).toBeUndefined();
+      expect(attempts).toEqual([true, false, true, false, false, true]);
     } finally {
       await f.router.dispose();
       server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve()));
