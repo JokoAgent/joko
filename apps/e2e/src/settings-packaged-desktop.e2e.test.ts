@@ -209,7 +209,8 @@ packagedIt("suggests a distinct initial portrait and reopens the configured bund
     const editor = privatePane.locator(".composer[aria-busy=false] .composer-rich-editor__content[contenteditable=true]");
     await editor.fill("Unsent private desktop draft");
     const privateRoute = page.url();
-    expect(new URL(privateRoute).hash).toBe(`#/tasks/${task}?profile=${encodeURIComponent(profiles[0]!.id)}`);
+    // Unlike the post-install redirect, selecting the Partner row binds its identity too.
+    expect(new URL(privateRoute).hash).toBe(`#/tasks/${task}?profile=${encodeURIComponent(profiles[0]!.id)}&partner=${encodeURIComponent(row.partnerId)}`);
     await group.dragTo(privatePane);
     const split = page.locator("[data-session-split-pane]").filter({
       has: page.locator(".partner-network-main").getByRole("heading", { name: room!.name, exact: true })
