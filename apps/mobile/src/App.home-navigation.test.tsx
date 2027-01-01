@@ -135,6 +135,7 @@ const newTaskNativeSessionBrowser = vi.fn<MobileClient["newTaskNativeSessionBrow
 const projectNewTaskWorker = vi.fn<MobileClient["newTaskCollaborationDraft"]>();
 const taskModelGroupTransport = vi.fn<MobileClient["taskModelGroupTransport"]>();
 const onBack = vi.fn(), onSearchFocus = vi.fn(), onNavigated = vi.fn();
+const blurTaskComposer = vi.fn(), dismissKeyboard = vi.fn();
 let dimensions = { width: 390, height: 844, scale: 1, fontScale: 1 };
 let safeAreaBottom = 0;
 let platformOS = "android";
@@ -312,7 +313,7 @@ beforeAll(async () => {
     Platform: { get OS() { return platformOS; }, get Version() { return platformVersion; },
       select: (value: Record<string, unknown>) => value[platformOS] ?? value.default },
     AppState: { currentState: "active", addEventListener: () => ({ remove() {} }) },
-    BackHandler: { addEventListener: () => ({ remove() {} }) }, Keyboard: { dismiss() {}, addListener: () => ({ remove() {} }) },
+    BackHandler: { addEventListener: () => ({ remove() {} }) }, Keyboard: { dismiss: dismissKeyboard, addListener: () => ({ remove() {} }) },
     PanResponder: { create: (handlers: NativePanFixture) => ({ panHandlers: { mockPanResponder: panResponders.push(handlers) - 1 } }) },
     AccessibilityInfo: { announceForAccessibility() {}, setAccessibilityFocus() {}, addEventListener: () => ({ remove() {} }) },
     Linking: { getInitialURL: async () => null, addEventListener: (_event: string, listener: typeof linkListener) => {
@@ -446,7 +447,7 @@ beforeAll(async () => {
   vi.doMock("./MobileDrawer", () => ({ MobileDrawer: DrawerFixture, useReducedMotion: () => true }));
   vi.doMock("./MobileComposerRichInput", () => ({ MobileComposerRichInput: forwardRef((props: ComponentProps<typeof MobileComposerRichInput>, ref) => {
     composerProps = props;
-    if (ref && typeof ref !== "function") ref.current = { focus() {}, blur() {} } as never;
+    if (ref && typeof ref !== "function") ref.current = { focus() {}, blur: blurTaskComposer } as never;
     return createElement("div", { "data-testid": "task-composer" }, props.draft.text);
   }), MobileComposerAtomChips: () => null, MobileAttachmentTray: () => null }));
   vi.doMock("./use-mobile-voice-input", () => ({ useMobileVoiceInput: (options: UseMobileVoiceInputOptions) => {
@@ -489,7 +490,7 @@ beforeEach(async () => {
   await newTaskDrafts.clear({ profileId: "profile" });
   vi.useFakeTimers();
   for (const spy of [select, playTaskFeedback, searchHome, scrollToIndex, scrollHomeTo, setSessionPinned, setSessionArchived, prepareSessionArchive, renameSession, deleteSession, suggestTaskTitle, alert, reconcile, dismissUnconfirmed, refresh,
-    writeClipboard, onNew, onSelect, onMenu, onOpenShare, runNavigation, onBack, onSearchFocus, onNavigated, newTaskFlush]) spy.mockClear();
+    writeClipboard, onNew, onSelect, onMenu, onOpenShare, runNavigation, onBack, onSearchFocus, onNavigated, newTaskFlush, blurTaskComposer, dismissKeyboard]) spy.mockClear();
   dimensions = { width: 390, height: 844, scale: 1, fontScale: 1 }; taskNavigationPort = undefined; finishDrawerClose = undefined;
   draftFlush.mockReset().mockImplementation(originalDraftFlush);
   mountedDrafts = drafts;
@@ -1989,10 +1990,16 @@ describe("actual Home navigation hosts", () => {
     expect(host.textContent).toContain("Draft storage failed");
     expect(onBack).not.toHaveBeenCalled();
     expect(headerProps.navigationBusy).toBe(false);
+    expect(blurTaskComposer).not.toHaveBeenCalled();
+    expect(dismissKeyboard).not.toHaveBeenCalled();
     expect(button("Task back")).toBe(original);
     await act(async () => original.click());
     expect(draftFlush).toHaveBeenCalledTimes(2);
     expect(draftFlush).toHaveBeenLastCalledWith({ profileId: "profile", sessionId: "current" });
+    expect(blurTaskComposer).toHaveBeenCalledOnce();
+    expect(dismissKeyboard).toHaveBeenCalledOnce();
+    expect(blurTaskComposer).toHaveBeenCalledBefore(onBack);
+    expect(dismissKeyboard).toHaveBeenCalledBefore(onBack);
     expect(onBack).toHaveBeenCalledOnce();
     expect(select).not.toHaveBeenCalled();
   });
@@ -2017,6 +2024,8 @@ describe("actual Home navigation hosts", () => {
         ...(change === "revoked" && { status: "revoked" as const }) };
       await renderTask();
       await act(async () => release());
+      expect(blurTaskComposer).toHaveBeenCalledTimes(change === "refresh" ? 1 : 0);
+      expect(dismissKeyboard).toHaveBeenCalledTimes(change === "refresh" ? 1 : 0);
       expect(onBack).toHaveBeenCalledTimes(change === "refresh" ? 1 : 0);
       expect(select).not.toHaveBeenCalled();
     });

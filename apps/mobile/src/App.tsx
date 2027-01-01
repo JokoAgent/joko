@@ -8975,7 +8975,14 @@ export function TaskScreen({ colors, state, locale, onBack, onTaskLinkBack, onHo
         homeNavigation?.onNavigated?.(client.state.owner?.generation === generation ? match : undefined);
       } else if (intent.kind === "new-task") { homeNavigation?.onNavigated?.(); onNew(); }
       else if (intent.kind === "incoming-share") { homeNavigation?.onNavigated?.(); (homeNavigation?.onOpenShare ?? onNew)(); }
-      else if (intent.kind === "home") { homeNavigation?.onNavigated?.(); onBack(); }
+      else if (intent.kind === "home") {
+        // Leave the editor intact on a failed draft save. A successful Back
+        // retires both the WebView's focus request and native text input.
+        composerInputRef.current?.blur();
+        Keyboard.dismiss();
+        homeNavigation?.onNavigated?.();
+        onBack();
+      }
       else if (intent.kind === "menu") (homeNavigation?.onMenu ?? onHome)();
       else if (intent.kind === "conversation") { if (intent.action()) homeNavigation?.onNavigated?.(); }
       else if (intent.kind === "page") { homeNavigation?.onNavigated?.(); intent.action(); }

@@ -134,6 +134,14 @@ it("uses one UIKit scene across native, inline, rail and share headers while ret
     expect(nativeTarget).toBe(horizontalTarget);
     expect(host.querySelector('[data-testid="task.header.back"]')).toBe(backControl);
     expect(host.querySelector('[data-testid="task.header.more"]')).not.toBe(retiredMore);
+    render({ onNavigate: updatedBack, navigationBusy: true });
+    expect(nativeTarget).toBe(horizontalTarget);
+    expect(host.querySelector('[data-testid="task.header.back"]')).toBe(backControl);
+    expect(JSON.parse(backControl.dataset.nativeModifiers!)).toContainEqual({ name: "disabled", args: [true] });
+    act(() => backControl.click());
+    expect(updatedBack).not.toHaveBeenCalled();
+    render({ onNavigate: updatedBack });
+    expect(JSON.parse(backControl.dataset.nativeModifiers!)).toContainEqual({ name: "disabled", args: [false] });
     act(() => backControl.click());
     expect(updatedBack).toHaveBeenCalledOnce();
     expect(back).not.toHaveBeenCalled();
@@ -146,6 +154,12 @@ it("uses one UIKit scene across native, inline, rail and share headers while ret
     const backItem = chrome.headerLeftBarButtonItems!.find(item => "identifier" in item && item.identifier === "back");
     if (fileItem.type !== "button") throw new Error("Expected a native task action");
     const retiredPosition = nativeTarget;
+    render({ navigationBusy: true });
+    expect(nativeTarget).toBe(retiredPosition);
+    expect(chrome.headerLeftBarButtonItems).toMatchObject([{ identifier: "list", disabled: true }, { identifier: "back", disabled: true }]);
+    if (backItem?.type !== "button") throw new Error("Expected the native Back button");
+    act(() => backItem.onPress());
+    expect(back).not.toHaveBeenCalled();
     render({ commandOwner: "refreshing" });
     render();
     expect(nativeTarget).not.toBe(retiredPosition);
