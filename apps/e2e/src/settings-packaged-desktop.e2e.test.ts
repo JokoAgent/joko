@@ -1245,6 +1245,7 @@ nativeSystemPackagedIt("opens and retires the original system preview from the p
     } catch (cause) {
       const state = {
         ownerFocused: await nativeWindow.evaluate(owner => owner.isFocused()),
+        native: await observe.diagnostics?.(),
         rowFocused: await row(name).evaluateAll(items => items.some(item => item.ownerDocument.activeElement === item)),
         editorVisible: await documentLine.isVisible(),
         previewError: await page.getByText(/This file cannot be previewed in Joko\.|Joko 无法预览此文件。/u).isVisible()
@@ -1252,12 +1253,20 @@ nativeSystemPackagedIt("opens and retires the original system preview from the p
       throw new Error(`Missing native preview for ${name} ${JSON.stringify(state)}`, { cause });
     }
   };
+  const expectClosed = async (stage: string) => {
+    try {
+      await expect.poll(observe.closed, { timeout: 10_000 }).toBe(true);
+    } catch (cause) {
+      const state = await observe.diagnostics?.();
+      throw new Error(`Native preview did not retire on ${stage} ${JSON.stringify(state)}`, { cause });
+    }
+  };
   await pressPreview(original);
   await expectPreview(original);
   expect(await row(alternative).getAttribute("aria-selected")).toBe("true");
   await nativeWindow.evaluate(owner => { owner.show(); owner.focus(); });
   await row(alternative).focus();
-  await expect.poll(observe.closed, { timeout: 10_000 }).toBe(true);
+  await expectClosed("file focus change");
   if (process.platform === "win32") {
     await pressPreview(internetFile);
     await page.getByText(/This file cannot be previewed in Joko\.|Joko 无法预览此文件。/u).waitFor({ state: "visible", timeout: 15_000 });
@@ -1270,12 +1279,12 @@ nativeSystemPackagedIt("opens and retires the original system preview from the p
     // owned preview also becomes visible after retiring the previous one.
     await nativeWindow.evaluate(owner => { owner.show(); owner.focus(); });
     await row(original).focus();
-    await expect.poll(observe.closed, { timeout: 10_000 }).toBe(true);
+    await expectClosed("original file refocus");
     await pressPreview(alternative);
     await expectPreview(alternative);
   }
   await nativeWindow.evaluate(owner => { setTimeout(() => owner.close(), 0); });
-  await expect.poll(observe.closed, { timeout: 10_000 }).toBe(true);
+  await expectClosed("owner close");
   expect(providerRequests).toHaveLength(0);
 });
 
