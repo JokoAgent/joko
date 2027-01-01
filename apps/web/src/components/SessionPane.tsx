@@ -3013,7 +3013,7 @@ function SessionPaneContent({ controller, session, target, backend, reviewReadOn
   return (
     <DesktopMessageReadAloudProvider controller={controller} session={session} items={visibleTimeline}
       enabled={!guest && !reviewReadOnly && !immutableRuntime && !session.archived}>
-    <main ref={paneRef} className={cx("session-pane", presentation === "filesRail" && "session-pane--files-rail")} data-input-session-id={session.id} data-input-session-generation={session.generation.toString()} aria-label={session.name} onKeyDownCapture={(event) => {
+    <main ref={paneRef} className={cx("session-pane", presentation === "filesRail" && "session-pane--files-rail")} data-input-session-id={session.id} data-input-session-generation={session.generation.toString()} data-input-session-state={session.state} aria-label={session.name} onKeyDownCapture={(event) => {
       const modalOpen = document.body.classList.contains("modal-open");
       const retryEscapeInput: RetryEscapeInput = {
         key: event.key,

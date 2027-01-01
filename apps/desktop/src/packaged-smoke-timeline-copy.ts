@@ -1,6 +1,9 @@
 import { randomUUID } from "node:crypto";
 
 interface TimelineFixture {
+  readonly sessionId: string;
+  readonly generation: string;
+  readonly runId: string;
   readonly codeText: string;
   readonly tableText: string;
   readonly mathSource: string;
@@ -61,8 +64,20 @@ function timelineScript(fixture: TimelineFixture, attempt: string, observation: 
     const tables = blocks('.timeline-copy-block--table');
     const math = blocks('.timeline-copy-block--math');
     const table = tables.length === 1 ? tables[0].querySelector('table') : null;
+    // The service may already have completed while this renderer is still
+    // presenting a provisional row. Only the original idle pane can write.
+    const message = assistant[0];
+    const pane = message?.closest('.session-pane');
+    const editors = pane?.querySelectorAll('.composer');
+    const eventId = message?.dataset.selectionQuoteSourceEventId;
+    const ownerReady = () => pane?.dataset.inputSessionId === expected.sessionId &&
+      pane.dataset.inputSessionGeneration === expected.generation && pane.dataset.inputSessionState === 'idle' &&
+      message.dataset.messageRunId === expected.runId && Boolean(eventId) &&
+      message.dataset.selectionQuoteSourceEventId === eventId &&
+      editors?.length === 1 && editors[0].getAttribute('aria-busy') === 'false';
     const state = {
-      clicked: false, focused: document.hasFocus(), visible: document.visibilityState === 'visible',
+      clicked: false, ownerReady: ownerReady(), taskState: pane?.dataset.inputSessionState,
+      originalRun: message?.dataset.messageRunId === expected.runId, editorBusy: editors?.[0]?.getAttribute('aria-busy'), focused: document.hasFocus(), visible: document.visibilityState === 'visible',
       assistantCount: assistant.length, codeCount: code.length, mermaidCount: mermaid.length,
       tableCount: tables.length, mathCount: math.length,
       codeText: code.length === 1 ? code[0].querySelector('code')?.textContent ?? '' : '',
@@ -72,7 +87,8 @@ function timelineScript(fixture: TimelineFixture, attempt: string, observation: 
       mathSource: math.length === 1 ? math[0].querySelector('annotation[encoding="application/x-tex"]')?.textContent?.trim() ?? '' : '',
       streaming: Boolean(assistant[0]?.querySelector('.streaming-cursor'))
     };
-    const ready = state.focused && state.visible && state.assistantCount === 1 && state.codeCount === 1 &&
+    const ready = state.ownerReady && state.focused && state.visible && state.assistantCount === 1 &&
+      [...code, ...mermaid, ...tables, ...math].every(block => message.contains(block)) && state.codeCount === 1 &&
       state.mermaidCount === 1 && state.tableCount === 1 && state.mathCount === 1 && !state.streaming &&
       state.codeText === expected.codeText && state.mermaidReady &&
       state.tableText === expected.tableText && state.mathSource === expected.mathSource;
@@ -94,8 +110,8 @@ function timelineScript(fixture: TimelineFixture, attempt: string, observation: 
     const marker = Symbol.for('joko.packagedSmoke.timelineCopy');
     const prior = button[marker];
     if (prior?.attempt !== target.attempt || prior.observation !== target.observation - 1 ||
-        prior.block !== block || prior.label !== label) {
-      button[marker] = { attempt: target.attempt, observation: target.observation, block, label };
+        prior.block !== block || prior.label !== label || prior.eventId !== eventId) {
+      button[marker] = { attempt: target.attempt, observation: target.observation, block, label, eventId };
       return { ...state, ...control, ready: false };
     }
     delete button[marker];
@@ -107,13 +123,16 @@ function timelineScript(fixture: TimelineFixture, attempt: string, observation: 
         resolve({ ...state, ready, ...control, clicked: true, outcome });
       };
       const observer = new MutationObserver(() => {
-        if (!button.isConnected || !block.contains(button)) return finish('retired');
+        if (!button.isConnected || !block.contains(button) || !message.contains(block) || !ownerReady()) return finish('retired');
         if (block.querySelector('[role="alert"]')) return finish('failed');
         const feedback = button.getAttribute('aria-label');
         if (feedback && feedback !== label && button.getAttribute('aria-busy') === 'false') finish('copied');
       });
       const timer = setTimeout(() => finish('timeout'), 20000);
-      observer.observe(document.body, { childList: true, subtree: true, attributeFilter: ['aria-busy', 'aria-label', 'role'] });
+      observer.observe(document.body, { childList: true, subtree: true, attributeFilter: [
+        'aria-busy', 'aria-label', 'role', 'data-input-session-id', 'data-input-session-generation',
+        'data-input-session-state', 'data-message-run-id', 'data-selection-quote-source-event-id'
+      ] });
       button.click();
     });
   })()`;

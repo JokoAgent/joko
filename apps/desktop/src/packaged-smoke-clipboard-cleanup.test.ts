@@ -18,14 +18,14 @@ function deferred(): { readonly promise: Promise<void>; readonly resolve: () => 
 }
 
 describe("packaged smoke Timeline copy", () => {
-  const fixture = { codeText: "owner\n", tableText: "a\tb", mathSource: "x_1" };
+  const fixture = { sessionId: "task", generation: "7", runId: "final", codeText: "owner\n", tableText: "a\tb", mathSource: "x_1" };
   const action = () => ({ blockSelector: ".timeline-mermaid", buttonSelector: ".copy", assertClipboardOwner: vi.fn() });
 
-  it("waits through a remount and dispatches once in the same renderer task that sees all four original blocks", async () => {
+  it("waits through a remount and dispatches once for the exact idle task generation, run and four original blocks", async () => {
     let phase = 0;
     const copy = action();
     const click = vi.fn();
-    const poll = vi.fn(async () => { if (++phase > 4) throw new Error("Unexpected poll"); });
+    const poll = vi.fn(async () => { if (++phase > 12) throw new Error("Unexpected poll"); });
     let notify: () => void;
     class Button {
       isConnected = true;
@@ -35,7 +35,7 @@ describe("packaged smoke Timeline copy", () => {
       }
       click() {
         click(phase);
-        if (phase === 2) this.isConnected = false;
+        if (phase < 12) this.isConnected = false;
         notify();
       }
     }
@@ -49,15 +49,30 @@ describe("packaged smoke Timeline copy", () => {
       // The first complete turn is still transient. It is replaced before
       // the next observation, even though its content is byte-identical.
       const button = new Button();
-      const mermaid = phase >= 3 ? stableBlock : {
+      const mermaid = phase !== 10 ? stableBlock : {
         querySelector: (selector: string) => selector === ".timeline-mermaid__diagram svg" ? {} : null,
         querySelectorAll: (selector: string) => selector === copy.buttonSelector ? [button] : [],
         contains: (node: unknown) => node === button
       };
       const cells = [{ textContent: "a" }, { textContent: "b" }];
       const table = { querySelectorAll: () => [{ querySelectorAll: () => cells }] };
+      // Two identical complete frames are insufficient while the renderer still
+      // presents another run, a stale generation, an active task or a busy editor.
+      const pane = {
+        dataset: { inputSessionId: "task", inputSessionGeneration: phase === 4 || phase === 5 ? "6" : "7",
+          inputSessionState: phase === 6 || phase === 7 ? "running" : "idle" },
+        querySelectorAll: (selector: string) => selector === ".composer" ? [{
+          getAttribute: () => phase === 8 || phase === 9 ? "true" : "false"
+        }] : []
+      };
+      const message = {
+        dataset: { messageRunId: phase < 4 ? "previous" : "final", selectionQuoteSourceEventId: "completed" },
+        closest: (selector: string) => selector === ".session-pane" ? pane : null,
+        contains: () => true,
+        querySelector: (selector: string) => selector !== ".streaming-cursor"
+      };
       const rows = new Map<string, unknown[]>([
-        [".message-assistant", [{ querySelector: (selector: string) => selector !== ".streaming-cursor" }]],
+        [".message-assistant", [message]],
         [".message-assistant__body .timeline-code-block", [{ querySelector: () => ({ textContent: phase === 1 ? "another turn" : fixture.codeText }) }]],
         [".message-assistant__body .timeline-mermaid", phase ? [mermaid] : []],
         [".message-assistant__body .timeline-copy-block--table", [{ querySelector: () => table }]],
@@ -74,9 +89,9 @@ describe("packaged smoke Timeline copy", () => {
       });
     });
     await verifyPackagedSmokeTimeline(fixture, vi.fn(), evaluate, poll, copy);
-    expect(click).toHaveBeenCalledExactlyOnceWith(4);
-    expect(evaluate).toHaveBeenCalledTimes(5);
-    expect(copy.assertClipboardOwner).toHaveBeenCalledTimes(5);
+    expect(click).toHaveBeenCalledExactlyOnceWith(12);
+    expect(evaluate).toHaveBeenCalledTimes(13);
+    expect(copy.assertClipboardOwner).toHaveBeenCalledTimes(13);
     await verifyPackagedSmokeTimeline(fixture, vi.fn(), evaluate, poll);
     expect(click).toHaveBeenCalledOnce();
   });

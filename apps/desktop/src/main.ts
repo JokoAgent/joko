@@ -3345,9 +3345,9 @@ async function verifyPackagedSmokeSessionWindow(owner: BrowserWindow): Promise<v
   recordPackagedFullSmokeStage("task_window_original_reload_verified");
   if (process.platform === "darwin") await verifyPackagedSmokeMacHtmlClipboardRestore();
   if (process.platform === "win32") {
-    await runPackagedSmokeTimelineTurn(taskOptions, task);
+    const runId = await runPackagedSmokeTimelineTurn(taskOptions, task);
     recordPackagedSmokeProgress("timeline_generation_completed");
-    await verifyPackagedSmokeTimelineSystemClipboard(taskWindow);
+    await verifyPackagedSmokeTimelineSystemClipboard(taskWindow, task, runId);
   }
 
   const concurrentTaskOptions = {
@@ -3634,8 +3634,8 @@ interface PackagedSmokeClipboardFingerprint {
   readonly imageSha256: string;
 }
 
-async function verifyPackagedSmokeTimelineSystemClipboard(window: BrowserWindow): Promise<void> {
-  const fixture = packagedSmokeTimelineClipboardFixture();
+async function verifyPackagedSmokeTimelineSystemClipboard(window: BrowserWindow, task: PackagedSmokeTask, runId: string): Promise<void> {
+  const fixture = { ...packagedSmokeTimelineClipboardFixture(), sessionId: task.sessionId, generation: task.generation.toString(), runId };
   const systemClipboardFixture = Object.freeze({
     codeText: packagedSmokeSystemClipboardText(fixture.codeText, process.platform),
     mermaidText: packagedSmokeSystemClipboardText(fixture.mermaidSource, process.platform),
