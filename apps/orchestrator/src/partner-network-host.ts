@@ -5,7 +5,7 @@ import { create } from "@bufbuild/protobuf";
 import { Code, ConnectError } from "@connectrpc/connect";
 import * as contract from "@joko/contracts";
 import { NETWORK_ASSISTANT_ID, PartnerNetworkStore, PartnerNetworkStoreError, networkNextMessageAt, networkReplyThread, publicGroupLinkIdentity, networkHash, networkHumanId, networkIdentity, networkText, partnerNetworkCanRequestReply,
-  partnerNetworkIdleGuestRepliesPaused, partnerNetworkCanRenameTopic,
+  partnerNetworkIdleGuestRepliesPaused, partnerNetworkCanRenameTopic, partnerNetworkCanDelete,
   type NetworkRoom, type NetworkActor, type NetworkMessage, type NetworkExecution, type NetworkLink, type NetworkAttachment, type NetworkTaskCard, type NetworkPlan } from "@joko/store";
 import type { ArtifactStore } from "./artifact-store.js";
 import { networkFailureReadKey, pendingNetworkFailures, readCurrentPartnerNetworkFailures } from "./partner-network-failure-reader.js";
@@ -186,7 +186,7 @@ export class PartnerNetworkHost {
     const available = this.storage.messages(room.id);
     let messages = available.filter(message => !before || message.sequence < before);
     if (request.threadRootId) {
-      const root = this.storage.message(room.id, request.threadRootId); if (root.deleted || root.threadRootId) throw new PartnerNetworkStoreError("not_found");
+      const root = this.storage.message(room.id, request.threadRootId); if (root.threadRootId) throw new PartnerNetworkStoreError("not_found");
       if (request.fromUnread || (request.afterSequence !== undefined && networkInteger(request.afterSequence) < root.sequence))
         throw new PartnerNetworkStoreError("invalid");
       messages = messages.filter(message => message.id === root.id || message.threadRootId === root.id);
@@ -217,11 +217,11 @@ export class PartnerNetworkHost {
   }
   #threads(roomId: string, actorId: string): contract.PartnerNetworkThread[] {
     const messages = this.storage.messages(roomId), newest = messages.slice(-100);
-    return messages.filter(root => !root.deleted && !root.threadRootId).flatMap(root => {
+    return messages.filter(root => !root.threadRootId).flatMap(root => {
       const replies = messages.filter(message => message.threadRootId === root.id && !message.deleted && message.kind !== "member-joined"), last = replies.at(-1);
       if (!last) return [];
       const reader = this.storage.reader(roomId, actorId, root.id), unread = newest.filter(message => message.threadRootId === root.id && !message.deleted && message.kind !== "member-joined" && message.authorId !== actorId && message.sequence > reader.readSequence);
-      return [create(contract.PartnerNetworkThreadSchema, { rootId: root.id, rootText: root.topicTitle || contract.groupOwnWords(root.text).slice(0, 160) || root.attachments.map(file => file.name).join(", ").slice(0, 160),
+      return [create(contract.PartnerNetworkThreadSchema, { rootId: root.id, rootText: root.deleted ? "" : root.topicTitle || contract.groupOwnWords(root.text).slice(0, 160) || root.attachments.map(file => file.name).join(", ").slice(0, 160),
         replyCount: BigInt(replies.length), readSequence: BigInt(reader.readSequence), unreadCount: BigInt(unread.length), latestUnreadSequence: BigInt(unread.at(-1)?.sequence ?? 0),
         mentioned: unread.some(message => message.mentions.includes(actorId)), following: reader.following, authorName: last.authorName,
         text: contract.groupOwnWords(last.text).slice(0, 160) || last.attachments.map(file => file.name).join(", ").slice(0, 160), updatedAtMs: BigInt(last.createdAt) })];
@@ -241,6 +241,7 @@ export class PartnerNetworkHost {
     return (message: NetworkMessage) => {
       const value = networkMessage(message, readerId), thread = threads.get(message.id);
       value.canRenameTopic = partnerNetworkCanRenameTopic(room, reader, message);
+      value.canDelete = partnerNetworkCanDelete(room, reader, message, byId.get(message.threadRootId));
       if (!message.threadRootId && thread) {
         const { latest, count } = thread;
         value.threadPreview = create(contract.PartnerNetworkThreadPreviewSchema, {
@@ -252,7 +253,7 @@ export class PartnerNetworkHost {
         const source = byId.get(message.threadShareId), root = source?.threadRootId ? byId.get(source.threadRootId) : undefined;
         if (source && !source.deleted && root && !root.deleted) value.sharedReply = networkMessage(source, readerId);
       }
-      if (message.deleted) { value.text = ""; value.topicTitle = ""; value.attachments = []; value.sharedReply = undefined; value.threadPreview = undefined; value.task = undefined; }
+      if (message.deleted) { value.text = ""; value.topicTitle = ""; value.attachments = []; value.sharedReply = undefined; value.task = undefined; }
       return value;
     };
   }
@@ -271,6 +272,8 @@ export class PartnerNetworkHost {
     return this.storage.readAvatar(request.roomId, actorId, request.sha256, request.actorId);
   }
   async manage(request: contract.ManagePartnerNetworkRequest, actorId: string, local: boolean, assertCurrent = () => {}): Promise<contract.PartnerNetworkRoom> {
+    if ((request.action === "delete-message") !== !!request.messageTarget || request.messageTarget && (request.partner
+      || !request.messageTarget.messageId || !request.messageTarget.expectedRevision)) throw new PartnerNetworkStoreError("invalid");
     if ((request.action === "update-profile") !== !!request.profile || request.profile && request.partner) throw new PartnerNetworkStoreError("invalid");
     if (request.action === "rename-topic" && request.partner) throw new PartnerNetworkStoreError("invalid");
     if (request.guestRequests !== undefined && request.action !== "set-guest-requests") throw new PartnerNetworkStoreError("invalid");
@@ -300,6 +303,7 @@ export class PartnerNetworkHost {
     return this.#room(this.storage.manage({ operationId: request.operationId, roomId: request.roomId, actorId, expectedRevision: networkInteger(request.expectedRevision),
       action: request.action, targetId: request.actorId, value: request.value, throughSequence: networkInteger(request.throughSequence), threadRootId: request.threadRootId,
       ...(request.profile && { profile: { name: request.profile.name, topic: request.profile.topic, description: request.profile.description } }),
+      ...(request.messageTarget && { messageTarget: { messageId: request.messageTarget.messageId, expectedRevision: request.messageTarget.expectedRevision } }),
       ...(request.following !== undefined ? { following: request.following } : {}), ...(partner ? { partner } : {}), ...(avatar !== undefined ? { avatar } : {}),
       ...(request.guestRequests === undefined ? {} : { guestRequests: { trustedOnly: request.guestRequests.trustedOnly,
         trustedMemberIds: request.guestRequests.trustedMemberIds, allowGuestMemory: request.guestRequests.allowGuestMemory,

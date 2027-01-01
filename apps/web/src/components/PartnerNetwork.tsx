@@ -413,7 +413,8 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
   const lifetime = useRef(new AbortController()), list = useRef<HTMLDivElement>(null), requestTail = useRef(Promise.resolve()), attempt = useRef<wire.SendPartnerNetworkRequest | undefined>(undefined);
   const pendingActions = useRef(new Set<string>());
   const [failureList, setFailureList] = useState(false);
-  const room = snapshot?.room, self = room?.members.find(member => member.id === room.selfId), allowed = room?.state === "active" && self?.state === "joined";
+  const deletedThread = !!thread && messages.some(row => row.id === thread && row.deleted);
+  const room = snapshot?.room, self = room?.members.find(member => member.id === room.selfId), allowed = room?.state === "active" && self?.state === "joined" && !deletedThread;
   const pollingStopped = room?.state === "dissolved" || room?.state === "archived";
   const [profileDraft, setProfileDraft] = useState<wire.PartnerNetworkProfileEdit>();
   const profileEdit = settings ? wire.currentPartnerNetworkProfileEdit(profileDraft, room) : undefined;
@@ -642,9 +643,10 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
     if (!snapshot.hasMore || search.pages >= 5) { setError(m.sourceUnavailable); return; }
     search.pages++; search.reading = true; void read(true).finally(() => { search.reading = false; });
   }, [focusId, messages, snapshot]);
-  const manage = async (action: string, actorId = "", value = "", guestRequests?: Omit<wire.PartnerNetworkGuestRequests, "$typeName">,
+  const manage = async (command: string | wire.PartnerNetworkDeletion, actorId = "", value = "", guestRequests?: Omit<wire.PartnerNetworkGuestRequests, "$typeName">,
     avatar?: { value: wire.PartnerGroupAvatarSelection["value"]; signal: AbortSignal }) => {
     if (!room || busy || lifetime.current.signal.aborted) return;
+    const action = typeof command === "string" ? command : command.action;
     const profileChange = action === "update-profile" ? profileEdit : undefined;
     if (action === "update-profile" && (!profileChange || !profileChange.profile.name.trim() || profileChange.expectedRevision !== room.revision)) return;
     const edit = action === "rename-topic" ? rename : undefined;
@@ -652,6 +654,7 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
     setBusy(true); setError(undefined);
     const signal = avatar ? AbortSignal.any([lifetime.current.signal, avatar.signal]) : lifetime.current.signal;
     try { const result = await api.managePartnerNetwork({ ...target, operationId: action === "share-thread" ? `thread-share:${value}` : randomUuid(), expectedRevision: action === "share-thread" ? 0n : room.revision, action, actorId, value, guestRequests,
+      ...(typeof command !== "string" && command),
       ...(profileChange && { profile: profileChange.profile, expectedRevision: profileChange.expectedRevision, operationId: profileChange.operationId }),
       avatarSelection: avatar ? { value: avatar.value } : undefined, ...(action === "stop" ? { threadRootId: thread } : {}),
       ...(edit ? { threadRootId: edit.threadRootId, operationId: edit.operationId, expectedRevision: edit.expectedRevision, value: renamedTitle } : {}) }, { signal });
@@ -929,7 +932,12 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
       }
     }}><div className="partner-group-timeline-content">
       {snapshot?.hasMore && <Button onClick={() => { void read(true); }}>{m.older}</Button>}
-      {messages.map((message, index) => message.deleted ? null : message.kind === "capability-notice" ? <div key={message.id}>
+      {messages.map((message, index) => message.deleted ? <div key={message.id} className="partner-group-divider">
+        {m.messageDeleted}
+        {!thread && message.threadPreview && <Button tone="ghost" onClick={() => setThread(message.id)}>
+          {message.threadPreview.replyCount.toString()} {m.replies}
+        </Button>}
+      </div> : message.kind === "capability-notice" ? <div key={message.id}>
         {showUnreadDivider && index === unreadStart && <p className="partner-network-unread-divider" role="separator">{thread ? m.newRepliesDivider : m.newMessagesDivider}</p>}
         <p className="partner-group-divider">{message.authorName}: {wire.partnerNetworkMessageBody(message, controller.state.effectiveLocale)}</p>
       </div> : message.kind === "member-joined" ? <div key={message.id}><p className="partner-group-divider">{message.authorName} {m.joinedEvent}</p><NetworkFailureNotice jobs={failures.bySource.get(message.id)} room={room} locale={controller.state.effectiveLocale} /></div> : <article data-rendered-share-message-id={message.id} className={`partner-group-message${message.kind === "plan" && snapshot?.plans.some(plan => plan.id === message.planId && plan.kind === "talk") ? " is-queue" : message.authorId === room?.selfId ? " is-user" : ""}`} key={message.id}>
@@ -954,6 +962,10 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
         <div className="partner-network-message-actions" data-rendered-share-exclude="">
           {room && <CopyGroupMessage text={wire.partnerNetworkMessageCopyText(room, message)} locale={controller.state.effectiveLocale} />}
           <Button tone="ghost" onClick={() => setSharing(previous => ({ ...previous, [thread]: [message.id] }))}>{m.share}</Button>{!topic.post && (!thread || room?.supportsTopicReplyRules) && <Button tone="ghost" disabled={!allowed || busy || topic.blocked || message.deleted} onClick={() => quoteMessage(message)}>{m.quote}</Button>}<Button tone="ghost" onClick={() => setThread(message.threadRootId || message.id)}>{m.thread}</Button>
+          {room && allowed && message.canDelete && <Button tone="ghost" disabled={busy} onClick={() => {
+            const request = wire.partnerNetworkDeletion(room, message);
+            if (request && window.confirm(message.threadPreview || message.topicRoot ? m.deleteTopicQuestion : m.deleteQuestion)) void manage(request);
+          }}>{m.deleteMessage}</Button>}
           {room && wire.canLockPartnerNetworkTopic(room, message) && <Button tone="ghost" disabled={busy}
             onClick={() => { void manage(message.locked ? "unlock-topic" : "lock-topic", "", message.id); }}>{message.locked ? m.unlockTopic : m.lockTopic}</Button>}
           {room && allowed && message.canRenameTopic && (rename?.threadRootId === message.id ? <>
@@ -1004,7 +1016,7 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
     {!thread && threadList && <Modal open showClose closeLabel={m.close} title={m.threadList} onClose={() => setThreadList(false)}><div className="partner-group-form">{snapshot?.threads.map(value => <Button key={value.rootId} tone="ghost" onClick={() => { setThreadList(false); setThread(value.rootId); }}>{wire.groupOwnWords(value.rootText || value.text)} · {value.unreadCount > 0n ? m.newReplies.replace("{count}", value.unreadCount.toString()) : value.replyCount.toString()}{value.mentioned ? ` · ${m.mentionedYou}` : ""}</Button>)}</div></Modal>}
     {shareMode && <ShareSelectionBar ownerKey={`${journal.scope}:${thread}`} sessionId={timelineId} sessionName={room?.name ?? m.title} messages={shareable} selectedIds={shareIds} locale={controller.state.effectiveLocale} t={t} getTimelineRoot={() => list.current} onToggleAll={() => setSharing(previous => ({ ...previous, [thread]: shareIds.size === shareable.length ? [] : shareable.map(message => message.id) }))} onCancel={() => setSharing(previous => { const value = { ...previous }; delete value[thread]; return value; })} />}
     {room && <form className="partner-network-composer" onDrop={event => { event.preventDefault(); void upload(Array.from(event.dataTransfer.files)); }} onDragOver={event => event.preventDefault()} onSubmit={event => { event.preventDefault(); void send(); }}>
-      {topic.blocked ? <p role="status">{topic.locked ? m.topicLocked : m.topicRestricted}</p> : topic.post &&
+      {deletedThread ? <p role="status">{m.deletedThread}</p> : topic.blocked ? <p role="status">{topic.locked ? m.topicLocked : m.topicRestricted}</p> : topic.post &&
         <input aria-label={m.topicTitle} placeholder={m.topicTitle} value={topicTitle} disabled={!allowed || busy}
           onChange={event => setTopicTitle(wire.editPartnerNetworkTopicTitle(topicTitle, event.currentTarget.value, event.currentTarget.selectionEnd ?? undefined))} />}
       {sendDelay > 0 && <p role="status">{m.slowmodeWait.replace("{seconds}", String(sendDelay))}</p>}

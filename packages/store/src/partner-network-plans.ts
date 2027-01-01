@@ -28,7 +28,7 @@ export interface NetworkExecutionSettlement {
 interface Port {
   store: OperationalStore; now(): number; room(id: string): NetworkRoom; save(room: NetworkRoom): void;
   message(roomId: string, id: string): NetworkMessage; jobs(roomId: string): NetworkExecution[];
-  append(room: NetworkRoom, message: Omit<NetworkMessage, "id" | "sequence" | "createdAt" | "reactions" | "deleted">): NetworkMessage;
+  append(room: NetworkRoom, message: Omit<NetworkMessage, "id" | "sequence" | "createdAt" | "reactions" | "deleted" | "revision">): NetworkMessage;
   enqueue(job: NetworkExecution): void; end(job: NetworkExecution, status: NetworkExecution["status"], failureCode?: string): NetworkExecution;
   cancel(roomId: string): void; ordinary(room: NetworkRoom, requesterId: string, message: NetworkMessage, roundId: string): void;
 }
@@ -169,6 +169,17 @@ export class PartnerNetworkPlans {
       }
       this.port.store.setSetting("service", this.#scope(room.id), key, { digest, ...(result ? { plan: result } : {}) }); this.port.save(room); return result;
     });
+  }
+  withdrawSource(roomId: string, messageId: string): void {
+    for (const plan of this.list(roomId)) {
+      const removesRequest = plan.requestMessageIds.some(id => id === messageId || this.port.message(roomId, id).quoteId === messageId);
+      if (!removesRequest && !plan.noteMessageIds.includes(messageId)) continue;
+      this.stop(roomId, plan.id);
+      const current = this.get(roomId, plan.id);
+      if (removesRequest) current.requestText = "";
+      current.noteMessageIds = current.noteMessageIds.filter(id => id !== messageId);
+      this.#put(current);
+    }
   }
   stop(roomId: string, planId?: string): void {
     const plan = planId ? this.get(roomId, planId) : this.current(roomId); if (!plan || !open(plan)) return;

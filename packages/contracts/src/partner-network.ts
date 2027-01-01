@@ -107,6 +107,15 @@ export function editPartnerNetworkTopicTitle(previous: string, value: string, ca
   return space < 0 ? head.slice(0, 80).join("") : head.slice(0, space).join("") + suffix;
 }
 
+export function partnerNetworkDeletion(room: PartnerNetworkRoom, message: PartnerNetworkMessage) {
+  if (!message.canDelete || message.deleted || !message.revision || room.availability !== "available" || room.state !== "active"
+    || !room.members.some(actor => actor.id === room.selfId && actor.kind === "human" && actor.state === "joined")) return;
+  return { action: "delete-message" as const, roomId: room.id, joinId: room.joinId, expectedRevision: room.revision,
+    operationId: `delete:${message.id}:${message.revision}:${room.revision}`,
+    messageTarget: { messageId: message.id, expectedRevision: message.revision } };
+}
+export type PartnerNetworkDeletion = NonNullable<ReturnType<typeof partnerNetworkDeletion>>;
+
 export type PartnerNetworkProfileFields = Pick<PartnerNetworkRoom, "name" | "topic" | "description">;
 export interface PartnerNetworkProfileEdit {
   roomId: string; hostServerId: string; joinId: string; selfId: string;
@@ -342,6 +351,9 @@ export function partnerNetworkMessages(locale: string) {
     reviewHomeAccess: "确认本机授权", reviewHomeNotice: "本机尚未确认该伙伴的群授权。请核对访客权限、信任成员和记忆设置，确认后伙伴才能在这里执行。", reviewHomePrompt: "允许伙伴按当前显示的权限和记忆设置在此群执行？",
     allPartners: "所有伙伴", allowMentionAllPartners: "允许点名所有伙伴", partnerBroadcastDisabled: "群主尚未允许点名所有伙伴。",
     queue: "发言队列", talkTurn: "说说看法", speaking: "正在说", spoken: "说完了", queueCount: "共 {count} 位", collapse: "收起", nextSpeaker: "继续", endQueue: "结束", stopAll: "全部停止", notesForSpeaker: "补充会交给正在发言的伙伴", follow: "关注", following: "已关注", newReplies: "{count} 条新回复", mentionedYou: "@你", threadUpdates: "话题有新回复", threadList: "本群话题", otherThreads: "其他话题", newRepliesDivider: "新回复", resizeThread: "调整话题面板宽度",
+    deleteMessage: "删除消息", deleteQuestion: "删除这条消息后，群内所有人都将无法再查看其内容。",
+    deleteTopicQuestion: "删除原消息后，已有回复将保留为只读记录。此操作无法撤销。",
+    messageDeleted: "消息已删除", deletedThread: "原消息已删除，已有回复仅供查看。",
     groupTopic: "群主题", groupBackground: "群背景", profileChanged: "群资料已更新，请先查看最新内容。", reloadProfile: "重新载入群资料",
     title: "群聊", create: "发起群聊", join: "输入邀请链接…", name: "群名", yourName: "你的昵称", invite: "邀请成员", invitation: "邀请链接", preview: "读取邀请", accept: "接受并加入", close: "关闭", joinedEvent: "加入了群聊", share: "分享", shareToMain: "贴回主群", alsoShare: "同时发到主群", retryShare: "重试贴回主群", cancelShare: "停止重试", sharePending: "回复已发送，尚未确认贴回主群", sourceUnavailable: "原回复暂时无法查看", selectMessage: "选择消息", openTask: "打开任务", taskRunning: "任务进行中", taskWaiting: "等你确认", taskCompleted: "任务已完成", taskFailed: "任务未完成", taskRefused: "安全策略已拦截", taskTimedOut: "任务已超时", taskCancelled: "任务已停止",
     members: "成员", empty: "还没有群聊", loading: "正在读取群聊…", unavailable: "群聊暂时不可用，请稍后重试。", denied: "你已没有这个群的访问权限。", refresh: "刷新", send: "发送", sending: "发送中…", failed: "发送结果未确认", retry: "重试", edit: "编辑", message: "消息", older: "查看更早", newer: "继续阅读", jumpLatest: "跳到最新消息", newMessagesDivider: "新消息", unread: "未读", inputUnavailable: "当前授权或模型无法读取此附件，请使用支持的图片、PDF 或文本文件。", waiting: "等待发言", replying: "正在回复",
@@ -384,6 +396,9 @@ export function partnerNetworkMessages(locale: string) {
     reviewHomeAccess: "Confirm access on Home", reviewHomeNotice: "Home needs confirmation before this companion can run here. Review guest access, trusted members and memory sharing.", reviewHomePrompt: "Let the companion run here with the displayed guest access and memory settings?",
     allPartners: "All companions", allowMentionAllPartners: "Allow mentioning all companions", partnerBroadcastDisabled: "The group owner has not enabled mentions for all companions.",
     queue: "Speaking queue", talkTurn: "Share your view", speaking: "Speaking", spoken: "Finished", queueCount: "{count} speakers", collapse: "Collapse", nextSpeaker: "Continue", endQueue: "End", stopAll: "Stop all", notesForSpeaker: "Notes go to the companion who is speaking", follow: "Follow", following: "Following", newReplies: "{count} new replies", mentionedYou: "@you", threadUpdates: "New thread replies", threadList: "Threads in this group", otherThreads: "Other threads", newRepliesDivider: "New replies", resizeThread: "Resize thread panel",
+    deleteMessage: "Delete message", deleteQuestion: "Delete this message for everyone in the group?",
+    deleteTopicQuestion: "Delete the original message? Existing replies will remain read-only. This cannot be undone.",
+    messageDeleted: "Message deleted", deletedThread: "The original message was deleted. Existing replies are read-only.",
     groupTopic: "Group topic", groupBackground: "Group background", profileChanged: "The group changed. Review the latest details before editing.", reloadProfile: "Reload group details",
     title: "Group conversations", create: "Start a group", join: "Enter invitation link…", name: "Group name", yourName: "Your display name", invite: "Invite people", invitation: "Invitation link", preview: "Read invitation", accept: "Accept and join", close: "Close", joinedEvent: "joined the group", share: "Share", shareToMain: "Share to main conversation", alsoShare: "Also send to main conversation", retryShare: "Retry sharing to main conversation", cancelShare: "Stop retrying", sharePending: "Reply sent. Sharing to the main conversation is unconfirmed.", sourceUnavailable: "The original reply is unavailable", selectMessage: "Select message", openTask: "Open task", taskRunning: "Task in progress", taskWaiting: "Waiting for your decision", taskCompleted: "Task completed", taskFailed: "Task unfinished", taskRefused: "Blocked by safety policy", taskTimedOut: "Task timed out", taskCancelled: "Task stopped",
     members: "Members", empty: "No groups yet", loading: "Loading conversations…", unavailable: "The conversation is unavailable. Try again later.", denied: "You no longer have access to this group.", refresh: "Refresh", send: "Send", sending: "Sending…", failed: "Send result unconfirmed", retry: "Retry", edit: "Edit", message: "Message", older: "View earlier", newer: "Read next messages", jumpLatest: "Jump to latest", newMessagesDivider: "New messages", unread: "Unread", inputUnavailable: "This authorization or model cannot read the attachment. Use a supported image, PDF or text file.", waiting: "Waiting to speak", replying: "Replying",

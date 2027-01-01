@@ -1015,6 +1015,37 @@ describe("Shared conversation UI receipts", () => {
   const issuedLink = (expiresAtMs = 0n) => create(wire.InvitePartnerNetworkResponseSchema, {
     invitation: "joko://conversation/join#issued", link: { id: "original", roomId: room.id, state: "active", reusable: true, expiresAtMs }
   });
+  it("confirms deletion of the reviewed group message and opens its preserved read-only replies", async () => {
+    const f = setup(), confirm = vi.spyOn(window, "confirm").mockReturnValueOnce(false).mockReturnValueOnce(true);
+    const original = create(wire.PartnerNetworkMessageSchema, { id: "original", text: "Withdraw me", sequence: 1n, authorId: "human",
+      revision: 3, canDelete: true, threadPreview: { rootId: "original", replyCount: 1n, text: "Still readable" } });
+    f.rows.push(original);
+    f.api.managePartnerNetwork.mockImplementation(async request => {
+      if (request.action === "delete-message") Object.assign(original, { text: "", revision: 4, deleted: true, canDelete: false });
+      return create(wire.ManagePartnerNetworkResponseSchema, { room });
+    });
+    f.api.getPartnerNetwork.mockImplementation(async request => create(wire.GetPartnerNetworkResponseSchema, {
+      snapshot: { room, messages: [original, ...(request.threadRootId ?
+        [create(wire.PartnerNetworkMessageSchema, { id: "reply", threadRootId: original.id, sequence: 2n, text: "Still readable" })] : [])] }
+    }));
+    const view = await mount(<PartnerNetworkPage controller={f.controller} route="network:host:room" t={t} onOpenNavigation={() => {}} />);
+    const writes = () => f.api.managePartnerNetwork.mock.calls.map(([request]) => request).filter(row => row.action === "delete-message");
+    await act(async () => { button("Delete message").click(); await settle(); });
+    expect(confirm).toHaveBeenCalledWith(expect.stringContaining("read-only"));
+    expect(writes()).toHaveLength(0);
+    expect(view.element.textContent).toContain("Withdraw me");
+    await act(async () => { button("Delete message").click(); await settle(); });
+    expect(writes()).toMatchObject([{ roomId: room.id, expectedRevision: room.revision,
+      messageTarget: { messageId: original.id, expectedRevision: 3 } }]);
+    expect(view.element.textContent).not.toContain("Withdraw me");
+    await act(async () => { button("1 Thread").click(); await settle(); });
+    const pane = view.element.querySelector(".partner-network-thread")!;
+    expect(pane.textContent).toContain("Still readable");
+    expect(pane.textContent).toContain("read-only");
+    expect(button("Send", pane).disabled).toBe(true);
+    expect(writes()).toHaveLength(1);
+  });
+
   it("edits the group topic and background together, then keeps them readable after losing manager access", async () => {
     const f = setup();
     const profile = { name: "Review", topic: "Design", description: "First decision\nSecond decision" };

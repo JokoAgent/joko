@@ -287,6 +287,8 @@ export class PartnerNetworkHome {
     row.room = stored;
     await this.#save(); this.#check(auth);
     if (row.status !== "joined" || row.room !== stored) throw new ConnectError("Refresh this conversation.", Code.Aborted);
+    const inputs = new HomeNetworkInputs(this.options.store, row);
+    for (const message of snapshot.messages) if (message.deleted) inputs.withdraw(message.id);
     return create(contract.PartnerNetworkSnapshotSchema, { ...snapshot, room: this.#public(row) });
   }
   async failures(request: contract.ReadPartnerNetworkFailuresRequest, auth: PartnerNetworkAuthority): Promise<contract.ReadPartnerNetworkFailuresResponse> {
@@ -379,6 +381,9 @@ export class PartnerNetworkHome {
         || result.room.revision < current.revision || result.room.revision === current.revision && current.removedFromList) {
         throw new ConnectError("Refresh this conversation before restoring it.", Code.Aborted);
       }
+    }
+    if (request.action === "delete-message" && request.messageTarget) {
+      new HomeNetworkInputs(this.options.store, row).withdraw(request.messageTarget.messageId);
     }
     // A replayed mutation receipt may precede a later list change. Never persist it over the newer directory.
     if (contract.olderPartnerRoom(result.room, this.#public(row))) return this.#public(row);

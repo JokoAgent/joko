@@ -1906,6 +1906,24 @@ test("local model migration distinguishes absent, explicitly empty and localized
   assert.deepEqual(roundTrip({ values }).descriptions.values, values);
 });
 
+test("group deletion preserves the exact room and message revisions on the guest wire", () => {
+  const room = create(contract.PartnerNetworkRoomSchema, { id: "original", joinId: "member", selfId: "owner",
+    revision: 8n, availability: "available", state: "active", members: [{ id: "owner", kind: "human", state: "joined" }] });
+  const message = create(contract.PartnerNetworkMessageSchema, { id: "older", revision: 3, canDelete: true });
+  const request = contract.partnerNetworkDeletion(room, message);
+  const remote = fromBinary(contract.PartnerNetworkGuestServiceManagePartnerNetworkRequestSchema,
+    toBinary(contract.ManagePartnerNetworkRequestSchema, create(contract.ManagePartnerNetworkRequestSchema, request)));
+  assert.equal(remote.action, "delete-message");
+  assert.equal(remote.messageTarget.messageId, message.id);
+  assert.equal(remote.messageTarget.expectedRevision, 3);
+  assert.equal(remote.expectedRevision, 8n);
+  assert.deepEqual(contract.partnerNetworkDeletion(room, message), request);
+  for (const change of [{ deleted: true }, { canDelete: false }, { revision: 0 }]) {
+    assert.equal(contract.partnerNetworkDeletion(room, { ...message, ...change }), undefined);
+  }
+  assert.equal(contract.partnerNetworkDeletion({ ...room, state: "archived" }, message), undefined);
+});
+
 test("a group profile edit retains the opening revision and never changes membership or a later room", () => {
   const room = create(contract.PartnerNetworkRoomSchema, { id: "original", name: "Team", topic: "Planning", description: "Notes",
     hostServerId: "host", joinId: "join", selfId: "owner", revision: 3n, availability: "available", state: "active",

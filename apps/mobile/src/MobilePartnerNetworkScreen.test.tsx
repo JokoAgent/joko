@@ -1159,6 +1159,21 @@ it("keeps the room author's long-press mention reachable with a 44-point target"
   await click("Send");
   expect(f.send.mock.calls[0]?.[0].mentions).toEqual(["partner"]);
 });
+it("deletes only the reviewed group message after explicit native confirmation", async () => {
+  const f = fixture();
+  f.room.availability = "available";
+  f.rows.push(create(contract.PartnerNetworkMessageSchema, { id: "only", text: "Withdraw me", authorId: f.room.selfId,
+    revision: 2, sequence: 1n, topicRoot: true, canDelete: true }));
+  await mount(f); await click("Shared room"); await click("Delete message");
+  expect(native.alert).toHaveBeenCalledWith("Delete message", expect.stringContaining("read-only"), expect.any(Array));
+  const buttons = native.alert.mock.calls.at(-1)![2] as { style: string; onPress?: () => void }[];
+  expect(buttons.map(item => item.style)).toEqual(["cancel", "destructive"]);
+  expect(f.manage).not.toHaveBeenCalledWith(expect.objectContaining({ action: "delete-message" }), expect.anything());
+  await act(async () => { buttons[1]!.onPress!(); });
+  expect(f.manage).toHaveBeenCalledWith(expect.objectContaining({ action: "delete-message", roomId: "room", expectedRevision: 1n,
+    messageTarget: { messageId: "only", expectedRevision: 2 } }), expect.anything());
+});
+
 it("keeps owner settings reachable and hides last-owner leave until transfer or dissolution", async () => {
   const f = fixture();
   f.room.availability = "available";

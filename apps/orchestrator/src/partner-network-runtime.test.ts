@@ -20,6 +20,7 @@ import { FileDelivery } from "./file-delivery.js";
 import { OperationalArtifactRepository } from "./artifact-repository.js";
 import { CredentialVault } from "./credential-vault.js";
 import { PartnerNetworkHost, parsePartnerNetworkInvitation } from "./partner-network-host.js";
+import { HomeNetworkInputs } from "./partner-network-home-inputs.js";
 import { PartnerNetworkHome, createPartnerNetworkRemote, partnerNetworkOrigin, type PartnerNetworkRemoteOptions } from "./partner-network-home.js";
 import { PartnerNetworkRuntime } from "./partner-network-runtime.js";
 import { TaskModelGroups } from "./task-model-groups.js";
@@ -2195,6 +2196,85 @@ describe("Built-in conversation authority and execution", () => {
       .rejects.toMatchObject({ code: Code.InvalidArgument });
     expect(reader()).toEqual(before);
   });
+
+  it("deletes group history under the original author and current role, retaining read-only replies but no old bytes", async () => {
+    const f = await fixture(), { host, foreign, joined, room } = f;
+    await f.network.tick(); await finished(f);
+    const target = { roomId: room.id, joinId: joined.joinId };
+    const read = (threadRootId = "") => foreign.snapshot(create(contract.GetPartnerNetworkRequestSchema,
+      { ...target, threadRootId }), authority());
+    const submit = (body: contract.PartnerNetworkDeletion) => foreign.manage(create(contract.ManagePartnerNetworkRequestSchema, body), authority());
+    const file = await upload(f, new TextEncoder().encode("review evidence"), "text/plain", "withdrawn.txt");
+    const post = create(contract.SendPartnerNetworkRequestSchema, { ...target, operationId: "original-discussion",
+      text: "Withdraw original", attachments: [file] });
+    const root = await foreign.send(post, authority());
+    const answer = host.send(create(contract.SendPartnerNetworkRequestSchema,
+      { roomId: room.id, operationId: "kept", threadRootId: root.id, text: "Keep this reply" }), host.selfId);
+    const stale = await read();
+    const inputs = () => new HomeNetworkInputs(f.store, { id: joined.joinId, roomId: room.id, serverId: room.hostServerId, memberId: joined.selfId });
+    const claim = create(contract.PartnerNetworkExecutionSchema, { accessMode: "owner", sourceMessageId: root.id });
+    expect(() => inputs().check(claim, stale)).not.toThrow();
+    const request = contract.partnerNetworkDeletion(stale.room!, stale.messages.find(m => m.id === root.id)!)!;
+    expect(request.messageTarget.expectedRevision).toBe(1);
+    expect((await read(root.id)).messages.find(m => m.id === answer.id)?.canDelete).toBe(false);
+    await expect(submit({ ...request, messageTarget: { messageId: answer.id, expectedRevision: 1 } })).rejects.toMatchObject({ code: Code.PermissionDenied });
+    await expect(submit({ ...request, messageTarget: { messageId: root.id, expectedRevision: 2 } })).rejects.toMatchObject({ code: Code.Aborted });
+    await f.manage("set-role", joined.selfId, "admin");
+    await expect(submit(request)).rejects.toMatchObject({ code: Code.Aborted });
+    const current = await read(root.id);
+    expect(current.messages.find(m => m.id === answer.id)?.canDelete).toBe(false);
+    const remove = contract.partnerNetworkDeletion(current.room!, current.messages.find(m => m.id === root.id)!)!;
+    const changed = await submit(remove);
+    expect((await submit(remove)).revision).toBe(changed.revision);
+    const reread = await read(root.id);
+    expect(reread.messages).toMatchObject([
+      { id: root.id, deleted: true, revision: 2, sequence: root.sequence, text: "", attachments: [], canDelete: false },
+      { id: answer.id, text: "Keep this reply", canDelete: false }
+    ]);
+    expect(reread.canContinue).toBe(false);
+    expect((await read()).messages.find(m => m.id === root.id)?.threadPreview?.replyCount).toBe(1n);
+    expect(await foreign.send(post, authority())).toMatchObject({ id: root.id, deleted: true, text: "", attachments: [] });
+    await expect(foreign.send(create(contract.SendPartnerNetworkRequestSchema, { ...target, operationId: "late",
+      threadRootId: root.id, text: "Late reply" }), authority())).rejects.toBeDefined();
+    await expect(foreign.media(create(contract.MediaPartnerNetworkRequestSchema,
+      { ...target, action: "read", mediaId: file.id }), authority())).rejects.toMatchObject({ code: Code.PermissionDenied });
+    expect(host.storage.messages(room.id).filter(m => m.threadRootId === root.id)).toHaveLength(1);
+    await foreign.close();
+    const reopened = new PartnerNetworkHome(f.foreignOptions);
+    await reopened.initialize(); cleanups.push(() => reopened.close());
+    expect(() => inputs().check(claim, stale)).toThrow(ConnectError);
+    expect(await reopened.send(post, authority())).toMatchObject({ id: root.id, deleted: true });
+    expect(() => inputs().check(claim, stale)).toThrow(ConnectError);
+  }, 30_000);
+
+  it("stops a claimed group history source, rejects stale completion and rechecks moderator authority on replay", async () => {
+    const f = await fixture(), { host, foreign, joined, room } = f;
+    const target = { roomId: room.id, joinId: joined.joinId };
+    await f.network.tick(); await finished(f);
+    const actor = room.members.find(member => member.kind === "partner")!;
+    const source = await f.foreignSend("Please answer");
+    const job = host.claim(create(contract.ClaimPartnerNetworkRequestSchema, { roomId: room.id, actorId: actor.id }), actor.ownerId).execution!;
+    expect(job.sourceMessageId).toBe(source.id);
+    const before = (await f.owner.getPartnerNetwork({ roomId: room.id })).snapshot!;
+    const remove = contract.partnerNetworkDeletion(before.room!, before.messages.find(m => m.id === source.id)!)!;
+    await f.owner.managePartnerNetwork(remove);
+    expect(host.storage.executions(room.id).find(row => row.id === job.id)?.status).toBe("cancelled");
+    expect(() => host.settle(create(contract.SettlePartnerNetworkRequestSchema, { roomId: room.id,
+      executionId: job.id, lease: job.lease, action: "complete", text: "Must not publish" }), actor.ownerId)).toThrow();
+    expect(host.storage.messages(room.id).some(row => row.text === "Must not publish")).toBe(false);
+    const companion = host.storage.appendActorMessage({ roomId: room.id, operationId: "public-companion", actorId: actor.id,
+      ownerId: host.selfId, text: "Public reply" });
+    const page = () => foreign.snapshot(create(contract.GetPartnerNetworkRequestSchema, target), authority());
+    expect((await page()).messages.find(m => m.id === companion.id)?.canDelete).toBe(false);
+    await f.manage("set-role", joined.selfId, "admin");
+    const admin = await page();
+    expect(admin.messages.find(m => m.kind === "member-joined")?.canDelete).toBe(false);
+    const request = create(contract.ManagePartnerNetworkRequestSchema,
+      contract.partnerNetworkDeletion(admin.room!, admin.messages.find(m => m.id === companion.id)!)!);
+    await foreign.manage(request, authority());
+    await f.manage("set-role", joined.selfId, "member");
+    await expect(foreign.manage(request, authority())).rejects.toMatchObject({ code: Code.PermissionDenied });
+  }, 30_000);
 
   it("projects group history from the reader's Home with live authors, media and withdrawn thread shares", async () => {
     const f = await fixture(), { store, host, foreign, joined, room, partner } = f;

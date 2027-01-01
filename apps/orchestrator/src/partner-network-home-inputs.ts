@@ -60,17 +60,27 @@ export class HomeNetworkInputs {
       throw error;
     }
     const message = accepted?.(result);
-    if (message) {
+    if (message?.deleted) {
+      // A deleted send may resolve an outstanding receipt but cannot authorize a new claim.
+      if (!previous || !message.id || message.authorId !== this.row.memberId || previous.messageId && previous.messageId !== message.id
+        || message.text || message.attachments.length || message.sharedReply || message.task || message.topicTitle) deny();
+      this.withdraw(message.id);
+    } else if (message) {
       this.bind(key, message);
-      // Older v1 room servers return only the original message id on a claim.
       this.store.setSetting("service", this.scope, "message:" + networkHash(message.id), key);
     }
     return result;
   }
 
+  withdraw(messageId: string) {
+    const key = "withdrawn:" + networkHash(messageId);
+    if (!this.store.findSetting("service", this.scope, key)) this.store.setSetting("service", this.scope, key, true);
+  }
+
   private bind(key: string, source: contract.PartnerNetworkMessage) {
     const input = this.original(key);
-    if (!input || !source.id || source.deleted || source.kind && source.kind !== "message"
+    if (!input || !source.id || source.deleted || this.store.findSetting("service", this.scope, "withdrawn:" + networkHash(source.id))
+      || source.kind && source.kind !== "message"
       || input.messageId && input.messageId !== source.id
       || input.content && contents(source) !== input.content) deny();
     if (input.thread !== undefined) {

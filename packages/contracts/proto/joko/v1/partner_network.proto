@@ -121,6 +121,9 @@ message PartnerNetworkMessage {
   bool can_rename_topic = 27;
   // Returned only on the originating send operation and its exact replays.
   PartnerNetworkThreadReceipt thread_receipt = 28;
+  // Content revision and deletion authority for the requesting member.
+  uint32 revision = 29;
+  bool can_delete = 30;
 }
 message PartnerNetworkThreadReceipt {
   bool created_thread = 1;
@@ -402,6 +405,10 @@ message SendPartnerNetworkRequest {
   bool share_to_main = 17;
 }
 message SendPartnerNetworkResponse { PartnerNetworkMessage message = 1; }
+message PartnerNetworkMessageTarget {
+  string message_id = 1;
+  uint32 expected_revision = 2;
+}
 message PartnerNetworkRoomProfile {
   string name = 1;
   string topic = 2;
@@ -427,6 +434,8 @@ message ManagePartnerNetworkRequest {
   PartnerNetworkGuestRequests guest_requests = 13;
   PartnerGroupAvatarSelection avatar_selection = 14;
   PartnerNetworkRoomProfile profile = 15;
+  // delete-message applies to one reviewed message in this room.
+  PartnerNetworkMessageTarget message_target = 16;
 }
 message ManagePartnerNetworkResponse { PartnerNetworkRoom room = 1; }
 message ReactPartnerNetworkRequest { string operation_id = 1; string room_id = 2; string join_id = 3; string message_id = 4; string emoji = 5; bool add = 6; }
@@ -565,6 +574,8 @@ message PartnerNetworkGuestServiceManagePartnerNetworkRequest {
   PartnerNetworkGuestRequests guest_requests = 13;
   PartnerGroupAvatarSelection avatar_selection = 14;
   PartnerNetworkRoomProfile profile = 15;
+  // delete-message applies to one reviewed message in this room.
+  PartnerNetworkMessageTarget message_target = 16;
 }
 message PartnerNetworkGuestServiceManagePartnerNetworkResponse { PartnerNetworkRoom room = 1; }
 message PartnerNetworkGuestServiceReactPartnerNetworkRequest { string operation_id = 1; string room_id = 2; string join_id = 3; string message_id = 4; string emoji = 5; bool add = 6; }

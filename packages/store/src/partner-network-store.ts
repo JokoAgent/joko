@@ -48,7 +48,7 @@ export interface NetworkMessage {
   assistantReplyTo?: string;
   attachmentLinks?: { attachmentId: string; start: number; end: number }[];
   id: string; sequence: number; authorId: string; authorName: string; text: string; mentions: string[];
-  threadRootId: string; quoteId: string; createdAt: number; deleted: boolean;
+  threadRootId: string; quoteId: string; createdAt: number; revision: number; deleted: boolean;
   reactions: { emoji: string; actorIds: string[] }[]; attachments: NetworkAttachment[];
   kind?: "message" | "member-joined" | "thread-share" | "task" | "plan" | "capability-notice";
   replyInThread?: boolean; topicRoot?: boolean; topicTitle?: string; locked?: boolean;
@@ -119,6 +119,20 @@ export function partnerNetworkCanRequestReply(room: NetworkRoom, companion: Netw
 
 export function networkReplyThread(source: Pick<NetworkMessage, "replyInThread" | "topicRoot" | "id" | "threadRootId">): string {
   return source.topicRoot || source.replyInThread ? source.id : source.threadRootId;
+}
+
+function mayRemoveAuthor(room: NetworkRoom, actor: NetworkActor, message: NetworkMessage): boolean {
+  if (room.state !== "active" || actor.kind !== "human" || actor.state !== "joined"
+    || message.kind === "member-joined" || message.kind === "capability-notice" || message.kind === "plan") return false;
+  if (actor.id === message.authorId || actor.role === "owner") return true;
+  if (actor.role !== "admin") return false;
+  const author = room.members.find(member => member.id === message.authorId);
+  return message.authorId === NETWORK_ASSISTANT_ID || author?.kind === "partner" || author?.role === "member";
+}
+
+export function partnerNetworkCanDelete(room: NetworkRoom, actor: NetworkActor, message: NetworkMessage, root?: NetworkMessage) {
+  return !message.deleted && (!message.threadRootId || root?.id === message.threadRootId && !root.deleted)
+    && mayRemoveAuthor(room, actor, message);
 }
 
 export function partnerNetworkCanRenameTopic(room: NetworkRoom, actor: NetworkActor, message: NetworkMessage): boolean {
@@ -446,10 +460,17 @@ export class PartnerNetworkStore {
   }
   manage(input: { operationId: string; roomId: string; actorId: string; expectedRevision: number; action: string; targetId: string; value: string; throughSequence: number;
     partner?: { id: string; name: string; description: string }; threadRootId?: string; following?: boolean;
-    guestRequests?: NetworkGuestRequests; avatar?: PartnerGroupAvatarAsset | null; profile?: Pick<NetworkRoom, "name" | "topic" | "description"> }): NetworkRoom {
+    guestRequests?: NetworkGuestRequests; avatar?: PartnerGroupAvatarAsset | null; profile?: Pick<NetworkRoom, "name" | "topic" | "description">;
+    messageTarget?: { messageId: string; expectedRevision: number } }): NetworkRoom {
     const current = this.get(input.roomId), restoring = input.action === "restore-list";
     const actor = this.member(current, input.actorId, input.action !== "remove-list");
     const { avatar, ...body } = input;
+    if (input.action === "delete-message") {
+      if (!input.messageTarget || input.targetId || input.value || input.throughSequence || input.threadRootId
+        || input.following !== undefined || input.partner || input.guestRequests) throw new PartnerNetworkStoreError("invalid");
+      // A receipt still requires the current authority over the original author.
+      if (!mayRemoveAuthor(current, actor, this.message(current.id, input.messageTarget.messageId))) throw new PartnerNetworkStoreError("denied");
+    } else if (input.messageTarget) throw new PartnerNetworkStoreError("invalid");
     if (input.action === "update-profile") {
       this.#admin(actor);
       if (!input.profile || input.targetId || input.value || input.throughSequence || input.threadRootId
@@ -563,6 +584,22 @@ export class PartnerNetworkStore {
           if (room.chatMode !== "topic" || input.value !== "all" && input.value !== "managers") throw new PartnerNetworkStoreError("invalid");
           room.topicPostPermission = input.value;
           break;
+        case "delete-message": {
+          const { messageId, expectedRevision } = input.messageTarget!;
+          const message = this.message(room.id, messageId);
+          const root = message.threadRootId ? this.message(room.id, message.threadRootId) : undefined;
+          if (!partnerNetworkCanDelete(room, actor, message, root)) throw new PartnerNetworkStoreError("denied");
+          if (message.revision !== expectedRevision) throw new PartnerNetworkStoreError("changed");
+          this.#stopSource(room.id, message);
+          this.plans.withdrawSource(room.id, message.id);
+          // Keep the original position and author for read-only history and permission checks.
+          const removed: NetworkMessage = { id: message.id, sequence: message.sequence, createdAt: message.createdAt,
+            revision: message.revision + 1, deleted: true, authorId: message.authorId, authorName: message.authorName,
+            threadRootId: message.threadRootId, kind: message.kind, topicRoot: message.topicRoot,
+            text: "", mentions: [], quoteId: "", reactions: [], attachments: [] };
+          this.#put(room.id, "message:" + message.id, removed);
+          break;
+        }
         case "rename-topic": {
           const root = this.message(room.id, input.threadRootId!);
           if (!partnerNetworkCanRenameTopic(room, actor, root)) throw new PartnerNetworkStoreError("denied");
@@ -720,7 +757,8 @@ export class PartnerNetworkStore {
       if (through > actor.readSequence) { actor.readSequence = through; actor.readerRevision++; }
       return;
     }
-    const root = this.message(room.id, rootId); if (root.deleted || root.threadRootId) throw new PartnerNetworkStoreError("not_found");
+    const root = this.message(room.id, rootId);
+    if (root.threadRootId || root.deleted && input.action !== "mark-read") throw new PartnerNetworkStoreError("not_found");
     const reader = this.reader(room.id, actor.id, rootId);
     if (input.action === "follow-thread") {
       if (typeof input.following !== "boolean") throw new PartnerNetworkStoreError("invalid");
@@ -739,7 +777,7 @@ export class PartnerNetworkStore {
       && message.sequence > this.reader(roomId, actorId, message.threadRootId).readSequence);
   }
   message(roomId: string, messageId: string): NetworkMessage { const value = this.#get<NetworkMessage>(roomId, `message:${networkIdentity(messageId)}`); if (!value) throw new PartnerNetworkStoreError("not_found"); return clone(value); }
-  #append(room: NetworkRoom, message: Omit<NetworkMessage, "id" | "sequence" | "createdAt" | "reactions" | "deleted">): NetworkMessage {
+  #append(room: NetworkRoom, message: Omit<NetworkMessage, "id" | "sequence" | "createdAt" | "reactions" | "deleted" | "revision">): NetworkMessage {
     const now = this.now();
     if (!message.kind || message.kind === "message" || message.kind === "thread-share") {
       const sender = room.members.find(member => member.id === message.authorId && member.kind === "human");
@@ -749,7 +787,7 @@ export class PartnerNetworkStore {
         else sender.lastPostAt = now;
       }
     }
-    const value: NetworkMessage = { ...message, id: randomUUID(), sequence: ++room.latestSequence, createdAt: now, deleted: false, reactions: [] };
+    const value: NetworkMessage = { ...message, id: randomUUID(), sequence: ++room.latestSequence, createdAt: now, revision: 1, deleted: false, reactions: [] };
     for (const actor of room.members) if (actor.kind === "human" && actor.state === "joined" && actor.id !== value.authorId) actor.unreadSequence = value.sequence;
     this.#put(room.id, `message:${value.id}`, value); return value;
   }
@@ -769,12 +807,21 @@ export class PartnerNetworkStore {
     const owner = this.member(room, actor.ownerId);
     return `${name} (${owner.nickname || owner.name})`;
   }
+  #messageOperation(roomId: string, actorId: string, operationId: string, input: unknown,
+    publish: () => NetworkMessage & { threadReceipt?: { createdThread: boolean; sharedMessageId?: string; shareError?: string } }) {
+    const receipt = this.operation(roomId, actorId, operationId, input, () => {
+      const { id, threadReceipt } = publish();
+      return { id, threadReceipt };
+    });
+    const current = this.message(roomId, receipt.id);
+    return receipt.threadReceipt ? { ...current, threadReceipt: receipt.threadReceipt } : current;
+  }
   send(input: { operationId: string; roomId: string; actorId: string; companion?: CompanionWriter; text: string; mentions: readonly string[]; mentionAll: boolean; mentionAllPartners?: boolean; threadRootId: string; quoteId: string; attachments: readonly NetworkAttachment[]; forcePlan?: boolean; topicTitle?: string; topicPost?: boolean; assistantRevision?: number; assistantReplyInThread?: boolean;
     replyTargetId?: string; shareToMain?: boolean }): NetworkMessage & {
       threadReceipt?: { createdThread: boolean; sharedMessageId?: string; shareError?: string }
     } {
     this.#writer(input);
-    return this.operation(input.roomId, input.actorId, input.operationId, input, () => {
+    return this.#messageOperation(input.roomId, input.actorId, input.operationId, input, () => {
       const { room, actor } = this.#writer(input); this.#active(room);
       if (input.companion && (input.mentionAll || input.mentionAllPartners || input.attachments.length || input.forcePlan
         || input.assistantRevision !== undefined || !!input.threadRootId !== !!input.replyTargetId
@@ -889,7 +936,7 @@ export class PartnerNetworkStore {
   appendActorMessage(input: { roomId: string; ownerId: string; actorId: string; operationId: string; text: string; attachments?: readonly NetworkAttachment[]; task?: NetworkTaskCard;
     threadReply?: { threadRootId: string; mentionActorId: string; actorAccessRevision: number; executionId: string; executionLease: number } }): NetworkMessage {
     this.assertJoined(input.roomId, input.ownerId);
-    return this.operation(input.roomId, input.ownerId, input.operationId, input, () => {
+    return this.#messageOperation(input.roomId, input.ownerId, input.operationId, input, () => {
       const { room } = this.assertJoined(input.roomId, input.ownerId); this.#active(room);
       const actor = room.members.find(member => member.id === input.actorId && member.kind === "partner" && member.state === "joined" && member.ownerId === input.ownerId);
       if (!actor) throw new PartnerNetworkStoreError("denied");
@@ -947,7 +994,7 @@ export class PartnerNetworkStore {
   }
   react(input: { operationId: string; roomId: string; actorId: string; companion?: CompanionWriter; messageId: string; emoji: string; add: boolean }): NetworkMessage {
     this.#writer(input);
-    return this.operation(input.roomId, input.actorId, input.operationId, input, () => {
+    return this.#messageOperation(input.roomId, input.actorId, input.operationId, input, () => {
       const { room, actor } = this.#writer(input); this.#active(room); const message = this.message(room.id, input.messageId);
       if (message.deleted || message.threadRootId && this.message(room.id, message.threadRootId).deleted) throw new PartnerNetworkStoreError("not_found");
       const emoji = networkText(input.emoji, 128); let reaction = message.reactions.find(row => row.emoji === emoji);
@@ -983,7 +1030,16 @@ export class PartnerNetworkStore {
   canContinue(roomId: string, threadRootId = ""): boolean {
     const room = this.get(roomId); if (room.singleSpeaker || room.state !== "active" || this.executions(roomId).some(job => ["queued", "running"].includes(job.status))) return false;
     const source = this.messages(roomId).findLast(message => !message.deleted && (!message.kind || message.kind === "message") && networkReplyThread(message) === threadRootId && room.members.some(actor => actor.kind === "human" && actor.id === message.authorId));
-    return !!source && (!threadRootId || !this.message(roomId, threadRootId).locked) && this.rounds.canContinue(roomId, source.id);
+    const root = threadRootId ? this.message(roomId, threadRootId) : undefined;
+    return !!source && !root?.deleted && !root?.locked && this.rounds.canContinue(roomId, source.id);
+  }
+  #stopSource(roomId: string, message: NetworkMessage) {
+    const ids = new Set([message.id]);
+    if (!message.threadRootId) {
+      for (const row of this.messages(roomId)) if (row.threadRootId === message.id) ids.add(row.id);
+    }
+    this.rounds.stopRoom(roomId, [...ids]);
+    for (const job of this.executions(roomId)) if (ids.has(job.sourceMessageId)) this.#end(job, "cancelled");
   }
   #end(job: NetworkExecution, status: NetworkExecution["status"], failureCode = ""): NetworkExecution {
     if (!["queued", "running"].includes(job.status)) return job;

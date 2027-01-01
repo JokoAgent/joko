@@ -227,7 +227,8 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
   }, [foreground, roomSignal]);
   apiRef.current = api;
   const journal = useMemo(() => api ? new contract.PartnerNetworkSendJournal(storage, api.ownerKey.replace(/:\d+$/u, "")) : undefined, [api?.ownerKey]);
-  const room = denied ? undefined : snapshot?.room ?? selected, self = room?.members.find(actor => actor.id === room.selfId), admin = self?.state === "joined" && ["owner", "admin"].includes(self.role), canSend = self?.state === "joined" && room?.state === "active" && !!snapshot;
+  const deletedThread = !!thread && messages.some(row => row.id === thread && row.deleted);
+  const room = denied ? undefined : snapshot?.room ?? selected, self = room?.members.find(actor => actor.id === room.selfId), admin = self?.state === "joined" && ["owner", "admin"].includes(self.role), canSend = self?.state === "joined" && room?.state === "active" && !!snapshot && !deletedThread;
   const target = room ? { roomId: room.id, joinId: room.joinId } : undefined;
   const [topicEdit, setTopicEdit] = useState<contract.PartnerNetworkTopicRename>();
   const [profileDraft, setProfileDraft] = useState<contract.PartnerNetworkProfileEdit>();
@@ -481,9 +482,10 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
     if (!snapshot && !denied) refresh();
     return () => scope.abort();
   }, [api?.ownerKey, roomSignal, foreground, Boolean(selected), selectedPollingStopped]);
-  const action = async (type: string, actorId = "", value = "", guestRequests?: Omit<contract.PartnerNetworkGuestRequests, "$typeName">,
+  const action = async (command: string | contract.PartnerNetworkDeletion, actorId = "", value = "", guestRequests?: Omit<contract.PartnerNetworkGuestRequests, "$typeName">,
     avatar?: { value: contract.PartnerGroupAvatarSelection["value"]; signal: AbortSignal }) => {
     if (!api || !target || !room || busy || roomSignal.aborted) return;
+    const type = typeof command === "string" ? command : command.action;
     const profileChange = type === "update-profile" ? profileEdit : undefined;
     if (type === "update-profile" && (!profileChange || !profileChange.profile.name.trim() || profileChange.expectedRevision !== room.revision)) return;
     const edit = type === "rename-topic" ? rename : undefined;
@@ -491,6 +493,7 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
     setBusy(true);
     const signal = avatar ? AbortSignal.any([roomSignal, avatar.signal]) : roomSignal;
     try { const response = await api.managePartnerNetwork({ ...target, operationId: randomUUID(), expectedRevision: room.revision, action: type, actorId, value, guestRequests,
+      ...(typeof command !== "string" && command),
       ...(profileChange && { profile: profileChange.profile, expectedRevision: profileChange.expectedRevision, operationId: profileChange.operationId }),
       avatarSelection: avatar ? { value: avatar.value } : undefined, ...(["continue", "stop"].includes(type) ? { threadRootId: thread } : {}),
       ...(edit ? { threadRootId: edit.threadRootId, operationId: edit.operationId, expectedRevision: edit.expectedRevision, value: renamedTitle } : {}) }, { signal });
@@ -980,7 +983,7 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
           }, !recentScope)}
         </View>;
       }} /></>
-      : <>{thread ? snapshot?.readerStateSupported && button(snapshot.threadFollowing ? m.following : m.follow, () => { void followThread(); }, !canSend || busy)
+      : <>{thread ? !deletedThread && snapshot?.readerStateSupported && button(snapshot.threadFollowing ? m.following : m.follow, () => { void followThread(); }, !canSend || busy)
           : !!snapshot?.threads.length && button(m.threadList, () => setThreadList(value => !value))}
         {threadList && !thread && <ScrollView keyboardShouldPersistTaps="handled" style={{ maxHeight: 220 }}>{snapshot?.threads.map(topic => <View key={topic.rootId}>
           {button([contract.groupOwnWords(topic.rootText) || m.replies, ...topicBadges(topic)].filter(Boolean).join(" · "),
@@ -1052,6 +1055,10 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
         {snapshot?.executions.filter(job => ["queued", "running"].includes(job.status)).map(job => <Text key={job.id} style={[readingSurface, { color: colors.muted }]}>{room?.assistantId === job.actorId ? "Joko" : room?.members.find(actor => actor.id === job.actorId)?.name} · {job.status === "queued" ? m.waiting : m.replying}</Text>)}</>}
         renderItem={({ item }) => "failure" in item
           ? <MobileNetworkFailure job={item.failure} room={room} locale={locale} colors={colors} />
+          : item.deleted ? <View style={[styles.row, readingSurface, { borderColor: colors.border }]}>
+            <Text style={{ color: colors.muted }}>{m.messageDeleted}</Text>
+            {!thread && item.threadPreview && button(item.threadPreview.replyCount + " " + m.replies, () => selectRoom(room, item.id))}
+          </View>
           : <View style={[styles.row, readingSurface, { borderColor: colors.border, alignSelf: item.kind === "plan" ? "stretch" : item.authorId === room?.selfId ? "flex-end" : "flex-start" }]}>{item === messages[unreadIndex] && (!thread || unreadIndex > firstReply) && <Text accessibilityRole="header" style={{ color: colors.muted }}>{thread ? m.newRepliesDivider : m.newMessagesDivider}</Text>}{room && item.kind !== "plan" && memberPhoto(room, item.authorId, 24)}
             {!(item.kind === "plan" && snapshot?.plans.some(plan => plan.id === item.planId && plan.kind === "talk")) && (canSend && !busy && foreground && room?.members.some(actor => actor.id === item.authorId && actor.state === "joined" && actor.kind === "partner")
           ? <Pressable accessibilityRole="button" accessibilityLabel={`@${item.authorName}`} style={styles.touchTarget} onLongPress={() => pickMention(item.authorId, m.everyone, true)}
@@ -1104,6 +1111,11 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
               accessibilityLabel={row.emoji + " " + row.actorIds.length} accessibilityState={{ selected: row.actorIds.includes(room!.selfId), disabled: !canSend }}
               disabled={!canSend} onPress={() => { void react(item, row.emoji); }} style={[styles.button, { borderColor: colors.border }]}>
               <Text style={{ color: colors.ink }}>{row.emoji} {row.actorIds.length}</Text></Pressable>)}
+              {room && foreground && canSend && item.canDelete && button(m.deleteMessage, () => {
+                const request = contract.partnerNetworkDeletion(room, item);
+                if (request) Alert.alert(m.deleteMessage, item.threadPreview || item.topicRoot ? m.deleteTopicQuestion : m.deleteQuestion,
+                  [{ text: m.cancel, style: "cancel" }, { text: m.deleteMessage, style: "destructive", onPress: () => { void action(request); } }]);
+              }, busy)}
               {room && foreground && <MobileCopyGroupMessage text={contract.partnerNetworkMessageCopyText(room, item)} colors={colors} locale={locale} />}
               {!topic.post && (!thread || room?.supportsTopicReplyRules) && canSend && button(m.quote, () => quoteMessage(item), busy || topic.blocked)}
               {canSend && button(m.reaction, () => setReactionPicker(open => open === item.id ? "" : item.id))}</View>
@@ -1113,7 +1125,7 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
           </View>}
         </View>} />
         <View style={[styles.composer, readingSurface, { borderColor: colors.border }]}>
-          {topic.blocked ? <Text style={{ color: colors.muted }}>{topic.locked ? m.topicLocked : m.topicRestricted}</Text>
+          {deletedThread ? <Text style={{ color: colors.muted }}>{m.deletedThread}</Text> : topic.blocked ? <Text style={{ color: colors.muted }}>{topic.locked ? m.topicLocked : m.topicRestricted}</Text>
             : topic.post && <TextInput accessibilityLabel={m.topicTitle} placeholder={m.topicTitle} value={topicTitle} editable={canSend && !busy}
               onChangeText={value => { draftVersion.current++; setTopicTitle(previous => contract.editPartnerNetworkTopicTitle(previous, value)); }}
               style={[styles.input, { color: colors.ink, borderColor: colors.border }]} />}
