@@ -127,6 +127,7 @@ import { buildMobileMessageDeepLink, buildMobileTaskDeepLink, parseMobileNativeI
 import { awaitMobileMarkdownResourceRead, MobileMarkdownResourceReader, type MobileMarkdownResourceContext, type MobileMarkdownResourceDescriptor } from "./mobile-markdown-resources";
 import { normalizeMobileFileText } from "./mobile-file-text-source";
 import { mobileTextDocument, mobileTextInlineLimit } from "./mobile-text-pages";
+import { mobileBlobSha256 } from "./mobile-blob-digest";
 import { MobileFileHtmlReader, type MobileFileHtmlContext, type MobileFileHtmlDescriptor } from "./mobile-file-html-reader";
 import { isMobileHtmlDocumentPath, mobileFileHtmlComplete } from "./mobile-file-html";
 import { HtmlResourceBudgetError } from "./mobile-file-html-resources";
@@ -21494,14 +21495,15 @@ export class MobileClient {
           }
           const download = await this.network.downloadBlob(context.credential, file.blob, signal);
           signal.throwIfAborted();
-          bytes = download.bytes;
+          bytes = new Uint8Array(download.bytes);
           if (normalizeMediaType(download.mediaType) !== mediaType || !prefix.every((byte, i) => byte === bytes[i])) {
             throw new Error("The Workspace text prefix changed before paging.");
           }
         } else bytes = prefix;
-        if (!owner.revision || BigInt(bytes.length) !== revision.byteSize || bytesToHex(sha256(bytes)) !== owner.revision.sha256Hex) {
+        if (!owner.revision || BigInt(bytes.length) !== revision.byteSize || await mobileBlobSha256(bytes) !== owner.revision.sha256Hex) {
           throw new Error("The complete Workspace text bytes changed.");
         }
+        signal.throwIfAborted();
         return { ...base, kind: "text", workspaceEntry: owner, revisionKey: workspaceEntryRevisionKey(owner.revision),
           languageId: text.languageId, startByte: 0n, ...await mobileTextDocument(bytes, signal, base.fileName) };
       }

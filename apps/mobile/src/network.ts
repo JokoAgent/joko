@@ -19,6 +19,7 @@ import type { MobileProviderSharingApi } from "./mobile-provider-sharing";
 import type { MobileTaskModelGroupCatalog, MobileTaskModelGroupChoice, MobileTaskModelGroupMedia } from "./mobile-task-model-groups";
 import { readSessionArchivePreview, type SessionArchivePreview } from "@joko/contracts";
 import { mobileMediaByteCache } from "./mobile-media-byte-cache";
+import { mobileBlobSha256 } from "./mobile-blob-digest";
 import { readMobileExtensionMainViewResource } from "./mobile-extension-main-view-resource";
 import { projectMobileExtensionPackagePreview, type MobileExtensionPackagePreview } from "./mobile-extension-packages";
 import { EXTENSION_MAIN_VIEW_KEEPALIVE_HEADER, ExtensionOAuthService, ExtensionNetworkService, type CredentialUploadTicket } from "@joko/contracts";
@@ -1240,7 +1241,7 @@ export async function downloadVerifiedBlob(
   ticket: BlobTransferTicket | undefined,
   signal?: AbortSignal,
   fetcher?: typeof fetch,
-  digestBytes: (bytes: Uint8Array) => Promise<string> = sha256Hex
+  digestBytes: (bytes: Uint8Array) => Promise<string> = mobileBlobSha256
 ): Promise<VerifiedBlobDownload> {
   signal?.throwIfAborted();
   assertDownloadBlob(blob);
@@ -1530,12 +1531,6 @@ async function uploadNativeBlobFile(
     lifetime.abort();
     close();
   }
-}
-
-async function sha256Hex(bytes: Uint8Array): Promise<string> {
-  const { CryptoDigestAlgorithm, digest } = await import("expo-crypto");
-  const value = new Uint8Array(await digest(CryptoDigestAlgorithm.SHA256, Uint8Array.from(bytes)));
-  return [...value].map((byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
 async function collectStablePages<T, Page extends {
@@ -2583,7 +2578,7 @@ export const mobileNetwork: MobileNetwork = {
     const partner = projectMobilePartnerProfileUpdate(partnerId, expectedRevision, response);
     if (typeof draft.avatar === "string" ? partner.avatar !== draft.avatar
       : "base64" in draft.avatar && (typeof partner.avatar === "string"
-        || partner.avatar.sha256 !== await sha256Hex(base64Decode(draft.avatar.base64)))) {
+        || partner.avatar.sha256 !== await mobileBlobSha256(base64Decode(draft.avatar.base64)))) {
       throw new Error("The Partner avatar update could not be confirmed.");
     }
     signal?.throwIfAborted();
@@ -2610,7 +2605,7 @@ export const mobileNetwork: MobileNetwork = {
     signal?.throwIfAborted();
     if (!response.image || response.image.sha256 !== image.sha256 || response.image.mimeType !== image.mimeType
       || response.image.byteLength !== BigInt(image.byteLength) || response.content.length !== image.byteLength
-      || await sha256Hex(response.content) !== image.sha256) throw new Error("The Partner image response could not be verified.");
+      || await mobileBlobSha256(response.content) !== image.sha256) throw new Error("The Partner image response could not be verified.");
     signal?.throwIfAborted();
     return `data:${image.mimeType};base64,${base64Encode(response.content)}`;
   },

@@ -4,12 +4,13 @@ import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex } from "@noble/hashes/utils.js";
 import type { MobileConnectionProfile } from "./connection-storage";
 import type { VerifiedBlobDownload } from "./network";
+import { mobileBlobSha256 } from "./mobile-blob-digest";
 
 export interface MobileMediaCacheFile { readonly name: string; readonly byteSize: number; readonly modifiedAt: number }
 export interface MobileMediaCacheDriver {
   list(): Promise<readonly MobileMediaCacheFile[]>;
   read(name: string, maximumBytes: number): Promise<Uint8Array | undefined>;
-  write(name: string, bytes: Uint8Array, assertCurrent: () => void): Promise<void>;
+  write(name: string, bytes: Uint8Array, assertCurrent: () => void, expectedSha256: string): Promise<void>;
   remove(name: string): Promise<void>;
 }
 
@@ -30,15 +31,20 @@ export class MobileMediaByteCache {
 
   async get(owner: MobileConnectionProfile, blob: BlobRef, assertCurrent: () => void): Promise<VerifiedBlobDownload | undefined> {
     const name = fileName(owner, blob, "bytes");
-    return this.#read(owner.profileId, name, assertCurrent, (bytes) => {
-      assertBlobBytes(blob, bytes);
-      return { bytes, mediaType: blob.mediaType };
+    const { byteSize, sha256Hex, mediaType } = blob;
+    return this.#read(owner.profileId, name, assertCurrent, async (bytes) => {
+      if (BigInt(bytes.length) !== byteSize || await mobileBlobSha256(bytes) !== sha256Hex) {
+        throw new Error("The local media bytes do not match their canonical source.");
+      }
+      return { bytes, mediaType };
     });
   }
 
   async put(owner: MobileConnectionProfile, blob: BlobRef, bytes: Uint8Array, assertCurrent: () => void): Promise<void> {
-    assertBlobBytes(blob, bytes);
-    return this.#write(owner.profileId, fileName(owner, blob, "bytes"), bytes, assertCurrent);
+    if (BigInt(bytes.length) !== blob.byteSize || bytes.length > maximumRecordBytes) {
+      throw new Error("The local media bytes do not match their canonical source.");
+    }
+    return this.#write(owner.profileId, fileName(owner, blob, "bytes"), bytes, assertCurrent, blob.sha256Hex);
   }
 
   async getThumbnail(owner: MobileConnectionProfile, blob: BlobRef, edge: 256 | 1024, assertCurrent: () => void): Promise<ImageThumbnail | undefined> {
@@ -65,7 +71,7 @@ export class MobileMediaByteCache {
     });
   }
 
-  #read<T>(profileId: string, name: string, assertCurrent: () => void, decode: (bytes: Uint8Array) => T): Promise<T | undefined> {
+  #read<T>(profileId: string, name: string, assertCurrent: () => void, decode: (bytes: Uint8Array) => T | Promise<T>): Promise<T | undefined> {
     const current = this.#guard(profileId, assertCurrent);
     return this.#ordered(async () => {
       current();
@@ -74,18 +80,22 @@ export class MobileMediaByteCache {
       const bytes = await this.driver.read(name, maximumRecordBytes); current();
       if (!bytes) return undefined;
       let result: T;
-      try { result = decode(bytes); }
-      catch { await this.driver.remove(name); current(); return undefined; }
+      try { result = await decode(bytes); }
+      catch { current(); await this.driver.remove(name); current(); return undefined; }
       current(); this.#access.set(name, this.now()); return result;
     });
   }
 
-  #write(profileId: string, name: string, bytes: Uint8Array, assertCurrent: () => void): Promise<void> {
+  #write(profileId: string, name: string, bytes: Uint8Array, assertCurrent: () => void, expectedSha256?: string): Promise<void> {
     const current = this.#guard(profileId, assertCurrent);
     // A private copy prevents a caller from changing bytes while the write waits for other cache work.
-    const copy = bytes.slice();
+    const copy = new Uint8Array(bytes);
     return this.#ordered(async () => {
       current(); if (copy.length > maximumRecordBytes) return;
+      const actual = await mobileBlobSha256(copy); current();
+      if (expectedSha256 !== undefined && actual !== expectedSha256) {
+        throw new Error("The local media bytes do not match their canonical source.");
+      }
       const files = await this.#prune(); current();
       const existing = files.find((file) => file.name === name);
       if (existing) { await this.driver.remove(name); current(); }
@@ -96,7 +106,7 @@ export class MobileMediaByteCache {
         const oldest = others.shift(); if (!oldest) return;
         await this.driver.remove(oldest.name); this.#access.delete(oldest.name); total -= oldest.byteSize; current();
       }
-      try { await this.driver.write(name, copy, current); current(); this.#access.set(name, this.now()); }
+      try { await this.driver.write(name, copy, current, actual); current(); this.#access.set(name, this.now()); }
       catch (error) { await this.driver.remove(name).catch(() => undefined); throw error; }
     });
   }
@@ -140,11 +150,6 @@ function fileName(owner: MobileConnectionProfile, blob: BlobRef, kind: "bytes" |
     blob.blobId, blob.sha256Hex, blob.byteSize.toString(), blob.mediaType, blob.fileName, edge];
   return profilePrefix(owner.profileId) + digest(new TextEncoder().encode(JSON.stringify(source))) + "." + kind;
 }
-function assertBlobBytes(blob: BlobRef, bytes: Uint8Array): void {
-  if (BigInt(bytes.length) !== blob.byteSize || bytes.length > maximumRecordBytes || digest(bytes) !== blob.sha256Hex) {
-    throw new Error("The local media bytes do not match their canonical source.");
-  }
-}
 function assertThumbnail(value: ImageThumbnail, edge: number): void {
   if (value.mediaType !== "image/webp" || !value.data.length || value.data.length > 700 * 1024
     || digest(value.data) !== value.sha256Hex || value.widthPixels < 1 || value.heightPixels < 1
@@ -175,14 +180,15 @@ export const expoMobileMediaCacheDriver: MobileMediaCacheDriver = {
     if (file.size > maximumBytes) return undefined;
     const bytes = await file.bytes(); if (bytes.length > maximumBytes) throw new Error("The local media cache grew during reading."); return bytes;
   },
-  async write(name, bytes, assertCurrent) {
+  async write(name, bytes, assertCurrent, expectedSha256) {
     assertName(name); const { File } = await import("expo-file-system"); const root = await directory(); assertCurrent();
     root.create({ intermediates: true, idempotent: true }); const stageName = name + ".tmp";
     const stage = new File(root, stageName), destination = new File(root, name);
     try {
       assertCurrent(); stage.create({ overwrite: true }); stage.write(bytes);
       const written = await stage.bytes(); assertCurrent();
-      if (written.length !== bytes.length || digest(written) !== digest(bytes)) throw new Error("The local media cache write failed verification.");
+      if (written.length !== bytes.length || await mobileBlobSha256(written) !== expectedSha256) throw new Error("The local media cache write failed verification.");
+      assertCurrent();
       if (destination.exists) throw new Error("The local media destination is already in use.");
       assertCurrent(); stage.moveSync(destination); assertCurrent();
     } catch (error) { if (destination.exists) destination.delete(); throw error; }

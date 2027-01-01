@@ -2283,6 +2283,14 @@ describe("ordinary Mobile turn stop", () => {
 });
 
 const clients: MobileClient[] = [];
+vi.mock("expo-crypto", () => ({
+  CryptoDigestAlgorithm: { SHA256: "SHA-256" },
+  randomUUID: () => randomUUID(),
+  digest: vi.fn(async (algorithm: string, bytes: Uint8Array) => {
+    if (algorithm !== "SHA-256" || !(bytes instanceof Uint8Array)) throw new Error("Expected a native SHA-256 byte input.");
+    return new Uint8Array(createHash("sha256").update(bytes).digest()).buffer;
+  })
+}));
 vi.mock('@joko/connection-transport/entries', async original => {
   const entries = await original<typeof import('@joko/connection-transport/entries')>();
   return { ...entries, prepareSelectedConnectionEntry: vi.fn(entries.prepareSelectedConnectionEntry),
@@ -19610,7 +19618,7 @@ describe("native current-task Files ownership", () => {
     expect(app.filesHtmlResourceOwnerKey(preview)).toBeUndefined(); expect(network.submit).not.toHaveBeenCalled();
   });
 
-  it("opens a paged Workspace HTML through its original owner and withdraws pending access on permission loss", async () => {
+  it.each(["entry", "pager"])("opens a paged Workspace HTML through its original owner and withdraws pending access on permission loss via %s", async route => {
     const rootBytes = new TextEncoder().encode("<!--" + "x".repeat(2_100_000) + "--><h1>Root</h1>");
     const script = new TextEncoder().encode('document.title="local"');
     const file = (path: string, bytes: Uint8Array, mediaType: string) => {
@@ -19642,7 +19650,20 @@ describe("native current-task Files ownership", () => {
     try {
       const app = client(network, memoryStorage(credential).storage);
       await app.start(); await app.openFiles(); await app.openFilesDirectory("docs");
-      await app.previewWorkspaceEntry(app.state.files.entries.find(entry => entry.relativePath === page.entry.relativePath)!);
+      const { digest: native } = await import("expo-crypto");
+      vi.mocked(native).mockClear();
+      const entry = app.state.files.entries.find(entry => entry.relativePath === page.entry.relativePath)!;
+      const corrupted = rootBytes.slice();
+      corrupted[corrupted.length - 1] = 0;
+      vi.mocked(network.downloadBlob).mockResolvedValueOnce({ mediaType: page.blob.mediaType, bytes: corrupted });
+      await app.openFilesPreviewPager({ kind: "workspace-entry", entry });
+      expect(app.state.files.preview).toMatchObject({ kind: "error", reason: "The complete Workspace text bytes changed." });
+      expect(startup).not.toHaveBeenCalled();
+      app.closeFilesPreview();
+      if (route === "entry") await app.previewWorkspaceEntry(entry);
+      else await app.openFilesPreviewPager({ kind: "workspace-entry", entry });
+      expect(vi.mocked(native).mock.calls.filter(([algorithm, bytes]) =>
+        algorithm === "SHA-256" && bytes.byteLength === rootBytes.length)).toHaveLength(2);
       const preview = app.state.files.preview;
       if (preview?.kind !== "text" || !preview.pages) throw new Error("HTML pages unavailable.");
       const controller = new AbortController();

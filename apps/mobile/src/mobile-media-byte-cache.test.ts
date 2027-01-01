@@ -4,8 +4,17 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { create } from "@bufbuild/protobuf";
 import { BlobRefSchema, ImageThumbnailSchema } from "@joko/contracts";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { MobileMediaByteCache, type MobileMediaCacheDriver } from "./mobile-media-byte-cache";
+import { mobileBlobSha256 } from "./mobile-blob-digest";
+
+vi.mock("expo-crypto", () => ({
+  CryptoDigestAlgorithm: { SHA256: "SHA-256" },
+  digest: async (algorithm: string, input: Uint8Array) => {
+    if (algorithm !== "SHA-256" || !(input instanceof Uint8Array)) throw new Error("Expected a native SHA-256 byte input.");
+    return new Uint8Array(createHash("sha256").update(input).digest()).buffer;
+  }
+}));
 
 const roots: string[] = [];
 afterEach(async () => {
@@ -39,6 +48,32 @@ async function fixture() {
 }
 
 describe("local media byte cache", () => {
+  it("verifies the exact large view before publishing, including late mutation and revocation during native verification", async () => {
+    const files = await fixture(), cache = new MobileMediaByteCache(files.driver);
+    const buffer = Buffer.alloc(2_100_156, 7), bytes = buffer.subarray(1, -1);
+    const { blob } = source(bytes);
+    const snapshot = mobileBlobSha256(bytes);
+    const write = cache.put(owner, blob, bytes, current);
+    buffer.fill(9);
+    await expect(snapshot).resolves.toBe(blob.sha256Hex);
+    await write;
+    const read = await cache.get(owner, blob, current);
+    expect(digest(read!.bytes)).toBe(blob.sha256Hex);
+    const native = vi.spyOn(await import("expo-crypto"), "digest");
+    let cleared!: Promise<void>;
+    native.mockImplementationOnce(async () => {
+      cleared = cache.clear(owner.profileId);
+      return new Uint8Array(Buffer.from(blob.sha256Hex, "hex")).buffer;
+    });
+    const publish = vi.spyOn(files.driver, "write");
+    await expect(cache.put(owner, blob, read!.bytes, current)).rejects.toThrow(/cleared/u);
+    expect(native).toHaveBeenCalledOnce();
+    native.mockRestore();
+    expect(publish).not.toHaveBeenCalled();
+    await cleared;
+    expect(await files.driver.list()).toEqual([]);
+  });
+
   it("restores verified bytes after restart, isolates every owner and source version, and removes corrupt copies", async () => {
     const files = await fixture(), value = source(); const cache = new MobileMediaByteCache(files.driver);
     await cache.put(owner, value.blob, value.bytes, current);
