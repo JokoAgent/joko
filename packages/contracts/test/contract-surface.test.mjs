@@ -2099,7 +2099,7 @@ test("personal mentions require one continuous visible interval and retain an ex
   assert.deepEqual(reads[0], reads[1]);
   assert.deepEqual(reads.map(read => read.seenMentions.length), [100, 100, 1]);
   assert.notEqual(reads[1].operationId, reads[2].operationId);
-  assert.ok(reads.every(read => read.action === "mark-mentions-read" && !read.throughSequence && !read.seenFailures.length));
+  assert.ok(reads.every(read => read.action === "mark-mentions-read" && !read.throughSequence && !read.threadRootId));
   assert.equal(inbox.readFailed, false);
   assert.equal(inbox.items.length, 0);
   await inbox.show(room, true);

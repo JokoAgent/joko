@@ -1,29 +1,6 @@
-import { create } from "@bufbuild/protobuf";
-import { isPartnerNetworkFailureCode, PartnerNetworkFailurePointerSchema, type PartnerNetworkFailurePointer } from "@joko/contracts";
-import { NETWORK_ASSISTANT_ID, networkReplyThread, networkHash, networkIdentity, PartnerNetworkStoreError, type PartnerNetworkStore, type NetworkExecution } from "@joko/store";
+import { isPartnerNetworkFailureCode } from "@joko/contracts";
+import { NETWORK_ASSISTANT_ID, networkIdentity, PartnerNetworkStoreError, type PartnerNetworkStore, type NetworkExecution } from "@joko/store";
 import { partnerNetworkRuntimeFailureCode } from "./partner-network-failure.js";
-
-export function networkFailureReadKey(row: PartnerNetworkFailurePointer): string {
-  return networkHash([row.executionId, row.lease.toString(), row.sourceMessageId, row.threadRootId]);
-}
-
-export function pendingNetworkFailures(storage: PartnerNetworkStore, roomId: string, actorId: string) {
-  const reader = storage.failureReader(roomId, actorId);
-  const latest = storage.executions(roomId).filter(job => (job.failedAt ?? 0) > reader.baseline
-    && (job.status === "failed" || job.status === "unknown"))
-    .sort((a, b) => a.failedAt! - b.failedAt! || a.id.localeCompare(b.id)).slice(-50);
-  if (!latest.length) return [];
-  const current = new Map(readCurrentPartnerNetworkFailures(storage, roomId, actorId, latest.map(job => job.sourceMessageId)).map(job => [job.id, job]));
-  return latest.flatMap(({ id }) => {
-    const job = current.get(id);
-    if (!job) return [];
-    const row = create(PartnerNetworkFailurePointerSchema, {
-      executionId: job.id, lease: BigInt(job.lease), sourceMessageId: job.sourceMessageId,
-      threadRootId: networkReplyThread(storage.message(roomId, job.sourceMessageId)), actorId: job.actorId, failureCode: job.failureCode
-    });
-    return reader.dismissed.includes(networkFailureReadKey(row)) ? [] : [row];
-  });
-}
 
 /** A bounded source selection, independent of the latest message/execution page.
  * Every pointer is read from the room authority at query time. */

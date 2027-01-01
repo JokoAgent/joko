@@ -33,7 +33,7 @@ import { readPartnerNetworkAttachmentBytes } from "../partner-network-media.js";
 import { NetworkPlanCard, NetworkPlanFollowUp, NetworkProjectSetting } from "./PartnerNetworkPlan.js";
 import { NetworkOwnerControls } from "./PartnerNetworkOwnerControls.js";
 import { readNetworkDraft, writeNetworkDraft, type NetworkComposerDraft } from "../partner-network-drafts.js";
-import { usePartnerNetworkFailures, useVisiblePartnerFailures } from "../use-partner-network-failures.js";
+import { usePartnerNetworkFailures } from "../use-partner-network-failures.js";
 import { observePartnerTimelineExposure, partnerTimelineExposed } from "../partner-group-visibility.js";
 import { PartnerGroupAvatar, PartnerGroupAvatarSettings } from "./PartnerGroupAvatar.js";
 import "./partner-network.css";
@@ -349,13 +349,12 @@ function NetworkWorkspace(props: NetworkConversationProps): JSX.Element {
     ? { messageId: destination.messageId, threadRootId: destination.threadRootId, sequence: BigInt(destination.sequence) }
     : undefined, [destination, state.connectionGeneration, state.activeProfile?.id, state.connectionState]);
   const [thread, setThread] = useState(position?.threadRootId ?? ""), [focusId, setFocusId] = useState<string>(), [width, setWidth] = useState(50), layout = useRef<HTMLDivElement>(null), drag = useRef<{ start: number; width: number } | undefined>(undefined);
-  const [focusFailure, setFocusFailure] = useState<wire.PartnerNetworkFailurePointer>();
   const [mention, setMention] = useState<wire.NetworkMessagePosition | undefined>(position);
-  const open = (id: string, messageId?: string, failure?: wire.PartnerNetworkFailurePointer, focus?: wire.NetworkMessagePosition) => {
+  const open = (id: string, messageId?: string, focus?: wire.NetworkMessagePosition) => {
     setMention(focus && { ...focus });
-    setThread(id); setFocusId(messageId); setFocusFailure(failure);
+    setThread(id); setFocusId(messageId);
   };
-  useEffect(() => { if (position) open(position.threadRootId, undefined, undefined, position); }, [position]);
+  useEffect(() => { if (position) open(position.threadRootId, undefined, position); }, [position]);
   useEffect(() => {
     const move = (event: PointerEvent) => { if (drag.current && layout.current) setWidth(Math.max(25, Math.min(75, drag.current.width + (drag.current.start - event.clientX) / layout.current.clientWidth * 100))); };
     const end = () => { drag.current = undefined; };
@@ -378,7 +377,7 @@ function NetworkWorkspace(props: NetworkConversationProps): JSX.Element {
     {thread && <><div className="partner-network-thread-resize" role="separator" aria-label={props.m.resizeThread} aria-orientation="vertical" aria-valuemin={25} aria-valuemax={75} aria-valuenow={Math.round(width)} tabIndex={0}
       onPointerDown={event => { event.preventDefault(); drag.current = { start: event.clientX, width }; }} onDoubleClick={() => setWidth(50)}
       onKeyDown={event => { if (["ArrowLeft", "ArrowRight", "Home"].includes(event.key)) { event.preventDefault(); setWidth(value => event.key === "Home" ? 50 : Math.max(25, Math.min(75, value + (event.key === "ArrowLeft" ? 5 : -5)))); } }} />
-      <div className="partner-network-thread" style={{ flexBasis: `${width}%` }}><NetworkConversation key={thread} {...props} thread={thread} openThread={thread} focusId={focusId} focusFailure={focusFailure} focusMention={mention} setThread={open} denyAccess={denyAccess} /></div></>}
+      <div className="partner-network-thread" style={{ flexBasis: `${width}%` }}><NetworkConversation key={thread} {...props} thread={thread} openThread={thread} focusId={focusId} focusMention={mention} setThread={open} denyAccess={denyAccess} /></div></>}
   </div>;
 }
 // A narrow thread hides its mounted parent with display:none. Zero scroll
@@ -388,11 +387,11 @@ function hasTimelineViewport(element: HTMLElement | null): element is HTMLElemen
 }
 
 interface Pending extends wire.PartnerNetworkOutboxEntry { readonly status: "queued" | "sending" | "failed" }
-function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, thread, openThread, focusId, focusFailure, focusMention, setThread, denyAccess }: NetworkConversationProps & {
+function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, thread, openThread, focusId, focusMention, setThread, denyAccess }: NetworkConversationProps & {
   denyAccess(): void;
-  thread: string; openThread: string; focusId?: string; focusFailure?: wire.PartnerNetworkFailurePointer;
+  thread: string; openThread: string; focusId?: string;
   focusMention?: wire.NetworkMessagePosition;
-  setThread(id: string, messageId?: string, failure?: wire.PartnerNetworkFailurePointer, focus?: wire.NetworkMessagePosition): void;
+  setThread(id: string, messageId?: string, focus?: wire.NetworkMessagePosition): void;
 }) {
   const draftScope = JSON.stringify([controller.state.activeProfile?.serverId, controller.state.activeProfile?.id, controller.state.activeProfile?.deviceId, target.roomId, target.joinId]), initialDraft = useMemo(() => readNetworkDraft(draftScope, thread), []);
   const [localTasks, setLocalTasks] = useState<wire.PartnerNetworkLocalTask[]>([]);
@@ -423,7 +422,6 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
     (key, update) => withLocalReceiptLock(window, key, update)), []);
   const lifetime = useRef(new AbortController()), list = useRef<HTMLDivElement>(null), requestTail = useRef(Promise.resolve()), attempt = useRef<wire.SendPartnerNetworkRequest | undefined>(undefined);
   const pendingActions = useRef(new Set<string>());
-  const [failureList, setFailureList] = useState(false);
   const deletedThread = !!thread && messages.some(row => row.id === thread && row.deleted);
   const room = snapshot?.room, self = room?.members.find(member => member.id === room.selfId), allowed = room?.state === "active" && self?.state === "joined" && !deletedThread;
   const pollingStopped = room?.state === "dissolved" || room?.state === "archived";
@@ -529,6 +527,17 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
     if (next) applyMention(next);
   };
   const planCopy = wire.partnerGroupMessages(controller.state.effectiveLocale), planAttempt = useRef<{ fingerprint: string; request: wire.PlanPartnerNetworkRequest } | undefined>(undefined);
+  const retryDecision = async (job: wire.PartnerNetworkFailureView) => {
+    const signal = lifetime.current.signal;
+    if (busy || !allowed || signal.aborted) return;
+    setBusy(true);
+    try {
+      await api.planPartnerNetwork({ ...target, operationId: `plan-retry:${job.id}:${job.lease}`,
+        action: "retry-decision", sourceMessageId: job.sourceMessageId, decisionExecutionId: job.id, decisionLease: job.lease }, { signal });
+      if (!signal.aborted) await read();
+    } catch (reason) { if (!signal.aborted) setError(errorText(reason, m)); }
+    finally { if (!signal.aborted) setBusy(false); }
+  };
   const actPlan = async (action: string, plan: wire.PartnerNetworkPlan, position = 0, actorId = "") => {
     if (busy || !allowed) return; const fingerprint = JSON.stringify([action, plan.id, plan.revision.toString(), position, actorId]);
     if (!planAttempt.current) planAttempt.current = { fingerprint, request: create(wire.PlanPartnerNetworkRequestSchema, { ...target, operationId: randomUuid(), action, planId: plan.id, expectedRevision: plan.revision, position, actorId }) };
@@ -539,10 +548,9 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
     } catch (reason) { if (!lifetime.current.signal.aborted) { if (wire.partnerMutationWasRejected(reason)) planAttempt.current = undefined; setError(errorText(reason, m)); } } finally { if (!lifetime.current.signal.aborted) setBusy(false); }
   };
   const activeRead = useRef<{ signal: AbortSignal } | undefined>(undefined), lastRead = useRef(new Map<string, bigint>());
-  const failureReads = useMemo(() => new wire.PartnerFailureReads(), [api, target.roomId, target.joinId]);
   const [dismissedThreads, setDismissedThreads] = useState(0n), [threadList, setThreadList] = useState(false);
   const followAttempt = useRef<{ id: string; following: boolean; through: bigint } | undefined>(undefined);
-  const following = useRef(!focusId && !focusFailure), olderAnchor = useRef<{ top: number; height: number } | undefined>(undefined), openedRead = useRef<bigint | undefined>(undefined);
+  const following = useRef(!focusId), olderAnchor = useRef<{ top: number; height: number } | undefined>(undefined), openedRead = useRef<bigint | undefined>(undefined);
   const unreadEntry = useRef<string | undefined>(undefined), positionEntry = useRef(false);
   const loadedBefore = useRef<bigint[]>([]);
   const reading = useRef<wire.PartnerNetworkReadingWindow | undefined>(undefined);
@@ -553,14 +561,13 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
       const beforeSequence = older ? (thread ? messages.find(message => message.threadRootId === thread)?.sequence : messages[0]?.sequence) : undefined;
       if (older && list.current) { following.current = false; olderAnchor.current = { top: list.current.scrollTop, height: list.current.scrollHeight }; }
       const result = await wire.readPartnerNetworkWindow(page => api.getPartnerNetwork({ ...target, threadRootId: thread, ...page }, { signal }),
-        reading.current, move, !thread && !focusFailure && !focusId, beforeSequence, thread);
+        reading.current, move, !thread && !focusId, beforeSequence, thread);
       if (signal.aborted || activeRead.current !== flight || !result.snapshot?.room) return;
       if (result.snapshot.room.availability === "denied") return denyAccess();
       const pages = older || move === "latest" ? [] : await Promise.all(loadedBefore.current.map(before => api.getPartnerNetwork({ ...target, threadRootId: thread, beforeSequence: before }, { signal })));
       if (signal.aborted || activeRead.current !== flight) return;
       if (pages.some(page => page.snapshot?.room?.availability === "denied")) return denyAccess();
-      if (failureReads.supersedes(result.snapshot.room)) return;
-      if (!reading.current && !thread && !focusFailure && !focusId) {
+      if (!reading.current && !thread && !focusId) {
         unreadEntry.current = wire.partnerNetworkUnreadEntry(result.snapshot);
         positionEntry.current = !!unreadEntry.current;
         if (positionEntry.current) following.current = false;
@@ -905,16 +912,6 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
     catch (reason) { if (!lifetime.current.signal.aborted) setError(errorText(reason, m)); } finally { if (!lifetime.current.signal.aborted) setBusy(false); }
   };
   const interestingThreads = snapshot?.threads.filter(value => value.rootId !== openThread && value.unreadCount > 0n && (value.mentioned || value.following)) ?? [];
-  const alerts = !shareMode && !pollingStopped ? (room?.pendingFailures ?? []).filter(row =>
-    thread ? row.threadRootId === thread : !openThread || row.threadRootId !== openThread) : [];
-  const failureListVisible = failureList && alerts.length > 0 && !settings && !threadList;
-  useEffect(() => { if (!failureListVisible) setFailureList(false); }, [failureListVisible]);
-  const locale = controller.state.effectiveLocale;
-  const singleFailure = alerts.length === 1 ? alerts[0] : undefined;
-  const singleEntry = singleFailure ? wire.partnerFailureEntry(singleFailure, room, locale, failures.bySource) : undefined;
-  const failureLabel = wire.partnerFailureLabel(alerts.length, locale, singleEntry && {
-    actor: singleEntry.actor, scope: singleFailure?.threadRootId ? singleEntry.scope : undefined
-  });
   const [, updateReaders] = useState(0);
   const readers = useMemo(() => new wire.PartnerMessageReaders(api, lifetime.current.signal, () => updateReaders(n => n + 1)),
     [api, draftScope, thread]);
@@ -938,11 +935,11 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
   useLayoutEffect(() => {
     if (hintScope && room) void inbox.syncHints(room, snapshot?.personalMentions);
   }, [inbox, hintScope, persistentHint, room, snapshot?.personalMentions]);
-  const hint = hintScope && !shareMode && !settings && !threadList && !failureListVisible && !inbox.open && !receiptMessage
+  const hint = hintScope && !shareMode && !settings && !threadList && !inbox.open && !receiptMessage
     ? inbox.hint(hintScope) : undefined;
   useEffect(() => {
     const timeline = list.current;
-    if (!room || !hasTimelineViewport(timeline) || settings || threadList || failureListVisible || inbox.open || receiptMessage || shareMode
+    if (!room || !hasTimelineViewport(timeline) || settings || threadList || inbox.open || receiptMessage || shareMode
       || !messages.some(row => row.unreadMention && row.threadRootId === thread)) return;
     const exposure = new wire.PartnerMentionExposure();
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -969,44 +966,7 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
     timeline.addEventListener("scroll", sample);
     const stop = observePartnerTimelineExposure(timeline, sample);
     return () => { clearTimeout(timer); sizes?.disconnect(); stop(); timeline.removeEventListener("scroll", sample); };
-  }, [inbox, inbox.open, receiptMessage, room, messages, thread, settings, threadList, failureListVisible, shareMode]);
-  const markFailures = async (rows: wire.PartnerNetworkFailurePointer[]) => {
-    const signal = lifetime.current.signal;
-    if (!room || signal.aborted) return;
-    const { seenFailures, release } = failureReads.begin(rows);
-    if (!seenFailures.length) return;
-    try {
-      const result = await api.managePartnerNetwork({ ...target, operationId: randomUuid(), action: "mark-failures-read", seenFailures }, { signal });
-      if (signal.aborted || result.room?.id !== room.id || result.room.selfId !== room.selfId || result.room.joinId !== room.joinId) return;
-      failureReads.confirm(result.room.revision);
-      setSnapshot(previous => previous?.room && !wire.olderPartnerRoom(result.room!, previous.room)
-        ? create(wire.PartnerNetworkSnapshotSchema, { ...previous, room: result.room }) : previous);
-    } catch (reason) { if (!signal.aborted) setError(errorText(reason, m)); }
-    finally { release(); }
-  };
-  useVisiblePartnerFailures(list, settings || threadList || failureListVisible || failures.error ? [] : wire.projectedPartnerFailures(alerts, thread, failures.bySource), items => void markFailures(items));
-  const [locate, setLocate] = useState<wire.PartnerNetworkFailurePointer | undefined>(focusFailure);
-  const jumpFailure = (row: wire.PartnerNetworkFailurePointer) => {
-    if (row.threadRootId !== thread) { setThread(row.threadRootId, undefined, row); return; }
-    following.current = false; setLocate(row);
-  };
-  useEffect(() => {
-    if (!locate || !snapshot) return;
-    if (!alerts.some(row => row.executionId === locate.executionId && row.lease === locate.lease)) { setLocate(undefined); return; }
-    const notice = [...list.current?.querySelectorAll<HTMLElement>("[data-network-execution-failure]") ?? []]
-      .find(node => node.dataset.networkExecutionFailure === locate.executionId && node.dataset.failureLease === String(locate.lease));
-    if (notice) {
-      notice.scrollIntoView?.({ block: "center", behavior: "auto" }); setLocate(undefined); return;
-    }
-    if (messages.some(row => row.id === locate.sourceMessageId)) return;
-    if (reading.current?.next !== undefined) {
-      if (!activeRead.current) void read(false, lifetime.current.signal, "next");
-      return;
-    }
-    const before = messages.find(row => row.threadRootId === thread)?.sequence;
-    if (!snapshot.hasMore || !before || loadedBefore.current.includes(before)) { setLocate(undefined); setError(m.sourceUnavailable); return; }
-    if (!activeRead.current) void read(true);
-  }, [locate, snapshot, messages, failures.bySource]);
+  }, [inbox, inbox.open, receiptMessage, room, messages, thread, settings, threadList, shareMode]);
   const newestUnread = interestingThreads.reduce((latest, value) => value.latestUnreadSequence > latest ? value.latestUnreadSequence : latest, 0n);
   const unreadStart = !thread ? messages.findIndex(message => !message.deleted && message.id === unreadEntry.current) : openedRead.current !== undefined ? messages.findIndex(message => message.threadRootId === thread
     && !message.deleted && message.kind !== "member-joined" && message.authorId !== room?.selfId && message.sequence > openedRead.current!) : -1;
@@ -1051,30 +1011,12 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
         {inbox.loading && <Spinner />}
         {!inbox.loading && !inbox.loadFailed && !inbox.items.length && <p>{m.noMentions}</p>}
         {inbox.items.map(item => <Button key={item.messageId} tone="ghost" onClick={() => {
-          inbox.close(); setThread(item.threadRootId, undefined, undefined, item);
+          inbox.close(); setThread(item.threadRootId, undefined, item);
         }}>{[item.unread && m.unread, item.authorName, item.threadRootId && m.mentionInThread, item.text].filter(Boolean).join(" · ")}</Button>)}
         {inbox.before !== undefined && <Button disabled={inbox.loading} onClick={() => void inbox.show(room, true, inbox.before)}>{m.moreMentions}</Button>}
       </div>
     </Modal>}
     {failures.error && !error && <p role="status">{m.unavailable}</p>}
-    {alerts.length > 0 && <div className="partner-network-failures" data-rendered-share-exclude="">
-      <Button tone="ghost" aria-haspopup={alerts.length > 1 ? "dialog" : undefined} onClick={() => {
-        if (singleFailure) jumpFailure(singleFailure);
-        else setFailureList(true);
-      }}>{failureLabel.locate}</Button>
-      <Button tone="ghost" onClick={() => void markFailures(alerts)}>{failureLabel.dismiss}</Button>
-    </div>}
-    {failureListVisible && <Modal open showClose closeLabel={m.close} title={failureLabel.title} onClose={() => setFailureList(false)}>
-      <div className="partner-group-form">
-        {alerts.map(row => {
-          const entry = wire.partnerFailureEntry(row, room, locale, failures.bySource);
-          return <Button key={`${row.executionId}:${row.lease}`} tone="ghost" onClick={() => { setFailureList(false); jumpFailure(row); }}>
-            {[entry.actor, entry.scope, entry.summary].filter(Boolean).join(" · ")}
-          </Button>;
-        })}
-        <Button tone="ghost" onClick={() => { setFailureList(false); void markFailures(alerts); }}>{failureLabel.dismiss}</Button>
-      </div>
-    </Modal>}
     {room?.state !== "active" && room && <p className="partner-group-error">{room.state === "archived" ? m.archived : m.dissolved}</p>}
     {!snapshot && !error && <Spinner />}
     <div className={`partner-group-timeline${shareMode ? " is-share-selecting" : ""}`} ref={list} data-timeline-session-id={timelineId} onScroll={() => {
@@ -1112,7 +1054,8 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
           inlineFiles.current.set(key, open);
           return () => { inlineFiles.current.delete(key); };
         }} api={api} target={target} attachment={attachment} m={m} t={t} owner={journal.scope} previewAllowed={allowed} download={() => { void download(attachment); }} />)}
-        <NetworkFailureNotice jobs={failures.bySource.get(message.id)} room={room} locale={controller.state.effectiveLocale} />
+          <NetworkFailureNotice jobs={failures.bySource.get(message.id)} room={room} locale={controller.state.effectiveLocale}
+            retry={message.authorId === room?.selfId && allowed ? retryDecision : undefined} busy={busy} />
         {message.threadPreview && !thread && <Button data-rendered-share-exclude="" tone="ghost" onClick={() => setThread(message.id)}>{message.threadPreview.replyCount.toString()} {m.replies} · {message.threadPreview.authorName}: {wire.groupOwnWords(message.threadPreview.text)}{snapshot?.readerStateSupported && snapshot.threads.find(value => value.rootId === message.id && value.unreadCount > 0n) && <span className="partner-network-thread-unread"> · {m.newReplies.replace("{count}", snapshot.threads.find(value => value.rootId === message.id)!.unreadCount.toString())}{snapshot.threads.find(value => value.rootId === message.id)?.mentioned ? ` · ${m.mentionedYou}` : ""}</span>}</Button>}
         {room && allowed && textEdit?.draft.id === message.id && <div data-rendered-share-exclude="">
           <label>{m.editMessage}<textarea autoFocus aria-label={m.editMessage} rows={3} maxLength={8000} disabled={busy}
@@ -1181,15 +1124,11 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
         </div></article>)}
       {snapshot?.executions.filter(job => ["queued", "running"].includes(job.status)).map(job => <p role="status" key={job.id}>{room?.assistantId === job.actorId ? "Joko" : room?.members.find(actor => actor.id === job.actorId)?.name} · {job.status === "queued" ? m.waiting : m.replying}</p>)}
       {room && snapshot?.plans.filter(plan => plan.status === "waiting").map(plan => <NetworkPlanFollowUp key={plan.id} plan={plan} room={room} locale={controller.state.effectiveLocale} busy={busy || !allowed} action={(...args) => { void actPlan(...args); }} />)}
-      {[...failures.bySource.values()].flat().filter(job => job.kind === "plan-decision").map(job => <Button key={job.id} disabled={!allowed || busy} onClick={() => {
-        setBusy(true); void api.planPartnerNetwork({ ...target, operationId: `plan-retry:${job.id}`, action: "retry-decision", sourceMessageId: job.sourceMessageId }, { signal: lifetime.current.signal })
-          .then(() => read()).catch(reason => { if (!lifetime.current.signal.aborted) setError(errorText(reason, m)); }).finally(() => { if (!lifetime.current.signal.aborted) setBusy(false); });
-      }}>{planCopy.planFailed} · {m.retry}</Button>)}
       {allowed && <NetworkOwnerControls api={api} target={{ ...target, threadRootId: thread }} controller={controller} t={t} />}
     </div></div>
     {hint && <div className="partner-mention-anchor">
       <div className="partner-mention-hint" onMouseDown={event => event.preventDefault()}>
-        <Button tone="ghost" onClick={() => setThread(hint.target.threadRootId, undefined, undefined, hint.target)}>
+        <Button tone="ghost" onClick={() => setThread(hint.target.threadRootId, undefined, hint.target)}>
           {m.mentionHint} · {hint.count}
         </Button>
         <IconButton label={m.dismissMentionHint} onClick={() => inbox.dismissHint()}>×</IconButton>
@@ -1251,13 +1190,17 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
       changeAvatar={(value, signal, actorId) => manage(actorId ? "member-avatar" : "group-avatar", actorId ?? "", "", undefined, { value, signal })} onClose={() => setSettings(false)} />}
   </section>;
 }
-function NetworkFailureNotice({ jobs, room, locale }: { jobs?: readonly wire.PartnerNetworkFailureView[]; room?: wire.PartnerNetworkRoom; locale: string }) {
+function NetworkFailureNotice({ jobs, room, locale, retry, busy }: { jobs?: readonly wire.PartnerNetworkFailureView[];
+  room?: wire.PartnerNetworkRoom; locale: string; busy?: boolean; retry?(job: wire.PartnerNetworkFailureView): void }) {
   return <>{jobs?.map(job => {
     const details = wire.partnerNetworkFailureDetails(job, room, locale);
     return <div data-rendered-share-exclude="" key={JSON.stringify([job.id, String(job.lease)])}>
       <p data-network-execution-failure={job.id} data-failure-lease={String(job.lease)} role="status" className="partner-group-error">
         {room?.members.find(actor => actor.id === job.actorId)?.name}: {wire.partnerNetworkFailureMessage(job.failureCode, locale)}</p>
       {details && <NetworkDiagnostic details={details} key={details.text} />}
+      {job.kind === "plan-decision" && retry && <Button disabled={busy} onClick={() => retry(job)}>
+        {wire.partnerGroupMessages(locale).planFailed} · {wire.partnerNetworkMessages(locale).retry}
+      </Button>}
     </div>;
   })}</>;
 }

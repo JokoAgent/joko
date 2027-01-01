@@ -45,6 +45,8 @@ message PlanPartnerNetworkRequest {
   uint32 position = 7;
   string actor_id = 8;
   string source_message_id = 9;
+  string decision_execution_id = 10;
+  uint64 decision_lease = 11;
 }
 message ConfigurePartnerNetworkProjectRequest {
   string room_id = 1;

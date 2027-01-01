@@ -56,14 +56,7 @@ export class PartnerNetworkHome {
         !/^[1-9][0-9]{0,19}$/u.test(grant.revision) || !/^[a-f0-9]{64}$/u.test(grant.digest) || !networkIdentity(grant.actorId))
         || new Set(row.grants.map((grant: HomeCompanionGrant) => grant.actorId)).size !== row.grants.length)) throw invalid();
       const room = fromJsonString(contract.PartnerNetworkRoomSchema, row.room);
-      if (row.status === "joined" && (room.availability === "denied" || room.availability === "unavailable") && room.pendingFailures.length) {
-        // Older refreshes changed only availability. Validate the original active
-        // snapshot before discarding pointers that now require a fresh read.
-        this.#validateRoom({ ...room, availability: "available" }, row);
-        row.room = toJsonString(contract.PartnerNetworkRoomSchema, { ...room, pendingFailures: [] });
-      } else {
-        this.#validateRoom(room, row);
-      }
+      this.#validateRoom(room, row);
       if (row.status === "requested" && (!row.approval || !row.application || this.#application(row).id !== row.id)) throw invalid();
       this.#joined.set(row.id, { ...row, status: row.status === "prepared" ? "unknown" : row.status });
     }
@@ -260,7 +253,7 @@ export class PartnerNetworkHome {
           if (row.status !== "joined" || row.room !== observed) continue;
           const room = fromJsonString(contract.PartnerNetworkRoomSchema, row.room);
           const rejected = error instanceof ConnectError && [Code.PermissionDenied, Code.Unauthenticated].includes(error.code);
-          row.room = toJsonString(contract.PartnerNetworkRoomSchema, { ...room, pendingFailures: [], availability: rejected ? "denied" : "unavailable" }); }
+          row.room = toJsonString(contract.PartnerNetworkRoomSchema, { ...room, availability: rejected ? "denied" : "unavailable" }); }
       }
     }));
     await this.#save(); this.#check(auth); return this.directory();
@@ -478,13 +471,6 @@ export class PartnerNetworkHome {
     if (room.avatarSha256 !== undefined && (!room.supportsGroupAvatar || !/^[a-f0-9]{64}$/u.test(room.avatarSha256))) throw invalid();
     if (room.members.some(actor => actor.avatarSha256 !== undefined && (!room.supportsMemberAvatar || room.state === "dissolved"
       || actor.state !== "joined" || !/^[a-f0-9]{64}$/u.test(actor.avatarSha256)))) throw invalid();
-    if (room.pendingFailures.length > 50 || new Set(room.pendingFailures.map(row => row.executionId)).size !== room.pendingFailures.length
-      || room.pendingFailures.length && (room.selfId !== row.memberId || room.availability !== "available" || room.state !== "active")) throw invalid();
-    for (const failure of room.pendingFailures) {
-      networkIdentity(failure.executionId); networkIdentity(failure.sourceMessageId);
-      if (failure.threadRootId) networkIdentity(failure.threadRootId);
-      if (failure.actorId !== undefined) networkIdentity(failure.actorId);
-    }
   }
   #single<T>(key: string, task: () => Promise<T>): Promise<T> {
     // Recheck each caller's authority and original inputs after the preceding operation settles.

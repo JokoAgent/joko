@@ -958,7 +958,7 @@ describe("Built-in conversation authority and execution", () => {
     f.host.settle(create(contract.SettlePartnerNetworkRequestSchema, { roomId, executionId: job.id, lease: job.lease,
       action: "fail", failureCode: "NETWORK_ERROR" }), actor.ownerId);
     const snapshot = await f.foreign.snapshot(create(contract.GetPartnerNetworkRequestSchema, { ...target, threadRootId: failed.id }), authority());
-    expect(snapshot.room?.pendingFailures).toMatchObject([{ sourceMessageId: failed.id, threadRootId: failed.id }]);
+    expect(snapshot.executions[0]?.sourceMessageId).toBe(failed.id);
     expect(snapshot.executions).toMatchObject([{ id: job.id, status: "failed" }]);
   });
 
@@ -2060,7 +2060,7 @@ describe("Built-in conversation authority and execution", () => {
     await f.manage("remove-partner", actor.id);
     expect((await f.owner.readPartnerNetworkFailures({ roomId: f.room.id, sourceMessageIds: [source.id] })).localDiagnostics).toEqual([]);
   });
-  it("keeps failure alerts separate from message reads and fences their actor, source and lease across replay", async () => {
+  it("keeps group history failures inline without reviving notification badges or overwriting message cursors", async () => {
     const f = await fixture(), actor = f.room.members.find(member => member.kind === "partner")!;
     f.store.setSetting("service", "partner-network.v1:host", `room:${f.room.id}`, { ...f.host.storage.get(f.room.id), singleSpeaker: false });
     const source = f.host.send(create(contract.SendPartnerNetworkRequestSchema,
@@ -2070,17 +2070,17 @@ describe("Built-in conversation authority and execution", () => {
     const readGuest = async () => (await f.foreign.snapshot(create(contract.GetPartnerNetworkRequestSchema, guest), authority())).room!;
     await f.foreign.manage(create(contract.ManagePartnerNetworkRequestSchema, { ...guest, action: "mark-read",
       operationId: "before-failure", throughSequence: source.sequence }), authority());
-    expect((await readGuest()).pendingFailures).toEqual([]);
+    expect(await readGuest()).toMatchObject({ readSequence: source.sequence, unread: false });
     f.host.settle(create(contract.SettlePartnerNetworkRequestSchema, { roomId: f.room.id, executionId: job.id, lease: job.lease,
       action: "fail", failureCode: "NETWORK_ERROR" }), actor.ownerId);
     const failed = await readGuest();
-    expect(failed.pendingFailures).toMatchObject([{ executionId: job.id, lease: job.lease, sourceMessageId: source.id,
-      threadRootId: "", actorId: actor.id, failureCode: "NETWORK_ERROR" }]);
-    expect(failed.unread).toBe(true);
+    expect(failed).toMatchObject({ readSequence: source.sequence, unread: false });
+    expect(failed.notifications?.alerts).toEqual([]);
+    expect(contract.partnerNetworkAttention(failed)).toBe(false);
     for (const [code, availability] of [[Code.Unavailable, "unavailable"], [Code.PermissionDenied, "denied"]] as const) {
       vi.spyOn(f.foreign, "snapshot").mockRejectedValueOnce(new ConnectError("Refresh failed", code));
       const [cached] = await f.foreign.refresh(authority());
-      expect(cached).toMatchObject({ availability, pendingFailures: [], members: code === Code.Unavailable ? failed.members : [] });
+      expect(cached).toMatchObject({ availability, members: code === Code.Unavailable ? failed.members : [] });
       const file = await readFile(join(f.foreignOptions.directory, "memberships.json"), "utf8");
       expect(file).not.toContain(job.id);
       const recovered = new PartnerNetworkHome(f.foreignOptions);
@@ -2088,25 +2088,16 @@ describe("Built-in conversation authority and execution", () => {
       try {
         expect(recovered.directory()).toEqual([cached]);
         const fresh = await recovered.snapshot(create(contract.GetPartnerNetworkRequestSchema, guest), authority());
-        expect(fresh.room?.pendingFailures).toEqual(failed.pendingFailures);
+        expect(fresh.room).toMatchObject({ unread: false, readSequence: source.sequence });
+        const current = await recovered.failures(create(contract.ReadPartnerNetworkFailuresRequestSchema,
+          { ...guest, sourceMessageIds: [source.id] }), authority());
+        expect(current.executions).toMatchObject([{ id: job.id, lease: job.lease, actorId: actor.id, sourceMessageId: source.id, failureCode: "NETWORK_ERROR" }]);
       } finally { await recovered.close(); }
-      expect((await readGuest()).pendingFailures).toEqual(failed.pendingFailures);
+      expect(await readGuest()).toMatchObject({ unread: false, readSequence: source.sequence });
     }
-    const dismiss = (operationId: string, patch: Partial<contract.PartnerNetworkFailurePointer> = {}) =>
-      f.foreign.manage(create(contract.ManagePartnerNetworkRequestSchema, { ...guest, action: "mark-failures-read", operationId,
-        seenFailures: [{ ...failed.pendingFailures[0]!, ...patch }] }), authority());
-    expect((await dismiss("wrong-lease", { lease: job.lease + 1n })).pendingFailures).toHaveLength(1);
-    expect((await dismiss("wrong-source", { sourceMessageId: "unrelated" })).pendingFailures).toHaveLength(1);
-    expect((await dismiss("seen", { actorId: "unrelated", failureCode: "RATE_LIMITED" })).pendingFailures).toEqual([]);
-    const replay = await dismiss("seen");
-    expect(replay.readSequence).toBe(source.sequence);
-    expect(replay.unread).toBe(false);
-    expect((await readGuest()).pendingFailures).toEqual([]);
-    expect((await f.owner.listPartnerNetwork({})).rooms.find(room => room.id === f.room.id)?.pendingFailures).toHaveLength(1);
-    const reopened = new PartnerNetworkHome(f.foreignOptions);
-    await reopened.initialize();
-    try { expect((await reopened.snapshot(create(contract.GetPartnerNetworkRequestSchema, guest), authority())).room?.pendingFailures).toEqual([]); }
-    finally { await reopened.close(); }
+    const owner = (await f.owner.listPartnerNetwork({})).rooms.find(room => room.id === f.room.id)!;
+    expect(owner.unread).toBe(false);
+    expect(contract.partnerNetworkAttention(owner)).toBe(false);
     const inline = await f.foreign.failures(create(contract.ReadPartnerNetworkFailuresRequestSchema,
       { ...guest, sourceMessageIds: [source.id] }), authority());
     expect(inline.executions.map(row => row.id)).toEqual([job.id]);
@@ -3179,7 +3170,7 @@ describe("Built-in conversation authority and execution", () => {
     expect((await read([root.id, thread.id])).executions).toEqual([]);
     const revised = await forward({ afterSequence: first.readingAfterSequence });
     expect(revised.messages.find(row => row.id === root.id)?.deleted).toBe(true);
-    expect(revised.room?.pendingFailures.some(row => row.sourceMessageId === root.id)).toBe(false);
+    expect((await read([root.id])).executions).toEqual([]);
     await f.foreign.manage(create(contract.ManagePartnerNetworkRequestSchema, { operationId: "reader-leave", roomId: f.room.id, joinId: f.joined.joinId, expectedRevision: BigInt(f.host.storage.get(f.room.id).revision), action: "leave" }), authority());
     await expect(read([sources[1]!.id])).rejects.toMatchObject({ code: Code.PermissionDenied });
   }, 20_000);
@@ -3199,7 +3190,17 @@ describe("Built-in conversation authority and execution", () => {
     const failedSource = f.host.send(create(contract.SendPartnerNetworkRequestSchema, { operationId: "decision-failure", roomId: f.room.id, text: "Try a new plan", forcePlan: true }), actor.ownerId), failed = claim();
     f.host.settle(create(contract.SettlePartnerNetworkRequestSchema, { roomId: f.room.id, executionId: failed.id, lease: failed.lease, action: "fail", failureCode: "MODEL_UNAVAILABLE" }), actor.ownerId);
     expect((await f.owner.readPartnerNetworkFailures({ roomId: f.room.id, sourceMessageIds: [failedSource.id] })).executions.map(job => job.id)).toEqual([failed.id]);
-    f.host.plan(create(contract.PlanPartnerNetworkRequestSchema, { operationId: "decision-retry", roomId: f.room.id, sourceMessageId: failedSource.id, action: "retry-decision" }), actor.ownerId);
+    const retry = { operationId: "decision-retry", roomId: f.room.id, sourceMessageId: failedSource.id, action: "retry-decision",
+      decisionExecutionId: failed.id, decisionLease: failed.lease };
+    for (const patch of [{ decisionExecutionId: second.id }, { decisionLease: failed.lease + 1n }, { sourceMessageId: "missing" }]) {
+      expect(() => f.host.plan(create(contract.PlanPartnerNetworkRequestSchema, { ...retry, ...patch }), actor.ownerId)).toThrow();
+    }
+    expect(() => f.host.plan(create(contract.PlanPartnerNetworkRequestSchema, retry), f.joined.selfId)).toThrow();
+    const before = f.host.storage.executions(f.room.id).length;
+    f.host.plan(create(contract.PlanPartnerNetworkRequestSchema, retry), actor.ownerId);
+    f.host.plan(create(contract.PlanPartnerNetworkRequestSchema, retry), actor.ownerId);
+    expect(f.host.storage.executions(f.room.id)).toHaveLength(before + 1);
+    expect(() => f.host.plan(create(contract.PlanPartnerNetworkRequestSchema, { ...retry, operationId: "old-decision" }), actor.ownerId)).toThrow();
     expect((await f.owner.readPartnerNetworkFailures({ roomId: f.room.id, sourceMessageIds: [failedSource.id] })).executions).toEqual([]);
   });
   it("uses the generated HTTP owner/Home/guest path, keeps public chat images and file text, and never opens a private lane", async () => {
@@ -3485,7 +3486,6 @@ describe("Built-in conversation authority and execution", () => {
         parsedRoom["unread"] = true;
         parsedRoom["readSequence"] = "3";
         parsedRoom["latestSequence"] = "5";
-        parsedRoom["pendingFailures"] = [{ executionId: "old-execution", sourceMessageId: "old-message", lease: "1" }];
       } else {
         parsedRoom["state"] = inactiveStatus;
         parsedRoom["availability"] = "available";
@@ -3501,7 +3501,7 @@ describe("Built-in conversation authority and execution", () => {
       expect(spy).not.toHaveBeenCalled();
       if (inactiveStatus === "denied") {
         expect(directory[0]).toMatchObject({ id: f.joined.id, joinId: f.joined.joinId, name: f.joined.name,
-          availability: "denied", members: [], pendingFailures: [], unread: false, readSequence: 0n, latestSequence: 0n });
+          availability: "denied", members: [], unread: false, readSequence: 0n, latestSequence: 0n });
         expect(directory[0]?.avatarSha256).toBeUndefined();
       } else {
         expect(directory[0]?.members).toEqual(f.joined.members);

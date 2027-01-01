@@ -67,7 +67,6 @@ interface MessageReceipts {
   eligibleCount: number;
   readers: { actorId: string; name: string; readAt: number }[];
 }
-interface NetworkFailureReader { baseline: number; dismissed: string[]; }
 export interface NetworkExecution {
   id: string; roomId: string; actorId: string; requesterId: string; sourceMessageId: string;
   accessMode: "owner" | "chat" | "read-only-project" | "auto" | "tools"; accessRevision: number;
@@ -1166,29 +1165,6 @@ export class PartnerNetworkStore {
     });
   }
   executions(roomId: string): NetworkExecution[] { return this.#rows<NetworkExecution>(roomId, "execution:"); }
-  failureReader(roomId: string, actorId: string): NetworkFailureReader {
-    const { actor } = this.assertJoined(roomId, actorId);
-    const key = "failure-reader:" + networkHash([actor.id, actor.credentialDigest]);
-    const saved = this.#get<NetworkFailureReader>(roomId, key);
-    if (saved) return saved;
-    const last = this.messages(roomId).at(-1);
-    return this.#put(roomId, key, { baseline: Math.max(0, (last?.createdAt ?? 0) - 1), dismissed: [] });
-  }
-  markFailuresRead(roomId: string, actorId: string, operationId: string, keys: string[], pending: () => readonly string[]): NetworkRoom {
-    const { actor } = this.assertJoined(roomId, actorId);
-    if (!keys.length || keys.length > 50 || new Set(keys).size !== keys.length) throw new PartnerNetworkStoreError("invalid");
-    const key = "failure-reader:" + networkHash([actor.id, actor.credentialDigest]);
-    this.operation(roomId, actorId, operationId, { action: "mark-failures-read", key, keys }, () => {
-      const current = this.failureReader(roomId, actorId), eligible = new Set(pending());
-      const seen = keys.filter(id => eligible.has(id) && !current.dismissed.includes(id));
-      if (seen.length) {
-        this.#put(roomId, key, { baseline: current.baseline, dismissed: [...current.dismissed, ...seen].slice(-50) });
-        this.#save(this.get(roomId));
-      }
-      return true;
-    });
-    return this.get(roomId);
-  }
   canContinue(roomId: string, threadRootId = ""): boolean {
     const room = this.get(roomId); if (room.singleSpeaker || room.state !== "active" || this.executions(roomId).some(job => ["queued", "running"].includes(job.status))) return false;
     const source = this.messages(roomId).findLast(message => !message.deleted && (!message.kind || message.kind === "message") && networkReplyThread(message) === threadRootId && room.members.some(actor => actor.kind === "human" && actor.id === message.authorId));

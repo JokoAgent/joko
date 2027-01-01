@@ -18,6 +18,7 @@ export interface NetworkPlanDecision { needsPlan: boolean; steps: readonly { act
 export interface NetworkPlanAction {
   operationId: string; roomId: string; actorId: string; planId: string; expectedRevision: number; action: string;
   position: number; targetId: string; sourceMessageId: string;
+  decision?: { executionId: string; lease: number };
 }
 export interface NetworkExecutionSettlement {
   roomId: string; ownerId: string; executionId: string; lease: number; action: string; text: string; failureCode: string;
@@ -141,7 +142,8 @@ export class PartnerNetworkPlans {
       let result: NetworkPlan | undefined;
       if (input.action === "retry-decision") {
         const source = this.port.message(room.id, input.sourceMessageId), old = this.decisionExecution(room.id, source.id);
-        if (!old || !["failed", "unknown"].includes(old.status) || this.current(room.id)?.status !== undefined && this.current(room.id)?.status !== "proposed"
+        if (!old || old.id !== input.decision?.executionId || old.lease !== input.decision.lease
+          || !["failed", "unknown"].includes(old.status) || this.current(room.id)?.status !== undefined && this.current(room.id)?.status !== "proposed"
           || source.deleted || source.authorId !== input.actorId) throw new PartnerNetworkStoreError("denied");
         const organizer = this.#organizer(room, input.actorId); if (!organizer) throw new PartnerNetworkStoreError("denied");
         this.#decision(room, input.actorId, organizer, source, old.decisionMode === "revise" ? "revise" : "forced", old.planId ?? "");

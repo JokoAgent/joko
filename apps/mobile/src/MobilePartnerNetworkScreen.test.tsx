@@ -27,7 +27,7 @@ type ListMeasurements = {
   onContentSizeChange?(width: number, height: number): void;
   onLayout?(event: { nativeEvent: { layout: { height: number } } }): void;
 };
-type ViewItem = Pick<contract.PartnerNetworkMessage, "id" | "sequence">;
+type ViewItem = Pick<contract.PartnerNetworkMessage, "id" | "sequence"> & { failure?: contract.PartnerNetworkFailureView };
 type Viewable = (input: { viewableItems: { item: ViewItem; isViewable: boolean }[] }) => void;
 const hardware = vi.hoisted(() => ({ back: undefined as (() => boolean) | undefined, keyboardVisible: false }));
 const native = vi.hoisted(() => ({ composer: undefined as MobileComposerRichInputProps | undefined, id: 0,
@@ -1717,67 +1717,29 @@ async function exposeTimelineRows(...indices: number[]) {
   await act(async () => { await new Promise(resolve => setTimeout(resolve, 290)); });
 }
 
-it("keeps an offscreen failure unread while only its long source message is visible", async () => {
+it("keeps group history failures inline while scrolling and retries only the owner's original decision", async () => {
   const f = fixture();
-  const source = create(contract.PartnerNetworkMessageSchema, { id: "original", text: "Check\n".repeat(200), authorId: "owner", sequence: 1n });
-  f.rows.push(source);
-  const pointer = create(contract.PartnerNetworkFailurePointerSchema, { executionId: "failed", lease: 1n, sourceMessageId: source.id });
-  f.room.pendingFailures.push(pointer);
-  const manage = vi.fn<MobilePartnerNetworkApi["managePartnerNetwork"]>(async request => create(contract.ManagePartnerNetworkResponseSchema,
-    { room: request.action === "mark-failures-read" ? { ...f.room, pendingFailures: [], revision: 2n } : f.room }));
-  const readPartnerNetworkFailures = async () => create(contract.ReadPartnerNetworkFailuresResponseSchema,
-    { executions: [{ id: "failed", actorId: "partner", sourceMessageId: source.id, status: "failed", lease: 1n, failureCode: "NETWORK_ERROR" }] });
-  await mount(f, { ...f.api, managePartnerNetwork: manage, readPartnerNetworkFailures });
+  f.room.availability = "available";
+  f.rows.push(create(contract.PartnerNetworkMessageSchema, { id: "long", text: "Check\n".repeat(200), authorId: "owner", sequence: 1n }),
+    create(contract.PartnerNetworkMessageSchema, { id: "foreign", text: "Other", authorId: "partner", sequence: 2n }));
+  const planPartnerNetwork = vi.fn(async () => create(contract.PlanPartnerNetworkResponseSchema));
+  const readPartnerNetworkFailures = vi.fn(async () => create(contract.ReadPartnerNetworkFailuresResponseSchema, { executions: [
+    { id: "original", kind: "plan-decision", actorId: "partner", sourceMessageId: "long", status: "failed", lease: 3n, failureCode: "NETWORK_ERROR" },
+    { id: "another", kind: "reply", actorId: "partner", sourceMessageId: "long", status: "failed", lease: 4n, failureCode: "RATE_LIMITED" },
+    { id: "foreign-job", kind: "plan-decision", actorId: "partner", sourceMessageId: "foreign", status: "failed", lease: 5n, failureCode: "NETWORK_ERROR" }
+  ] }));
+  await mount(f, { ...f.api, readPartnerNetworkFailures, planPartnerNetwork });
   await click("Shared room"); await act(async () => pause());
-  const seen = () => manage.mock.calls.map(([request]) => request).filter(request => request.action === "mark-failures-read");
-  expect(document.body.textContent).toContain(`Nova (Owner) · ${contract.partnerNetworkFailureMessage("NETWORK_ERROR", "en")}`);
-  await exposeTimelineRows(0);
-  expect(seen()).toEqual([]);
-  native.scrollToIndex.mockClear();
-  await click("View 1 companion failure");
-  expect(native.scrollToIndex).toHaveBeenCalledWith(expect.objectContaining({ index: 1 }));
-  expect(seen()).toEqual([]);
-  await exposeTimelineRows(1);
-  expect(seen()).toMatchObject([{ seenFailures: [pointer] }]);
-  expect(document.body.textContent).not.toContain("View 1 companion failure");
-});
-it("reads only the exposed notice when two companions fail on one source and the second lease changes", async () => {
-  const f = fixture();
-  const source = create(contract.PartnerNetworkMessageSchema, { id: "shared", text: "Check both", authorId: "owner", sequence: 4n });
-  f.rows.push(source);
-  const pointer = (executionId: string, lease: bigint) => create(contract.PartnerNetworkFailurePointerSchema, {
-    executionId, lease, sourceMessageId: source.id
-  });
-  const first = pointer("a", 1n), second = pointer("b", 1n), replacement = pointer("b", 2n);
-  f.room.pendingFailures = [first, second];
-  const readPartnerNetworkFailures = async () => create(contract.ReadPartnerNetworkFailuresResponseSchema,
-    { executions: [first, f.room.revision === 1n ? second : replacement].map(row => ({
-      id: row.executionId, actorId: row.executionId, sourceMessageId: source.id, status: "failed", lease: row.lease,
-      failureCode: row.lease === 2n ? "RATE_LIMITED" : "NETWORK_ERROR"
-    })) });
-  const manage = vi.fn<MobilePartnerNetworkApi["managePartnerNetwork"]>(async request => {
-    if (request.action === "mark-failures-read") {
-      f.room = create(contract.PartnerNetworkRoomSchema, { ...f.room, revision: f.room.revision + 1n,
-        pendingFailures: request.seenFailures?.[0]?.executionId === "a" ? [replacement] : [] });
-    }
-    return create(contract.ManagePartnerNetworkResponseSchema, { room: f.room });
-  });
-  const { setForeground } = await mount(f, { ...f.api, managePartnerNetwork: manage, readPartnerNetworkFailures,
-    getPartnerNetwork: async () => create(contract.GetPartnerNetworkResponseSchema, { snapshot: { room: f.room, messages: f.rows } }) });
-  await click("Shared room"); await act(async () => pause());
-  const reads = () => manage.mock.calls.map(([r]) => r).filter(r => r.action === "mark-failures-read").map(r => r.seenFailures);
-  const old = native.timeline[2]!;
-  await exposeTimelineRows(1);
-  expect(reads()).toEqual([[first]]);
-  await setForeground(false);
-  await setForeground(true);
-  expect(document.body.textContent).toContain("temporarily rate limited");
-  await act(async () => native.viewable!({ viewableItems: [{ item: old, isViewable: true }] }));
-  await act(async () => { await new Promise(resolve => setTimeout(resolve, 290)); });
-  expect(reads()).toEqual([[first]]);
-  await exposeTimelineRows(2);
-  expect(reads()).toEqual([[first], [replacement]]);
-  expect(manage.mock.calls.some(([request]) => request.action === "mark-read")).toBe(false);
+  expect(native.timeline.map(row => row.failure?.id ?? row.id)).toEqual(["long", "original", "another", "foreign", "foreign-job"]);
+  expect(document.body.textContent).toContain(contract.partnerNetworkFailureMessage("NETWORK_ERROR", "en"));
+  expect(document.body.textContent).toContain(contract.partnerNetworkFailureMessage("RATE_LIMITED", "en"));
+  const retry = contract.partnerGroupMessages("en").planFailed + " · " + contract.partnerNetworkMessages("en").retry;
+  expect(Array.from(document.querySelectorAll("button")).filter(button => button.textContent === retry)).toHaveLength(1);
+  await exposeTimelineRows(1, 2);
+  expect(f.manage).not.toHaveBeenCalled();
+  await click(retry);
+  expect(planPartnerNetwork).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ roomId: "room", action: "retry-decision",
+    sourceMessageId: "long", decisionExecutionId: "original", decisionLease: 3n }), expect.anything());
 });
 
 it("loads the first unread reply before exposing the tail, then returns to the original main page", async () => {
@@ -1935,94 +1897,6 @@ it("expands and copies a local companion diagnostic only for the owning member a
   expect(copyInvitation).toHaveBeenLastCalledWith(expect.stringContaining("Execution · ECONNRESET"));
   await click("Local failure details");
   expect(document.body.textContent).not.toContain("ECONNRESET");
-});
-
-it("marks a newly visible failure while an earlier lease is still pending without replaying it", async () => {
-  const f = fixture();
-  for (const id of ["one", "two"]) {
-    f.rows.push(create(contract.PartnerNetworkMessageSchema, { id, text: id, authorId: "owner", sequence: BigInt(f.rows.length + 1) }));
-    f.room.pendingFailures.push(create(contract.PartnerNetworkFailurePointerSchema, { executionId: id, lease: 1n, sourceMessageId: id }));
-  }
-  const readPartnerNetworkFailures = async () => create(contract.ReadPartnerNetworkFailuresResponseSchema,
-    { executions: f.rows.map(({ id }) => ({ id, actorId: "partner", sourceMessageId: id, status: "failed", lease: 1n, failureCode: "NETWORK_ERROR" })) });
-  let release!: () => void;
-  const pending = new Promise<void>(resolve => { release = resolve; });
-  const manage = vi.fn<MobilePartnerNetworkApi["managePartnerNetwork"]>(async request => {
-    const first = request.seenFailures?.[0]?.executionId === "one";
-    if (first) await pending;
-    return create(contract.ManagePartnerNetworkResponseSchema, { room: { ...f.room,
-      revision: first ? 2n : 3n, pendingFailures: first ? f.room.pendingFailures.slice(1) : [] } });
-  });
-  await mount(f, { ...f.api, managePartnerNetwork: manage, readPartnerNetworkFailures });
-  await click("Shared room"); await act(async () => pause());
-  await exposeTimelineRows(0, 1);
-  await exposeTimelineRows(0, 1, 2, 3);
-  await act(async () => { release(); await pause(); });
-  const reads = manage.mock.calls.map(([r]) => r).filter(r => r.action === "mark-failures-read");
-  expect(reads.map(r => r.seenFailures)).toEqual(f.room.pendingFailures.map(row => [row]));
-  expect(document.body.textContent).not.toContain("View 1 companion failure");
-});
-
-it("keeps failures unread in the list and reads only the selected thread lease after exposure", async () => {
-  const f = fixture();
-  f.room.availability = "available";
-  const root = create(contract.PartnerNetworkMessageSchema, { id: "root", text: "Original topic", sequence: 1n });
-  const reply = create(contract.PartnerNetworkMessageSchema, { id: "reply", threadRootId: "root", text: "Original reply", sequence: 2n });
-  const first = create(contract.PartnerNetworkFailurePointerSchema, { executionId: "first", lease: 1n, sourceMessageId: root.id,
-    actorId: "partner", failureCode: "NETWORK_ERROR" });
-  const second = create(contract.PartnerNetworkFailurePointerSchema, { executionId: "second", lease: 2n, sourceMessageId: reply.id,
-    threadRootId: root.id, actorId: "partner", failureCode: "RATE_LIMITED" });
-  f.room.pendingFailures = [first, second];
-  const read = vi.fn(async (request: MessageInitShape<typeof contract.GetPartnerNetworkRequestSchema>) => create(contract.GetPartnerNetworkResponseSchema,
-    { snapshot: { room: f.room, messages: request.threadRootId === root.id ? [reply] : [root] } }));
-  const manage = vi.fn<MobilePartnerNetworkApi["managePartnerNetwork"]>(async () => create(contract.ManagePartnerNetworkResponseSchema,
-    { room: { ...f.room, revision: 2n, pendingFailures: [first] } }));
-  const failures = async (request: Partial<contract.ReadPartnerNetworkFailuresRequest>) => create(contract.ReadPartnerNetworkFailuresResponseSchema,
-    { executions: [first, second].filter(row => request.sourceMessageIds?.includes(row.sourceMessageId)).map(row => ({
-      id: row.executionId, actorId: "partner", sourceMessageId: row.sourceMessageId, lease: row.lease, status: "failed", failureCode: row.failureCode
-    })) });
-  await mount(f, { ...f.api, getPartnerNetwork: read, managePartnerNetwork: manage, readPartnerNetworkFailures: failures });
-  await click("Shared room");
-  await click("View 2 companion failures");
-  const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
-  expect(dialog.textContent).toContain("Nova (Owner) · Shared room");
-  await exposeTimelineRows(0, 1);
-  const reads = () => manage.mock.calls.map(([request]) => request).filter(request => request.action === "mark-failures-read");
-  expect(reads()).toEqual([]);
-  native.scrollToIndex.mockClear();
-  const selected = Array.from(dialog.querySelectorAll("button")).find(row => row.textContent?.includes("temporarily rate limited"))!;
-  await act(async () => { selected.click(); await pause(); });
-  expect(document.querySelector('[role="dialog"]')).toBeNull();
-  expect(read).toHaveBeenCalledWith(expect.objectContaining({ roomId: "room", threadRootId: root.id }), expect.anything());
-  expect(native.scrollToIndex).toHaveBeenCalledWith(expect.objectContaining({ index: 1 }));
-  expect(reads()).toEqual([]);
-  await exposeTimelineRows(0, 1);
-  expect(reads().map(request => request.seenFailures)).toEqual([[create(contract.PartnerNetworkFailurePointerSchema,
-    { executionId: second.executionId, lease: second.lease, sourceMessageId: reply.id, threadRootId: root.id })]]);
-});
-
-it("does not revive a dismissed failure when an earlier room poll finishes after the read receipt", async () => {
-  const f = fixture();
-  f.room.availability = "available";
-  f.room.pendingFailures.push(create(contract.PartnerNetworkFailurePointerSchema, { executionId: "job", lease: 1n, sourceMessageId: "old" }));
-  const read = vi.fn(f.api.getPartnerNetwork);
-  const { setForeground } = await mount(f, { ...f.api, getPartnerNetwork: read,
-    managePartnerNetwork: async () => create(contract.ManagePartnerNetworkResponseSchema,
-      { room: { ...f.room, revision: 2n, pendingFailures: [] } }) });
-  await click("Shared room");
-  let release!: () => void;
-  const delayed = new Promise<void>(resolve => { release = resolve; });
-  read.mockImplementationOnce(async () => {
-    await delayed;
-    return create(contract.GetPartnerNetworkResponseSchema, { snapshot: { room: f.room } });
-  });
-  await setForeground(false);
-  await setForeground(true);
-  expect(read).toHaveBeenCalledTimes(2);
-  await click("Mark all as read");
-  expect(document.body.textContent).not.toContain("View 1 companion failure");
-  await act(async () => { release(); await pause(); });
-  expect(document.body.textContent).not.toContain("View 1 companion failure");
 });
 
 it("projects localized failures next to old loaded sources using complete bounded queries", async () => {

@@ -8,7 +8,7 @@ import { NETWORK_ASSISTANT_ID, PartnerNetworkStore, PartnerNetworkStoreError, ne
   partnerNetworkIdleGuestRepliesPaused, partnerNetworkCanRenameTopic, partnerNetworkCanDelete, partnerNetworkCanEdit, partnerNetworkEditWork,
   type NetworkRoom, type NetworkActor, type NetworkMessage, type NetworkExecution, type NetworkLink, type NetworkAttachment, type NetworkTaskCard, type NetworkPlan } from "@joko/store";
 import type { ArtifactStore } from "./artifact-store.js";
-import { networkFailureReadKey, pendingNetworkFailures, readCurrentPartnerNetworkFailures } from "./partner-network-failure-reader.js";
+import { readCurrentPartnerNetworkFailures } from "./partner-network-failure-reader.js";
 import { preparePartnerGroupAvatar } from "./partner-group-avatar.js";
 import { partnerNetworkHistory } from "./partner-network-history.js";
 
@@ -118,8 +118,6 @@ export class PartnerNetworkHost {
         mode: viewer.notifications?.mode ?? "all", inherited: !viewer.notifications, revision: BigInt(viewer.notifications?.revision ?? 0), mentioned,
         alerts: alerts.map(alert => ({ ...alert, sequence: BigInt(alert.sequence) }))
       });
-      if (room.state === "active") result.pendingFailures = pendingNetworkFailures(this.storage, room.id, selfId);
-      if (result.pendingFailures.length) result.unread = true;
     }
     return result;
   }
@@ -338,26 +336,18 @@ export class PartnerNetworkHost {
     if ((request.avatarSelection !== undefined) !== (request.action === "group-avatar" || request.action === "member-avatar")) throw new PartnerNetworkStoreError("invalid");
     if ((request.action === "notifications") !== !!request.notificationPreference) throw new PartnerNetworkStoreError("invalid");
     if (request.notificationPreference) {
-      if (request.actorId || request.throughSequence || request.value || request.following !== undefined || request.seenFailures.length
+      if (request.actorId || request.throughSequence || request.value || request.following !== undefined
         || request.seenMentions.length || request.threadRootId || request.partner || request.expectedRevision) throw new PartnerNetworkStoreError("invalid");
       const { mode, expectedRevision } = request.notificationPreference;
       return this.#room(this.storage.setNotifications(request.roomId, actorId, request.operationId, mode, networkInteger(expectedRevision)), actorId);
     }
     if (request.action === "mark-mentions-read") {
-      if (request.actorId || request.throughSequence || request.value || request.following !== undefined || request.seenFailures.length
+      if (request.actorId || request.throughSequence || request.value || request.following !== undefined
         || request.threadRootId || request.partner || request.expectedRevision) throw new PartnerNetworkStoreError("invalid");
       return this.#room(this.storage.markMentionsRead(request.roomId, actorId, request.operationId,
         request.seenMentions.map(({ messageId, revision }) => ({ messageId, revision }))), actorId);
     }
     if (request.seenMentions.length) throw new PartnerNetworkStoreError("invalid");
-    if (request.action === "mark-failures-read") {
-      if (request.actorId || request.throughSequence || request.value || request.following !== undefined
-        || request.threadRootId || request.partner) throw new PartnerNetworkStoreError("invalid");
-      const room = this.storage.markFailuresRead(request.roomId, actorId, request.operationId,
-        request.seenFailures.map(networkFailureReadKey), () => pendingNetworkFailures(this.storage, request.roomId, actorId).map(networkFailureReadKey));
-      return this.#room(room, actorId);
-    }
-    if (request.seenFailures.length) throw new PartnerNetworkStoreError("invalid");
     if (request.action === "share-thread") return this.#room(this.storage.shareThread({ roomId: request.roomId, ownerId: actorId, operationId: request.operationId, sourceId: request.value }), actorId);
     let partner: { id: string; name: string; description: string } | undefined;
     if (request.action === "add-partner") {
@@ -436,8 +426,13 @@ export class PartnerNetworkHost {
     return create(contract.GetPartnerNetworkExecutionResponseSchema, { snapshot, execution: snapshot.executions[0] });
   }
   plan(request: contract.PlanPartnerNetworkRequest, actorId: string): contract.PlanPartnerNetworkResponse {
+    if (request.action !== "retry-decision" && (request.decisionExecutionId || request.decisionLease)) throw new PartnerNetworkStoreError("invalid");
     const plan = this.storage.plans.action({ operationId: request.operationId, roomId: request.roomId, actorId, planId: request.planId,
-      expectedRevision: networkInteger(request.expectedRevision), action: request.action, position: request.position, targetId: request.actorId, sourceMessageId: request.sourceMessageId });
+      expectedRevision: networkInteger(request.expectedRevision), action: request.action, position: request.position,
+      targetId: request.actorId, sourceMessageId: request.sourceMessageId,
+      ...(request.action === "retry-decision" && { decision: {
+        executionId: networkIdentity(request.decisionExecutionId), lease: networkInteger(request.decisionLease)
+      } }) });
     return create(contract.PlanPartnerNetworkResponseSchema, { ...(plan ? { plan: networkPlan(plan) } : {}),
       snapshot: this.snapshot(create(contract.GetPartnerNetworkRequestSchema, { roomId: request.roomId }), actorId) });
   }

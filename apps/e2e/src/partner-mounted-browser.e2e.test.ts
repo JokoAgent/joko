@@ -194,7 +194,7 @@ describe("mounted Partner collaboration product chain", () => {
     expect(errors).toEqual([]);
   });
 
-  mountedIt("chooses the original companion failure on narrow production Web", { timeout: 90_000 }, async () => {
+  mountedIt("keeps companion failures in their original threads on narrow production Web", { timeout: 90_000 }, async () => {
     fixture = await RealPiSystemFixture.start({ webDirectory: requiredEnvironment("JOKO_MOUNTED_WEB_DIR"), enableInternalServer: true });
     const node = fixture, manager = await node.pair("Failure inspector");
     const partner = await createPartner(node, manager, "Nova", "mint-crane");
@@ -202,8 +202,7 @@ describe("mounted Partner collaboration product chain", () => {
     const room = required((await api.createPartnerNetwork({ operationId: "failure-room", name: "Failure review",
       displayName: "Owner" })).room, "the failure room");
     const currentRoom = async () => required((await api.getPartnerNetwork({ roomId: room.id })).snapshot?.room, "the current room");
-    const pending = async () => (await currentRoom()).pendingFailures;
-    expect(await pending()).toEqual([]);
+    expect((await currentRoom()).unread).toBe(false);
     const notes = required((await api.sendPartnerNetwork({ roomId: room.id, operationId: "notes", text: "Review the notes" })).message, "notes thread");
     const report = required((await api.sendPartnerNetwork({ roomId: room.id, operationId: "report", text: "Review the report" })).message, "report thread");
     const joined = required((await api.managePartnerNetwork({ roomId: room.id, operationId: "add-nova",
@@ -222,7 +221,12 @@ describe("mounted Partner collaboration product chain", () => {
     };
     const first = failIn(notes.id, "notes-input", "Check the original notes", "NETWORK_ERROR");
     const second = failIn(report.id, "report-input", "Check the original report", "RATE_LIMITED");
-    expect(await pending()).toEqual(expect.arrayContaining([expect.objectContaining(first), expect.objectContaining(second)]));
+    const currentFailures = async () => (await api.readPartnerNetworkFailures({ roomId: room.id,
+      sourceMessageIds: [first.sourceMessageId, second.sourceMessageId] })).executions;
+    const exactFailures = [first, second].map(({ executionId, lease, sourceMessageId }) =>
+      expect.objectContaining({ id: executionId, lease, sourceMessageId }));
+    expect(await currentFailures()).toEqual(expect.arrayContaining(exactFailures));
+    expect((await currentRoom()).unread).toBe(false);
 
     browser = await chromium.launch({ executablePath: requiredEnvironment("JOKO_BROWSER_EXECUTABLE"), headless: true });
     const page = await browser.newPage({ viewport: { width: 390, height: 844 }, locale: "en-US", hasTouch: true,
@@ -233,28 +237,20 @@ describe("mounted Partner collaboration product chain", () => {
     const closeNavigation = page.locator(".sidebar").getByRole("button", { name: "Close navigation", exact: true });
     if (await closeNavigation.isVisible()) await closeNavigation.click();
     await group.click();
-    const locate = page.getByRole("button", { name: "View 2 companion failures", exact: true });
-    await locate.click();
-    const dialog = page.getByRole("dialog", { name: "Companion failures" });
-    const noteFailure = dialog.getByRole("button", { name: /Nova.*could not connect to the model service/u });
-    const reportFailure = dialog.getByRole("button", { name: /Nova.*temporarily rate limited/u });
-    await noteFailure.waitFor({ state: "visible" });
-    await reportFailure.waitFor({ state: "visible" });
-    expect(await dialog.locator(".modal__body").evaluate(body => body.scrollWidth - body.clientWidth)).toBeLessThanOrEqual(1);
-    expect(await pending()).toHaveLength(2);
-    await page.keyboard.press("Escape");
-    await dialog.waitFor({ state: "hidden" });
-    expect(await locate.evaluate(button => button === button.ownerDocument.activeElement)).toBe(true);
-    await page.keyboard.press("Enter");
-    await reportFailure.focus();
-    await page.keyboard.press("Enter");
-    await dialog.waitFor({ state: "hidden" });
-
+    const openReplies = async (id: string) => {
+      const row = page.locator(`.partner-network-main [data-rendered-share-message-id="${id}"]`);
+      await row.getByRole("button", { name: /^1 Thread\b/u }).click();
+    };
+    await page.locator(`.partner-network-main [data-rendered-share-message-id="${report.id}"]`).waitFor();
+    expect(await page.getByRole("button", { name: /companion failure/iu }).count()).toBe(0);
+    await openReplies(report.id);
     const topic = page.locator(".partner-network-thread");
     await topic.getByText("Check the original report", { exact: true }).waitFor({ state: "visible" });
     await topic.locator(`[data-network-execution-failure="${second.executionId}"][data-failure-lease="${second.lease}"]`).waitFor({ state: "visible" });
     expect(await topic.getByText("Check the original notes", { exact: true }).count()).toBe(0);
-    await expect.poll(pending, { timeout: 10_000 }).toMatchObject([first]);
+    await topic.getByText(/temporarily rate limited/u).waitFor();
+    expect(await topic.evaluate(node => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(1);
+    expect(await currentFailures()).toEqual(expect.arrayContaining(exactFailures));
 
     const main = page.locator(".partner-network-main");
     expect(await main.isVisible()).toBe(false);
@@ -280,7 +276,13 @@ describe("mounted Partner collaboration product chain", () => {
     await topic.getByRole("button", { name: "Close", exact: true }).click();
     await main.getByText(latest.text, { exact: true }).waitFor({ state: "visible" });
     await expect.poll(async () => (await currentRoom()).readSequence, { timeout: 10_000 }).toBe(latest.sequence);
-    expect(await pending()).toMatchObject([first]);
+    await openReplies(notes.id);
+    await topic.getByText("Check the original notes", { exact: true }).waitFor();
+    await topic.locator(`[data-network-execution-failure="${first.executionId}"][data-failure-lease="${first.lease}"]`).waitFor();
+    await topic.getByText(/could not connect to the model service/u).waitFor();
+    expect(await topic.getByText("Check the original report", { exact: true }).count()).toBe(0);
+    expect(await currentFailures()).toEqual(expect.arrayContaining(exactFailures));
+    expect((await currentRoom()).unread).toBe(false);
   });
 
   for (const lock of ["Web Locks", "IndexedDB"]) {

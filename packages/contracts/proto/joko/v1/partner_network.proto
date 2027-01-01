@@ -158,8 +158,6 @@ message PartnerNetworkRoom {
   bool single_speaker = 19;
   bool allow_mention_all_partners = 20;
   bool supports_mention_audiences = 21;
-  // Room reader state. Never advance message or thread cursors for failures.
-  repeated PartnerNetworkFailurePointer pending_failures = 22;
   bool supports_guest_requests = 23;
   bool supports_guest_memory = 24;
   bool supports_idle_guest_reply_limit = 25;
@@ -218,15 +216,6 @@ message PartnerNetworkAlert {
 message PartnerNetworkNotificationPreference {
   string mode = 1;
   uint64 expected_revision = 2;
-}
-message PartnerNetworkFailurePointer {
-  string execution_id = 1;
-  uint64 lease = 2;
-  string source_message_id = 3;
-  string thread_root_id = 4;
-  // Display metadata from the room authority. Reads match fields 1–4.
-  optional string actor_id = 5;
-  optional string failure_code = 6;
 }
 message PartnerNetworkSnapshot {
   PartnerNetworkRoom room = 1;
@@ -506,7 +495,6 @@ message ManagePartnerNetworkRequest {
   PartnerNetworkActor partner = 9;
   string thread_root_id = 10;
   optional bool following = 11;
-  repeated PartnerNetworkFailurePointer seen_failures = 12;
   PartnerNetworkGuestRequests guest_requests = 13;
   PartnerGroupAvatarSelection avatar_selection = 14;
   PartnerNetworkRoomProfile profile = 15;
@@ -651,7 +639,6 @@ message PartnerNetworkGuestServiceManagePartnerNetworkRequest {
   PartnerNetworkActor partner = 9;
   string thread_root_id = 10;
   optional bool following = 11;
-  repeated PartnerNetworkFailurePointer seen_failures = 12;
   PartnerNetworkGuestRequests guest_requests = 13;
   PartnerGroupAvatarSelection avatar_selection = 14;
   PartnerNetworkRoomProfile profile = 15;
@@ -679,6 +666,8 @@ message PartnerNetworkGuestServicePlanPartnerNetworkRequest {
   uint32 position = 7;
   string actor_id = 8;
   string source_message_id = 9;
+  string decision_execution_id = 10;
+  uint64 decision_lease = 11;
 }
 message PartnerNetworkGuestServicePlanPartnerNetworkResponse { PartnerNetworkPlan plan = 1; PartnerNetworkSnapshot snapshot = 2; }
 
