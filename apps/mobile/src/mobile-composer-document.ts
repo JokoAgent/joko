@@ -1713,18 +1713,25 @@ function projectComposerOffset(offset: number, atoms: readonly MobileComposerAto
 
 export function mobileVisibleSelectionQuoteText(
   text: string,
-  pastedTextRanges: InputContent["pastedTextRanges"]
+  pastedTextRanges: InputContent["pastedTextRanges"],
+  projection: "visible" | "message-link" = "visible"
 ): string | undefined {
   if (!validOrderedTextRanges(text, pastedTextRanges)) return undefined;
   const retained: string[] = [];
   let lineStart = 0;
+  let quotePrefix: string | undefined;
   for (const lineWithNewline of text.match(/[^\n]*\n|[^\n]+$/gu) ?? []) {
     const hasNewline = lineWithNewline.endsWith("\n");
-    const line = hasNewline ? lineWithNewline.slice(0, -1) : lineWithNewline;
+    const line = (hasNewline ? lineWithNewline.slice(0, -1) : lineWithNewline).replace(/\r$/u, "");
     const lineEnd = lineStart + line.length;
-    const isMarker = line.replace(/\r$/u, "").trimStart() === mobileSelectionQuoteMarkerLine;
+    const isMarker = line.trimStart() === mobileSelectionQuoteMarkerLine;
     const ownedByPaste = pastedTextRanges.some((range) => lineStart < range.end && lineEnd > range.start);
-    if (!isMarker || ownedByPaste) retained.push(lineWithNewline);
+    if (isMarker && !ownedByPaste) {
+      if (projection === "message-link") quotePrefix = line.slice(0, line.length - mobileSelectionQuoteMarkerLine.length) + ">";
+    } else if (ownedByPaste || !quotePrefix || (line !== quotePrefix && !line.startsWith(quotePrefix + " "))) {
+      quotePrefix = undefined;
+      retained.push(lineWithNewline);
+    }
     lineStart += lineWithNewline.length;
   }
   return retained.join("");

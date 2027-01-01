@@ -105,13 +105,16 @@ describe("native message Markdown", () => {
     const task = "joko://task/target", message = "joko://task/current?server=node&message=m&event=e";
     const remote = message.replace("server=node", "server=other");
     const group = "joko://partner-group/network%3Ajoin%3Aroom?server=node&message=reply&sequence=301&thread=thread";
+    const start = create(EventSchema, { eventId: "start", identity: { sessionId: "current" },
+      cursor: { opaqueToken: "start", sequence: 1n, generation: 1n },
+      payload: { kind: { case: "messageStarted", value: { messageId: "m", role: MessageRole.ASSISTANT } } } });
     const event = create(EventSchema, { eventId: "e", identity: { sessionId: "current" },
-      cursor: { opaqueToken: "cursor", sequence: 1n, generation: 1n },
+      cursor: { opaqueToken: "cursor", sequence: 2n, generation: 1n },
       payload: { kind: { case: "messageCompleted", value: { messageId: "m", role: MessageRole.ASSISTANT,
-        blocks: [{ content: { case: "text", value: "  Cached   reply  " } }] } } } });
+        blocks: [{ content: { case: "text", value: "  **Cached**   [reply](https://example.test/hidden)  " } }] } } } });
     const state = { status: "connected", activeProfileId: "local", node: { serverId: "node" }, selectedId: "current",
       saved: [{ profileId: "local", serverId: "node" }, { profileId: "remote", serverId: "other" }],
-      owner: { sessions: [{ sessionId: "current" }, { sessionId: "target", displayName: "Original task" }] }, window: [event]
+      owner: { sessions: [{ sessionId: "current" }, { sessionId: "target", displayName: "Original task" }] }, window: [start, event]
     } as unknown as MobileState;
     const client = { state, taskHeaderSourceKey: vi.fn(() => "lease") };
     const navigate = vi.fn((_href: string) => true), retry = vi.fn();
@@ -152,6 +155,9 @@ describe("native message Markdown", () => {
       await show(<MobileMarkdownMessage colors={colors} locale="en" ownerKey="task" text={message}
         quoteAction={{ label: "Quote", source: "id", onQuote: vi.fn() }} />);
       expect(links()[0]?.textContent).toBe("Cached reply");
+      await show(<MobileMarkdownMessage colors={colors} locale="en" ownerKey="task"
+        text={message.replace("event=e", "event=start") + " " + message.replace("event=e", "event=other")} />);
+      expect(links().map(link => link.textContent)).toEqual(["Cached reply", "Message"]);
       client.state = { ...state, taskSource: { kind: "joined" } } as MobileState;
       await show(body);
       expect(links()).toHaveLength(0);

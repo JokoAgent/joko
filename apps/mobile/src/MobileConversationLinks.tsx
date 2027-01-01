@@ -6,8 +6,8 @@ import type { MobileSupportedLocale } from "./mobile-locale-preference";
 import { mobileMessage } from "./mobile-messages";
 import { visitMobileMarkdownInlines } from "./mobile-markdown";
 import { parseMobileComposerRouteHref } from "./mobile-composer-route-links";
-import { buildMobileMessageDeepLink } from "./mobile-native-intent";
-import { timelineRows } from "./timeline";
+import { buildMobileMessageDeepLink, mobileLinkedMessages } from "./mobile-native-intent";
+import { mobileMessageLinkLabel } from "./mobile-message-link-label";
 
 type LinkTarget = NonNullable<ReturnType<typeof parseConversationLink>>;
 type ResolveLink = (href: string, label: string) => { title: string; open(): void } | undefined;
@@ -34,11 +34,6 @@ function currentOwner(state: MobileState) {
     && state.node?.serverId && state.selectedId && state.owner?.sessions.some(row => row.sessionId === state.selectedId);
 }
 
-function caption(text: string) {
-  const characters = Array.from(text.trim().replace(/\s+/gu, " "));
-  return characters.length > 24 ? characters.slice(0, 23).join("") + "…" : characters.join("");
-}
-
 export function MobileConversationLinksProvider({ children, client, state, sourceKey, locale, navigate }: {
   readonly children: ReactNode;
   readonly client: Pick<MobileClient, "state" | "taskHeaderSourceKey">;
@@ -54,7 +49,7 @@ export function MobileConversationLinksProvider({ children, client, state, sourc
   }, [authority]);
   const resolve = useMemo<ResolveLink | undefined>(() => {
     if (!sourceKey || !currentOwner(state)) return;
-    let rows: ReturnType<typeof timelineRows> | undefined;
+    let rows: ReturnType<typeof mobileLinkedMessages> | undefined;
     return (href, label) => {
       const address = conversationAddress(href, state);
       if (!address) return;
@@ -68,10 +63,10 @@ export function MobileConversationLinksProvider({ children, client, state, sourc
       if (target.kind === "session" && target.messageId) {
         title = "";
         if (local && target.sessionId === state.selectedId) {
-          rows ??= timelineRows(state.window ?? [...state.older, ...(state.detail?.timeline ?? []), ...state.live]);
-          const matches = rows.filter(row => row.id === target.messageId && (!target.messageEventId || row.eventId === target.messageEventId)
-            && !row.internalInput && (row.kind === "user" || row.kind === "assistant"));
-          if (matches.length === 1) title = caption(matches[0]!.text);
+          rows ??= mobileLinkedMessages(state.window ?? [...state.older, ...(state.detail?.timeline ?? []), ...state.live], state.selectedId);
+          const matches = rows.filter(({ row, startedEventId }) => row.id === target.messageId
+            && (!target.messageEventId || row.eventId === target.messageEventId || startedEventId === target.messageEventId));
+          if (matches.length === 1) title = mobileMessageLinkLabel(matches[0]!.row);
         }
       } else if (target.kind === "session" && !explicit && local) {
         const sessions = state.owner!.sessions.filter(row => row.sessionId === target.sessionId);

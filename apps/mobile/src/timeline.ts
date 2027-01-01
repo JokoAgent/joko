@@ -92,6 +92,7 @@ export interface TimelineRow {
   readonly sourceText?: string;
   /** Public copy projection; attachment names retain image-then-file ordering. */
   readonly copySource?: { readonly body: string; readonly secondaryBody?: string; readonly attachmentNames: readonly string[] };
+  readonly messageLinkBody?: string;
   readonly automationOrigin?: { readonly scheduleId: string; readonly scheduleName?: string; readonly runId?: string };
   readonly partnerPrivateOrigin?: PartnerPrivateMessageOrigin;
   /** A durable Run outcome, distinct from a completed message segment. */
@@ -232,8 +233,10 @@ export function timelineRows(events: readonly Event[], sessionStreaming = false,
           text: collaboration?.body || mobileInputSummary(sessionHistoryDisplayInput(message), message.userInputAccepted) || "…", sequence, eventId: event.eventId,
           kind: roleKind(message.role), completed: message.role === MessageRole.USER && message.userInputAccepted,
           ...(message.role !== MessageRole.USER ? {} : { internalInput }),
-          ...(inputText === undefined ? {} : { sourceText: message.userInput?.quotesEncoded
-            ? mobileVisibleSelectionQuoteText(inputText, []) ?? inputText : inputText }),
+          ...(copyBody === undefined ? {} : { sourceText: copyBody }),
+          ...(inputText !== undefined && message.userInput?.quotesEncoded ? {
+            messageLinkBody: mobileVisibleSelectionQuoteText(inputText, message.userInput.pastedTextRanges, "message-link") ?? ""
+          } : {}),
           ...(copyBody === undefined ? {} : { copySource: { body: copyBody, attachmentNames: [
             ...(message.userInput?.parts.flatMap(part => part.content.case === "image" ? [part.content.value.blob?.fileName] : []) ?? []),
             ...(message.userInput?.parts.flatMap(part => part.content.case === "file" ? [part.content.value.fileName] : []) ?? [])
@@ -321,6 +324,9 @@ export function timelineRows(events: readonly Event[], sessionStreaming = false,
           && message.blocks.every((block) => block.content.case === "text")
           ? mobileObjectiveDisplayText(message.blocks.map((block) => block.content.case === "text" ? block.content.value : "").join("\n"))
           : undefined;
+        const messageLinkBody = message.role === MessageRole.ASSISTANT && quoteText === undefined
+          ? message.blocks.flatMap(block => block.content.case === "text" ? [mobileObjectiveDisplayText(block.content.value)] : []).join("\n")
+          : previous?.messageLinkBody;
         byId.set(message.messageId, { id: message.messageId, label: message.role === MessageRole.USER && message.sharedTaskAuthor
           ? taskParticipantDisplayName(message.sharedTaskAuthor, event.identity?.sessionId) ?? sharedParticipantLabel : previous?.label || roleLabel(message.role),
           text: acceptedInput || blocks.join("\n") || previous?.text || "Completed", sequence: previous?.sequence ?? sequence,
@@ -336,6 +342,7 @@ export function timelineRows(events: readonly Event[], sessionStreaming = false,
           ...(previous?.internalInput === undefined ? {} : { internalInput: previous.internalInput }),
           ...(previous?.sourceText === undefined ? {} : { sourceText: previous.sourceText }),
           ...(copySource === undefined ? {} : { copySource }),
+          ...(messageLinkBody === undefined ? {} : { messageLinkBody }),
           ...(previous?.automationOrigin === undefined ? {} : { automationOrigin: previous.automationOrigin }),
           ...(previous?.collaboration === undefined ? {} : { collaboration: previous.collaboration }),
           ...(previous?.taskMessageOrigin === undefined ? {} : { taskMessageOrigin: previous.taskMessageOrigin }),

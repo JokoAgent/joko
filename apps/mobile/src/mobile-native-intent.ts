@@ -258,13 +258,15 @@ export class MobileExternalIntentFence {
   shareMayNavigate(): boolean { return this.#latestNavigation !== "native"; }
 }
 
-export function projectMobileNativeIntentSnapshot(state: MobileState): MobileNativeIntentSnapshot {
-  const events = state.window ?? [...state.older, ...(state.detail?.timeline ?? []), ...state.live];
+/** A start anchor can name a completed row only within the same task and execution attempt. */
+export function mobileLinkedMessages(events: MobileState["older"], sessionId: string | undefined) {
+  if (!sessionId) return [];
+  const current = events.filter(event => event.identity?.sessionId === sessionId);
   const starts = new Map<string, typeof events[number]>();
   const startedByCompletion = new Map<string, string>();
-  for (const event of events) {
+  for (const event of current) {
     const identity = event.identity, kind = event.payload?.kind;
-    if (!identity || identity.sessionId !== state.selectedId) continue;
+    if (!identity) continue;
     if (kind?.case === "messageStarted") {
       starts.set(kind.value.messageId, event);
     } else if (kind?.case === "messageCompleted") {
@@ -277,11 +279,17 @@ export function projectMobileNativeIntentSnapshot(state: MobileState): MobileNat
         && start.cursor?.generation === event.cursor?.generation) startedByCompletion.set(event.eventId, start.eventId);
     }
   }
-  const messages = timelineRows(events).flatMap(row => {
+  return timelineRows(current).flatMap(row => {
     if (row.internalInput || (row.kind !== "user" && row.kind !== "assistant")) return [];
     const startedEventId = startedByCompletion.get(row.eventId);
-    return [{ messageId: row.id, eventId: row.eventId, ...(startedEventId ? { startedEventId } : {}) }];
+    return [{ row, startedEventId }];
   });
+}
+
+export function projectMobileNativeIntentSnapshot(state: MobileState): MobileNativeIntentSnapshot {
+  const events = state.window ?? [...state.older, ...(state.detail?.timeline ?? []), ...state.live];
+  const messages = mobileLinkedMessages(events, state.selectedId).map(({ row, startedEventId }) =>
+    ({ messageId: row.id, eventId: row.eventId, ...(startedEventId ? { startedEventId } : {}) }));
   const first = events[0];
   const last = events.at(-1);
   return Object.freeze({
