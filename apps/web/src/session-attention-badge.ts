@@ -16,7 +16,8 @@ export interface SessionAttentionBadgeDelta {
 export function reconcileSessionAttentionBadgeProjection(
   previous: ReadonlyMap<string, SessionAttentionBadgeKey>,
   ownerId: string | undefined,
-  sessions: readonly SessionView[]
+  sessions: readonly SessionView[],
+  groups: readonly string[] = []
 ): SessionAttentionBadgeDelta {
   const desired = new Map<string, SessionAttentionBadgeKey>();
   if (ownerId !== undefined) {
@@ -25,6 +26,11 @@ export function reconcileSessionAttentionBadgeProjection(
       const key = Object.freeze({ ownerId, sessionId: session.id });
       desired.set(attentionBadgeKeyToken(key), key);
       if (desired.size >= MAXIMUM_SESSION_ATTENTION_BADGE_KEYS) break;
+    }
+    for (const sessionId of groups) {
+      if (desired.size >= MAXIMUM_SESSION_ATTENTION_BADGE_KEYS) break;
+      const key = Object.freeze({ ownerId, sessionId });
+      desired.set(attentionBadgeKeyToken(key), key);
     }
   }
 

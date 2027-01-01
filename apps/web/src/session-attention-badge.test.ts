@@ -7,6 +7,15 @@ import {
 } from "./session-attention-badge.js";
 
 describe("desktop session-attention badge projection", () => {
+  it("clears a muted group without clearing a still unread task on the same Home", () => {
+    const tasks = [session("task", true)];
+    const first = reconcileSessionAttentionBadgeProjection(new Map(), "server", tasks, ["network:host:room", "network:host:room"]);
+    expect(first.marks.map(item => item.sessionId)).toEqual(["task", "network:host:room"]);
+    const next = reconcileSessionAttentionBadgeProjection(first.next, "server", tasks, []);
+    expect(next.clears).toEqual([{ ownerId: "server", sessionId: "network:host:room" }]);
+    expect(next.marks).toEqual([]);
+  });
+
   it("marks only durable unread task keys and clears the exact key when it becomes read", () => {
     const unread = session("task-a", true);
     const read = session("task-b", false);

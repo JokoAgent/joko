@@ -1,4 +1,5 @@
 import { EventEmitter } from "node:events";
+import { materializeDesktopDeepLinkNavigation } from "../src/portable-deep-link-materialization.js";
 import { describe, expect, it, vi } from "vitest";
 
 import {
@@ -62,6 +63,28 @@ describe("Desktop notifications", () => {
       body: "Done",
       navigation: { kind: "session", profileId: "machine-a", sessionId: "x".repeat(257) }
     })).toThrow(/exact machine task/u);
+  });
+
+  it("binds a foreground group click to the original message and suppresses it behind the privacy screen", async () => {
+    const f = coordinatorFixture();
+    f.setForeground(true);
+    const navigation = { kind: "groupMessage", groupId: "network:host:room", profileId: "home", deviceId: "desktop",
+      serverId: "server", connectionGeneration: 3, messageId: "answer", threadRootId: "root", sequence: "521" };
+    const value = { title: "Joko · Group", body: "Peer", navigation };
+    for (const bad of [{ sequence: "0" }, { sequence: "2.5" }, { deviceId: "" }, { messageId: "\n" }, { extra: true },
+      { groupId: "network:host:room?other" }, { connectionGeneration: -1 }, { threadRootId: null }]) {
+      expect(() => parseDesktopNotification({ ...value, navigation: { ...navigation, ...bad } })).toThrow();
+    }
+    const parsed = parseDesktopNotification(value);
+    f.setPrivate(true);
+    expect(f.coordinator.show(f.owner, "document-one", parsed)).toBe(false);
+    f.setPrivate(false);
+    expect(f.coordinator.show(f.owner, "document-one", parsed)).toBe(true);
+    f.created[0]!.click(); f.created[0]!.click();
+    expect(f.navigate).toHaveBeenCalledExactlyOnceWith(navigation);
+    const read = vi.fn();
+    expect(await materializeDesktopDeepLinkNavigation(f.navigate.mock.calls[0]![0], read)).toEqual(navigation);
+    expect(read).not.toHaveBeenCalled();
   });
 
   it("suppresses native notifications while any application window is foreground", () => {
@@ -152,7 +175,7 @@ function notification() {
 function coordinatorFixture() {
   const owner = Object.freeze({ id: 1 });
   let documentOccurrence = "document-one";
-  let foreground = false;
+  let foreground = false, privateScreen = false;
   const created: FakeNotification[] = [];
   const createNotification = vi.fn(() => {
     const notification = new FakeNotification();
@@ -165,6 +188,7 @@ function coordinatorFixture() {
     isSupported: () => true,
     createNotification,
     isApplicationForeground: () => foreground,
+    isPrivateScreen: () => privateScreen,
     isCurrentOwner: (candidate, candidateDocument) =>
       candidate === owner && candidateDocument === documentOccurrence,
     activateOwner,
@@ -177,6 +201,7 @@ function coordinatorFixture() {
     createNotification,
     activateOwner,
     navigate,
+    setPrivate: (value: boolean) => { privateScreen = value; },
     setForeground: (value: boolean) => { foreground = value; },
     setDocument: (value: string) => { documentOccurrence = value; }
   };

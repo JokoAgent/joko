@@ -778,6 +778,8 @@ const desktopNotifications = new DesktopNotificationCoordinator<WebContents>({
   isSupported: () => !packagedSmoke && Notification.isSupported(),
   createNotification: (value) => new Notification(value),
   isApplicationForeground: () => isDesktopApplicationForeground(),
+  isPrivateScreen: () => desktopKeepAwakeController?.isPrivacyScreenActive() === true
+    || [...capturedDesktopRemoteDesktopHosts].some(host => host.privacyRequested),
   isCurrentOwner: (owner, documentOccurrence) =>
     owner === mainWindow?.webContents && !owner.isDestroyed()
       && mainWindowDocuments.isCurrent(owner, documentOccurrence),

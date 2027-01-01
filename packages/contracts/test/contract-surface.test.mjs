@@ -1906,6 +1906,19 @@ test("local model migration distinguishes absent, explicitly empty and localized
   assert.deepEqual(roundTrip({ values }).descriptions.values, values);
 });
 
+test("group notifications retain bounded original message pointers across the v1 room response", () => {
+  const room = create(contract.PartnerNetworkRoomSchema, { id: "original", selfId: "reader", state: "active", revision: 14n,
+    availability: "available", unread: true, latestSequence: 311n, notifications: { mode: "all",
+      alerts: [{ messageId: "answer", threadRootId: "root", sequence: 311n }] }, members: [{ id: "reader", kind: "human", state: "joined" }] });
+  const result = fromBinary(contract.PartnerNetworkRoomSchema, toBinary(contract.PartnerNetworkRoomSchema, room));
+  const position = result.notifications.alerts[0];
+  assert.equal(contract.currentNetworkAlert(result, position), true);
+  assert.equal(contract.currentNetworkAlert(result, { ...position, sequence: 310n }), false);
+  assert.equal(contract.currentNetworkAlert(result, { ...position, threadRootId: "" }), false);
+  result.notifications.mode = "none";
+  assert.equal(contract.currentNetworkAlert(result, position), false);
+});
+
 test("group notifications carry only the personal revision and filter attention without clearing unread", () => {
   const room = create(contract.PartnerNetworkRoomSchema, { id: "original", selfId: "reader", state: "active", revision: 14n,
     availability: "available", unread: true, notifications: { mode: "mentions", revision: 2n, inherited: true },

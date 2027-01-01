@@ -9,6 +9,8 @@ import { AppWithController, reserveMessageDeepLinkHistoryPage } from "./App.js";
 import { currentAppShortcutPlatform } from "./app-shortcuts.js";
 import { machineCacheFromSnapshot, normalizeMachineCache } from "./machine-federation.js";
 import { OfflineInboxJournal, offlineInboxOwner } from "@joko/contracts";
+import { create, type MessageInitShape } from "@bufbuild/protobuf";
+import * as wire from "@joko/contracts";
 import { CONVERSATION_KEYWORD_DEBOUNCE_MS } from "./components/Sidebar.js";
 import { useAppController, type AppController, type ControllerState } from "./controller.js";
 import { DEFAULT_UI_PREFERENCES, LocalState } from "./local-state.js";
@@ -2172,6 +2174,50 @@ describe("Desktop system handoff App boundary", () => {
     expect(reopened.container.querySelector('.timeline[data-timeline-session-id="task-b"]')?.textContent).toContain(text);
     expect(acknowledge).toHaveBeenCalledExactlyOnceWith({ documentOccurrence: "reopened-document", deliveryOccurrence: 16 });
     await reopened.dispose();
+  });
+
+  it("delivers a desktop group notification from a fresh page and returns to the original message only on this connection", async () => {
+    const initial = connectedState({ route: { kind: "settings" } });
+    const state = { ...initial, connectionGeneration: 7, preferences: { ...initial.preferences, sessionNotificationsEnabled: true } };
+    const room = create(wire.PartnerNetworkRoomSchema, { id: "room", name: "Team", selfId: "me", hostServerId: "server-a",
+      hostOrigin: "http://127.0.0.1", state: "active", availability: "available", notifications: { mode: "all" }, revision: 1n,
+      members: [{ id: "me", name: "Me", kind: "human", role: "owner", state: "joined" }] });
+    const listPartnerNetwork = vi.fn(async () => create(wire.ListPartnerNetworkResponseSchema, { rooms: [room] }));
+    const getPartnerNetwork = vi.fn(async (request: MessageInitShape<typeof wire.GetPartnerNetworkRequestSchema>) =>
+      create(wire.GetPartnerNetworkResponseSchema, { snapshot: { room, readingAfterSequence: request.afterSequence,
+        messages: [{ id: "message", sequence: 311n, text: "Original words", authorName: "Peer", authorId: "peer" }] } }));
+    const partnerNetwork = { listPartnerNetwork, getPartnerNetwork, recordViewedRoom: vi.fn(async () => {}) } as unknown as AppController["partnerNetwork"];
+    const groupMessage = { kind: "groupMessage", groupId: "network:host:room", profileId: "profile-a", serverId: "server-a",
+      deviceId: "device-a", connectionGeneration: 7, messageId: "message", sequence: "311", threadRootId: "" } as const;
+    let receive: ((value: JokoDesktopDeepLinkDelivery) => void) | undefined;
+    const notify = vi.fn(async () => {}), acknowledge = vi.fn(async () => true);
+    const api = desktopDeepLinkApi(listener => { receive = listener; }, acknowledge);
+    const navigate = vi.fn<AppController["navigate"]>((_route, options) => {
+      if (options?.exactHash) window.history.replaceState(null, "", options.exactHash);
+    });
+    Object.defineProperty(window, "jokoDesktop", { configurable: true, value: {
+      ...api, notify, capabilities: ["navigation.deepLinks", "notifications.session"]
+    } });
+    const app = renderApp(state, { navigate, partnerNetwork, listPartners: async () => ({ partners: [],
+      directory: { revision: 1n, activeCount: 0, archivedCount: 0, errorCount: 0, updatedAt: 0, templates: [] } }) });
+    await app.render();
+    expect(listPartnerNetwork).toHaveBeenCalled();
+    expect(notify).not.toHaveBeenCalled();
+    room.latestSequence = 311n; room.revision++; room.unread = true;
+    room.notifications!.alerts.push(create(wire.PartnerNetworkAlertSchema, { sequence: 311n, messageId: "message" }));
+    await act(async () => { window.dispatchEvent(new Event("focus")); });
+    expect(notify).toHaveBeenCalledExactlyOnceWith({ title: "Joko · Team", body: "Peer: Original words", navigation: groupMessage });
+    await act(async () => { receive!(delivery(1, { ...groupMessage, connectionGeneration: 6 })); });
+    expect(navigate).not.toHaveBeenCalled();
+    expect(acknowledge).toHaveBeenCalledWith({ documentOccurrence: "document-one", deliveryOccurrence: 1 });
+    await act(async () => { receive!(delivery(2, groupMessage)); });
+    const route = { kind: "partners", profileId: "profile-a", groupId: groupMessage.groupId, groupMessage } as const;
+    expect(navigate).toHaveBeenCalledWith(route, expect.objectContaining({ exactHash: "#/partners/groups/network%3Ahost%3Aroom" }));
+    getPartnerNetwork.mockClear();
+    await app.render({ ...state, navigationRevision: 1, route });
+    expect(getPartnerNetwork).toHaveBeenCalledWith(expect.objectContaining({ afterSequence: 310n }), expect.anything());
+    expect(app.container.querySelector(".partner-network-thread-target")?.textContent).toContain("Original words");
+    expect(acknowledge).toHaveBeenCalledWith({ documentOccurrence: "document-one", deliveryOccurrence: 2 });
   });
 
   it("keeps the newest delivery and sends notifications with an exact machine route", async () => {

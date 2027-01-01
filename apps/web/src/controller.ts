@@ -224,7 +224,7 @@ export type AppRoute =
   | { readonly kind: "projects"; readonly projectId?: string }
   | { readonly kind: "taskInbox" }
   | { readonly kind: "productFeedback"; readonly sessionId?: string }
-  | { readonly kind: "partners"; readonly partnerId?: string; readonly profileId?: string; readonly preparation?: boolean; readonly groupId?: string }
+  | { readonly kind: "partners"; readonly partnerId?: string; readonly profileId?: string; readonly preparation?: boolean; readonly groupId?: string; readonly groupMessage?: import("@joko/contracts").PartnerNetworkAlertDestination }
   | { readonly kind: "schedules"; readonly scheduleId?: string; readonly profileId?: string; readonly serverId?: string }
   | { readonly kind: "tools"; readonly profileId?: string; readonly tab?: ToolsTab; readonly extensionId?: string; readonly recommendationNonce?: string }
   | { readonly kind: "extensionMainView"; readonly extensionId: string; readonly profileId?: string; readonly serverId?: string }
@@ -248,6 +248,7 @@ interface MachineSessionRouteOwner {
 }
 
 interface NavigationHashHandoff {
+  readonly groupMessage?: import("@joko/contracts").PartnerNetworkAlertDestination;
   readonly openAtLatest?: true;
   readonly targetHash: string;
   readonly rollbackHash: string;
@@ -1073,7 +1074,9 @@ export function useAppController(): AppController {
           handoff.finish?.();
           return;
         }
-        commitRoute(next.kind === "session" && handoff.openAtLatest ? { ...next, openAtLatest: true } : next);
+        commitRoute(next.kind === "partners" && handoff.groupMessage && next.groupId === handoff.groupMessage.groupId
+          ? { ...next, groupMessage: handoff.groupMessage, profileId: handoff.groupMessage.profileId }
+          : next.kind === "session" && handoff.openAtLatest ? { ...next, openAtLatest: true } : next);
         handoff.finish?.();
         return;
       }
@@ -2427,6 +2430,7 @@ export function useAppController(): AppController {
         navigationHashHandoffRef.current = {
           targetHash: hash,
           ...(effectiveRoute.kind === "session" && effectiveRoute.openAtLatest ? { openAtLatest: true } : {}),
+          ...(effectiveRoute.kind === "partners" && effectiveRoute.groupMessage ? { groupMessage: effectiveRoute.groupMessage } : {}),
           rollbackHash: window.location.hash,
           requestId,
           signal,

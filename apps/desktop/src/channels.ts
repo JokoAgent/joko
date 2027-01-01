@@ -701,6 +701,7 @@ export interface DesktopDriverNotice {
 }
 
 export type DesktopDeepLinkNavigation =
+  | import("@joko/contracts").PartnerNetworkAlertDestination
   | { readonly kind: 'deviceInvitation'; readonly invitation: string }
   | { readonly kind: 'deviceApproval'; readonly link: string }
   | {
@@ -756,7 +757,8 @@ export interface DesktopNotification {
     readonly kind: "session";
     readonly profileId: string;
     readonly sessionId: string;
-    } | { readonly kind: "nativeTask"; readonly sessionId: string; readonly entryToken: string }
+    } | import("@joko/contracts").PartnerNetworkAlertDestination
+      | { readonly kind: "nativeTask"; readonly sessionId: string; readonly entryToken: string }
       | { readonly kind: "settings"; readonly section: "automation"; readonly driver: DesktopDriverNotice };
 }
 

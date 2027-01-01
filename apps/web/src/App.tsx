@@ -114,6 +114,7 @@ import { deleteScheduleWithGeneratedSessions, prepareScheduleDeletion } from "./
 import { ComputerDriverNotice, driverNoticeMatches } from "./components/ComputerDriverNotice.js";
 import { SessionNotificationTracker, shouldDispatchSessionNotifications } from "./session-notifications.js";
 import { hasUnrecoveredScheduleFailure, ScheduleNotificationTracker } from "./schedule-notifications.js";
+import { PartnerNetworkNotices, networkNoticeMatches } from "./partner-network-notifications.js";
 import { projectDesktopNotificationTitle } from "./desktop-notification-projection.js";
 import {
   reconcileSessionAttentionBadgeProjection,
@@ -766,6 +767,38 @@ function ApplicationWorkspace({ controller, initialInspectorSubagentFocusRequest
   const scheduleNotificationReadScopeRef = useRef<AbortController | undefined>(undefined);
   const notificationOwnerId = state.activeProfile?.serverId;
   const notificationProfileId = state.activeProfile?.id;
+  const notificationDeviceId = state.activeProfile?.deviceId;
+  const networkApi = controller.partnerNetwork;
+  const [groupAttention, setGroupAttention] = useState<{ api: typeof networkApi; groups: readonly string[] }>();
+  useEffect(() => {
+    const desktop = window.jokoDesktop;
+    const connectionGeneration = state.connectionGeneration;
+    const notifications = desktop?.capabilities.includes("notifications.session") && state.preferences.sessionNotificationsEnabled;
+    setGroupAttention(undefined);
+    if (!desktop || auxiliaryApplicationWindow || !networkApi || !notificationProfileId || !notificationDeviceId
+      || !notificationOwnerId || connectionGeneration === undefined || state.connectionState !== "connected"
+      || !notifications && !desktop.capabilities.includes("attention.badge")) return;
+    const owner = { profileId: notificationProfileId, serverId: notificationOwnerId, deviceId: notificationDeviceId, connectionGeneration };
+    const scope = new AbortController(), notices = new PartnerNetworkNotices();
+    const poll = () => notices.poll(networkApi, owner, scope.signal, {
+      current: () => controllerRef.current.partnerNetwork === networkApi && networkNoticeMatches(controllerRef.current.state, owner),
+      enabled: () => !!notifications && controllerRef.current.state.preferences.sessionNotificationsEnabled,
+      focusedGroup: () => {
+        const { route } = controllerRef.current.state;
+        return document.hasFocus() && document.visibilityState === "visible" && route.kind === "partners" ? route.groupId : undefined;
+      },
+      locale: () => controllerRef.current.state.effectiveLocale,
+      badge: groups => setGroupAttention(previous => previous?.api === networkApi && previous.groups.length === groups.length
+        && previous.groups.every((key, index) => groups[index] === key) ? previous : { api: networkApi, groups }),
+      notify: value => desktop.notify(value)
+    });
+    void poll();
+    const refresh = () => { void poll(); };
+    window.addEventListener("focus", refresh);
+    const timer = window.setInterval(refresh, 5000);
+    return () => { scope.abort(); window.clearInterval(timer); window.removeEventListener("focus", refresh); };
+  }, [networkApi, auxiliaryApplicationWindow, notificationProfileId, notificationOwnerId, notificationDeviceId,
+    state.connectionGeneration, state.connectionState, state.preferences.sessionNotificationsEnabled]);
   const attentionBadgeProjectionRef = useRef<ReadonlyMap<string, SessionAttentionBadgeKey>>(new Map());
   const attentionBadgeSyncRef = useRef<Promise<void>>(Promise.resolve());
   useEffect(() => {
@@ -775,7 +808,8 @@ function ApplicationWorkspace({ controller, initialInspectorSubagentFocusRequest
     const delta = reconcileSessionAttentionBadgeProjection(
       attentionBadgeProjectionRef.current,
       enabled ? notificationOwnerId : undefined,
-      enabled ? state.snapshot.sessions : []
+      enabled ? state.snapshot.sessions : [],
+      enabled && groupAttention && groupAttention.api === networkApi ? groupAttention.groups : []
     );
     attentionBadgeProjectionRef.current = delta.next;
     if (desktop === undefined || delta.clears.length + delta.marks.length === 0) return;
@@ -789,6 +823,7 @@ function ApplicationWorkspace({ controller, initialInspectorSubagentFocusRequest
     });
   }, [
     notificationOwnerId,
+    groupAttention, networkApi,
     auxiliaryApplicationWindow,
     state.connectionState,
     state.snapshot.revision,
@@ -1011,7 +1046,9 @@ function ApplicationWorkspace({ controller, initialInspectorSubagentFocusRequest
       setDeviceReview(undefined);
       setPortableImportRequest(undefined);
       const driver = navigation.kind === "settings" ? navigation.driver : undefined;
-      if (driver && !driverNoticeMatches(controllerRef.current.state, driver)) {
+      const group = navigation.kind === "groupMessage" ? navigation : undefined;
+      if (driver && !driverNoticeMatches(controllerRef.current.state, driver)
+        || group && !networkNoticeMatches(controllerRef.current.state, group)) {
         void api.acknowledge({ documentOccurrence: delivery.documentOccurrence, deliveryOccurrence: delivery.deliveryOccurrence }).catch(() => undefined);
         return;
       }
@@ -1021,6 +1058,7 @@ function ApplicationWorkspace({ controller, initialInspectorSubagentFocusRequest
       const isCurrent = (): boolean => active && !signal.aborted
         && desktopDeepLinkRendererOccurrenceRef.current === rendererOccurrence
         && (!driver || driverNoticeMatches(controllerRef.current.state, driver))
+        && (!group || networkNoticeMatches(controllerRef.current.state, group))
         && (controllerRef.current.state.navigationRevision ?? 0) === sourceNavigationRevision;
       setPendingDesktopDeepLinkDelivery({
         kind: "route",

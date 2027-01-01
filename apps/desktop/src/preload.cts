@@ -2003,6 +2003,18 @@ function parseDesktopDeepLinkNavigation(value: unknown): DesktopDeepLinkNavigati
   if (!nativeRecord(value) || typeof value["kind"] !== "string") {
     throw new TypeError("Desktop deep-link navigation is invalid.");
   }
+  if (value["kind"] === "groupMessage") {
+    const { profileId, serverId, deviceId, connectionGeneration, groupId, messageId, threadRootId, sequence } = value;
+    if (Object.keys(value).sort().join(",") !== "connectionGeneration,deviceId,groupId,kind,messageId,profileId,sequence,serverId,threadRootId"
+      || !isDesktopNotificationSessionId(profileId) || !isDesktopNotificationSessionId(serverId) || !isDesktopNotificationSessionId(deviceId)
+      || typeof connectionGeneration !== "number" || !Number.isSafeInteger(connectionGeneration) || connectionGeneration < 0
+      || !isDesktopNotificationSessionId(groupId) || !/^network:[A-Za-z0-9-]+:[A-Za-z0-9-]+$/u.test(groupId)
+      || !isDesktopNotificationSessionId(messageId) || (threadRootId !== "" && !isDesktopNotificationSessionId(threadRootId))
+      || typeof sequence !== "string" || !/^[1-9][0-9]{0,15}$/u.test(sequence) || !Number.isSafeInteger(Number(sequence))) {
+      throw new TypeError("Invalid group message notification destination.");
+    }
+    return Object.freeze({ kind: "groupMessage", profileId, serverId, deviceId, connectionGeneration, groupId, messageId, threadRootId, sequence });
+  }
   if (value['kind'] === 'deviceInvitation') {
     if (nativeKeys(value) !== 'invitation,kind' || typeof value['invitation'] !== 'string'
       || value['invitation'].length > 1800 || !value['invitation'].startsWith('joko://pair#')) throw new TypeError('Invalid device invitation delivery.');

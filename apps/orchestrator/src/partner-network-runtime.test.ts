@@ -2197,6 +2197,41 @@ describe("Built-in conversation authority and execution", () => {
     expect(reader()).toEqual(before);
   });
 
+  it("projects group history alerts for this membership only while the original unread message remains eligible", async () => {
+    const f = await fixture(), { owner, foreign, joined, host, room } = f;
+    await f.network.tick(); await finished(f);
+    const roomId = room.id, target = { roomId, joinId: joined.joinId };
+    const read = async () => (await foreign.snapshot(create(contract.GetPartnerNetworkRequestSchema, target), authority())).room!;
+    const send = (text: string, threadRootId = "", mentionAll = false) => host.send(create(contract.SendPartnerNetworkRequestSchema,
+      { roomId, operationId: crypto.randomUUID(), text, threadRootId, mentionAll }), host.selfId);
+    const notices = new contract.PartnerNetworkAlertTracker();
+    expect(notices.observe([await read()])).toEqual([]);
+    const main = send("New conversation"), quiet = send("Unfollowed", main.id), mention = send("Everyone here", main.id, true);
+    const fresh = await read(), pending = notices.observe([fresh]);
+    expect(pending.map(item => item.position.messageId)).toEqual([main.id, mention.id]);
+    expect(fresh.notifications!.alerts.some(item => item.messageId === quiet.id)).toBe(false);
+    expect((await owner.getPartnerNetwork({ roomId })).snapshot!.room!.notifications!.alerts.some(item => item.messageId === main.id)).toBe(false);
+    const focus = async () => foreign.snapshot(create(contract.GetPartnerNetworkRequestSchema,
+      { ...target, threadRootId: main.id, afterSequence: mention.sequence - 1n }), authority());
+    expect(contract.resolveNetworkAlert(fresh, pending[1]!.position, await focus())?.text).toBe("Everyone here");
+    const follow = (following: boolean) => foreign.manage(create(contract.ManagePartnerNetworkRequestSchema,
+      { ...target, operationId: crypto.randomUUID(), action: "follow-thread", threadRootId: main.id, throughSequence: mention.sequence, following }), authority());
+    await follow(true);
+    expect(notices.observe([await read()])).toEqual([]);
+    const followed = send("Followed reply", main.id);
+    expect(notices.observe([await read()]).map(item => item.position.messageId)).toEqual([followed.id]);
+    await follow(false);
+    expect((await read()).notifications!.alerts.some(item => item.messageId === followed.id)).toBe(false);
+    await owner.managePartnerNetwork({ action: "delete-message", roomId, operationId: "delete-alert",
+      expectedRevision: BigInt(host.storage.get(roomId).revision), messageTarget: { messageId: mention.id, expectedRevision: 1 } });
+    expect(contract.resolveNetworkAlert(fresh, pending[1]!.position, await focus())).toBeUndefined();
+    await foreign.manage(create(contract.ManagePartnerNetworkRequestSchema,
+      { ...target, action: "mark-read", operationId: "read-alert", throughSequence: main.sequence }), authority());
+    expect((await read()).notifications!.alerts.some(item => item.messageId === main.id)).toBe(false);
+    await f.manage("remove-member", joined.selfId);
+    await expect(focus()).rejects.toMatchObject({ code: Code.PermissionDenied });
+  });
+
   it("keeps group history notification preferences personal, preserving unread, read positions and other members on replay", async () => {
     const f = await fixture(), { owner, foreign, joined, host, room } = f;
     await f.network.tick(); await finished(f);
@@ -2227,6 +2262,7 @@ describe("Built-in conversation authority and execution", () => {
     const muted = await set("none", 2n);
     expect(muted).toMatchObject({ unread: true, notifications: { mode: "none", revision: 3n, mentioned: true } });
     expect(contract.partnerNetworkAttention(muted)).toBe(false);
+    expect(muted.notifications!.alerts).toEqual([]);
     expect((await set("all", 0n, once)).notifications).toEqual(muted.notifications);
     await foreign.manage(create(contract.ManagePartnerNetworkRequestSchema,
       { ...target, action: "mark-read", operationId: "notification-lane", threadRootId: main.id, throughSequence: reply.sequence }), authority());

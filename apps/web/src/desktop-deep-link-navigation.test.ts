@@ -8,6 +8,19 @@ import {
 } from "./desktop-deep-link-navigation.js";
 
 describe("Desktop deep-link navigation", () => {
+  it("keeps a group target out of the public hash and acknowledges only that delivery on this connection", () => {
+    const link = { kind: "groupMessage", groupId: "network:join:room", profileId: "home", deviceId: "desktop", serverId: "server",
+      connectionGeneration: 9, messageId: "answer", threadRootId: "root", sequence: "321" } as const;
+    expect(desktopDeepLinkRouteHash(link)).toBe("#/partners/groups/network%3Ajoin%3Aroom");
+    const route = desktopDeepLinkAppRoute(link);
+    expect(desktopDeepLinkNavigationMatchesRoute(link, route)).toBe(true);
+    for (const other of [{ messageId: "later" }, { threadRootId: "" }, { sequence: "322" }, { deviceId: "other" },
+      { serverId: "other" }, { profileId: "other" }, { connectionGeneration: 10 }]) {
+      expect(desktopDeepLinkNavigationMatchesRoute({ ...link, ...other }, route)).toBe(false);
+    }
+    expect(desktopDeepLinkNavigationMatchesRoute(link, { kind: "partners", groupId: link.groupId })).toBe(false);
+  });
+
   it("keeps a copied public source in the route and does not acknowledge the same task on another node", () => {
     const link = { kind: "session", sessionId: "task", serverId: "node-A", messageId: "message" } as const;
     const route = desktopDeepLinkAppRoute(link);

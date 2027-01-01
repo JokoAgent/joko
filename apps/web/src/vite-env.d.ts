@@ -351,6 +351,7 @@ interface JokoDesktopDriverNotice {
 }
 
 type JokoDesktopDeepLinkNavigation =
+  | import("@joko/contracts").PartnerNetworkAlertDestination
   | { readonly kind: 'deviceInvitation'; readonly invitation: string }
   | { readonly kind: 'deviceApproval'; readonly link: string }
   | {
@@ -772,6 +773,7 @@ interface JokoDesktopApi {
     readonly title: string;
     readonly body: string;
     readonly navigation?: { readonly kind: "session"; readonly profileId: string; readonly sessionId: string }
+      | import("@joko/contracts").PartnerNetworkAlertDestination
       | { readonly kind: "nativeTask"; readonly sessionId: string; readonly entryToken: string }
       | { readonly kind: "settings"; readonly section: "automation"; readonly driver: JokoDesktopDriverNotice };
   }): Promise<void>;

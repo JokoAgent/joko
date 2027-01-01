@@ -13,6 +13,7 @@ import { translate } from "../i18n.js";
 import { withLocalReceiptLock } from "../local-state.js";
 import { GroupPinButton, orderedGroups, setGroupPinned, useGroupPins } from "./PartnerGroupPins.js";
 import { partnerConversationDragProps } from "../partner-window-navigation.js";
+import { networkNoticeMatches } from "../partner-network-notifications.js";
 import type { PartnerNetworkApi } from "../partner-network-api.js";
 import { showPartnerNetworkHtml } from "../partner-network-html-preview.js";
 import { PartnerNetworkEntryJournal } from "../partner-network-entry-journal.js";
@@ -39,7 +40,7 @@ import "./partner-network.css";
 import "./partner-groups.css";
 
 type Copy = ReturnType<typeof wire.partnerNetworkMessages>;
-export function partnerNetworkRoute(room: wire.PartnerNetworkRoom): string { return `network:${room.joinId || "host"}:${room.id}`; }
+export function partnerNetworkRoute(room: wire.PartnerNetworkRoom): string { return wire.networkGroupRoute(room); }
 function mentionKey(option: wire.NetworkMentionOption) { return option.kind === "member" ? "actor:" + option.actorId : option.kind; }
 function networkPinId(room: wire.PartnerNetworkRoom): string { return JSON.stringify([room.hostServerId, room.id, room.joinId]); }
 function MemberPhoto({ api, room, id }: { api: PartnerNetworkApi; room: wire.PartnerNetworkRoom; id: string }) {
@@ -341,13 +342,20 @@ export function PartnerNetworkPage({ controller, route, t, onOpenNavigation }: {
 interface NetworkConversationProps { api: PartnerNetworkApi; target: { roomId: string; joinId: string }; controller: AppController; m: Copy; t: Translator; onOpenNavigation(): void; }
 function NetworkWorkspace(props: NetworkConversationProps): JSX.Element {
   const [accessDenied, setAccessDenied] = useState(false);
-  const [thread, setThread] = useState(""), [focusId, setFocusId] = useState<string>(), [width, setWidth] = useState(50), layout = useRef<HTMLDivElement>(null), drag = useRef<{ start: number; width: number } | undefined>(undefined);
+  const state = props.controller.state;
+  const destination = state.route?.kind === "partners" ? state.route.groupMessage : undefined;
+  const position = useMemo(() => destination && networkNoticeMatches(state, destination)
+    && wire.networkGroupRoute({ id: props.target.roomId, joinId: props.target.joinId }) === destination.groupId
+    ? { messageId: destination.messageId, threadRootId: destination.threadRootId, sequence: BigInt(destination.sequence) }
+    : undefined, [destination, state.connectionGeneration, state.activeProfile?.id, state.connectionState]);
+  const [thread, setThread] = useState(position?.threadRootId ?? ""), [focusId, setFocusId] = useState<string>(), [width, setWidth] = useState(50), layout = useRef<HTMLDivElement>(null), drag = useRef<{ start: number; width: number } | undefined>(undefined);
   const [focusFailure, setFocusFailure] = useState<wire.PartnerNetworkFailurePointer>();
-  const [mention, setMention] = useState<wire.PartnerNetworkMention>();
-  const open = (id: string, messageId?: string, failure?: wire.PartnerNetworkFailurePointer, focus?: wire.PartnerNetworkMention) => {
+  const [mention, setMention] = useState<wire.NetworkMessagePosition | undefined>(position);
+  const open = (id: string, messageId?: string, failure?: wire.PartnerNetworkFailurePointer, focus?: wire.NetworkMessagePosition) => {
     setMention(focus);
     setThread(id); setFocusId(messageId); setFocusFailure(failure);
   };
+  useEffect(() => { if (position) open(position.threadRootId, undefined, undefined, position); }, [position]);
   useEffect(() => {
     const move = (event: PointerEvent) => { if (drag.current && layout.current) setWidth(Math.max(25, Math.min(75, drag.current.width + (drag.current.start - event.clientX) / layout.current.clientWidth * 100))); };
     const end = () => { drag.current = undefined; };
@@ -383,8 +391,8 @@ interface Pending extends wire.PartnerNetworkOutboxEntry { readonly status: "que
 function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, thread, openThread, focusId, focusFailure, focusMention, setThread, denyAccess }: NetworkConversationProps & {
   denyAccess(): void;
   thread: string; openThread: string; focusId?: string; focusFailure?: wire.PartnerNetworkFailurePointer;
-  focusMention?: wire.PartnerNetworkMention;
-  setThread(id: string, messageId?: string, failure?: wire.PartnerNetworkFailurePointer, focus?: wire.PartnerNetworkMention): void;
+  focusMention?: wire.NetworkMessagePosition;
+  setThread(id: string, messageId?: string, failure?: wire.PartnerNetworkFailurePointer, focus?: wire.NetworkMessagePosition): void;
 }) {
   const draftScope = JSON.stringify([controller.state.activeProfile?.serverId, controller.state.activeProfile?.id, controller.state.activeProfile?.deviceId, target.roomId, target.joinId]), initialDraft = useMemo(() => readNetworkDraft(draftScope, thread), []);
   const [localTasks, setLocalTasks] = useState<wire.PartnerNetworkLocalTask[]>([]);
@@ -613,7 +621,7 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
       ?? api.managePartnerNetwork({ ...target, operationId, action: "mark-read", threadRootId: thread, throughSequence: through }, { signal });
     void saved.catch(() => { if (!signal.aborted && lastRead.current.get(thread) === through) lastRead.current.delete(thread); });
   };
-  const [mentionTarget, setMentionTarget] = useState<wire.PartnerNetworkMention>();
+  const [mentionTarget, setMentionTarget] = useState<wire.NetworkMessagePosition>();
   useEffect(() => {
     if (!focusMention || focusMention.threadRootId !== thread) return;
     following.current = false; loadedBefore.current = []; positionEntry.current = false;
@@ -626,7 +634,7 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
     if (!mentionTarget || !snapshot || snapshot.readingAfterSequence !== mentionTarget.sequence - 1n) return;
     const element = [...list.current?.querySelectorAll<HTMLElement>("[data-rendered-share-message-id]") ?? []]
       .find(node => node.dataset.renderedShareMessageId === mentionTarget.messageId);
-    if (!element || !messages.some(row => row.id === mentionTarget.messageId && row.threadRootId === thread && !row.deleted)) {
+    if (!element || !messages.some(row => row.id === mentionTarget.messageId && row.sequence === mentionTarget.sequence && row.threadRootId === thread && !row.deleted)) {
       setError(m.sourceUnavailable);
     } else {
       element.scrollIntoView?.({ block: "center", behavior: "auto" });

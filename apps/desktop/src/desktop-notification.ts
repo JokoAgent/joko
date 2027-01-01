@@ -15,6 +15,7 @@ export interface DesktopNotificationCoordinatorOptions<TOwner> {
   readonly isSupported: () => boolean;
   readonly createNotification: (value: Pick<DesktopNotification, "title" | "body">) => NativeDesktopNotification;
   readonly isApplicationForeground: () => boolean;
+  readonly isPrivateScreen: () => boolean;
   readonly isCurrentOwner: (owner: TOwner, documentOccurrence: string) => boolean;
   readonly activateOwner: (owner: TOwner) => boolean;
   readonly navigate: (navigation: NonNullable<DesktopNotification["navigation"]>) => void;
@@ -47,7 +48,7 @@ export class DesktopNotificationCoordinator<TOwner> {
 
   show(owner: TOwner, documentOccurrence: string, value: DesktopNotification): boolean {
     if (!this.#options.isCurrentOwner(owner, documentOccurrence)
-      || this.#options.isApplicationForeground()
+      || (value.navigation?.kind === "groupMessage" ? this.#options.isPrivateScreen() : this.#options.isApplicationForeground())
       || !this.#options.isSupported()) return false;
 
     const notification = this.#options.createNotification({ title: value.title, body: value.body });
@@ -124,6 +125,18 @@ export function parseDesktopNotification(value: unknown): DesktopNotification {
 }
 
 function parseDesktopNotificationNavigation(value: unknown): NonNullable<DesktopNotification["navigation"]> {
+  if (exactRecord(value) && value["kind"] === "groupMessage") {
+    const { profileId, serverId, deviceId, connectionGeneration, groupId, messageId, threadRootId, sequence } = value;
+    if (Object.keys(value).sort().join(",") !== "connectionGeneration,deviceId,groupId,kind,messageId,profileId,sequence,serverId,threadRootId"
+      || !notificationIdentity(profileId) || !notificationIdentity(serverId) || !notificationIdentity(deviceId)
+      || typeof connectionGeneration !== "number" || !Number.isSafeInteger(connectionGeneration) || connectionGeneration < 0
+      || !notificationIdentity(groupId) || !/^network:[A-Za-z0-9-]+:[A-Za-z0-9-]+$/u.test(groupId)
+      || !notificationIdentity(messageId) || (threadRootId !== "" && !notificationIdentity(threadRootId))
+      || typeof sequence !== "string" || !/^[1-9][0-9]{0,15}$/u.test(sequence) || !Number.isSafeInteger(Number(sequence))) {
+      throw new TypeError("Invalid group message notification destination.");
+    }
+    return Object.freeze({ kind: "groupMessage", profileId, serverId, deviceId, connectionGeneration, groupId, messageId, threadRootId, sequence });
+  }
   if (exactRecord(value) && Object.keys(value).sort().join(",") === "driver,kind,section"
     && value["kind"] === "settings" && value["section"] === "automation") {
     const driver = value["driver"];

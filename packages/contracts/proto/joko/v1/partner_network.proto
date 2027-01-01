@@ -206,6 +206,13 @@ message PartnerNetworkNotifications {
   bool inherited = 2;
   uint64 revision = 3;
   bool mentioned = 4;
+  // At most the latest 100 eligible message pointers. No content or credentials.
+  repeated PartnerNetworkAlert alerts = 5;
+}
+message PartnerNetworkAlert {
+  string message_id = 1;
+  string thread_root_id = 2;
+  uint64 sequence = 3;
 }
 message PartnerNetworkNotificationPreference {
   string mode = 1;

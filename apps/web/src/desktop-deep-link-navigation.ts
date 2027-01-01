@@ -16,6 +16,7 @@ export class DesktopDeepLinkDeliveryOrder {
 export function desktopDeepLinkRouteHash(
   navigation: RouteDesktopDeepLinkNavigation
 ): string {
+  if (navigation.kind === "groupMessage") return `#/partners/groups/${encodeURIComponent(navigation.groupId)}`;
   if (navigation.kind === "settings") return navigation.section === "automation" && navigation.driver
     ? "#/settings/automation?focus=computer" : `#/settings/${navigation.section}`;
   return sessionRouteHash({
@@ -29,6 +30,8 @@ export function desktopDeepLinkRouteHash(
 }
 
 export function desktopDeepLinkAppRoute(navigation: RouteDesktopDeepLinkNavigation): AppRoute {
+  if (navigation.kind === "groupMessage") return { kind: "partners", profileId: navigation.profileId,
+    groupId: navigation.groupId, groupMessage: navigation };
   if (navigation.kind === "settings") return { kind: "settings" };
   return {
     kind: "session",
@@ -44,6 +47,11 @@ export function desktopDeepLinkNavigationMatchesRoute(
   navigation: RouteDesktopDeepLinkNavigation,
   route: AppRoute
 ): boolean {
+  if (navigation.kind === "groupMessage") return route.kind === "partners" && route.profileId === navigation.profileId
+    && route.groupId === navigation.groupId && route.groupMessage?.messageId === navigation.messageId
+    && route.groupMessage.sequence === navigation.sequence && route.groupMessage.threadRootId === navigation.threadRootId
+    && route.groupMessage.serverId === navigation.serverId && route.groupMessage.deviceId === navigation.deviceId
+    && route.groupMessage.connectionGeneration === navigation.connectionGeneration;
   if (navigation.kind === "settings") return route.kind === "settings";
   return route.kind === "session"
     && route.sessionId === navigation.sessionId
