@@ -1610,7 +1610,7 @@ export async function createOrchestratorApplication(
     store, providers, localModelCatalogSettings, hostedAgentSources, ...(providerGroups ? { providerGroups } : {})
   }, sessionHostForHelperTools, { hosted: hostedAgentSources, peers: devicePeers }, controller, device);
   const taskGroupReplies = new TaskGroupReplies(store, partnerStore, () => partnerNetwork, id => partnerSessionTasks?.groupOrigin(id));
-  const taskConversations = new TaskGroupConversations(store, () => partnerNetwork?.options, () => sessionHostForHelperTools);
+  const taskConversations = new TaskGroupConversations(store, () => partnerNetwork?.options, () => sessionHostForHelperTools, taskGroupReplies);
   const sessionHelperProvider = new SessionHelperToolBridgeProvider({
     providerAccess: () => providerGroups && providerSharing && new SessionHelperProviderAccess({
       store, groups: providerGroups, sharing: providerSharing, locale: persistedLocale(store) ?? "en",
@@ -2854,19 +2854,8 @@ export async function createOrchestratorApplication(
       };
     },
     canSyncPartnerConversation: (stored) => {
-      const session = stored.descriptor;
-      const link = partnerStore.getSessionLink(session.id);
-      if (!link || (link.role !== "canonical" && link.role !== "topic")) return false;
-      let profile;
-      try { profile = partnerStore.getPartner(link.partnerId); }
-      catch { return false; }
-      if (profile.lifecycle !== "active" || profile.initializationState !== "ready"
-        || profile.pauseCleanupPending || profile.homeTargetId !== session.targetId
-        || partnerHomeChanging?.(profile.id) === true) return false;
-      if (link.role === "canonical") {
-        return profile.canonicalSessionId === session.id && link.profileVersion <= profile.profileVersion;
-      }
-      return link.profileVersion === profile.profileVersion && link.parentSessionId === profile.canonicalSessionId;
+      const current = taskGroupReplies.privateConversation(stored.descriptor.id);
+      return !!current && partnerHomeChanging?.(current.id) !== true;
     },
     sideChatSourceAllowed: sessionId => partnerStore.getSessionLink(sessionId) === undefined,
     captureHistoryForkTarget: (backendId, providerId, modelId, deviceId) => hostedAgentSources?.captureHistoryForkTarget(backendId, providerId, modelId, deviceId),

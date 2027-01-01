@@ -1,27 +1,30 @@
 import { create } from "@bufbuild/protobuf";
 import { GetPartnerNetworkRequestSchema, PartnerNetworkHistoryQuerySchema, ReactPartnerNetworkRequestSchema,
-  SendPartnerNetworkRequestSchema, type PartnerNetworkHistoryQuery, type PartnerNetworkMessage,
+  PublishPartnerNetworkActorRequestSchema, SendPartnerNetworkRequestSchema, type PartnerNetworkHistoryQuery, type PartnerNetworkMessage,
   type PartnerNetworkRoom, type PartnerNetworkSnapshot } from "@joko/contracts";
 import type { SessionDescriptor, TaskMessageOrigin } from "@joko/core";
-import { networkHash, NETWORK_ASSISTANT_ID, type ConnectionRecord, type OperationalStore } from "@joko/store";
+import { networkHash, networkPartnerId, NETWORK_ASSISTANT_ID, type ConnectionRecord, type OperationalStore } from "@joko/store";
 import type { PartnerNetworkHost } from "./partner-network-host.js";
 import type { PartnerNetworkHome } from "./partner-network-home.js";
 import type { SessionHost } from "./session-host.js";
 import { readTaskGroupHistory, resolveTaskGroup, type GroupHistoryTool } from "./task-group-history.js";
 import { SessionHelperError } from "./session-helper-error.js";
+import type { TaskGroupReplies } from "./task-group-reply.js";
 
-type Directory = { host: Pick<PartnerNetworkHost, "list" | "send" | "snapshot" | "react">;
-  home: Pick<PartnerNetworkHome, "directory" | "send" | "snapshot" | "react"> };
+type Directory = { host: Pick<PartnerNetworkHost, "list" | "send" | "snapshot" | "react" | "publish">;
+  home: Pick<PartnerNetworkHome, "directory" | "send" | "snapshot" | "react" | "publish"> };
+type Companion = NonNullable<ReturnType<TaskGroupReplies["privateCompanion"]>>;
 type GroupWriteTool = "send_group_message" | "reply_group_thread" | "set_group_reaction";
-type Queue = Pick<SessionHost, "isOwnerInboxToolTask" | "enqueueServiceInput" | "isSessionActive" | "resume">;
+type Queue = Pick<SessionHost, "isOwnerInboxToolTask" | "canSyncPartnerComposerDraft" | "enqueueServiceInput" | "isSessionActive" | "resume">;
 type Room = Pick<PartnerNetworkRoom, "hostServerId" | "id" | "joinId" | "selfId">;
 type Pending = { operation: string; source: TaskMessageOrigin; text: string; main: string; thread: string; checked: string };
 type Follow = {
+  companion?: Companion; writer?: { id: string; revision: string };
   room: Room; question: string; sessionId: string; targetId: string; bindingKey: string; createdAt: number;
   connectionId: string; deviceId: string; pairedAt: number; until: number; deliveries: number;
   main: string; thread: string; checked: string; pending?: Pending; wake?: string; ended?: true;
 };
-type Access = { sessionId: string; requestIdentity?: string; connection: ConnectionRecord; assertCurrent(): void; signal: AbortSignal };
+type Access = { sessionId: string; companion?: Companion; requestIdentity?: string; connection: ConnectionRecord; assertCurrent(): void; signal: AbortSignal };
 const scope = "task-group-replies";
 const lifetime = 3 * 24 * 60 * 60_000, deliveries = 5, maxRecords = 200;
 const unavailable = () => new SessionHelperError("PERMISSION_DENIED", "The original group or local task is unavailable.");
@@ -38,6 +41,18 @@ const identity = (value: unknown): string => {
 const roomKey = ({ id, hostServerId, joinId, selfId }: Room): Room => ({ id, hostServerId, joinId, selfId });
 const followKey = (record: Follow) => networkHash([record.sessionId, record.room, record.question]);
 
+function author(room: PartnerNetworkRoom, companion: Companion) {
+  const member = room.members.find(row => row.id === room.selfId && row.kind === "human" && row.state === "joined");
+  if (!member) throw unavailable();
+  const id = networkPartnerId(member.homeServerId, companion.id);
+  const actors = room.members.filter(row => row.id === id);
+  const actor = actors[0];
+  if (!actor || actors.length !== 1 || actor.kind !== "partner" || actor.ownerId !== member.id || actor.partnerId !== companion.id
+    || actor.homeServerId !== member.homeServerId || actor.state !== "joined" || actor.homeAuthorizationRequired
+    || actor.accessRevision < 1n) throw unavailable();
+  return actor;
+}
+
 // Provenance is a one-use in-process grant. An event or a pasted payload
 // cannot create a new service input, even with a valid-looking group ID.
 const grants = new WeakMap<TaskMessageOrigin, { id: string; operation: string; text: string; guard(): void }>();
@@ -50,7 +65,12 @@ export function consumeGroupReply(origin: TaskMessageOrigin, id: string, operati
 /** The original Home owns the room credential. The task only sees public identities. */
 export class TaskGroupConversations {
   constructor(private readonly store: OperationalStore, private readonly network: () => Directory | undefined,
-    private readonly queue: () => Queue | undefined) {}
+    private readonly queue: () => Queue | undefined, private readonly companions?: Pick<TaskGroupReplies, "privateCompanion">) {}
+
+  privateCompanion(id: string) {
+    const identity = this.companions?.privateCompanion(id);
+    return identity && this.queue()?.canSyncPartnerComposerDraft(this.store.getSession(id)) ? identity : undefined;
+  }
 
   #rooms(includeArchived = false): PartnerNetworkRoom[] {
     const network = this.network();
@@ -120,8 +140,17 @@ export class TaskGroupConversations {
     const selector = args["group_id"], join = args["join_id"];
     if (typeof selector !== "string" || !selector.trim() || selector.length > 256
       || join !== undefined && typeof join !== "string" || !owner.requestIdentity) throw invalid();
+    const asCompanion = args["as_teammate"];
+    if (asCompanion !== undefined && (!owner.companion || typeof asCompanion !== "boolean")
+      || asCompanion && args["mention_all"] === true) throw invalid();
     const room = resolveTaskGroup(this.#rooms(), selector.trim(), join);
-    const guard = () => { owner.signal.throwIfAborted(); owner.assertCurrent(); this.#current(room); };
+    const actor = asCompanion && owner.companion ? author(room, owner.companion) : undefined;
+    const writerId = actor?.id ?? room.selfId;
+    const guard = () => {
+      owner.signal.throwIfAborted(); owner.assertCurrent();
+      const current = this.#current(room);
+      if (actor && owner.companion && author(current, owner.companion).accessRevision !== actor.accessRevision) throw unavailable();
+    };
     const auth = { signal: owner.signal, deviceId: owner.connection.deviceId, assertCurrent: guard };
     const session = this.store.getSession(owner.sessionId).descriptor;
     const key = networkHash([session.id, session.createdAt, roomKey(room),
@@ -134,17 +163,39 @@ export class TaskGroupConversations {
       const request = create(ReactPartnerNetworkRequestSchema, { operationId: "group-reaction-" + key,
         roomId: room.id, joinId: room.joinId, messageId, emoji: emoji.trim(), add: present });
       guard();
-      const result = room.joinId ? await network.home.react(request, auth) : network.host.react(request, room.selfId);
+      const publication = actor && create(PublishPartnerNetworkActorRequestSchema, {
+        roomId: room.id, actorId: actor.id, operationId: request.operationId, interactive: { case: "reaction",
+          value: { accessRevision: actor.accessRevision, messageId, emoji: request.emoji, add: present } } });
+      const result = publication ? (room.joinId ? await network.home.publish(room.joinId, publication, auth)
+        : network.host.publish(publication, room.selfId))
+        : room.joinId ? await network.home.react(request, auth) : network.host.react(request, room.selfId);
       guard();
       if (result.id !== messageId || result.deleted || result.reactions.some(row =>
-        row.emoji === request.emoji && row.actorIds.includes(room.selfId)) !== present) throw unavailable();
-      return { group_id: room.id, message_id: messageId, actor_id: room.selfId, emoji: request.emoji, present };
+        row.emoji === request.emoji && row.actorIds.includes(writerId)) !== present) throw unavailable();
+      return { group_id: room.id, message_id: messageId, actor_id: writerId, emoji: request.emoji, present };
     }
     const text = args["text"], mentions = args["mention_actor_ids"] === undefined ? [] : args["mention_actor_ids"], follow = args["follow_replies"];
     if (typeof text !== "string" || !text.trim() || text.length > 8_000 || !Array.isArray(mentions)
       || mentions.length > 100 || new Set(mentions).size !== mentions.length || mentions.some(id => !room.members.some(actor =>
         actor.id === id && actor.state === "joined")) || args["mention_all"] !== undefined && typeof args["mention_all"] !== "boolean"
       || follow !== undefined && typeof follow !== "boolean") throw invalid();
+    const post = async (operationId: string, threadRootId = "", replyTargetId = "", shareToMain = false) => {
+      const quoteId = args["quote_message_id"] === undefined ? "" : identity(args["quote_message_id"]);
+      const fields = { mentions, threadRootId, replyTargetId, shareToMain, quoteId };
+      guard();
+      if (actor) {
+        const request = create(PublishPartnerNetworkActorRequestSchema, { roomId: room.id, actorId: actor.id,
+          operationId, text, interactive: { case: "post", value: { accessRevision: actor.accessRevision, ...fields } } });
+        return room.joinId ? network.home.publish(room.joinId, request, auth) : network.host.publish(request, room.selfId);
+      }
+      const request = create(SendPartnerNetworkRequestSchema, { roomId: room.id, joinId: room.joinId,
+        operationId, text, ...fields, mentionAll: args["mention_all"] === true });
+      return room.joinId ? network.home.send(request, auth) : network.host.send(request, room.selfId);
+    };
+    const mentioned = actor && room.members.filter(member => member.kind === "partner" && member.id !== actor.id
+      && mentions.includes(member.id)).map(member => member.id);
+    const audience = mentioned?.length ? { mentioned_teammate_actor_ids: mentioned, teammate_execution_status: "unconfirmed",
+      note: "The message was posted. Check replies or failures on the original message before sending again." } : {};
     if (name === "reply_group_thread") {
       const target = identity(args["target_message_id"]), share = args["also_share_to_main"];
       if (share !== undefined && typeof share !== "boolean") throw invalid();
@@ -154,34 +205,28 @@ export class TaskGroupConversations {
       const row = history.entries[0]?.message;
       if (!row || row.id !== target || row.kind === "member-joined" || history.entries.length !== 1) throw unavailable();
       const threadRootId = row.threadRootId || target;
-      const request = create(SendPartnerNetworkRequestSchema, { roomId: room.id, joinId: room.joinId,
-        operationId: "group-thread-" + key, text, mentions, threadRootId, replyTargetId: target, shareToMain: share === true });
-      guard();
-      const sent = room.joinId ? await network.home.send(request, auth) : network.host.send(request, room.selfId);
+      const sent = await post("group-thread-" + key, threadRootId, target, share === true);
       guard();
       const receipt = sent.threadReceipt;
-      if (!receipt || !sent.id || sent.authorId !== room.selfId || sent.threadRootId !== threadRootId || sent.sequence <= 0n
+      if (!receipt || !sent.id || sent.authorId !== writerId || sent.threadRootId !== threadRootId || sent.sequence <= 0n
         || share && !!receipt.sharedMessageId === !!receipt.shareError) throw unavailable();
       return { group_id: room.id, group_name: room.name, thread_root_id: threadRootId, message_id: sent.id,
-        seq: String(sent.sequence), author_actor_id: sent.authorId, created_new_thread: receipt.createdThread,
+        seq: String(sent.sequence), author_actor_id: sent.authorId, created_new_thread: receipt.createdThread, ...audience,
         ...(share ? { shared_to_main: !!receipt.sharedMessageId, shared_main_message_id: receipt.sharedMessageId || null,
           ...(receipt.shareError ? { share_error: { code: receipt.shareError, retryable: false } } : {}) } : {}) };
     }
-    const operationId = "group-question-" + key;
-    const request = create(SendPartnerNetworkRequestSchema, { roomId: room.id, joinId: room.joinId, operationId,
-      text, mentions, mentionAll: args["mention_all"] === true,
-      quoteId: args["quote_message_id"] === undefined ? "" : identity(args["quote_message_id"]) });
     if (follow && (!this.queue() || this.#live().length >= maxRecords)) throw unavailable();
+    const sent = await post("group-question-" + key);
     guard();
-    const sent = room.joinId ? await network.home.send(request, auth)
-      : network.host.send(request, room.selfId);
-    if (!sent.id || sent.authorId !== room.selfId || sent.threadRootId || sent.sequence <= 0n) throw unavailable();
-    const receipt = { group_id: room.id, message_id: sent.id, seq: String(sent.sequence), author_actor_id: sent.authorId };
+    if (!sent.id || sent.authorId !== writerId || sent.threadRootId || sent.sequence <= 0n) throw unavailable();
+    const receipt = { group_id: room.id, message_id: sent.id, seq: String(sent.sequence), author_actor_id: sent.authorId, ...audience };
     if (!follow) return receipt;
     try {
       guard();
       const cursor = String(sent.sequence);
       const record: Follow = { room: roomKey(room), question: sent.id, sessionId: session.id, targetId: session.targetId,
+        ...(owner.companion && { companion: owner.companion }),
+        ...(actor && { writer: { id: actor.id, revision: String(actor.accessRevision) } }),
         bindingKey: this.#bindingKey(session), createdAt: session.createdAt, connectionId: owner.connection.id,
         deviceId: owner.connection.deviceId, pairedAt: owner.connection.pairedAt, until: Math.min(Date.now(), Number(sent.createdAtMs)) + lifetime,
         main: cursor, thread: cursor, checked: cursor, deliveries: 0 };
@@ -216,9 +261,17 @@ export class TaskGroupConversations {
     const stored = this.store.findSession(record.sessionId), task = stored?.descriptor;
     const owner = this.store.getConnection(record.connectionId);
     if (!host || !stored || !task || task.archived || task.deletedAt !== undefined || task.createdAt !== record.createdAt
-      || task.targetId !== record.targetId || this.#bindingKey(task) !== record.bindingKey || !host.isOwnerInboxToolTask(stored)
+      || task.targetId !== record.targetId || this.#bindingKey(task) !== record.bindingKey
       || task.worktree?.remote || this.store.getBackend(task.backendId).descriptor.capabilities.get("model.remote_execution")?.supported
       || owner.state !== "active" || owner.deviceId !== record.deviceId || owner.pairedAt !== record.pairedAt) throw unavailable();
+    if (record.companion) {
+      const current = this.privateCompanion(record.sessionId);
+      if (!current || current.id !== record.companion.id || current.version !== record.companion.version) throw unavailable();
+      if (record.writer) {
+        const actor = author(this.#current(record.room), current);
+        if (actor.id !== record.writer.id || String(actor.accessRevision) !== record.writer.revision) throw unavailable();
+      }
+    } else if (!host.isOwnerInboxToolTask(stored)) throw unavailable();
     return host;
   }
 
@@ -322,7 +375,7 @@ export class TaskGroupConversations {
             if (message.threadRootId !== thread || message.sequence <= last) throw unavailable();
             last = message.sequence;
             if (last > room.latestSequence) break;
-            if (!thread && message.quoteId !== record.question || message.deleted || message.authorId === room.selfId
+            if (!thread && message.quoteId !== record.question || message.deleted || message.authorId === (record.writer?.id ?? room.selfId)
               || message.authorId === NETWORK_ASSISTANT_ID || message.kind === "member-joined" || !message.text.trim() && !message.attachments.length) continue;
             replies.push(message);
           }

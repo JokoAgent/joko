@@ -441,9 +441,23 @@ export class PartnerNetworkHome {
     assertHomeCompanion(row, this.options.serverId, room, job.actorId, job);
     if (job.actorId === NETWORK_ASSISTANT_ID) assertHomeCompanion(row, this.options.serverId, this.#public(row), job.actorId, job);
   }
-  async publish(joinId: string, request: contract.PublishPartnerNetworkActorRequest): Promise<contract.PartnerNetworkMessage> {
-    const row = this.#room(joinId, request.roomId), result = await this.#client(row).client.publishPartnerNetworkActor(request, { signal: this.signal }); this.#check();
-    if (!result.message || result.message.authorId !== request.actorId) throw invalid(); return result.message;
+  async publish(joinId: string, request: contract.PublishPartnerNetworkActorRequest, auth?: PartnerNetworkAuthority): Promise<contract.PartnerNetworkMessage> {
+    const row = this.#room(joinId, request.roomId);
+    const check = () => {
+      this.#check(auth);
+      if (!request.interactive.case) return;
+      const room = this.#public(row);
+      if (!auth || request.actorId === NETWORK_ASSISTANT_ID) throw denied();
+      assertHomeCompanion(row, this.options.serverId, room, request.actorId);
+      if (room.members.find(actor => actor.id === request.actorId)?.accessRevision !== request.interactive.value.accessRevision) throw denied();
+    };
+    check();
+    const signal = auth?.signal ?? this.signal;
+    const result = await this.#client(row, { signal, assertCurrent: check }).client.publishPartnerNetworkActor(request, { signal });
+    check();
+    if (!result.message || (request.interactive.case === "reaction"
+      ? result.message.id !== request.interactive.value.messageId : result.message.authorId !== request.actorId)) throw invalid();
+    return result.message;
   }
   #room(joinId: string, roomId: string): Joined { const row = this.#get(joinId); if (row.roomId !== roomId) throw denied(); return row; }
   #validateRoom(room: contract.PartnerNetworkRoom, row: Pick<Joined, "roomId" | "serverId" | "origin" | "memberId">): void {

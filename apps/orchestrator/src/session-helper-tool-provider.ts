@@ -1035,6 +1035,12 @@ const OWNER_GROUP_TOOLS = [
       follow_replies: { type: "boolean" } }, ["group_id", "text"]), false)
 ];
 
+const PRIVATE_GROUP_TOOLS = OWNER_GROUP_TOOLS.map(tool => tool.readOnly ? tool : {
+  ...tool,
+  description: tool.description + " In this private conversation only, set as_teammate=true when explicitly asked to act as this companion instead. A companion must have joined from this Home and cannot mention everyone.",
+  inputSchema: { ...tool.inputSchema, properties: { ...tool.inputSchema["properties"] as Record<string, unknown>, as_teammate: { type: "boolean" } } }
+});
+
 const BRIDGE_TOOLS: readonly McpToolDescriptor[] = Object.freeze([
   {
     serverId: SESSION_HELPER_TOOL_PROVIDER_ID,
@@ -1194,7 +1200,7 @@ export interface SessionHelperToolProviderOptions {
   readonly now?: () => number;
   readonly taskSenderPartner?: (sessionId: string) => Pick<TaskMessageOrigin, "senderPartnerId" | "senderPartnerName"> | undefined;
   readonly taskGroupReplies?: import("./task-group-reply.js").TaskGroupReplies;
-  readonly taskConversations?: Pick<import("./task-group-conversations.js").TaskGroupConversations, "run">;
+  readonly taskConversations?: Pick<import("./task-group-conversations.js").TaskGroupConversations, "run" | "privateCompanion">;
   readonly scheduleNotifications?: () => import("./schedule-run-notifications.js").ScheduleRunNotificationController;
   readonly captureAssistantHandoff?: (sessionId: string, runId: string) => {
     assertCurrent(): void;
@@ -1833,10 +1839,11 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
       const host = this.#host();
       if (host?.captureOwnerInputConnection) {
         try {
-          this.#assertLocalControlTarget(host, context.sessionId);
+          const companion = this.#taskConversations.privateCompanion(context.sessionId);
+          if (!companion) this.#assertLocalControlTarget(host, context.sessionId);
           host.captureOwnerInputConnection(context.sessionId, context.inputQueueItem).assertCurrent();
-          return [...SESSION_HELPER_NESTED_TOOLS, ...OWNER_GROUP_TOOLS];
-        } catch { /* No ordinary owner tools for an inactive or delegated input. */ }
+          return [...SESSION_HELPER_NESTED_TOOLS, ...(companion ? PRIVATE_GROUP_TOOLS : OWNER_GROUP_TOOLS)];
+        } catch { /* No owner tools for an inactive or delegated input. */ }
       }
     }
     return SESSION_HELPER_NESTED_TOOLS;
@@ -2064,15 +2071,25 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
           assertKeys(input, ["message_ids"]);
           return read(requiredIdArray(input["message_ids"], "message_ids", 4), signal);
         }
-        const tool = OWNER_GROUP_TOOLS.find(item => item.name === name);
+        const companion = this.#taskConversations?.privateCompanion(caller.id);
+        const tool = (companion ? PRIVATE_GROUP_TOOLS : OWNER_GROUP_TOOLS).find(item => item.name === name);
         if (!tool) throw new SessionHelperError("UNKNOWN_TOOL", "The group tool is unavailable.");
         if (!tool.readOnly) assertKeys(input, Object.keys(tool.inputSchema["properties"] as Record<string, unknown>));
         if (!this.#taskConversations) throw new SessionHelperError("PERMISSION_DENIED", "The current task cannot access groups.");
-        const owner = this.#taskControlOwner(caller, context, signal, tool.readOnly);
-        const assertCurrent = () => { owner.assertCurrent(); this.#assertLocalControlTarget(owner.host, caller.id); };
+        const host = this.#requireHost();
+        const check = companion ? () => {
+          signal?.throwIfAborted(); context.assertCurrent?.();
+          const current = this.#taskConversations?.privateCompanion(this.#requireCaller(context).id);
+          if (!context.localProductScope || !context.assertCurrent || host !== this.#host()
+            || current?.id !== companion.id || current.version !== companion.version) {
+            throw new SessionHelperError("PERMISSION_DENIED", "The private companion conversation changed.");
+          }
+        } : this.#inboxOwnerGuard(host, caller, context, signal);
+        const owner = this.#inputOwner(host, caller, context, tool.readOnly, check);
+        const assertCurrent = () => { owner.assertCurrent(); if (!companion) this.#assertLocalControlTarget(host, caller.id); };
         assertCurrent();
         return this.#taskConversations.run(name, input, { sessionId: caller.id, requestIdentity: context.requestIdentity,
-          connection: owner.connection, assertCurrent, signal: signal ?? new AbortController().signal });
+          ...(companion && { companion }), connection: owner.connection, assertCurrent, signal: signal ?? new AbortController().signal });
       }
       case "get_chat_history": return this.#getChatHistory(input, caller, context, signal);
       case "search_chat_history": return this.#searchChatHistory(input, caller, context, signal);
@@ -3569,10 +3586,13 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
 
   #taskControlOwner(caller: SessionDescriptor, context: BridgeToolCallContext, signal?: AbortSignal, readOnly = false) {
     const host = this.#requireHost();
+    return this.#inputOwner(host, caller, context, readOnly, this.#inboxOwnerGuard(host, caller, context, signal));
+  }
+
+  #inputOwner(host: HelperHost, caller: SessionDescriptor, context: BridgeToolCallContext, readOnly: boolean, check: () => void) {
     if (!context.assertNativeRoot) throw new SessionHelperError("ROOT_REQUIRED", "Ask the parent agent to manage this task.");
     const deny = () => new SessionHelperError("PERMISSION_DENIED", "The original device's local owner task input is required.");
     if (!context.inputQueueItem || !host.captureOwnerInputConnection || caller.planMode && !readOnly) throw deny();
-    const check = this.#inboxOwnerGuard(host, caller, context, signal);
     check();
     context.assertNativeRoot();
     let owner: ReturnType<SessionHost["captureOwnerInputConnection"]>;

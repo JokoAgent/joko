@@ -558,6 +558,57 @@ describe("mounted Partner collaboration product chain", () => {
     } finally { await guest.close({ removeRoot: true }); }
   });
 
+  it("publishes as the current private Pi companion and reads back its original thread and reaction", { timeout: 120_000 }, async () => {
+    const text = "Review the launch plan", reply = "The launch notes are ready";
+    const results: { ok: boolean; data?: { message_id?: string } }[] = [];
+    let group_id = "";
+    fixture = await RealPiSystemFixture.start({ taskSharing: true, workspaceTrusted: true, enableInternalServer: true,
+      providerResponder: async ({ request, requestNumber }) => {
+        if (JSON.stringify(request.body).includes("You are a permission reviewer for one tool call"))
+          return { kind: "text", text: JSON.stringify({ verdict: "allow", reason: "The owner asked this companion to publish." }) };
+        if (lastMessageRole(request) === "tool") {
+          const output = (request.body["messages"] as { content: string }[]).at(-1)!.content;
+          try { results.push(JSON.parse(output)); }
+          catch { results.push({ ok: false, ...independentTaskToolFailure(output) }); }
+          if (!results.at(-1)?.ok) return { kind: "text", text: "Group operation declined." };
+        } else if (!latestUserText(request).includes("Check our group")) return { kind: "text", text: "Ready." };
+        const address = { group_id, as_teammate: true };
+        const target = results[1]?.data?.message_id, detail = results[2]?.data?.message_id;
+        const next = [
+          { name: "get_group", args: { group_id } },
+          { name: "send_group_message", args: { ...address, text } },
+          { name: "reply_group_thread", args: { ...address, target_message_id: target, text: reply, also_share_to_main: true } },
+          { name: "set_group_reaction", args: { ...address, message_id: detail, emoji: "⭐", present: true } },
+          { name: "read_group_messages", args: { group_id, thread_root_id: target } }
+        ][results.length];
+        return next ? { kind: "tool", name: "mcp__joko_session_helper__call_tool", callId: `group-${requestNumber}`,
+          arguments: next } : { kind: "text", text: "Confirmed on the original thread." };
+      }
+    });
+    const node = fixture, owner = await node.pair("Companion owner"), api = owner.clients.partnerNetwork;
+    const partner = await createPartner(node, owner, "Sasha", "mint-crane");
+    const room = required((await api.createPartnerNetwork({ operationId: crypto.randomUUID(), name: "Launch",
+      displayName: "Owner", partnerIds: [partner.partnerId] })).room, "group");
+    group_id = room.id;
+    const actor = required(room.members.find(member => member.partnerId === partner.partnerId), "companion member");
+    await sendPartnerPrompt(node, owner, partner.canonicalSessionId,
+      "Check our group Launch. Post as yourself, reply to your own thread, share the reply to the group, star it and read it back.");
+    expect(results).toMatchObject([
+      { ok: true, data: { group_id, members: expect.arrayContaining([expect.objectContaining({ id: actor.id })]) } },
+      { ok: true, data: { author_actor_id: actor.id, message_id: expect.any(String) } },
+      { ok: true, data: { author_actor_id: actor.id, thread_root_id: results[1]?.data?.message_id, shared_to_main: true } },
+      { ok: true, data: { actor_id: actor.id, message_id: results[2]?.data?.message_id, present: true } },
+      { ok: true, data: { messages: [{ id: results[2]?.data?.message_id, text: reply, reactions: [{ emoji: "⭐", count: 1 }] }] } }
+    ]);
+    const root = required(results[1]?.data?.message_id, "original question");
+    const main = (await api.getPartnerNetwork({ roomId: room.id })).snapshot!.messages;
+    expect(main.filter(row => row.text === text)).toMatchObject([{ authorId: actor.id, id: root }]);
+    expect(main.filter(row => row.kind === "thread-share")).toMatchObject([{ authorId: actor.id, threadShareId: results[2]?.data?.message_id }]);
+    const thread = (await api.getPartnerNetwork({ roomId: room.id, threadRootId: root })).snapshot!.messages;
+    expect(thread.filter(row => row.threadRootId === root)).toMatchObject([{ authorId: actor.id, text: reply,
+      reactions: [{ emoji: "⭐", actorIds: [actor.id] }] }]);
+  });
+
   it("resumes a joined Home group reply follow in fresh Pi service processes after offline replies", { timeout: 150_000 }, async () => {
     const host = fixture = await RealPiSystemFixture.start({ taskSharing: true });
     const api = (await host.pair("Room owner")).clients.partnerNetwork;

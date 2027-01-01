@@ -1,7 +1,7 @@
 import { create } from "@bufbuild/protobuf";
 import { PublishPartnerNetworkActorRequestSchema, type PublishPartnerNetworkActorRequest, type PartnerNetworkMessage } from "@joko/contracts";
 import { redactSecrets } from "@joko/core";
-import { networkHash, type OperationalStore, type PartnerStore } from "@joko/store";
+import { networkHash, TaskShareStore, type OperationalStore, type PartnerStore } from "@joko/store";
 import type { BridgeToolCallContext } from "./mcp-router.js";
 import { taskServiceInputOrigin } from "./task-message-origin.js";
 
@@ -55,6 +55,32 @@ export class TaskGroupReplies {
     return !bound || bound.roomId === thread.roomId && bound.hostServerId === thread.hostServerId && bound.joinId === thread.joinId;
   }
   fromGroup(id: string) { return this.profiles.getSessionLink(id)?.role === "group"; }
+
+  privateConversation(id: string) {
+    const link = this.profiles.getSessionLink(id);
+    if (link?.role !== "canonical" && link?.role !== "topic") return;
+    let profile;
+    try { profile = this.profiles.getPartner(link.partnerId); } catch { return; }
+    if (profile.lifecycle !== "active" || profile.initializationState !== "ready" || profile.pauseCleanupPending
+      || profile.homeTargetId !== this.store.getSession(id).descriptor.targetId) return;
+    if (link.role === "canonical" ? profile.canonicalSessionId !== id || link.profileVersion > profile.profileVersion
+      : link.profileVersion !== profile.profileVersion || link.parentSessionId !== profile.canonicalSessionId) return;
+    return { id: profile.id, version: profile.profileVersion };
+  }
+
+  privateCompanion(id: string) {
+    const companion = this.privateConversation(id);
+    if (!companion) return;
+    const task = this.store.getSession(id).descriptor;
+    const target = this.store.getTarget(task.targetId).descriptor;
+    if (task.archived || task.deletedAt !== undefined || task.remoteWorkspace || task.worktree?.remote
+      || target.remoteWorkspace || !target.trusted || this.store.hasAdmittedTaskGuestInput(id)
+      || this.store.findPendingSessionLifecycleCleanup(id) || this.store.findCollaborationWorkerBySession(id)
+      || this.store.getBackend(task.backendId).descriptor.capabilities.get("model.remote_execution")?.supported
+      || new TaskShareStore(this.store).list().some(row => row.sessionId === id && row.sessionCreatedAt === task.createdAt
+        && row.status === "active")) return;
+    return companion;
+  }
 
   admit(senderId: string, item: { sessionId: string; queueItemId: string }) {
     if (!this.fromGroup(senderId)) return;

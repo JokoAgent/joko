@@ -456,6 +456,22 @@ message PartnerNetworkThreadReply {
   string execution_id = 4;
   uint64 execution_lease = 5;
 }
+// An interactive companion action is bound to the current membership on its
+// original Home. It never grants access to the owner's paired send endpoint.
+message PartnerNetworkActorPost {
+  uint64 access_revision = 1;
+  repeated string mentions = 2;
+  string quote_id = 3;
+  string thread_root_id = 4;
+  string reply_target_id = 5;
+  bool share_to_main = 6;
+}
+message PartnerNetworkActorReaction {
+  uint64 access_revision = 1;
+  string message_id = 2;
+  string emoji = 3;
+  bool add = 4;
+}
 message PublishPartnerNetworkActorRequest {
   string room_id = 1;
   string actor_id = 2;
@@ -464,6 +480,10 @@ message PublishPartnerNetworkActorRequest {
   repeated PartnerNetworkAttachment attachments = 5;
   PartnerNetworkTaskCard task = 6;
   PartnerNetworkThreadReply thread_reply = 7;
+  oneof interactive {
+    PartnerNetworkActorPost post = 8;
+    PartnerNetworkActorReaction reaction = 9;
+  }
 }
 message GetPartnerNetworkExecutionRequest { string room_id = 1; string execution_id = 2; uint64 lease = 3; }
 message PlanPartnerNetworkResponse { PartnerNetworkPlan plan = 1; PartnerNetworkSnapshot snapshot = 2; }

@@ -1939,6 +1939,20 @@ test("a group thread request retains its exact floor and its original share outc
   }
 });
 
+test("interactive companion posts and reactions retain their membership revision without a handoff grant", () => {
+  const schema = contract.PublishPartnerNetworkActorRequestSchema;
+  for (const interactive of [
+    { case: "post", value: { accessRevision: 9007199254740993n, mentions: ["author"], threadRootId: "root",
+      replyTargetId: "floor", shareToMain: true } },
+    { case: "reaction", value: { accessRevision: 14n, messageId: "original", emoji: "⭐", add: false } }
+  ]) {
+    const request = create(schema, { roomId: "room", actorId: "companion", operationId: "publication", interactive });
+    const read = fromBinary(schema, toBinary(schema, request));
+    assert.deepEqual(read.interactive, request.interactive);
+    assert.equal(read.threadReply, undefined);
+  }
+});
+
 test("group assistant reply sources preserve the exact reply and question IDs on the wire", () => {
   const schema = contract.PartnerNetworkSnapshotSchema;
   assert.equal(schema.fields.find(field => field.name === "assistant_reply_sources")?.number, 16);

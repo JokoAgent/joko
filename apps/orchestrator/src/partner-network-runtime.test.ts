@@ -95,6 +95,7 @@ async function fixture(options: {
   const sessions = new SessionHost(store, artifacts, allAdapters, { partnerSessionPaused: id => profiles.isPartnerSessionPaused(id) || lanes?.isHeld(id) === true,
     resolveServiceRuntimePrompt: async (session, assertCurrent) => await prompts.resolve(session, assertCurrent) ?? session.appendSystemPrompt,
     partnerSessionRetiring: id => profiles.isPartnerSessionRetiring(id) || lanes?.isRetiring(id) === true, partnerTargetRetired: id => profiles.isPartnerTargetRetired(id),
+    canSyncPartnerConversation: stored => !!taskGroupReplies.privateConversation(stored.descriptor.id),
     canUsePrivateMemory, taskGroupReplies });
   const lanePath = join(root, "lanes.db"), laneStore = new PartnerGroupStore(lanePath); lanes = new PartnerGroupSessionRuntime(laneStore, profiles, store, sessions, workspaces); await sessions.initialize();
   const partners = new PartnerManager({ store: profiles, operationalStore: store, sessionHost: sessions, workspaceService: workspaces, homesRoot: join(root, "homes"), ownedIndependentSessions: id => lanes.ownedSessions(id) });
@@ -1624,6 +1625,11 @@ describe("Built-in conversation authority and execution", () => {
     const room = (await home.refresh())[0]!;
     const companion = room.members.find(member => member.kind === "partner" && member.ownerId === room.selfId)!;
     expect(companion.homeAuthorizationRequired).toBe(true);
+    await expect(home.publish(joinId, create(contract.PublishPartnerNetworkActorRequestSchema, { roomId,
+      actorId: companion.id, operationId: "unreviewed-post", text: "Not approved",
+      interactive: { case: "post", value: { accessRevision: companion.accessRevision } } }), authority()))
+      .rejects.toMatchObject({ code: Code.PermissionDenied });
+    expect(f.host.storage.messages(roomId).some(message => message.text === "Not approved")).toBe(false);
     await expect(home.claim(joinId, companion.id)).rejects.toMatchObject({ code: Code.PermissionDenied });
     const confirm = (value: string) => home.manage(create(contract.ManagePartnerNetworkRequestSchema, { roomId, joinId,
       action: "confirm-home-access", actorId: companion.id, value, operationId: crypto.randomUUID(), expectedRevision: room.revision }), authority());
@@ -2305,6 +2311,87 @@ describe("Built-in conversation authority and execution", () => {
     for (let index = 0; index < 5; index++) { await reply("Answer " + index, root); await refresh(); }
     expect(delivered()).toHaveLength(5);
     expect(delivered().every(row => !/Answer [34]/u.test(row.body.text))).toBe(true);
+  }, 30_000);
+
+  it.each(["local", "joined"])("uses a private companion for group history writes only under the original %s Home grant", async mode => {
+    const f = await fixture(), { store, sessions, adapter, taskGroupReplies, host, partner, paired } = f;
+    const roomId = f.room.id, sessionId = partner.canonicalSessionId!, home = mode === "local" ? f.home : f.foreign;
+    const remote = await f.foreign.manage(create(contract.ManagePartnerNetworkRequestSchema, { roomId,
+      joinId: f.joined.joinId, action: "add-partner", actorId: partner.id, operationId: "add-on-second-home",
+      expectedRevision: BigInt(host.storage.get(roomId).revision) }), authority());
+    const room = mode === "local" ? host.list()[0]! : remote;
+    const self = room.members.find(row => row.kind === "partner" && row.ownerId === room.selfId)!;
+    const other = room.members.find(row => row.kind === "partner" && row.ownerId !== room.selfId)!;
+    expect(self.partnerId).toBe(other.partnerId);
+    expect(self.id).not.toBe(other.id);
+    const groups = new TaskGroupConversations(store, () => ({ host, home }), () => sessions, taskGroupReplies);
+    const provider = new SessionHelperToolBridgeProvider({ store, host: () => sessions, taskGroupReplies, taskConversations: groups });
+    const send = adapter.send.bind(adapter);
+    let active!: AdapterContext, finish!: () => void;
+    vi.spyOn(adapter, "send").mockImplementationOnce(async (input, context) => {
+      active = context;
+      await new Promise<void>(resolve => { finish = resolve; context.signal.addEventListener("abort", () => resolve(), { once: true }); });
+      return send(input, context);
+    });
+    const started = sessions.enqueueInput({ operationId: "private-publish", sessionId, connection: paired.connection,
+      prompt: { text: "Post as yourself and follow replies", disposition: "prompt", files: [], images: [], mentions: [] } });
+    await vi.waitFor(() => expect(active).toBeDefined());
+    const item = store.getQueueItem(started.value.queueItemId);
+    const context = { sessionId, targetId: active.target.id, generation: active.generation, localProductScope: true as const,
+      inputQueueItem: { id: item.id, runId: item.runId, attemptId: item.attemptId! }, assertCurrent() {}, assertNativeRoot() {} };
+    const call = (name: string, args: Record<string, unknown>) =>
+      provider.callTool("call_tool", { name, args }, undefined, { ...context, requestIdentity: crypto.randomUUID() });
+    const address = { group_id: roomId, ...(room.joinId && { join_id: room.joinId }) };
+    const ask = { ...address, as_teammate: true, text: "Review this", mention_actor_ids: [self.id, other.id],
+      follow_replies: true, idempotency_key: "original" };
+    expect((await call("get_group", address)).isError).toBe(false);
+    expect((await call("send_group_message", { ...ask, actor_id: other.id })).isError).toBe(true);
+    expect((await call("send_group_message", { ...ask, mention_all: true })).isError).toBe(true);
+    const before = host.storage.executions(roomId);
+    const sent = await call("send_group_message", ask);
+    expect(sent.structuredContent).toMatchObject({ ok: true, data: { author_actor_id: self.id, mentioned_teammate_actor_ids: [other.id],
+      teammate_execution_status: "unconfirmed", follow_replies: { status: "following" } } });
+    expect((await call("send_group_message", ask)).structuredContent).toEqual(sent.structuredContent);
+    expect((await call("send_group_message", { ...ask, as_teammate: false })).isError).toBe(true);
+    const original = host.storage.messages(roomId).filter(row => row.text === ask.text);
+    expect(original).toMatchObject([{ authorId: self.id, mentions: [other.id] }]);
+    const root = original[0]!.id;
+    const reply = { ...address, as_teammate: true, target_message_id: root, text: "My details", also_share_to_main: true };
+    expect((await call("reply_group_thread", reply)).structuredContent).toMatchObject({ ok: true,
+      data: { thread_root_id: root, author_actor_id: self.id, shared_to_main: true } });
+    const detail = host.storage.messages(roomId).find(row => row.text === reply.text)!;
+    expect(host.storage.messages(roomId).filter(row => row.threadShareId === detail.id)).toMatchObject([{ authorId: self.id }]);
+    const reaction = { ...address, message_id: detail.id, emoji: "⭐", present: true };
+    for (const [as_teammate, present] of [[false, true], [true, true], [true, false]] as const) {
+      expect((await call("set_group_reaction", { ...reaction, as_teammate, present })).structuredContent)
+        .toMatchObject({ ok: true, data: { actor_id: as_teammate ? self.id : room.selfId, present } });
+    }
+    expect(host.storage.message(roomId, detail.id).reactions).toEqual([{ emoji: reaction.emoji, actorIds: [room.selfId] }]);
+    expect(host.storage.executions(roomId)).toEqual(before);
+    const publication = create(contract.PublishPartnerNetworkActorRequestSchema, { operationId: "cannot-impersonate",
+      roomId, actorId: other.id, text: "Forged", interactive: { case: "post", value: { accessRevision: other.accessRevision } } });
+    expect(() => host.publish(publication, room.selfId)).toThrow();
+    expect(() => host.publish(create(contract.PublishPartnerNetworkActorRequestSchema, { ...publication, $typeName: undefined, actorId: self.id,
+      interactive: { case: "post", value: { accessRevision: self.accessRevision + 1n } } }), room.selfId)).toThrow();
+    finish();
+    await vi.waitFor(() => expect(store.getQueueItem(item.id).state).toBe("completed"));
+    expect((await call("reply_group_thread", reply)).isError).toBe(true);
+    const refresh = async () => groups.refresh(mode === "local" ? host.list() : await home.refresh(), new AbortController().signal);
+    await refresh();
+    expect(store.listQueueItems({ sessionId })).toHaveLength(1);
+    await f.owner.sendPartnerNetwork({ operationId: "reply-from-person", roomId, threadRootId: root, text: "Reviewed" });
+    await refresh();
+    await vi.waitFor(() => expect(store.listQueueItems({ sessionId, states: ["completed"] })).toHaveLength(2));
+    expect(store.listQueueItems({ sessionId }).filter(row => row.body.text.includes("Reviewed"))).toHaveLength(1);
+    if (mode === "local") await f.manage("remove-partner", self.id);
+    else {
+      await expect(f.manage("remove-partner", self.id)).rejects.toMatchObject({ code: Code.PermissionDenied });
+      await home.manage(create(contract.ManagePartnerNetworkRequestSchema, { roomId, joinId: room.joinId, actorId: self.id,
+        action: "remove-partner", operationId: "remove-by-original-home", expectedRevision: BigInt(host.storage.get(roomId).revision) }), authority());
+    }
+    await refresh();
+    expect(store.listSettings("service", "task-group-replies")[0]?.value).toMatchObject({ ended: true, deliveries: 1 });
+    expect(host.storage.messages(roomId).some(message => message.text === "Forged")).toBe(false);
   }, 30_000);
 
   it("writes group history from the joined Home to the exact floor, shares once and preserves other actors' reactions", async () => {

@@ -7,6 +7,7 @@ import type { PartnerGroupAvatarAsset } from "./partner-group-store.js";
 
 function memberPhotoKey(id: string) { return "member-avatar:" + networkHash([networkIdentity(id)]); }
 
+interface CompanionWriter { id: string; accessRevision: number }
 export interface NetworkActor {
   id: string; kind: "human" | "partner"; name: string; ownerId: string; homeServerId: string; partnerId: string;
   role: "owner" | "admin" | "member"; state: "joined" | "left" | "removed";
@@ -738,13 +739,32 @@ export class PartnerNetworkStore {
     for (const actor of room.members) if (actor.kind === "human" && actor.state === "joined" && actor.id !== value.authorId) actor.unreadSequence = value.sequence;
     this.#put(room.id, `message:${value.id}`, value); return value;
   }
-  send(input: { operationId: string; roomId: string; actorId: string; text: string; mentions: readonly string[]; mentionAll: boolean; mentionAllPartners?: boolean; threadRootId: string; quoteId: string; attachments: readonly NetworkAttachment[]; forcePlan?: boolean; topicTitle?: string; topicPost?: boolean; assistantRevision?: number; assistantReplyInThread?: boolean;
+  #writer(input: { roomId: string; actorId: string; companion?: CompanionWriter }) {
+    const { room, actor: owner } = this.assertJoined(input.roomId, input.actorId);
+    if (!input.companion) return { room, actor: owner };
+    const { id, accessRevision } = input.companion;
+    const actor = room.members.find(member => member.id === id);
+    if (!actor || actor.kind !== "partner" || actor.state !== "joined" || actor.ownerId !== owner.id
+      || actor.homeServerId !== owner.homeServerId || actor.accessRevision !== accessRevision) throw new PartnerNetworkStoreError("denied");
+    this.#active(room);
+    return { room, actor };
+  }
+  #authorName(room: NetworkRoom, actor: NetworkActor) {
+    const name = actor.nickname || actor.name;
+    if (actor.kind !== "partner") return name;
+    const owner = this.member(room, actor.ownerId);
+    return `${name} (${owner.nickname || owner.name})`;
+  }
+  send(input: { operationId: string; roomId: string; actorId: string; companion?: CompanionWriter; text: string; mentions: readonly string[]; mentionAll: boolean; mentionAllPartners?: boolean; threadRootId: string; quoteId: string; attachments: readonly NetworkAttachment[]; forcePlan?: boolean; topicTitle?: string; topicPost?: boolean; assistantRevision?: number; assistantReplyInThread?: boolean;
     replyTargetId?: string; shareToMain?: boolean }): NetworkMessage & {
       threadReceipt?: { createdThread: boolean; sharedMessageId?: string; shareError?: string }
     } {
-    this.assertJoined(input.roomId, input.actorId);
+    this.#writer(input);
     return this.operation(input.roomId, input.actorId, input.operationId, input, () => {
-      const { room, actor } = this.assertJoined(input.roomId, input.actorId); this.#active(room);
+      const { room, actor } = this.#writer(input); this.#active(room);
+      if (input.companion && (input.mentionAll || input.mentionAllPartners || input.attachments.length || input.forcePlan
+        || input.assistantRevision !== undefined || !!input.threadRootId !== !!input.replyTargetId
+        || input.threadRootId && input.quoteId)) throw new PartnerNetworkStoreError("invalid");
       const text = networkText(input.text, 8_000, true); if (!text.trim() && !input.attachments.length || input.attachments.length > 20) throw new PartnerNetworkStoreError("invalid");
       const joined = room.members.filter(member => member.state === "joined");
       const assistant = input.assistantRevision !== undefined ? groupAssistant(room, actor.id) : undefined;
@@ -783,7 +803,7 @@ export class PartnerNetworkStore {
         const saved = this.#get<{ actorId: string; attachment: NetworkAttachment; complete: boolean }>(room.id, `media:${networkIdentity(attachment.id)}`);
         if (!saved?.complete || saved.actorId !== actor.id || networkHash(saved.attachment) !== networkHash(attachment)) throw new PartnerNetworkStoreError("denied");
       }
-      const message = this.#append(room, { authorId: actor.id, authorName: actor.nickname || actor.name, text, mentions, mentionAll: input.mentionAllPartners === true,
+      const message = this.#append(room, { authorId: actor.id, authorName: this.#authorName(room, actor), text, mentions, mentionAll: input.mentionAllPartners === true,
         threadRootId: input.threadRootId, quoteId: input.quoteId, attachments: [...input.attachments],
         requestReceipt: networkInputReceipt(room.id, actor.id, input.operationId),
         ...(!root && !topicRoot && room.replyInThread && !input.forcePlan ? { replyInThread: true } : {}),
@@ -792,6 +812,9 @@ export class PartnerNetworkStore {
       // forbidden card cannot roll back a posted reply or cause a retry.
       const sent = createdThread === undefined ? message : { ...message, threadReceipt: { createdThread,
         ...(input.shareToMain ? this.#sharePostedReply(room, actor, message.id) : {}) } };
+      // A publication by a companion does not carry its human owner's
+      // authority to start a plan, cancel another reply or reset guest limits.
+      if (input.companion) { this.#save(room); return sent; }
       for (const companion of joined) if (companion.kind === "partner" && companion.ownerId === actor.id) delete companion.guestReplyCount;
       const specific = named.some(id => id !== actor.id && joined.some(member => member.id === id && member.kind === "partner"));
       const directed = named.length > 0 || broadcast;
@@ -884,7 +907,7 @@ export class PartnerNetworkStore {
           || !["", "permission", "question", "plan_review"].includes(card.interactionKind)) throw new PartnerNetworkStoreError("invalid");
         networkText(card.title, 120); networkText(card.question, 16_000, true);
       }
-      const owner = this.member(room, actor.ownerId), message = this.#append(room, { authorId: actor.id, authorName: `${actor.nickname || actor.name} (${owner.nickname || owner.name})`, text,
+      const message = this.#append(room, { authorId: actor.id, authorName: this.#authorName(room, actor), text,
         mentions: thread ? [thread.mentionActorId] : [], threadRootId: thread?.threadRootId ?? "", quoteId: "",
         attachments: [...attachments], kind: input.task ? "task" : "message", ...(input.task ? { task: clone(input.task) } : {}) });
       this.#save(room); return message;
@@ -896,7 +919,7 @@ export class PartnerNetworkStore {
     return { sharedMessageId: this.#appendThreadShare(room, actor, replyId).id };
   }
   #appendThreadShare(room: NetworkRoom, actor: NetworkActor, replyId: string) {
-    return this.#append(room, { authorId: actor.id, authorName: actor.nickname || actor.name, text: "",
+    return this.#append(room, { authorId: actor.id, authorName: this.#authorName(room, actor), text: "",
       mentions: [], threadRootId: "", quoteId: "", attachments: [], kind: "thread-share", threadShareId: replyId });
   }
   shareThread(input: { roomId: string; ownerId: string; operationId: string; sourceId: string }): NetworkRoom {
@@ -908,10 +931,10 @@ export class PartnerNetworkStore {
       return this.#save(room);
     });
   }
-  react(input: { operationId: string; roomId: string; actorId: string; messageId: string; emoji: string; add: boolean }): NetworkMessage {
-    this.assertJoined(input.roomId, input.actorId);
+  react(input: { operationId: string; roomId: string; actorId: string; companion?: CompanionWriter; messageId: string; emoji: string; add: boolean }): NetworkMessage {
+    this.#writer(input);
     return this.operation(input.roomId, input.actorId, input.operationId, input, () => {
-      const { room, actor } = this.assertJoined(input.roomId, input.actorId); this.#active(room); const message = this.message(room.id, input.messageId);
+      const { room, actor } = this.#writer(input); this.#active(room); const message = this.message(room.id, input.messageId);
       if (message.deleted || message.threadRootId && this.message(room.id, message.threadRootId).deleted) throw new PartnerNetworkStoreError("not_found");
       const emoji = networkText(input.emoji, 128); let reaction = message.reactions.find(row => row.emoji === emoji);
       if (!reaction) { reaction = { emoji, actorIds: [] }; message.reactions.push(reaction); }

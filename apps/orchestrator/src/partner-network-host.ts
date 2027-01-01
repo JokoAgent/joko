@@ -359,6 +359,20 @@ export class PartnerNetworkHost {
   }
   publish(request: contract.PublishPartnerNetworkActorRequest, ownerId: string): contract.PartnerNetworkMessage {
     const task = request.task, thread = request.threadReply;
+    const action = request.interactive;
+    if (action.case) {
+      if (task || thread || request.attachments.length) throw new PartnerNetworkStoreError("invalid");
+      const input = { roomId: request.roomId, actorId: ownerId, operationId: request.operationId,
+        companion: { id: request.actorId, accessRevision: networkInteger(action.value.accessRevision) } };
+      if (action.case === "reaction") {
+        if (request.text) throw new PartnerNetworkStoreError("invalid");
+        const { messageId, emoji, add } = action.value;
+        return networkMessage(this.storage.react({ ...input, messageId, emoji, add }));
+      }
+      const { mentions, threadRootId, replyTargetId, quoteId, shareToMain } = action.value;
+      return networkMessage(this.storage.send({ ...input, text: request.text, mentions, threadRootId, replyTargetId,
+        quoteId, shareToMain, mentionAll: false, attachments: [] }));
+    }
     return networkMessage(this.storage.appendActorMessage({ roomId: request.roomId, ownerId, actorId: request.actorId, operationId: request.operationId, text: request.text,
       ...(thread && { threadReply: { threadRootId: thread.threadRootId, mentionActorId: thread.mentionActorId,
         actorAccessRevision: networkInteger(thread.actorAccessRevision), executionId: thread.executionId, executionLease: networkInteger(thread.executionLease) } }),
