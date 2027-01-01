@@ -2,7 +2,8 @@ import { useMemo, useState, useSyncExternalStore } from "react";
 import { Pin, PinOff } from "lucide-react";
 import { translate } from "../i18n.js";
 import { withLocalReceiptLock } from "../local-state.js";
-import type { ConnectionProfile } from "../model.js";
+import type { ConnectionProfile, PartnerProfileView } from "../model.js";
+import type { PartnerSourceView } from "../partner-sources.js";
 import { IconButton } from "./ui.js";
 
 const changed = "joko-partner-group-pins";
@@ -21,15 +22,29 @@ function decode(raw: string | null): Map<string, number> {
   } catch { /* Corrupt display preferences are not a pin. */ }
   return pins;
 }
-export async function setGroupPinned(profile: Owner | undefined, id: string, pinned: boolean, owner: Window = window): Promise<void> {
+export function latestPartnerPin(sources: readonly PartnerSourceView[] = [], local: readonly PartnerProfileView[] = []): number {
+  let latest = 0;
+  const include = (row: Pick<PartnerProfileView, "pinnedAt" | "lifecycle" | "initializationState">) => {
+    if (row.lifecycle === "active" && row.initializationState === "ready" && row.pinnedAt) latest = Math.max(latest, row.pinnedAt);
+  };
+  for (const source of sources) {
+    if (source.status === "online" || source.status === "loading") source.rows.forEach(include);
+  }
+  local.forEach(include);
+  return latest;
+}
+export async function setGroupPinned(profile: Owner | undefined, id: string, pinned: boolean,
+  { owner = window, partnerPin = 0 }: { owner?: Window; partnerPin?: number } = {}): Promise<void> {
   if (!profile) return;
   const key = storageKey(profile);
   await withLocalReceiptLock(owner, key, async () => {
     const pins = decode(owner.localStorage.getItem(key));
     if (pins.has(id) === pinned) return;
     if (pinned) {
-      let at = Date.now();
+      // Partner pins belong to their original computers, whose clocks may be ahead.
+      let at = Math.max(Date.now(), partnerPin + 1);
       for (const prior of pins.values()) at = Math.max(at, prior + 1);
+      if (!Number.isSafeInteger(at)) throw new Error("Cannot advance the group pin time.");
       pins.set(id, at);
     } else pins.delete(id);
     owner.localStorage.setItem(key, JSON.stringify([...pins]));
@@ -50,12 +65,14 @@ export function orderedGroups<T>(groups: readonly T[], pins: ReadonlyMap<string,
   if (!pins.size) return groups;
   return [...groups].sort((a, b) => (pins.get(key(b)) ?? 0) - (pins.get(key(a)) ?? 0));
 }
-export function GroupPinButton({ profile, id, name, pinned, locale }: { profile?: Owner; id: string; name: string; pinned: boolean; locale: string }) {
+export function GroupPinButton({ profile, id, name, pinned, locale, partnerPin }: {
+  profile?: Owner; id: string; name: string; pinned: boolean; locale: string; partnerPin: number;
+}) {
   const [failed, setFailed] = useState(false);
   const language = locale === "zh-CN" || locale === "en-XA" ? locale : "en";
   const action = translate(language, pinned ? "partnerGroup.unpin" : "partnerGroup.pin", { name });
   return <><IconButton label={action} aria-pressed={pinned} disabled={!profile} onClick={() => {
-    setFailed(false); void setGroupPinned(profile, id, !pinned).catch(() => setFailed(true));
+    setFailed(false); void setGroupPinned(profile, id, !pinned, { partnerPin }).catch(() => setFailed(true));
   }}>{pinned ? <PinOff /> : <Pin />}</IconButton>
     {failed && <small role="alert">{translate(language, "partnerGroup.pinFailed")}</small>}</>;
 }

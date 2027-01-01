@@ -10,13 +10,13 @@ it("pins newest first per device profile and applies concurrent updates without 
   const profile = { id: "profile", serverId: "server", deviceId: "device", origin: "https://local.example" };
   const clock = vi.spyOn(Date, "now").mockReturnValue(1234);
   try {
-    await Promise.all([setGroupPinned(profile, "a", true, owner), setGroupPinned(profile, "b", true, owner)]);
-    await setGroupPinned(profile, "a", true, owner);
+    await Promise.all([setGroupPinned(profile, "a", true, { owner }), setGroupPinned(profile, "b", true, { owner })]);
+    await setGroupPinned(profile, "a", true, { owner });
     const pins: [string, number][] = JSON.parse([...saved.values()][0]!);
     expect(pins).toEqual([["a", 1234], ["b", 1235]]);
     expect(orderedGroups(["c", "a", "b", "d"], new Map(pins), id => id)).toEqual(["b", "a", "c", "d"]);
-    await setGroupPinned({ ...profile, deviceId: "another" }, "c", true, owner);
-    await setGroupPinned(profile, "a", false, owner);
+    await setGroupPinned({ ...profile, deviceId: "another" }, "c", true, { owner });
+    await setGroupPinned(profile, "a", false, { owner });
     expect([...saved.values()].map(raw => JSON.parse(raw))).toEqual([[["b", 1235]], [["c", 1234]]]);
   } finally { clock.mockRestore(); }
 });

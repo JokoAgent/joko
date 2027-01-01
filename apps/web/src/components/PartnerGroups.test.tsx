@@ -230,9 +230,14 @@ it("combines original group and Partner rows by pin time and activity with one p
   const peer = create(wire.PartnerNetworkRoomSchema, { id: f.group.id, name: "Peer group", hostServerId: "authority",
     state: "active", availability: "available", updatedAtMs: 3000n, unreadCount: 2n, notifications: { mode: "all", mentioned: true } });
   const listPartnerNetwork = vi.fn(async () => create(wire.ListPartnerNetworkResponseSchema, { rooms: [peer] }));
-  const controller = { ...f.controller, partnerNetwork: { listPartnerNetwork } } as unknown as AppController;
+  const pinnedAt = 9000;
+  const source = { key: "peer", profileId: "peer", name: "Other computer", epoch: 1, status: "online",
+    rows: [{ id: "pinned", lifecycle: "active", initializationState: "ready", pinnedAt }] };
+  const controller = { ...f.controller, partnerNetwork: { listPartnerNetwork }, state: { ...f.controller.state,
+    partnerSources: [source, { ...source, key: "revoked", status: "accessDenied", rows: [{ ...source.rows[0], pinnedAt: 20000 }] }]
+  } } as unknown as AppController;
   const partners = ["Pinned", "Recent", "Quiet", "Selected"].map((name, i) => ({
-    name, key: name, pinnedAt: i === 0 ? 1500 : undefined, activityAt: [3, 4000, 600, 1][i]!, active: i === 3,
+    name, key: name, pinnedAt: i === 0 ? pinnedAt : undefined, activityAt: [3, 4000, 600, 1][i]!, active: i === 3,
     attention: i === 2 ? "Waiting for a decision" : undefined,
     node: <button className="partner-group-directory-row"><strong>{name}</strong></button>
   }));
@@ -264,6 +269,8 @@ it("combines original group and Partner rows by pin time and activity with one p
   await pressPin("Peer group");
   clock.mockRestore();
   expect(names().slice(0, 3)).toEqual(["Peer group", "Shared project", "Pinned"]);
+  const storage = Object.keys(localStorage).find(key => key.startsWith("joko.group-pins.v1:"))!;
+  expect(JSON.parse(localStorage.getItem(storage)!).map(([, at]: [string, number]) => at)).toEqual([9001, 9002]);
   await act(async () => {
     host.querySelector<HTMLButtonElement>('[aria-label="Unpin Peer group"]')!.click();
     await vi.waitFor(() => expect(host.querySelector('[aria-label="Pin Peer group"]')).not.toBeNull());

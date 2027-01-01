@@ -11,7 +11,7 @@ import { Plus, Users, Settings, Send, Square, ArrowLeft, BellOff } from "lucide-
 import type { AppController } from "../controller.js";
 import { translate } from "../i18n.js";
 import { withLocalReceiptLock } from "../local-state.js";
-import { GroupPinButton, orderedGroups, setGroupPinned, useGroupPins } from "./PartnerGroupPins.js";
+import { GroupPinButton, latestPartnerPin, orderedGroups, setGroupPinned, useGroupPins } from "./PartnerGroupPins.js";
 import { partnerConversationButton } from "../partner-window-navigation.js";
 import { networkNoticeMatches } from "../partner-network-notifications.js";
 import type { PartnerNetworkApi } from "../partner-network-api.js";
@@ -124,6 +124,7 @@ export function PartnerNetworkNavigation({ controller, onClose, children }: {
   const { icons } = useGroupListView();
   const api = controller.partnerNetwork, { rooms, refresh, error, denied } = useDirectory(api), m = wire.partnerNetworkMessages(controller.state.effectiveLocale);
   const pins = useGroupPins(controller.state.activeProfile);
+  const partnerPin = latestPartnerPin(controller.state.partnerSources);
   const hidden = error === undefined && rooms?.some(wire.isHiddenPartnerNetworkGroup);
   const route = controller.state.route;
   const active = route.kind === "partners" ? route.groupId : undefined;
@@ -144,7 +145,7 @@ export function PartnerNetworkNavigation({ controller, onClose, children }: {
           () => { controller.navigate({ kind: "partners", groupId: partnerNetworkRoute(room) }); onClose(); }).props}>
         <NetworkAvatar api={api} room={room} /><span className={icons ? "sr-only" : undefined}><strong>{room.name}</strong><small>{room.availability === "denied" ? m.denied : room.members.filter(member => member.state === "joined").map(member => wire.partnerNetworkActorName(member, room)).join(" · ")}</small></span>
         <NetworkIndicator room={room} m={m} icons={icons} /></button>
-        <GroupPinButton profile={profile} id={id} name={room.name} pinned={pins.has(id)} locale={controller.state.effectiveLocale} /></div>
+        <GroupPinButton partnerPin={partnerPin} profile={profile} id={id} name={room.name} pinned={pins.has(id)} locale={controller.state.effectiveLocale} /></div>
     };
   }) : [];
   return <SidebarGroups rows={rows}>
@@ -171,6 +172,7 @@ export function PartnerNetworkSection({ controller, partners }: { controller: Ap
     ? controller.state.activeProfile
     : undefined;
   const dragHint = translate(controller.state.effectiveLocale, "session.openNewWindow");
+  const partnerPin = latestPartnerPin(controller.state.partnerSources, partners);
   const filteredRooms = directory.rooms?.filter(room => !room.removedFromList && (history || room.state === "active") && [room.name, room.topic, room.description, ...room.members.map(member => wire.partnerNetworkActorName(member, room))].some(value => value.toLocaleLowerCase().includes(search.toLocaleLowerCase())));
   const rooms = filteredRooms === undefined ? undefined : orderedGroups(filteredRooms, pins, networkPinId);
   return <section className="partner-groups-section partner-network-section" aria-label={m.title}>
@@ -191,7 +193,7 @@ export function PartnerNetworkSection({ controller, partners }: { controller: Ap
           () => controller.navigate({ kind: "partners", groupId: partnerNetworkRoute(room) })).props}>
         <NetworkAvatar api={api} room={room} /><span><strong>{room.name}</strong><small>{room.availability === "denied" ? m.denied : room.state === "archived" ? m.archived : room.state === "dissolved" ? m.dissolved : room.members.filter(member => member.state === "joined").map(member => wire.partnerNetworkActorName(member, room)).join(" · ")}</small></span><NetworkIndicator room={room} m={m} /></button>
       {(room.state === "active" || pins.has(networkPinId(room))) && (
-        <GroupPinButton profile={pinProfile} id={networkPinId(room)} name={room.name} pinned={pins.has(networkPinId(room))} locale={controller.state.effectiveLocale} />
+        <GroupPinButton partnerPin={partnerPin} profile={pinProfile} id={networkPinId(room)} name={room.name} pinned={pins.has(networkPinId(room))} locale={controller.state.effectiveLocale} />
       )}
     </div>)}</div>
     {dialog && dialog.api === api && dialog.owner === owner && <NetworkEntry api={api} m={m} kind={dialog.kind} partners={partners} owner={owner} onClose={() => setDialog(undefined)} onJoined={room => { setDialog(undefined); directory.refresh(); if (!wire.partnerNetworkApplication(room)) controller.navigate({ kind: "partners", groupId: partnerNetworkRoute(room) }); }} />}

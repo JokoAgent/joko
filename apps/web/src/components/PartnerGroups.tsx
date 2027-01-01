@@ -9,7 +9,7 @@ import * as pinyinSearch from "pinyin-pro";
 import type { AppController } from "../controller.js";
 import { partnerConversationButton } from "../partner-window-navigation.js";
 import { observePartnerTimelineExposure, partnerTimelineExposed } from "../partner-group-visibility.js";
-import { GroupPinButton, orderedGroups, setGroupPinned, useGroupPins } from "./PartnerGroupPins.js";
+import { GroupPinButton, latestPartnerPin, orderedGroups, setGroupPinned, useGroupPins } from "./PartnerGroupPins.js";
 import type { ArtifactView, AttachmentDraft, PartnerProfileView } from "../model.js";
 import type { Translator } from "./types.js";
 import { PartnerAvatar, PartnerAvatarProvider } from "./PartnerAvatar.js";
@@ -92,6 +92,7 @@ export function PartnerGroupsNavigation({ controller, t, onClose, children }: {
   const { root, view, state, key, m } = useGroups(controller), [partners, setPartners] = useState<readonly PartnerProfileView[]>([]), [creating, setCreating] = useState(false);
   const profile = controller.state.activeProfile, pins = useGroupPins(profile);
   useEffect(() => { const abort = new AbortController(); if (view) void controller.listPartners(undefined, abort.signal).then(result => { if (!abort.signal.aborted) setPartners(result.partners); }).catch(() => undefined); return () => abort.abort(); }, [controller, view]);
+  const partnerPin = latestPartnerPin(controller.state.partnerSources);
   const catalog = view ? state.catalog?.groups : undefined;
   const online = state.status === "ready" && controller.state.connectionState === "connected";
   const route = controller.state.route;
@@ -110,7 +111,7 @@ export function PartnerGroupsNavigation({ controller, t, onClose, children }: {
           {...partnerConversationButton(dragProfile, "group", group.id, group.name, t("session.openNewWindow"),
             () => { controller.navigate({ kind: "partners", groupId: group.id }); onClose(); }).props}><AvatarPile group={group} partners={partners} api={view.api} />
           <span className={icons ? "sr-only" : undefined}><strong>{group.name}</strong><small>{group.speakers.length ? m.replying : group.openPlan ? m.plan : group.lastMessage?.content || group.members.map(member => member.name).join(" · ")}</small></span>{!icons && <GroupReplyCount count={group.unreadCount} label={m.unread} />}</button>
-          <GroupPinButton profile={profile} id={id} name={group.name} pinned={pins.has(id)} locale={controller.state.effectiveLocale} /></div>
+          <GroupPinButton partnerPin={partnerPin} profile={profile} id={id} name={group.name} pinned={pins.has(id)} locale={controller.state.effectiveLocale} /></div>
       </PartnerAvatarProvider>
     };
   }) : [];
