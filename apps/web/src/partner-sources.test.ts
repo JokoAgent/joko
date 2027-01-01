@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { EndpointTrustError } from "@joko/connection-transport/trust";
+import type { AppController } from "./controller.js";
+import { acceptsPartnerDrop, localPartnerDrop, resolvePartnerDrop, takePartnerDrop, withPartnerSplitDrag } from "./partner-split-drag.js";
 import type { GatewayCallbacks, OrchestratorGateway } from "./gateway.js";
 import { emptySnapshot, type AppSnapshot, type ConnectionProfile, type PartnerProfileView, type PartnerSessionView } from "./model.js";
 import { PartnerSourceDirectory, parsePartnerSourceCache, partnerSourceKey, partnerSourceRows, validatePartnerSourceSession } from "./partner-sources.js";
@@ -235,6 +237,64 @@ it("lets a foreground replacement resolve without waiting for a retired source r
     expect(await retired).toHaveProperty("error");
     view.directory.dispose();
   }
+});
+
+describe("dragging a Partner into a split", () => {
+  async function selectedPartner() {
+    const { directory } = fixture();
+    directory.sync([first, second]);
+    await directory.refreshAll();
+    const [local, remote] = directory.getSources();
+    const state = { activeProfile: first, connectionGeneration: 1, connectionState: "connected", snapshot: ownerSnapshot(first),
+      partnerSources: directory.getSources() };
+    const getPartner = vi.fn(async () => profile(first));
+    const controller = { state, getPartner, listPartnerSessions: async () => [link(first)] } as unknown as AppController;
+    expect(localPartnerDrop(controller, remote!.key, remote!.rows[0]!)).toBeUndefined();
+    const drop = localPartnerDrop(controller, local!.key, local!.rows[0]!)!;
+    expect(drop).toMatchObject({ id: "same-partner", source: partnerSourceKey(first) });
+    directory.dispose();
+    return { state, controller, getPartner, drop };
+  }
+
+  it("uses an opaque, same-document, single-use drag and clears cancelled gestures", async () => {
+    const { controller, drop } = await selectedPartner();
+    const row = document.body.appendChild(document.createElement("button"));
+    const values = new Map<string, string>();
+    const dataTransfer = { get types() { return [...values.keys()]; },
+      setData: (key: string, value: string) => values.set(key, value), getData: (key: string) => values.get(key) ?? "" } as unknown as DataTransfer;
+    const props = withPartnerSplitDrag({}, drop);
+    const start = () => props.onDragStart!({ currentTarget: row, dataTransfer, stopPropagation: vi.fn() } as unknown as Parameters<NonNullable<typeof props.onDragStart>>[0]);
+    try {
+      start();
+      expect(dataTransfer.types).toEqual(["application/x-joko-partner-split"]);
+      expect([...values.values()][0]).toMatch(/^[a-f0-9-]{36}$/);
+      expect(acceptsPartnerDrop(document.implementation.createHTMLDocument(), dataTransfer)).toBe(false);
+      expect(takePartnerDrop(document, { ...dataTransfer, getData: () => "forged" } as DataTransfer)).toBeUndefined();
+      expect(takePartnerDrop(document, dataTransfer)).toBe(drop);
+      expect(takePartnerDrop(document, dataTransfer)).toBeUndefined();
+      await expect(resolvePartnerDrop(() => controller, drop, new AbortController().signal)).resolves.toBe("session-node-a");
+      start();
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+      expect(takePartnerDrop(document, dataTransfer)).toBeUndefined();
+      start();
+      row.dispatchEvent(new Event("dragend"));
+      expect(takePartnerDrop(document, dataTransfer)).toBeUndefined();
+    } finally { row.remove(); }
+  });
+
+  it.each(["device", "epoch", "connection", "partner", "home", "abort"])("discards a late reply after a change to %s", async change => {
+    const { controller, state, drop, getPartner } = await selectedPartner();
+    const request = new AbortController();
+    if (change === "partner") getPartner.mockResolvedValueOnce({ ...profile(first), revision: 2n });
+    const result = resolvePartnerDrop(() => controller, drop, request.signal);
+    expect(getPartner).toHaveBeenCalledOnce();
+    if (change === "connection") state.connectionGeneration++;
+    if (change === "epoch") state.partnerSources = state.partnerSources.map(source => ({ ...source, epoch: source.epoch + 1 }));
+    if (change === "device") state.snapshot = { ...state.snapshot, devices: state.snapshot.devices.map(device => ({ ...device, revoked: true })) };
+    if (change === "home") state.snapshot = { ...state.snapshot, targets: ownerSnapshot(second).targets };
+    if (change === "abort") request.abort();
+    await expect(result).rejects.toThrow();
+  });
 });
 
 describe("fresh Partner canonical navigation", () => {

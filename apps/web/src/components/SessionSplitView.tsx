@@ -20,6 +20,7 @@ import {
 } from "../session-split-layout.js";
 import type { Translator } from "./types.js";
 import { IconButton, cx } from "./ui.js";
+import { acceptsPartnerDrop, takePartnerDrop, type PartnerDrop } from "../partner-split-drag.js";
 import { SESSION_LINK_DRAG_MIME } from "./composer-internal-drop.js";
 import { moveTablistSelection } from "./tablist-navigation.js";
 
@@ -41,6 +42,7 @@ export interface SessionSplitViewProps {
   readonly onPreviewFocus?: (sessionId: string) => void;
   readonly onClose: (sessionId: string) => void;
   readonly onDropSession: (sessionId: string, anchorSessionId: string, side: SessionSplitSide) => void;
+  readonly onDropPartner?: (partner: PartnerDrop, anchorSessionId: string, side: SessionSplitSide) => void;
 }
 
 export function SessionSplitView(props: SessionSplitViewProps): JSX.Element {
@@ -85,7 +87,7 @@ export function SessionSplitView(props: SessionSplitViewProps): JSX.Element {
         onFocus={props.onFocus}
         onPreviewFocus={props.onPreviewFocus}
         onClose={props.onClose}
-        onDropSession={props.onDropSession}
+        onDropSession={props.onDropSession} onDropPartner={props.onDropPartner}
       >{props.renderPane(props.currentSessionId)}</SessionSplitLeaf>
     : compact
       ? <div className="session-split-compact">
@@ -110,7 +112,7 @@ export function SessionSplitView(props: SessionSplitViewProps): JSX.Element {
             onFocus={props.onFocus}
             onPreviewFocus={props.onPreviewFocus}
             onClose={props.onClose}
-            onDropSession={props.onDropSession}
+            onDropSession={props.onDropSession} onDropPartner={props.onDropPartner}
           >{props.renderPane(compactSessionId)}</SessionSplitLeaf>
         </div>
       : <SessionSplitTree {...props} node={props.layout.root} sessionNames={sessionNames} />;
@@ -146,7 +148,7 @@ function SessionSplitTree(props: SessionSplitViewProps & {
       onFocus={props.onFocus}
       onPreviewFocus={props.onPreviewFocus}
       onClose={props.onClose}
-      onDropSession={props.onDropSession}
+      onDropSession={props.onDropSession} onDropPartner={props.onDropPartner}
     >{props.renderPane(props.node.sessionId)}</SessionSplitLeaf>;
   }
   return <SessionSplitBranchView
@@ -238,7 +240,7 @@ function SessionSplitBranchView({ branch, layout, t, onLayoutChange, children }:
   </div>;
 }
 
-function SessionSplitLeaf({ sessionId, name, active, only, t, onFocus, onPreviewFocus, onClose, onDropSession, children }: {
+function SessionSplitLeaf({ sessionId, name, active, only, t, onFocus, onPreviewFocus, onClose, onDropSession, onDropPartner, children }: {
   readonly sessionId: string;
   readonly name: string;
   readonly active: boolean;
@@ -248,10 +250,13 @@ function SessionSplitLeaf({ sessionId, name, active, only, t, onFocus, onPreview
   readonly onPreviewFocus?: (sessionId: string) => void;
   readonly onClose: (sessionId: string) => void;
   readonly onDropSession: (sessionId: string, anchorSessionId: string, side: SessionSplitSide) => void;
+  readonly onDropPartner?: (partner: PartnerDrop, anchorSessionId: string, side: SessionSplitSide) => void;
   readonly children: ReactNode;
 }): JSX.Element {
   const paneRef = useRef<HTMLElement>(null);
   const [dragActive, setDragActive] = useState(false);
+  const acceptsDrop = (event: ReactDragEvent<HTMLElement>) => hasDragMimeType(event.dataTransfer, SESSION_SPLIT_DRAG_TYPE)
+    || !!onDropPartner && acceptsPartnerDrop(event.currentTarget.ownerDocument, event.dataTransfer);
   const yieldsToComposer = (event: ReactDragEvent<HTMLElement>): boolean => {
     const pane = paneRef.current;
     return pane !== null
@@ -262,6 +267,11 @@ function SessionSplitLeaf({ sessionId, name, active, only, t, onFocus, onPreview
     event.preventDefault();
     event.stopPropagation();
     setDragActive(false);
+    if (onDropPartner && acceptsPartnerDrop(event.currentTarget.ownerDocument, event.dataTransfer)) {
+      const partner = takePartnerDrop(event.currentTarget.ownerDocument, event.dataTransfer);
+      if (partner) onDropPartner(partner, sessionId, side);
+      return;
+    }
     const droppedSessionId = event.dataTransfer.getData(SESSION_SPLIT_DRAG_TYPE).trim();
     if (droppedSessionId !== "") onDropSession(droppedSessionId, sessionId, side);
   };
@@ -271,7 +281,7 @@ function SessionSplitLeaf({ sessionId, name, active, only, t, onFocus, onPreview
     data-session-split-pane={sessionId}
     onPointerDown={() => onPreviewFocus?.(sessionId)}
     onDragEnter={(event) => {
-      if (!hasDragMimeType(event.dataTransfer, SESSION_SPLIT_DRAG_TYPE)) return;
+      if (!acceptsDrop(event)) return;
       if (yieldsToComposer(event)) {
         if (dragActive) setDragActive(false);
         return;
@@ -280,7 +290,7 @@ function SessionSplitLeaf({ sessionId, name, active, only, t, onFocus, onPreview
       setDragActive(true);
     }}
     onDragOver={(event) => {
-      if (!hasDragMimeType(event.dataTransfer, SESSION_SPLIT_DRAG_TYPE)) return;
+      if (!acceptsDrop(event)) return;
       if (yieldsToComposer(event)) {
         if (dragActive) setDragActive(false);
         return;
@@ -297,7 +307,7 @@ function SessionSplitLeaf({ sessionId, name, active, only, t, onFocus, onPreview
         if (dragActive) setDragActive(false);
         return;
       }
-      if (!hasDragMimeType(event.dataTransfer, SESSION_SPLIT_DRAG_TYPE)) {
+      if (!acceptsDrop(event)) {
         if (dragActive) setDragActive(false);
         return;
       }

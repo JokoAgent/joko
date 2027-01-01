@@ -159,6 +159,7 @@ import {
   type SessionSplitSide
 } from "./session-split-layout.js";
 import { desktopSessionTaskLink, isSessionApplicationWindow, openSessionWindowFallback, sessionTaskLink, type SessionWindowMessageAnchor } from "./session-window-navigation.js";
+import { usePartnerSplitDrop } from "./partner-split-drag.js";
 import { partnerApplicationWindowIdentity, partnerWindowMatchesProfile } from "./partner-window-navigation.js";
 import {
   DesktopDeepLinkDeliveryOrder,
@@ -1159,6 +1160,7 @@ function ApplicationWorkspace({ controller, initialInspectorSubagentFocusRequest
   const activeTaskPaneScope = activeSession !== undefined && state.activeProfile !== undefined
     ? JSON.stringify([state.route.kind, state.activeProfile.serverId, state.activeProfile.id, state.connectionGeneration,
       state.snapshot.generation.toString(), activeSession.id, activeSession.generation.toString()]) : undefined;
+  const dropPartnerInSplit = usePartnerSplitDrop(controller, activeTaskPaneScope, sessionSplitLayout);
   const filesChatScope = state.route.kind === "files" ? activeTaskPaneScope : undefined;
   const visibleFilesChatRef = useRef<string | undefined>(undefined);
   const [visibleFilesChat, setVisibleFilesChat] = useState<string>();
@@ -4107,6 +4109,8 @@ function ApplicationWorkspace({ controller, initialInspectorSubagentFocusRequest
             onPreviewFocus={setFocusedSplitSessionId}
             onClose={closeSessionSplitPane}
             onDropSession={(sessionId, anchorId, side) => { if (!directedBackgroundTask) addSessionToSplit(sessionId, anchorId, side); }}
+            onDropPartner={directedBackgroundTask || activeSession.archived ? undefined : (partner, anchor, side) =>
+              dropPartnerInSplit(partner, id => addSessionToSplit(id, anchor, side), () => setLayoutNotice(t("partners.loadFailed")))}
           />)}
           {state.route.kind === "files" && <main className="empty-session-page"><EmptyState icon={<AlertTriangle />} title={t("workspace.filesLoadFailed")} body={t("workspace.noWorkspace")} action={<Button onClick={() => { const sessionId = activeSession?.id; controller.navigate(sessionId === undefined ? { kind: "session" } : { kind: "session", sessionId }); }}>{t("workspace.filesBack")}</Button>} /></main>}
           {state.route.kind === "schedules" && <SchedulesRoute controller={controller} route={state.route} t={t}

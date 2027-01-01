@@ -1487,6 +1487,40 @@ describe("mounted Partner collaboration product chain", () => {
     }
   });
 
+  mountedIt("splits a partner from search and the sidebar without replacing the open task or its draft", { timeout: 90_000 }, async () => {
+    fixture = await RealPiSystemFixture.start({ webDirectory: requiredEnvironment("JOKO_MOUNTED_WEB_DIR"), enableInternalServer: true });
+    const owner = await fixture.pair("Split owner");
+    const first = await createPartner(fixture, owner, "Iris", "mint-crane");
+    const second = await createPartner(fixture, owner, "Linden", "nightfall");
+    browser = await chromium.launch({ executablePath: requiredEnvironment("JOKO_BROWSER_EXECUTABLE"), headless: true });
+    const page = await browser.newPage({ locale: "en-US", viewport: { width: 1440, height: 900 } });
+    await pairPartnerBrowser(page, fixture, "Split browser");
+    const row = (partner: typeof first) => page.locator(`.sidebar-partners [data-sidebar-partner-id="${partner.partnerId}"] .partner-group-directory-row`);
+    const pane = (partner: typeof first) => page.locator(`[data-session-split-pane="${partner.canonicalSessionId}"]`);
+    const timeline = (partner: typeof first) => pane(partner).locator(`.timeline[data-timeline-session-id="${partner.canonicalSessionId}"]`);
+    await row(first).click();
+    await timeline(first).waitFor();
+    const editor = pane(first).locator(".composer-rich-editor__content");
+    await editor.fill("Keep Iris draft private");
+    const search = page.locator("#conversation-search-input");
+    await search.fill("Linden");
+    const result = page.getByRole("option", { name: /Linden/ });
+    await result.dragTo(pane(first));
+    await timeline(second).waitFor({ timeout: 15_000 });
+    await timeline(first).waitFor();
+    expect(await editor.innerText()).toContain("Keep Iris draft private");
+    expect(await pane(second).locator(".composer-rich-editor__content").innerText()).not.toContain("Keep Iris draft private");
+    await pane(second).locator(".session-split-pane__header .icon-button").click();
+    await pane(second).waitFor({ state: "detached" });
+    await search.fill("");
+    await row(second).dragTo(pane(first));
+    await timeline(second).waitFor({ timeout: 15_000 });
+    await timeline(first).waitFor();
+    expect(await page.locator("[data-session-split-pane]").count()).toBe(2);
+    expect(await editor.innerText()).toContain("Keep Iris draft private");
+    expect(fixture.providerRequests).toHaveLength(0);
+  });
+
   mountedIt("opens an archived partner from the sidebar and restores the original conversation after cancelling deletion", { timeout: 90_000 }, async () => {
     fixture = await RealPiSystemFixture.start({ webDirectory: requiredEnvironment("JOKO_MOUNTED_WEB_DIR"), enableInternalServer: true });
     const owner = await fixture.pair("Archive owner");
