@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 
-import { PartnerNetworkAlertTracker, currentNetworkAlert, groupOwnWords, networkGroupRoute, partnerNetworkMentionPreview,
+import { buildNetworkMessageLink, PartnerNetworkAlertTracker, currentNetworkAlert, groupOwnWords, networkGroupRoute, partnerNetworkMentionPreview,
   type PartnerNetworkRoom, type PartnerNetworkSnapshot } from "@joko/contracts";
 import { Code, ConnectError } from "@connectrpc/connect";
 import { isInternalContinuation, redactSecrets } from "@joko/core";
@@ -554,8 +554,7 @@ function matchesGroupTarget(room: PartnerNetworkRoom, target: NetworkPushTarget)
 
 function networkPushIntent(serverId: string, target: NetworkPushTarget): string {
   const group = networkGroupRoute({ id: target.roomId, joinId: target.joinId });
-  const thread = target.threadRootId ? "&thread=" + encodeURIComponent(target.threadRootId) : "";
-  return `joko://partner-group/${encodeURIComponent(group)}?server=${encodeURIComponent(serverId)}&message=${encodeURIComponent(target.messageId)}&sequence=${target.sequence}${thread}`;
+  return buildNetworkMessageLink({ serverId, groupId: group, position: target });
 }
 
 function mobilePushIntent(serverId: string, sessionId: string, messageId?: string, messageEventId?: string): string {

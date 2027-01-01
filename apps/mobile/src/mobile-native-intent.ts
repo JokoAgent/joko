@@ -1,7 +1,7 @@
 import type { MobileState } from "./mobile-client";
 import type { MobileHomeSearchMatch } from "./home-navigation";
 import { timelineRows } from "./timeline";
-import { taskLinkSourceProfileId, type ExtensionCardSessionTarget, type NetworkMessagePosition } from "@joko/contracts";
+import { parseNetworkMessageLink, taskLinkSourceProfileId, type ExtensionCardSessionTarget, type NetworkMessagePosition } from "@joko/contracts";
 
 export const mobileNativeIntentMaximumCharacters = 4_096;
 export const mobileNativeIntentIdentityMaximumCharacters = 256;
@@ -139,14 +139,8 @@ export function parseMobileNativeIntent(value: unknown): MobileNativeIntent | un
   if (url.hostname === "partner-group") {
     const groupId = oneEncodedPathComponent(url.pathname), profileId = optionalIdentityQuery(url, "profile");
     if (groupId?.startsWith("network:")) {
-      if (!exactQuery(url, ["server", "message", "sequence", "thread"]) || !boundedIdentity(groupId)
-        || !/^network:[A-Za-z0-9-]+:[A-Za-z0-9-]+$/u.test(groupId)) return;
-      const serverId = optionalIdentityQuery(url, "server"), messageId = optionalIdentityQuery(url, "message");
-      const thread = optionalIdentityQuery(url, "thread"), sequence = url.searchParams.get("sequence");
-      if (!serverId || !messageId || thread === false || thread === messageId || !sequence
-        || !/^[1-9][0-9]{0,15}$/u.test(sequence) || !Number.isSafeInteger(Number(sequence))) return;
-      return Object.freeze({ kind: "group", groupId, serverId,
-        position: Object.freeze({ messageId, sequence: BigInt(sequence), threadRootId: thread ?? "" }) });
+      const link = parseNetworkMessageLink(value);
+      return link && Object.freeze({ kind: "group" as const, ...link });
     }
     if (!exactQuery(url, ["profile", "server"])) return undefined;
     const serverId = optionalIdentityQuery(url, "server");
