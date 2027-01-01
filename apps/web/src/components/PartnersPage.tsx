@@ -86,6 +86,7 @@ import { formatPartnerDuration, partnerDelegationActive } from "./PartnerDelegat
 import { Button, CheckboxControl, IconButton, Modal, Pill, SelectControl, Spinner, cx, formatBytes } from "./ui.js";
 import type { Translator } from "./types.js";
 import { PartnerSkillTransferReview } from "./PartnerSkillTransferReview.js";
+import { readTransferCapabilities, readTransferContext, type PartnerSettingsSource } from "../partner-capability-transfer.js";
 import { PartnerContextTransferReview } from "./PartnerContextTransferReview.js";
 import { PartnerCapabilityTransferReview } from "./PartnerCapabilityTransferReview.js";
 import { SavedModelGroupSelect } from "./SavedModelGroupSelect.js";
@@ -380,11 +381,10 @@ export function PartnersPage({ controller, snapshot, focusPartnerId, preparation
     {catalog && rosterTarget && selection?.kind === "duplicate" && <PartnerCopyDialog key={`copy:${ownerKey}`} source={rosterTarget}
       partners={catalog.partners} directory={catalog.directory} controller={controller} snapshot={snapshot} ownerKey={ownerKey} t={t}
       onClose={() => controller.navigate({ kind: "partners" }, { replace: true })}
-      onCreated={result => {
+      onSaved={result => {
         mergeMutation(result);
         const profile = controller.state.activeProfile;
         if (profile) void controller.refreshPartnerSource?.(partnerSourceKey(profile));
-        controller.navigate({ kind: "partners", partnerId: result.partner.id }, { replace: true });
       }} />}
     {catalog !== undefined && creationCatalogCurrent && <PartnerInviteDialog
       key={ownerKey}
@@ -601,6 +601,11 @@ function PartnerTransferDialog({ selection, partners, directory, controller, sna
       onSaved(result);
       controller.navigate({ kind: "partners", partnerId: result.partner.id }, { replace: true });
     }} />;
+  const settingsSource: PartnerSettingsSource = {
+    readCapabilities: signal => current.current.readPartnerTransferCapabilities!(selection, signal),
+    readContext: signal => current.current.readPartnerTransferContext!(selection, signal),
+    assertCurrent: signal => current.current.assertPartnerTransfer!(selection, signal)
+  };
   const choices = partners.filter(row => row.lifecycle === "active" && row.initializationState === "ready");
   return <Modal open showClose closeLabel={t("common.close")} title={t("partners.transferReview")} onClose={busy ? () => undefined : onClose}>
     <div className="partner-group-form">
@@ -608,10 +613,10 @@ function PartnerTransferDialog({ selection, partners, directory, controller, sna
       {failed || !from || !to ? <p role="alert">{t(unconfirmed ? "partners.transferUnknown" : "partners.transferChanged")}</p>
         : saved ? <><p role="status">{t("partners.transferSaved", { name: to.name })} · {saved.displayName}</p>
           {saved.initializationState === "ready" && <>
-            <PartnerCapabilityTransferReview controller={controller} selection={selection} target={saved} ownerKey={ownerKey}
+            <PartnerCapabilityTransferReview controller={controller} original={settingsSource} target={saved} ownerKey={ownerKey}
               busy={busy} onBusy={setBusy} onUpdated={finish} t={t} />
             <PartnerContextTransferReview key={JSON.stringify([ownerKey, saved.id, String(saved.revision)])}
-              controller={controller} selection={selection} target={saved} ownerKey={ownerKey} busy={busy} onBusy={setBusy} t={t} />
+              controller={controller} original={settingsSource} target={saved} ownerKey={ownerKey} busy={busy} onBusy={setBusy} t={t} />
             <PartnerSkillTransferReview key={String(saved.revision)} controller={controller} selection={selection} target={saved}
               ownerKey={ownerKey} updating={target?.id === saved.id} busy={busy} onBusy={setBusy} t={t} />
           </>}
@@ -641,13 +646,15 @@ function PartnerTransferDialog({ selection, partners, directory, controller, sna
   </Modal>;
 }
 
-function PartnerCopyDialog({ source, partners, directory, controller, snapshot, ownerKey, t, onClose, onCreated }: {
+function PartnerCopyDialog({ source, partners, directory, controller, snapshot, ownerKey, t, onClose, onSaved }: {
   source: PartnerProfileView; partners: readonly PartnerProfileView[]; directory: PartnerDirectoryView;
   controller: AppController; snapshot: AppSnapshot; ownerKey: string; t: Translator;
-  onClose(): void; onCreated(result: PartnerMutationView): void;
+  onClose(): void; onSaved(result: PartnerMutationView): void;
 }) {
   const [draft, setDraft] = useState<PartnerDraftView>();
   const [failed, setFailed] = useState(false);
+  const [saved, setSaved] = useState<PartnerProfileView>();
+  const [busy, setBusy] = useState(false);
   // Capture only the displayed profile. An ordinary directory refresh must
   // never replace the user's edits, or copy a new revision without review.
   const original = useRef({ source, partners, controller });
@@ -667,8 +674,37 @@ function PartnerCopyDialog({ source, partners, directory, controller, snapshot, 
   if (!draft) return <Modal open showClose closeLabel={t("common.close")} title={t("partners.duplicate")} onClose={onClose}>
     {failed ? <p role="alert">{t("partners.duplicateFailed")}</p> : <Spinner />}
   </Modal>;
+  const finish = (result: PartnerMutationView) => { setSaved(result.partner); onSaved(result); };
+  const open = (id: string) => controller.navigate({ kind: "partners", partnerId: id }, { replace: true });
+  const settingsSource: PartnerSettingsSource = {
+    readCapabilities: signal => readTransferCapabilities(controller, original.current.source, ownerKey, signal),
+    readContext: signal => readTransferContext(controller, original.current.source, ownerKey, signal),
+    assertCurrent(signal) {
+      signal.throwIfAborted();
+      if (document.visibilityState === "hidden" || controller.state.connectionState !== "connected") throw new Error("The original computer changed.");
+    }
+  };
+  if (saved) return <Modal open showClose closeLabel={t("common.close")} title={t("partners.duplicateSettings")} onClose={busy ? () => undefined : onClose}>
+    <div className="partner-group-form">
+      <strong>{source.displayName} → {saved.displayName}</strong>
+      <PartnerCapabilityTransferReview controller={controller} original={settingsSource} target={saved} ownerKey={ownerKey}
+        busy={busy} onBusy={setBusy} onUpdated={finish} t={t} />
+      <PartnerContextTransferReview key={String(saved.revision)} original={settingsSource} controller={controller}
+        target={saved} ownerKey={ownerKey} busy={busy} onBusy={setBusy} t={t} />
+      <Button tone="primary" disabled={busy} onClick={() => open(saved.id)}>{t("common.open")}</Button>
+    </div>
+  </Modal>;
   return <PartnerInviteDialog open copy={draft} nearby={partners.flatMap(p => typeof p.avatar === "string" ? [p.avatar] : [])}
-    directory={directory} controller={controller} snapshot={snapshot} ownerKey={ownerKey} t={t} onClose={onClose} onCreated={onCreated} />;
+    directory={directory} controller={controller} snapshot={snapshot} ownerKey={ownerKey} t={t} onClose={onClose} onCreated={(result, recovered) => {
+      const row = result.partner;
+      if (!recovered && row.lifecycle === "active" && row.initializationState === "ready" && row.id !== source.id
+        && row.homeTargetId !== source.homeTargetId && row.canonicalSessionId && row.canonicalSessionId !== source.canonicalSessionId) {
+        finish(result);
+        return;
+      }
+      onSaved(result);
+      open(row.id);
+    }} />;
 }
 
 function PartnerInviteDialog({ open, copy, validateTransfer, nearby, directory, snapshot, controller, ownerKey, t, onClose, onCreated }: {

@@ -1,15 +1,16 @@
 import { useEffect, useRef, useState } from "react";
 import { partnerConnectionsMessages, type ConnectionKind, type ConnectionsDraft } from "@joko/contracts";
-import type { AppController, PartnerTransferSelection } from "../controller.js";
+import type { PartnerSettingsSource } from "../partner-capability-transfer.js";
+import type { AppController } from "../controller.js";
 import type { PartnerMutationView, PartnerProfileView } from "../model.js";
 import { applyTransferCapabilities, readTransferCapabilities, reviewTransferCapabilities } from "../partner-capability-transfer.js";
 import type { Translator } from "./types.js";
 import { Button } from "./ui.js";
 
 type Review = ReturnType<typeof reviewTransferCapabilities>;
-export function PartnerCapabilityTransferReview({ controller, selection, target, ownerKey, busy, onBusy, onUpdated, t }: {
+export function PartnerCapabilityTransferReview({ controller, original, target, ownerKey, busy, onBusy, onUpdated, t }: {
   controller: AppController;
-  selection: PartnerTransferSelection;
+  original: PartnerSettingsSource;
   target: PartnerProfileView;
   ownerKey: string;
   busy: boolean;
@@ -47,10 +48,10 @@ export function PartnerCapabilityTransferReview({ controller, selection, target,
     setStatus("idle");
     let writing = false;
     try {
-      const readSource = () => controller.readPartnerTransferCapabilities!(selection, signal);
+      const readSource = () => original.readCapabilities(signal);
       if (proposal) {
         const saved = await applyTransferCapabilities(controller, target, ownerKey, proposal, readSource, signal, () => {
-          controller.assertPartnerTransfer!(selection, signal);
+          original.assertCurrent(signal);
           writing = true;
         });
         if (!signal.aborted) {

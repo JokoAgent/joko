@@ -630,6 +630,12 @@ describe("mounted Partner collaboration product chain", () => {
       expect(await copy.locator("input[required]").inputValue()).toBe("Sasha-2");
       await copy.getByRole("button", { name: "Invite partner", exact: true }).click();
       await copy.waitFor({ state: "detached" });
+      const settings = page.getByRole("dialog", { name: "Review the new partner’s settings", exact: true });
+      await settings.getByRole("button", { name: "Review user context", exact: true }).click();
+      await settings.getByText("Original partner’s user context", { exact: true }).waitFor();
+      await settings.getByText("Destination partner’s user context", { exact: true }).waitFor();
+      await settings.getByRole("button", { name: "Open", exact: true }).click();
+      await settings.waitFor({ state: "detached" });
       const copies = (await owner.clients.partner.listPartners({})).partners.filter(row => row.displayName === "Sasha-2");
       expect(copies).toHaveLength(1);
       const duplicate = copies[0]!, original = await profile();
@@ -643,6 +649,10 @@ describe("mounted Partner collaboration product chain", () => {
       expect(duplicate.pinnedAt).toBeUndefined();
       expect(duplicate.hiddenAt).toBeUndefined();
 
+      const workspace = page.getByRole("dialog", { name: "Sasha-2 workspace", exact: true });
+      await workspace.waitFor({ state: "visible" });
+      await page.keyboard.press("Escape");
+      await workspace.waitFor({ state: "detached" });
       const home = node.application.store.getTarget(duplicate.homeTargetId).descriptor.workspaceRoot;
       const marker = join(home, "retained-file.txt");
       await writeFile(marker, "Local project");

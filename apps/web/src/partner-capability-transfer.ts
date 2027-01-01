@@ -2,6 +2,12 @@ import { validMemoryPreferencesDraft } from "@joko/contracts";
 import type { ConnectionKind, ConnectionsDetail, ConnectionsDraft, ConnectionsOwner, MemoryPreferencesDetail } from "@joko/contracts";
 import type { OperationApi, PartnerProfileView } from "./model.js";
 
+export interface PartnerSettingsSource {
+  readCapabilities(signal: AbortSignal): Promise<TransferCapabilities>;
+  readContext(signal: AbortSignal): Promise<MemoryPreferencesDetail>;
+  assertCurrent(signal: AbortSignal): void;
+}
+
 type SettingsApi = Pick<OperationApi, "partnerConnectionsApi" | "partnerMemoryApi">;
 export const transferKinds = ["skills", "toolsets", "mcp"] as const;
 export interface TransferCapabilities {

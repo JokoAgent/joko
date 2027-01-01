@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import type { MemoryPreferencesDetail } from "@joko/contracts";
-import type { AppController, PartnerTransferSelection } from "../controller.js";
+import type { PartnerSettingsSource } from "../partner-capability-transfer.js";
+import type { AppController } from "../controller.js";
 import type { PartnerProfileView } from "../model.js";
 import { assertReviewedContext, readTransferContext } from "../partner-capability-transfer.js";
 import type { Translator } from "./types.js";
@@ -8,9 +9,9 @@ import { Button } from "./ui.js";
 
 type Review = { source: MemoryPreferencesDetail; destination: MemoryPreferencesDetail };
 
-export function PartnerContextTransferReview({ controller, selection, target, ownerKey, busy, onBusy, t }: {
+export function PartnerContextTransferReview({ controller, original, target, ownerKey, busy, onBusy, t }: {
   controller: AppController;
-  selection: PartnerTransferSelection;
+  original: PartnerSettingsSource;
   target: PartnerProfileView;
   ownerKey: string;
   busy: boolean;
@@ -48,10 +49,10 @@ export function PartnerContextTransferReview({ controller, selection, target, ow
     setStatus("idle");
     let writing = false;
     try {
-      const source = await controller.readPartnerTransferContext!(selection, signal);
-      controller.assertPartnerTransfer!(selection, signal);
+      const source = await original.readContext(signal);
+      original.assertCurrent(signal);
       const destination = await readTransferContext(controller, target, ownerKey, signal);
-      controller.assertPartnerTransfer!(selection, signal);
+      original.assertCurrent(signal);
       if (!before) {
         setReview({ source, destination });
         return;
@@ -61,12 +62,12 @@ export function PartnerContextTransferReview({ controller, selection, target, ow
       const api = controller.partnerMemoryApi(target.id, ownerKey);
       writing = true;
       const saved = await api.savePreferences(destination, { userContext: source.userContext }, signal);
-      controller.assertPartnerTransfer!(selection, signal);
+      original.assertCurrent(signal);
       if (saved.revision === undefined || saved.revision <= (destination.revision ?? 0n)) throw new Error("Missing user context receipt.");
       const expected = { ...destination, revision: saved.revision, userContext: source.userContext };
       assertReviewedContext(expected, saved);
       const current = await readTransferContext(controller, target, ownerKey, signal);
-      controller.assertPartnerTransfer!(selection, signal);
+      original.assertCurrent(signal);
       assertReviewedContext(expected, current);
       setStatus("saved");
       setReview(undefined);

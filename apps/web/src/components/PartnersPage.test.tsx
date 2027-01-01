@@ -855,10 +855,29 @@ describe("PartnersPage", () => {
       if (mode === "unreadable") throw new Error("The original photo changed");
       return "data:image/png;base64,AQIDBA==";
     });
-    const createPartner = vi.fn(async () => ({ partner: partner({ id: "new", displayName: "Aster-3", canonicalSessionId: "new-task",
-      homeTargetId: "new-home" }), directory: { ...directory(), revision: 5n } }));
+    const copy = partner({ id: "new", displayName: "Aster-3", canonicalSessionId: "new-task", homeTargetId: "new-home",
+      capabilities: original.capabilities, usesDirectoryDefaults: false });
+    const createPartner = vi.fn(async () => ({ partner: copy, directory: { ...directory(), revision: 5n } }));
+    const owner = (row: PartnerProfileView) => ({ partnerId: row.id, homeTargetId: row.homeTargetId, revision: row.revision,
+      canonicalSessionId: row.canonicalSessionId!, readOnly: false, memoryEnabled: true });
+    const prefs = (row: PartnerProfileView) => ({ owner: owner(row), enabled: true, revision: 3n,
+      userContext: row === original ? "Source profile instructions" : "" });
+    let current = prefs(copy);
+    const savePreferences = vi.fn<PartnerMemoryApi["savePreferences"]>(async (base, patch) => {
+      expect(base.owner).toEqual(owner(copy));
+      return current = { ...current, ...patch, revision: 4n };
+    });
+    const settings = (row: PartnerProfileView): ConnectionsDetail => ({
+      owner: owner(row), catalogRevision: "catalog", revision: 1n, skills: { mode: "inherit", ids: [] },
+      mcp: { mode: "allowlist", ids: row === original ? ["docs"] : [] }, toolsets: { mode: "inherit", ids: [] },
+      entries: [{ kind: "mcp", id: "docs", name: "Documents", available: true, inherited: true }] });
+    const save = vi.fn(async () => ({ ...settings(original), owner: owner(copy), revision: 2n }));
     const view = await mount({ partners: [original, partner({ id: "other", displayName: "aster-2", lifecycle: "archived" })],
-      createPartner, controllerOverrides: { readPartnerAvatar, state: { ...base.state, route: { kind: "partners", rosterSelection: selection } } } });
+      createPartner, controllerOverrides: { readPartnerAvatar,
+        partnerMemoryApi: id => ({ ownerKey: "here", list: vi.fn(), read: vi.fn(), remove: vi.fn(), save: vi.fn(), savePreferences,
+          preferences: async () => id === original.id ? prefs(original) : current }),
+        partnerConnectionsApi: id => ({ ownerKey: "here", read: async () => settings(id === original.id ? original : copy), save }),
+        state: { ...base.state, route: { kind: "partners", rosterSelection: selection } } } });
     const modal = required(document.querySelector<HTMLElement>('[role="dialog"]'));
     expect(createPartner).not.toHaveBeenCalled();
     if (mode !== "preset") expect(readPartnerAvatar).toHaveBeenCalledWith(original.id, original.revision, image, expect.any(AbortSignal));
@@ -874,6 +893,25 @@ describe("PartnersPage", () => {
       description: original.description, templateId: original.templateId, identitySource: original.identitySource,
       usesDirectoryDefaults: false, capabilities: original.capabilities
     }, expect.any(String), expect.any(AbortSignal));
+    const review = required(document.querySelector<HTMLElement>('[role="dialog"]'));
+    expect(review.textContent).toContain("partners.duplicateSettings");
+    expect(review.textContent).not.toContain("Source profile instructions");
+    expect(savePreferences).not.toHaveBeenCalled();
+    expect(save).not.toHaveBeenCalled();
+    if (mode === "preset") {
+      const approve = vi.spyOn(window, "confirm").mockReturnValue(true);
+      await act(async () => { button(review, "partners.transferCapabilities").click(); await settle(); });
+      expect(review.textContent).toContain("Documents");
+      await act(async () => { button(review, "partners.transferApply").click(); await settle(); });
+      expect(save).toHaveBeenCalledExactlyOnceWith(settings(copy), expect.objectContaining({ mcp: { mode: "allowlist", ids: ["docs"] } }), expect.any(AbortSignal));
+      await act(async () => { button(review, "partners.transferContextReview").click(); await settle(); });
+      expect(review.textContent).toContain("Source profile instructions");
+      await act(async () => { button(review, "partners.transferContextApply").click(); await settle(); });
+      expect(savePreferences).toHaveBeenCalledExactlyOnceWith(prefs(copy), { userContext: "Source profile instructions" }, expect.any(AbortSignal));
+      expect(review.textContent).toContain("partners.transferContextSaved");
+      approve.mockRestore();
+    }
+    await act(async () => { button(review, "common.open").click(); await settle(); });
     expect(view.navigate).toHaveBeenCalledWith({ kind: "partners", partnerId: "new" }, { replace: true });
     expect(localStorage.length).toBe(0);
   });
