@@ -569,6 +569,15 @@ describe("mounted Partner collaboration product chain", () => {
       await partner.locator(".sidebar-partner-pin").waitFor({ state: "detached" });
       await order(name, "Sasha");
       expect((await profile()).pinnedAt).toBeUndefined();
+      const originalGroup = sidebar.locator(".partner-group-directory-row").filter({ hasText: name });
+      await originalGroup.press("Shift+F10");
+      await page.getByRole("menuitem", { name: "Hide on this device", exact: true }).click();
+      await originalGroup.waitFor({ state: "detached" });
+      expect((await api.listPartnerNetwork({})).rooms.find(value => value.id === room.id))
+        .toMatchObject({ removedFromList: false, state: "active", selfId: room.selfId });
+      await sidebar.getByRole("button", { name: "Groups hidden on this device", exact: true }).click();
+      await page.getByRole("button", { name: "Show " + name + " on this device", exact: true }).click();
+      await order(name, "Sasha");
       await sidebar.getByRole("button", { name: "Unpin " + name, exact: true }).click();
       await sidebar.getByRole("button", { name: "Pin " + name, exact: true }).waitFor();
       const compact = page.locator(".partner-groups-navigation.partner-compact .partner-group-directory-row").filter({ hasText: name });
