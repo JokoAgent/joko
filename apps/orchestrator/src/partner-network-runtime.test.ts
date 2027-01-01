@@ -2197,6 +2197,55 @@ describe("Built-in conversation authority and execution", () => {
     expect(reader()).toEqual(before);
   });
 
+  it("keeps personal group history mentions separate across readers, threads, broadcasts and pending revisions", async () => {
+    const f = await fixture(), { host, foreign, joined, room } = f;
+    await f.network.tick(); await finished(f);
+    const target = { roomId: room.id, joinId: joined.joinId };
+    const read = (history?: boolean, beforeSequence?: bigint) => foreign.snapshot(create(contract.GetPartnerNetworkRequestSchema,
+      { ...target, ...(history !== undefined && { mentionQuery: { history, beforeSequence } }) }), authority());
+    const send = (text: string, mentions: string[], threadRootId = "", mentionAll = false) => host.send(
+      create(contract.SendPartnerNetworkRequestSchema, { roomId: room.id, operationId: crypto.randomUUID(), text, mentions, threadRootId, mentionAll }), host.selfId);
+    const group = send("Everyone", [], "", true);
+    const named = send("# **Please** review [this](https://example.test)", [joined.selfId], "", true);
+    const reply = send("In the original discussion", [joined.selfId], named.id);
+    const initial = await read();
+    expect(initial.messages.find(message => message.id === named.id)?.unreadMention).toBe(true);
+    expect(initial.messages.find(message => message.id === group.id)?.unreadMention).toBe(false);
+    expect(initial.personalMentions).toMatchObject({ unreadCount: 2, items: [
+      { messageId: reply.id, threadRootId: named.id, unread: true },
+      { messageId: named.id, threadRootId: "", text: "Please review this", unread: true }
+    ] });
+    expect((await f.owner.getPartnerNetwork({ roomId: room.id })).snapshot?.personalMentions?.unreadCount).toBe(0);
+    const before = () => ["", named.id].map(thread => host.storage.reader(room.id, joined.selfId, thread));
+    const cursors = before();
+    const seen = (messageId: string, revision = 1) => ({ messageId, revision });
+    const mark = (operationId: string, seenMentions: { messageId: string; revision: number }[]) =>
+      foreign.manage(create(contract.ManagePartnerNetworkRequestSchema, { ...target, operationId, action: "mark-mentions-read", seenMentions }), authority());
+    await expect(mark("forged", [seen(reply.id), seen(group.id)])).rejects.toMatchObject({ code: Code.PermissionDenied });
+    expect((await read(false)).personalMentions?.unreadCount).toBe(2);
+    const marked = await mark("read-reply", [seen(reply.id)]);
+    expect((await mark("read-reply", [seen(reply.id)])).readerRevision).toBe(marked.readerRevision);
+    await expect(mark("read-reply", [seen(named.id)])).rejects.toMatchObject({ code: Code.Aborted });
+    expect((await read(false)).personalMentions?.items.map(item => item.messageId)).toEqual([named.id]);
+    expect((await read(true)).personalMentions?.items.map(item => item.unread)).toEqual([false, true]);
+    expect((await read(true, reply.sequence)).personalMentions?.items.map(item => item.messageId)).toEqual([named.id]);
+    expect(before()).toEqual(cursors);
+    await foreign.manage(create(contract.ManagePartnerNetworkRequestSchema, { ...target, action: "mark-read",
+      operationId: "main-timeline", throughSequence: named.sequence }), authority());
+    expect((await read()).personalMentions?.unreadCount).toBe(1);
+    const change = (action: string, revision: number) => f.owner.managePartnerNetwork({ action, roomId: room.id,
+      operationId: crypto.randomUUID(), expectedRevision: BigInt(host.storage.get(room.id).revision),
+      messageTarget: { messageId: named.id, expectedRevision: revision, ...(action === "edit-message" && { edit: { text: "Updated" } }) } });
+    await change("edit-message", 1);
+    await expect(mark("old", [seen(named.id)])).rejects.toMatchObject({ code: Code.Aborted });
+    expect((await read(false)).personalMentions?.items).toMatchObject([{ messageId: named.id, text: "Updated", revision: 2 }]);
+    await change("delete-message", 2);
+    expect((await read(true)).personalMentions?.items.map(item => item.messageId)).toEqual([reply.id]);
+    await f.manage("remove-member", joined.selfId);
+    await expect(mark("read-reply", [seen(reply.id)])).rejects.toBeDefined();
+    await expect(read(true)).rejects.toBeDefined();
+  }, 30_000);
+
   it("edits group history in place, keeping original attachments, quote, floor and readers without restarting settled work", async () => {
     const f = await fixture(), { host, foreign, joined, room } = f;
     await f.network.tick(); await finished(f);

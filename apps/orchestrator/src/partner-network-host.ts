@@ -54,6 +54,21 @@ function networkActor(actor: NetworkActor, room: NetworkRoom, requesterId?: stri
       ? { guestRequests: { ...actor.guestRequests, trustedMemberIds: [...actor.guestRequests.trustedMemberIds] },
         idleGuestRepliesPaused: partnerNetworkIdleGuestRepliesPaused(actor) } : {}) });
 }
+function mentionPage(messages: readonly NetworkMessage[], personal: ReadonlyMap<string, boolean>, query?: contract.PartnerNetworkMentionQuery) {
+  const before = query?.beforeSequence;
+  if (before !== undefined && networkInteger(before) <= 0) throw new PartnerNetworkStoreError("invalid");
+  const targets = messages.filter(message => !message.deleted && personal.has(message.id));
+  const unread = targets.filter(message => personal.get(message.id));
+  const page = (query?.history ? targets : unread).filter(message => before === undefined || message.sequence < before).reverse();
+  const items = page.slice(0, 100).map(message => ({
+    messageId: message.id, sequence: BigInt(message.sequence), threadRootId: message.threadRootId,
+    revision: message.revision, authorName: message.authorName, unread: personal.get(message.id) === true,
+    text: contract.partnerNetworkMentionPreview(contract.groupOwnWords(message.text) || message.attachments.map(item => item.name).join(", "))
+  }));
+  return create(contract.PartnerNetworkMentionPageSchema, { items, unreadCount: unread.length,
+    ...(page.length > items.length && { nextBeforeSequence: items.at(-1)!.sequence }) });
+}
+
 export function networkMessage(message: NetworkMessage, readerId?: string): contract.PartnerNetworkMessage {
   // Older rows stored a preview. The current authorized source is the only share body.
   return create(contract.PartnerNetworkMessageSchema, { ...message, text: message.kind === "thread-share" ? "" : message.text, sequence: BigInt(message.sequence), createdAtMs: BigInt(message.createdAt),
@@ -174,6 +189,14 @@ export class PartnerNetworkHost {
   }
   snapshot(request: contract.GetPartnerNetworkRequest, actorId: string): contract.PartnerNetworkSnapshot {
     const { room, actor } = this.storage.assertJoined(request.roomId, actorId), before = networkInteger(request.beforeSequence);
+    if (request.mentionQuery) {
+      if (before || request.afterSequence !== undefined || request.fromUnread || request.threadRootId || request.history) {
+        throw new PartnerNetworkStoreError("invalid");
+      }
+      const personal = this.storage.personalMentions(room.id, actor.id);
+      return create(contract.PartnerNetworkSnapshotSchema, { room: this.#room(room, actorId),
+        personalMentions: mentionPage(this.storage.messages(room.id), personal, request.mentionQuery) });
+    }
     if (request.history) {
       if (before || request.afterSequence !== undefined || request.fromUnread || request.threadRootId) {
         throw new PartnerNetworkStoreError("invalid");
@@ -184,6 +207,7 @@ export class PartnerNetworkHost {
       return create(contract.PartnerNetworkSnapshotSchema, { room: this.#room(room, actorId), history });
     }
     const available = this.storage.messages(room.id);
+    const personal = room.state !== "dissolved" && actor.kind === "human" ? this.storage.personalMentions(room.id, actor.id) : undefined;
     let messages = available.filter(message => !before || message.sequence < before);
     if (request.threadRootId) {
       const root = this.storage.message(room.id, request.threadRootId); if (root.threadRootId) throw new PartnerNetworkStoreError("not_found");
@@ -206,7 +230,8 @@ export class PartnerNetworkHost {
       : messages.filter(message => !request.threadRootId || message.id !== request.threadRootId).length > 100;
     const nextAfterSequence = forward && forward.length > page.length ? BigInt(page.at(-1)!.sequence) : undefined;
     if (request.threadRootId && !page.some(message => message.id === request.threadRootId)) page.unshift(this.storage.message(room.id, request.threadRootId));
-    return create(contract.PartnerNetworkSnapshotSchema, { room: this.#room(room, actorId), messages: page.map(this.#messageProjector(room, available, actor)), hasMore,
+    return create(contract.PartnerNetworkSnapshotSchema, { room: this.#room(room, actorId), messages: page.map(this.#messageProjector(room, available, actor, personal)),
+      personalMentions: personal && mentionPage(available, personal), hasMore,
       pendingApplicationCount: applications.length, pendingApplications: applications.slice(0, 50).map(networkApplication),
       readingAfterSequence: after === undefined ? undefined : BigInt(after),
       nextAfterSequence,
@@ -230,7 +255,7 @@ export class PartnerNetworkHost {
   failures(request: contract.ReadPartnerNetworkFailuresRequest, actorId: string): contract.ReadPartnerNetworkFailuresResponse {
     return create(contract.ReadPartnerNetworkFailuresResponseSchema, { executions: readCurrentPartnerNetworkFailures(this.storage, request.roomId, actorId, request.sourceMessageIds).map(networkExecution) });
   }
-  #messageProjector(room: NetworkRoom, available: readonly NetworkMessage[], reader: NetworkActor) {
+  #messageProjector(room: NetworkRoom, available: readonly NetworkMessage[], reader: NetworkActor, personal?: ReadonlyMap<string, boolean>) {
     const readerId = reader.id, byId = new Map(available.map(message => [message.id, message]));
     const active = this.storage.executions(room.id).filter(job => job.status === "queued" || job.status === "running");
     const hasPlan = !!this.storage.plans.current(room.id);
@@ -242,6 +267,7 @@ export class PartnerNetworkHost {
     }
     return (message: NetworkMessage) => {
       const value = networkMessage(message, readerId), thread = threads.get(message.id);
+      value.unreadMention = !message.deleted && personal?.get(message.id) === true;
       value.canRenameTopic = partnerNetworkCanRenameTopic(room, reader, message);
       const root = byId.get(message.threadRootId);
       value.canDelete = partnerNetworkCanDelete(room, reader, message, root);
@@ -295,6 +321,13 @@ export class PartnerNetworkHost {
     if (request.action === "rename-topic" && request.partner) throw new PartnerNetworkStoreError("invalid");
     if (request.guestRequests !== undefined && request.action !== "set-guest-requests") throw new PartnerNetworkStoreError("invalid");
     if ((request.avatarSelection !== undefined) !== (request.action === "group-avatar" || request.action === "member-avatar")) throw new PartnerNetworkStoreError("invalid");
+    if (request.action === "mark-mentions-read") {
+      if (request.actorId || request.throughSequence || request.value || request.following !== undefined || request.seenFailures.length
+        || request.threadRootId || request.partner || request.expectedRevision) throw new PartnerNetworkStoreError("invalid");
+      return this.#room(this.storage.markMentionsRead(request.roomId, actorId, request.operationId,
+        request.seenMentions.map(({ messageId, revision }) => ({ messageId, revision }))), actorId);
+    }
+    if (request.seenMentions.length) throw new PartnerNetworkStoreError("invalid");
     if (request.action === "mark-failures-read") {
       if (request.actorId || request.throughSequence || request.value || request.following !== undefined
         || request.threadRootId || request.partner) throw new PartnerNetworkStoreError("invalid");

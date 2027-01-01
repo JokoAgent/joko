@@ -769,6 +769,38 @@ export class PartnerNetworkStore {
     for (const job of this.executions(room.id)) if (job.requesterId === actor.id || room.members.some(member => member.id === job.actorId && member.ownerId === actor.id)) this.#end(job, "cancelled");
   }
   messages(roomId: string): NetworkMessage[] { this.get(roomId); return this.#rows<NetworkMessage>(roomId, "message:").sort((a, b) => a.sequence - b.sequence); }
+  #mentionPrefix(actor: NetworkActor) { return "mention:" + networkHash([actor.id, actor.credentialDigest]) + ":"; }
+  personalMentions(roomId: string, actorId: string) {
+    const { room, actor } = this.assertJoined(roomId, actorId);
+    if (room.state === "dissolved" || actor.kind !== "human") throw new PartnerNetworkStoreError("denied");
+    return new Map(this.#rows<{ id: string; unread: boolean }>(roomId, this.#mentionPrefix(actor)).map(row => [row.id, row.unread]));
+  }
+  markMentionsRead(roomId: string, actorId: string, operationId: string, seen: { messageId: string; revision: number }[]): NetworkRoom {
+    const { room, actor } = this.assertJoined(roomId, actorId);
+    if (room.state === "dissolved" || actor.kind !== "human") throw new PartnerNetworkStoreError("denied");
+    if (!seen.length || seen.length > 100 || new Set(seen.map(item => item.messageId)).size !== seen.length
+      || seen.some(item => !Number.isSafeInteger(item.revision) || item.revision < 1)) throw new PartnerNetworkStoreError("invalid");
+    const prefix = this.#mentionPrefix(actor);
+    this.operation(roomId, actorId, operationId, { action: "mark-mentions-read", prefix, seen }, () => {
+      let changed = false;
+      for (const { messageId, revision } of seen) {
+        const key = prefix + networkIdentity(messageId);
+        const row = this.#get<{ id: string; unread: boolean }>(roomId, key);
+        if (!row || row.id !== messageId) throw new PartnerNetworkStoreError("denied");
+        const message = this.message(roomId, messageId);
+        if (message.deleted || message.revision !== revision) throw new PartnerNetworkStoreError("changed");
+        if (!row.unread) continue;
+        this.#put(roomId, key, { id: messageId, unread: false });
+        changed = true;
+      }
+      if (changed) {
+        actor.readerRevision++;
+        this.#put("host", "room:" + roomId, room);
+      }
+      return true;
+    });
+    return this.get(roomId);
+  }
   reader(roomId: string, actorId: string, threadRootId: string): NetworkReader {
     const { actor } = this.assertJoined(roomId, actorId);
     if (!threadRootId) return { format: 1, actorId, threadRootId, readSequence: actor.readSequence, following: false };
@@ -897,6 +929,11 @@ export class PartnerNetworkStore {
         requestReceipt: networkInputReceipt(room.id, actor.id, input.operationId),
         ...(!root && !topicRoot && room.replyInThread && !input.forcePlan ? { replyInThread: true } : {}),
         ...(topicRoot ? { topicRoot: true, ...(title ? { topicTitle: title } : {}) } : {}) });
+      // A room broadcast alone is not a personal mention, even though its recipients
+      // also appear in the public mentions array.
+      for (const recipient of joined) if (recipient.kind === "human" && recipient.id !== actor.id && input.mentions.includes(recipient.id)) {
+        this.#put(room.id, this.#mentionPrefix(recipient) + message.id, { id: message.id, unread: true });
+      }
       // The reply and the optional main card have one original receipt. A
       // forbidden card cannot roll back a posted reply or cause a retry.
       const sent = createdThread === undefined ? message : { ...message, threadReceipt: { createdThread,

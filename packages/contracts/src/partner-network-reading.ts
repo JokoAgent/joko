@@ -10,7 +10,7 @@ type Page = { fromUnread?: boolean; afterSequence?: bigint; beforeSequence?: big
  * cursors when polling so deletions, changed plans and failures refresh too. */
 export async function readPartnerNetworkWindow(
   get: (page: Page) => Promise<GetPartnerNetworkResponse>,
-  previous: PartnerNetworkReadingWindow | undefined, move: PartnerNetworkReadingMove, resume: boolean, before?: bigint
+  previous: PartnerNetworkReadingWindow | undefined, move: PartnerNetworkReadingMove, resume: boolean, before?: bigint, threadRootId = ""
 ) {
   if (before !== undefined) {
     const page = await get({ beforeSequence: before });
@@ -33,14 +33,16 @@ export async function readPartnerNetworkWindow(
     if (!page?.room || page.room.id !== original.id || page.room.joinId !== original.joinId || page.room.hostServerId !== original.hostServerId
       || page.room.selfId !== original.selfId || page.readingAfterSequence !== cursor
       || index > 0 && responses[index - 1]!.snapshot?.nextAfterSequence !== cursor
-      || page.messages.some((message, i) => message.threadRootId || message.sequence <= (page.messages[i - 1]?.sequence ?? cursor))
+      || threadRootId && (page.messages[0]?.id !== threadRootId || page.messages[0].threadRootId || page.messages[0].sequence > cursor)
+      || page.messages.slice(threadRootId ? 1 : 0).some((message, i, rows) =>
+        message.threadRootId !== threadRootId || message.sequence <= (rows[i - 1]?.sequence ?? cursor))
       || page.nextAfterSequence !== undefined && page.nextAfterSequence !== page.messages.at(-1)?.sequence) {
       throw new Error("Inconsistent conversation page.");
     }
   }
   const pages = responses.map(response => response.snapshot!);
   const snapshot = create(PartnerNetworkSnapshotSchema, { ...last, hasMore: first.hasMore, readingAfterSequence: first.readingAfterSequence,
-    messages: pages.flatMap(page => page.messages), plans: mergePartnerNetworkPlans(pages.flatMap(page => page.plans)) });
+    messages: pages.flatMap((page, index) => threadRootId && index ? page.messages.slice(1) : page.messages), plans: mergePartnerNetworkPlans(pages.flatMap(page => page.plans)) });
   return { snapshot, localTasks, window: { after, next: last.nextAfterSequence } };
 }
 

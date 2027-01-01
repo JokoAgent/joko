@@ -1906,6 +1906,77 @@ test("local model migration distinguishes absent, explicitly empty and localized
   assert.deepEqual(roundTrip({ values }).descriptions.values, values);
 });
 
+test("personal mentions require one continuous visible interval and retain an exact guest read batch on lost confirmation", async () => {
+  const room = create(contract.PartnerNetworkRoomSchema, { id: "original", joinId: "joined", selfId: "reader",
+    hostServerId: "host", availability: "available", state: "active", members: [{ id: "reader", kind: "human", state: "joined" }] });
+  const exposure = new contract.PartnerMentionExposure();
+  const row = create(contract.PartnerNetworkMessageSchema, { id: "first", revision: 1, unreadMention: true });
+  assert.equal(contract.readablePartnerMention(-40, 100, 200), true);
+  assert.equal(contract.readablePartnerMention(41, 200, 100), false);
+  assert.equal(contract.readablePartnerMention(-140, 200, 100), true);
+  assert.deepEqual(exposure.sample([row], () => true, 0), []);
+  assert.deepEqual(exposure.sample([row], () => false, 799), []);
+  assert.deepEqual(exposure.sample([row], () => true, 1000), []);
+  row.revision++;
+  assert.deepEqual(exposure.sample([row], () => true, 1800), []);
+  assert.deepEqual(exposure.sample([row], () => true, 2599), []);
+  assert.deepEqual(exposure.sample([row], () => true, 2600), [{ messageId: "first", revision: 2 }]);
+  assert.deepEqual(exposure.sample([row], () => true, 3600), []);
+  const reads = [], pages = [], scope = new AbortController();
+  const items = Array.from({ length: 101 }, (_, index) => ({ messageId: "message-" + index, sequence: BigInt(101 - index), unread: true, revision: 1 }));
+  const api = {
+    async getPartnerNetwork(request) {
+      const guest = fromBinary(contract.PartnerNetworkGuestServiceGetPartnerNetworkRequestSchema,
+        toBinary(contract.GetPartnerNetworkRequestSchema, create(contract.GetPartnerNetworkRequestSchema, request)));
+      pages.push(guest.mentionQuery.beforeSequence);
+      const older = guest.mentionQuery.beforeSequence === 2n;
+      return { snapshot: create(contract.PartnerNetworkSnapshotSchema, { room, personalMentions: {
+        items: older ? items.slice(100) : items.slice(0, 100), nextBeforeSequence: older ? undefined : 2n } }) };
+    },
+    async managePartnerNetwork(request) {
+      reads.push(fromBinary(contract.PartnerNetworkGuestServiceManagePartnerNetworkRequestSchema,
+        toBinary(contract.ManagePartnerNetworkRequestSchema, create(contract.ManagePartnerNetworkRequestSchema, request))));
+      if (reads.length === 1) throw { code: 14 };
+      return { room };
+    }
+  };
+  const inbox = new contract.PartnerMentionInbox(api, scope.signal, () => "op" + reads.length, () => {}, () => {});
+  await inbox.show(room);
+  assert.deepEqual(pages, [undefined, 2n]);
+  assert.equal(inbox.items.length, 101);
+  await inbox.mark(room, inbox.items);
+  assert.equal(inbox.readFailed, true);
+  assert.equal(inbox.items.length, 101);
+  await inbox.retry({ ...room, selfId: "someone-else" });
+  assert.equal(reads.length, 1);
+  await inbox.retry(room);
+  assert.deepEqual(reads[0], reads[1]);
+  assert.deepEqual(reads.map(read => read.seenMentions.length), [100, 100, 1]);
+  assert.notEqual(reads[1].operationId, reads[2].operationId);
+  assert.ok(reads.every(read => read.action === "mark-mentions-read" && !read.throughSequence && !read.seenFailures.length));
+  assert.equal(inbox.readFailed, false);
+  assert.equal(inbox.items.length, 0);
+  await inbox.show(room, true);
+  assert.equal(inbox.items.length, 100);
+  assert.ok(inbox.items.every(item => !item.unread));
+  scope.abort();
+  await inbox.mark(room, [{ messageId: "new", revision: 1 }]);
+  assert.equal(reads.length, 3);
+});
+
+test("personal mention navigation verifies a thread root on every forward page, keeping exactly one", async () => {
+  const get = async ({ afterSequence }) => create(contract.GetPartnerNetworkResponseSchema, { snapshot: {
+    room: { id: "room", selfId: "self" }, readingAfterSequence: afterSequence, hasMore: true,
+    nextAfterSequence: afterSequence === 111n ? 122n : undefined, messages: [
+      { id: "thread", sequence: 10n }, { id: "reply" + afterSequence, threadRootId: "thread", sequence: afterSequence + 11n }
+    ] } });
+  const entry = await contract.readPartnerNetworkWindow(get, { after: [111n] }, "refresh", false, undefined, "thread");
+  const next = await contract.readPartnerNetworkWindow(get, entry.window, "next", false, undefined, "thread");
+  assert.deepEqual(next.snapshot.messages.map(message => message.id), ["thread", "reply111", "reply122"]);
+  await assert.rejects(contract.readPartnerNetworkWindow(get, entry.window, "next", false, undefined, "swapped"));
+  await assert.rejects(contract.readPartnerNetworkWindow(get, entry.window, "next", false));
+});
+
 test("group editing preserves quotes and files and binds a retry to the reviewed guest lane", () => {
   const room = create(contract.PartnerNetworkRoomSchema, { id: "original", joinId: "member", selfId: "owner",
     revision: 8n, availability: "available", state: "active", members: [{ id: "owner", kind: "human", state: "joined" }] });

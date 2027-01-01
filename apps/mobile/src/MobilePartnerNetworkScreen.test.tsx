@@ -19,7 +19,9 @@ import { pickMobilePartnerPhoto } from "./mobile-partner-avatar";
 import { MobileAttachmentFiles, type MobileAttachmentFileSnapshot } from "./mobile-attachment-files";
 import { MobileNetworkFile, mobileNetworkAttachmentPolicy, type MobileNetworkPicker } from "./mobile-network-attachments";
 import { wallpaperReadingFill } from "./mobile-wallpaper";
+type MeasureCell = (event: { nativeEvent: { layout: { y: number; height: number } } }) => void;
 type ListMeasurements = {
+  CellRendererComponent?: import("react").ComponentType<{ item: unknown; style: { measure: boolean }; children: ReactNode }>;
   onScrollBeginDrag?(): void;
   onScroll?(event: { nativeEvent: { contentOffset: { y: number }; contentSize: { height: number }; layoutMeasurement: { height: number } } }): void;
   onContentSizeChange?(width: number, height: number): void;
@@ -30,7 +32,7 @@ type Viewable = (input: { viewableItems: { item: ViewItem; isViewable: boolean }
 const hardware = vi.hoisted(() => ({ back: undefined as (() => boolean) | undefined, keyboardVisible: false }));
 const native = vi.hoisted(() => ({ composer: undefined as MobileComposerRichInputProps | undefined, id: 0,
   openURL: vi.fn<(url: string) => Promise<void>>().mockResolvedValue(undefined), alert: vi.fn(),
-  scrollToIndex: vi.fn(), scrollToEnd: vi.fn(), geometry: {} as ListMeasurements, viewable: undefined as Viewable | undefined, timeline: [] as ViewItem[] }));
+  cellLayout: undefined as MeasureCell | undefined, scrollToIndex: vi.fn(), scrollToEnd: vi.fn(), geometry: {} as ListMeasurements, viewable: undefined as Viewable | undefined, timeline: [] as ViewItem[] }));
 vi.mock("expo-crypto", () => ({ randomUUID: () => `operation-${++native.id}` }));
 const copyInvitation = vi.hoisted(() => vi.fn(async (_link: string) => true));
 vi.mock("expo-clipboard", () => ({ setStringAsync: copyInvitation }));
@@ -72,16 +74,17 @@ vi.mock("./MobileKeyboardAvoidingView", () => ({
 }));
 vi.mock("react-native", async () => {
   const React = await import("react");
-  const box = ({ children, style, accessible, accessibilityLabel, accessibilityHint }: {
-    children?: ReactNode; style?: { backgroundColor?: string } | unknown[]; accessible?: boolean;
+  const box = ({ children, style, accessible, accessibilityLabel, accessibilityHint, onLayout }: {
+    children?: ReactNode; style?: { backgroundColor?: string; measure?: boolean } | unknown[]; accessible?: boolean; onLayout?: MeasureCell;
     accessibilityLabel?: string; accessibilityHint?: string;
-  }) => createElement("div", { "aria-label": accessible ? accessibilityLabel : undefined,
+  }) => createElement("div", { ref: (node: HTMLDivElement | null) => { if (node && !Array.isArray(style) && style?.measure) native.cellLayout = onLayout; },
+    "aria-label": accessible ? accessibilityLabel : undefined,
     "aria-description": accessible ? accessibilityHint : undefined, "data-surface": (Array.isArray(style) ? Object.assign({}, ...style) : style)?.backgroundColor }, children);
   return { BackHandler: { addEventListener(event: string, handler: () => boolean) {
     if (event === "hardwareBackPress") hardware.back = handler;
     return { remove() { if (hardware.back === handler) hardware.back = undefined; } };
   } }, Keyboard: { isVisible: () => hardware.keyboardVisible, dismiss: () => { hardware.keyboardVisible = false; } },
-    AppState: { currentState: "active" }, View: box, ScrollView: box, Text: ({ children, accessibilityRole, testID }: {
+    AppState: { currentState: "active", addEventListener: () => ({ remove() {} }) }, View: box, ScrollView: box, Text: ({ children, accessibilityRole, testID }: {
       children?: ReactNode; accessibilityRole?: string; testID?: string;
     }) => createElement("span", { role: accessibilityRole, "data-testid": testID }, children),
     Image: ({ source }: { source: { uri: string } }) => createElement("img", { src: source.uri }),
@@ -104,7 +107,10 @@ vi.mock("react-native", async () => {
       native.viewable = onViewableItemsChanged;
       if (onViewableItemsChanged) { native.timeline = (data ?? []) as ViewItem[]; native.geometry = geometry; }
       React.useImperativeHandle(ref, () => ({ scrollToEnd: native.scrollToEnd, scrollToIndex: native.scrollToIndex }));
-      return createElement("div", {}, ListHeaderComponent, data?.length ? data.map((item, index) => createElement(React.Fragment, { key: index }, renderItem({ item, index }))) : ListEmptyComponent, ListFooterComponent); }) };
+      const Cell = geometry.CellRendererComponent;
+      return createElement("div", {}, ListHeaderComponent, data?.length ? data.map((item, index) => Cell && (item as { unreadMention?: boolean }).unreadMention
+        ? createElement(Cell, { key: index, item, style: { measure: true }, children: renderItem({ item, index }) })
+        : createElement(React.Fragment, { key: index }, renderItem({ item, index }))) : ListEmptyComponent, ListFooterComponent); }) };
 });
 import { mobileMessage } from "./mobile-messages";
 import { MobileNetworkViewport, readThreadEntry } from "./mobile-network-reading";
@@ -1159,6 +1165,60 @@ it("keeps the room author's long-press mention reachable with a 44-point target"
   await click("Send");
   expect(f.send.mock.calls[0]?.[0].mentions).toEqual(["partner"]);
 });
+it("acknowledges personal mentions only after the actual mobile cell stays 60 percent visible for 800 ms", async () => {
+  const f = fixture();
+  f.room.availability = "available";
+  f.rows.push(create(contract.PartnerNetworkMessageSchema, { id: "named", text: "Visible original", authorId: "peer",
+    unreadMention: true, revision: 3, sequence: 12n }));
+  native.cellLayout = undefined;
+  await mount(f); await click("Shared room");
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] });
+  try {
+    const observe = (y: number) => native.cellLayout!({ nativeEvent: { layout: { y, height: 100 } } });
+    const advance = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+    native.geometry.onLayout!({ nativeEvent: { layout: { height: 200 } } });
+    observe(141); await advance(1000);
+    expect(f.manage).not.toHaveBeenCalled();
+    observe(140); await advance(799); observe(141);
+    await advance(300);
+    expect(f.manage).not.toHaveBeenCalled();
+    observe(140); await advance(799);
+    expect(f.manage).not.toHaveBeenCalled();
+    await advance(1);
+    expect(f.manage).toHaveBeenCalledWith(expect.objectContaining({ action: "mark-mentions-read",
+      seenMentions: [{ messageId: "named", revision: 3 }] }), expect.anything());
+    await advance(1200);
+    expect(f.manage).toHaveBeenCalledTimes(1);
+  } finally { vi.useRealTimers(); }
+});
+
+it("reads personal mentions separately on mobile and checks the original offscreen reply without leaving the current timeline", async () => {
+  const f = fixture();
+  f.room.availability = "available";
+  const item = { messageId: "floor", sequence: 610n, threadRootId: "thread", revision: 2, unread: true, text: "On the earlier page", authorName: "Peer" };
+  const getPartnerNetwork = vi.fn(async (request: MessageInitShape<typeof contract.GetPartnerNetworkRequestSchema>) =>
+    create(contract.GetPartnerNetworkResponseSchema, { snapshot: { room: f.room, readingAfterSequence: request.afterSequence,
+      personalMentions: { items: [item], unreadCount: 1 },
+      messages: request.threadRootId ? [{ id: "thread", sequence: 5n, text: "Original topic" },
+        { id: "floor", sequence: 610n, threadRootId: "thread", text: "Full personal reply", authorName: "Peer" }] : [] } }));
+  await mount(f, { ...f.api, getPartnerNetwork });
+  await click("Shared room"); await click("Mentions of me");
+  expect(document.body.textContent).toContain("On the earlier page");
+  expect(f.manage).not.toHaveBeenCalled();
+  await click("Mark all as read");
+  expect(f.manage).toHaveBeenCalledWith(expect.objectContaining({ roomId: "room", action: "mark-mentions-read",
+    seenMentions: [{ messageId: "floor", revision: 2 }] }), expect.anything());
+  expect(document.body.textContent).toContain("No mentions");
+  await click("Mention history");
+  await click("Peer · Thread reply · On the earlier page");
+  expect(getPartnerNetwork).toHaveBeenCalledWith(expect.objectContaining({ threadRootId: "thread", afterSequence: 609n }), expect.anything());
+  expect(document.body.textContent).toContain("Full personal reply");
+  expect(document.body.textContent).not.toContain("Original topic");
+  await click("Mention history");
+  await click("Close");
+  expect(document.body.textContent).toContain("Shared room");
+});
+
 it("edits group history without replacing quotes or sending another message", async () => {
   const f = fixture();
   f.room.availability = "available";

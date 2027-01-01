@@ -706,6 +706,53 @@ describe("mounted Partner collaboration product chain", () => {
     ]);
   });
 
+  mountedIt("locates a personal mention from another Home and acknowledges only the exposed thread reply", { timeout: 90_000 }, async () => {
+    fixture = await RealPiSystemFixture.start({ webDirectory: requiredEnvironment("JOKO_MOUNTED_WEB_DIR"), enableInternalServer: true, taskSharing: true });
+    const peer = await RealPiSystemFixture.start({ taskSharing: true });
+    try {
+      const owner = (await fixture.pair("Mention reader")).clients.partnerNetwork;
+      const guest = (await peer.pair("Mention writer")).clients.partnerNetwork;
+      const room = required((await owner.createPartnerNetwork({ operationId: crypto.randomUUID(), name: "Team mentions",
+        displayName: "Host" })).room, "group");
+      const roomId = room.id;
+      const { invitation } = await owner.invitePartnerNetwork({ roomId, operationId: crypto.randomUUID(), expectedRevision: room.revision });
+      const joined = required((await guest.joinPartnerNetwork({ operationId: crypto.randomUUID(), invitation, displayName: "Visitor" })).room, "membership");
+      const root = required((await owner.sendPartnerNetwork({ roomId, operationId: crypto.randomUUID(), text: "Friday proposal" })).message, "topic");
+      const reply = required((await guest.sendPartnerNetwork({ roomId, joinId: joined.joinId, operationId: crypto.randomUUID(),
+        text: "Review this decision", threadRootId: root.id, mentions: [room.selfId] })).message, "mention");
+      browser = await chromium.launch({ executablePath: requiredEnvironment("JOKO_BROWSER_EXECUTABLE"), headless: true });
+      const page = await browser.newPage({ locale: "en-US" });
+      const reads: { roomId: string; operationId: string }[] = [];
+      page.on("request", request => {
+        if (request.method() !== "POST" || !request.url().endsWith("/ManagePartnerNetwork")) return;
+        const row = fromBinary(ManagePartnerNetworkRequestSchema, request.postDataBuffer()!);
+        if (row.action === "mark-mentions-read") reads.push(row);
+      });
+      await pairPartnerBrowser(page, fixture, "Original reader");
+      await page.locator(".partner-network-section .partner-group-directory-row").filter({ hasText: room.name }).click();
+      const entry = page.getByRole("button", { name: "Mentions of me", exact: true });
+      await entry.click();
+      const modal = page.getByRole("dialog", { name: "Mentions of me", exact: true });
+      const locate = modal.getByRole("button", { name: "Unread · Visitor · Thread reply · Review this decision", exact: true });
+      await locate.waitFor();
+      const query = () => owner.getPartnerNetwork({ roomId, mentionQuery: { history: true } });
+      expect((await query()).snapshot?.personalMentions?.unreadCount).toBe(1);
+      expect(reads).toEqual([]);
+      await locate.click();
+      const article = page.locator(".partner-network-thread article").filter({ hasText: "Review this decision" });
+      await article.waitFor();
+      expect(await article.getAttribute("data-rendered-share-message-id")).toBe(reply.id);
+      const after = await waitFor(query, value => value.snapshot?.personalMentions?.unreadCount === 0, "an exposed personal mention");
+      expect(after.snapshot?.personalMentions?.items).toMatchObject([{ messageId: reply.id, threadRootId: root.id, unread: false }]);
+      expect(reads).toMatchObject([{ roomId, seenMentions: [{ messageId: reply.id, revision: 1 }] }]);
+      await entry.click();
+      await modal.getByText("No mentions", { exact: true }).waitFor();
+      await modal.getByRole("button", { name: "Mention history", exact: true }).click();
+      await modal.getByRole("button", { name: "Visitor · Thread reply · Review this decision", exact: true }).waitFor();
+      expect(reads).toHaveLength(1);
+    } finally { await peer.close({ removeRoot: true }); }
+  });
+
   mountedIt("edits group history across devices and reopens the original deleted discussion as read-only", { timeout: 90_000 }, async () => {
     fixture = await RealPiSystemFixture.start({ webDirectory: requiredEnvironment("JOKO_MOUNTED_WEB_DIR"), enableInternalServer: true });
     const owner = (await fixture.pair("Message owner")).clients.partnerNetwork;

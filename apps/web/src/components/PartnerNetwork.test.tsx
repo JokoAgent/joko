@@ -1015,6 +1015,27 @@ describe("Shared conversation UI receipts", () => {
   const issuedLink = (expiresAtMs = 0n) => create(wire.InvitePartnerNetworkResponseSchema, {
     invitation: "joko://conversation/join#issued", link: { id: "original", roomId: room.id, state: "active", reusable: true, expiresAtMs }
   });
+  it("opens personal mentions without marking the list read and locates the original older reply", async () => {
+    const f = setup(), mention = { messageId: "answer", threadRootId: "original", text: "Earlier reply", sequence: 311n,
+      authorName: "Peer", unread: true, revision: 2 };
+    f.api.getPartnerNetwork.mockImplementation(async request => create(wire.GetPartnerNetworkResponseSchema, {
+      snapshot: { room, personalMentions: { items: [mention], unreadCount: 1 },
+        readingAfterSequence: request.afterSequence, messages: request.threadRootId ?
+          [{ id: "original", sequence: 5n, text: "Original" }, { id: "answer", sequence: 311n, threadRootId: "original", text: "Earlier reply" }] : [] }
+    }));
+    const view = await mount(<PartnerNetworkPage controller={f.controller} route="network:host:room" t={t} onOpenNavigation={() => {}} />);
+    await act(async () => { button("Mentions of me").click(); await settle(); });
+    const modal = document.querySelector('[role="dialog"]')!;
+    expect(modal.textContent).toContain("Earlier reply");
+    expect(f.api.managePartnerNetwork).not.toHaveBeenCalled();
+    await act(async () => { button("Unread · Peer · Thread reply · Earlier reply", modal).click(); await settle(); });
+    const pane = view.element.querySelector(".partner-network-thread")!;
+    expect(pane.textContent).toContain("Earlier reply");
+    expect(pane.querySelector(".partner-network-thread-target")?.textContent).toContain("Earlier reply");
+    expect(f.api.getPartnerNetwork).toHaveBeenCalledWith(expect.objectContaining({ threadRootId: "original", afterSequence: 310n }), expect.anything());
+    expect(f.api.managePartnerNetwork.mock.calls.map(([r]) => r.action)).not.toContain("mark-mentions-read");
+  });
+
   it("edits group history with an explicit conflict decision and one stable retry on the reviewed revision", async () => {
     const f = setup(), original = create(wire.PartnerNetworkMessageSchema, { id: "original", text: "First", sequence: 1n,
       authorId: room.selfId, canEdit: true, revision: 1, editWork: "restart" });

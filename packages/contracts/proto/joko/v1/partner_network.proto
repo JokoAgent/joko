@@ -127,6 +127,7 @@ message PartnerNetworkMessage {
   bool can_edit = 31;
   // Empty for settled messages. Active work will restart or only stop.
   string edit_work = 32;
+  bool unread_mention = 33;
 }
 message PartnerNetworkThreadReceipt {
   bool created_thread = 1;
@@ -226,6 +227,33 @@ message PartnerNetworkSnapshot {
   // their original public message IDs, never to a private task or credential.
   map<string, string> assistant_reply_sources = 16;
   PartnerNetworkHistoryPage history = 17;
+  PartnerNetworkMentionPage personal_mentions = 18;
+}
+
+message PartnerNetworkMention {
+  string message_id = 1;
+  string thread_root_id = 2;
+  uint64 sequence = 3;
+  string author_name = 4;
+  string text = 5;
+  uint32 revision = 6;
+  bool unread = 7;
+}
+
+message PartnerNetworkMentionPage {
+  repeated PartnerNetworkMention items = 1;
+  optional uint64 next_before_sequence = 2;
+  uint32 unread_count = 3;
+}
+
+message PartnerNetworkMentionQuery {
+  bool history = 1;
+  optional uint64 before_sequence = 2;
+}
+
+message PartnerNetworkMentionRead {
+  string message_id = 1;
+  uint32 revision = 2;
 }
 
 // History queries are evaluated by the room authority without changing the
@@ -354,6 +382,7 @@ message GetPartnerNetworkRequest {
   bool from_unread = 5;
   optional uint64 after_sequence = 6;
   PartnerNetworkHistoryQuery history = 7;
+  PartnerNetworkMentionQuery mention_query = 8;
 }
 // Resolved by the requesting Home only. Never part of a shared room snapshot.
 message PartnerNetworkLocalTask {
@@ -444,6 +473,8 @@ message ManagePartnerNetworkRequest {
   PartnerNetworkRoomProfile profile = 15;
   // delete-message or edit-message applies to one reviewed message in this room.
   PartnerNetworkMessageTarget message_target = 16;
+  // mark-mentions-read never advances a main or thread cursor.
+  repeated PartnerNetworkMentionRead seen_mentions = 17;
 }
 message ManagePartnerNetworkResponse { PartnerNetworkRoom room = 1; }
 message ReactPartnerNetworkRequest { string operation_id = 1; string room_id = 2; string join_id = 3; string message_id = 4; string emoji = 5; bool add = 6; }
@@ -537,6 +568,7 @@ message PartnerNetworkGuestServiceGetPartnerNetworkRequest {
   bool from_unread = 5;
   optional uint64 after_sequence = 6;
   PartnerNetworkHistoryQuery history = 7;
+  PartnerNetworkMentionQuery mention_query = 8;
 }
 message PartnerNetworkGuestServiceGetPartnerNetworkResponse { PartnerNetworkSnapshot snapshot = 1; }
 message PartnerNetworkGuestServiceReadPartnerNetworkFailuresRequest { string room_id = 1; string join_id = 2; repeated string source_message_ids = 3; }
@@ -584,6 +616,8 @@ message PartnerNetworkGuestServiceManagePartnerNetworkRequest {
   PartnerNetworkRoomProfile profile = 15;
   // delete-message or edit-message applies to one reviewed message in this room.
   PartnerNetworkMessageTarget message_target = 16;
+  // mark-mentions-read never advances a main or thread cursor.
+  repeated PartnerNetworkMentionRead seen_mentions = 17;
 }
 message PartnerNetworkGuestServiceManagePartnerNetworkResponse { PartnerNetworkRoom room = 1; }
 message PartnerNetworkGuestServiceReactPartnerNetworkRequest { string operation_id = 1; string room_id = 2; string join_id = 3; string message_id = 4; string emoji = 5; bool add = 6; }
