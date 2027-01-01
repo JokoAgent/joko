@@ -320,14 +320,15 @@ describe("Sidebar organizer display controls", () => {
     const peer = { id: "peer", deviceId: "peer-device", serverId: "peer-node", name: "Studio", origin: "https://studio.example" };
     const machineControl = { ...active, profiles: [...active.profiles, peer], presenceByProfile: { local: "current", peer: "online" } as const };
     const snapshot = { ...scheduleSnapshot([]), generation: 1n };
-    const pinSourcePartner = vi.fn(async () => undefined), openSourcePartner = vi.fn();
+    const pinSourcePartner = vi.fn(async () => undefined), openSourcePartner = vi.fn(async () => undefined);
     const partner = { id: "same-partner", revision: 3n, displayName: "Partner", description: "",
       avatar: "mint-crane", lifecycle: "active", initializationState: "ready", unreadReplyCount: 0 };
     const controller = { state: { ready: true, connectionState: "connected", connectionGeneration: 1, activeProfile: active.activeProfile,
       profiles: machineControl.profiles, route: { kind: "session" }, snapshot, partnerSources: machineControl.profiles.map(profile => ({
         key: partnerSourceKey(profile), profileId: profile.id, name: profile.name, epoch: 5, status: "online",
         rows: [{ ...partner, pinnedAt: profile.id === peer.id ? 500 : 100 }]
-      })) }, readSourcePartnerTasks: vi.fn(), openSourcePartnerTask: vi.fn(), pinSourcePartner, openSourcePartner } as unknown as AppController;
+      })) }, readSourcePartnerTasks: vi.fn(), openSourcePartnerTask: vi.fn(), pinSourcePartner, openSourcePartner,
+      readPartnerTransfer: vi.fn() } as unknown as AppController;
     const changed = vi.fn<(patch: Partial<SidebarOwnerLayout>) => void>();
     const view = await renderSidebar(DEFAULT_UI_PREFERENCES.sidebarDisplayPreferences, vi.fn(), {
       snapshot, machineControl, partnerController: controller, onSidebarOwnerLayoutChange: changed
@@ -364,6 +365,16 @@ describe("Sidebar organizer display controls", () => {
     await act(async () => { button.dispatchEvent(new MouseEvent("click", { bubbles: true, ctrlKey: true, shiftKey: desktop })); });
     expect(openSourcePartner).toHaveBeenCalledExactlyOnceWith(partnerSourceKey(peer), partner.id, "session");
     expect(openPartner).toHaveBeenCalledTimes(desktop ? 3 : 0);
+    await act(async () => { button.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true })); });
+    const options = [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')];
+    expect(options.some(item => item.textContent === "partners.duplicate")).toBe(false);
+    await act(async () => required(options.find(item => item.textContent === "partners.transfer") ?? null).click());
+    const destinations = [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')];
+    expect(destinations.some(item => item.textContent === peer.name)).toBe(false);
+    await act(async () => required(destinations.find(item => item.textContent === "Local") ?? null).click());
+    expect(openSourcePartner).toHaveBeenLastCalledWith(partnerSourceKey(peer), partner.id, {
+      kind: "transfer", epoch: 5, revision: partner.revision, name: partner.displayName, targetKey: partnerSourceKey(active.activeProfile!)
+    });
   });
 
   it("keeps a second node's displayed Partner task and duplicate suppression bound to its original profile", async () => {

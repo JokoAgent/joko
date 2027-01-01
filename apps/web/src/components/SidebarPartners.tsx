@@ -1,4 +1,4 @@
-import { ChevronDown, ChevronRight, Copy, EyeOff, MessageSquare, Pin, Trash2, Users } from "lucide-react";
+import { ChevronDown, ChevronRight, Copy, EyeOff, MessageSquare, Monitor, Pin, Trash2, Users } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type JSX, type ReactNode } from "react";
 import { confirmPartnerGlanceTask, partnerAutonomyMessages, partnerTaskGroups, readPartnerGlance, readPartnerTaskRows,
   samePartnerGlanceTask, type PartnerGlanceRow, type PartnerTaskMember } from "@joko/contracts";
@@ -16,7 +16,7 @@ import { partnerConversationButton } from "../partner-window-navigation.js";
 import { PartnerAvatar, PartnerAvatarProvider } from "./PartnerAvatar.js";
 import { partnerListAttentionOnly, partnerListShowsIcons, SidebarConversationList, SidebarPartnerHeader, useGroupListView, useSidebarGroupsPresent } from "./SidebarPartnerView.js";
 import type { Translator } from "./types.js";
-import { IconButton } from "./ui.js";
+import { Button, IconButton, Modal } from "./ui.js";
 import { HiddenPartners, usePartnerVisibility } from "./PartnerVisibility.js";
 import { usePartnerDocumentForeground } from "./use-partner-working-status.js";
 
@@ -190,6 +190,7 @@ export function SidebarPartners({ controller, navigation, list, change, t, onClo
   const { icons } = useGroupListView();
   const [failure, setFailure] = useState<{ owner: string; entryKey: string }>();
   const [unfoldedOwner, setUnfoldedOwner] = useState<string>();
+  const [transfer, setTransfer] = useState<{ owner: string; key: string; revision: bigint; epoch: number }>();
   const hasGroups = useSidebarGroupsPresent();
   if (!owner) return <SidebarConversationList t={t} />;
   if (!entries.length && !navigation.hidden.length && !hasGroups) return null;
@@ -199,6 +200,10 @@ export function SidebarPartners({ controller, navigation, list, change, t, onClo
     change({ ...list, icons: false, collapsed: false });
   };
   const m = partnerAutonomyMessages(controller.state.effectiveLocale);
+  const destinations = (server: string) => controller.state.profiles.filter(profile => profile.serverId !== server
+    && controller.state.partnerSources?.some(item => item.key === partnerSourceKey(profile) && item.status === "online"));
+  const transferring = transfer?.owner === owner && visible.find(item => item.key === transfer.key && item.source.status === "online"
+    && item.source.epoch === transfer.epoch && item.row?.revision === transfer.revision);
   const openPartner = async (sourceKey: string, id: string, entryKey: string) => {
     setFailure(undefined);
     try { await controller.openSourcePartner?.(sourceKey, id, "session"); onClose(); }
@@ -230,6 +235,9 @@ export function SidebarPartners({ controller, navigation, list, change, t, onClo
               void navigation.visibility.change(source, row, true).catch(() => setFailure({ owner, entryKey: key }));
             } },
             ...(local && controller.openSourcePartner ? [{ label: t("partners.duplicate"), icon: <Copy aria-hidden="true" />, run: () => review("duplicate") }] : []),
+            ...(controller.readPartnerTransfer && controller.openSourcePartner && destinations(profile.serverId).length
+              ? [{ label: t("partners.transfer"), icon: <Monitor aria-hidden="true" />,
+                run: () => setTransfer({ owner, key, revision: row.revision, epoch: source.epoch }) }] : []),
             ...(controller.openSourcePartner ? [{ label: t("common.delete"), icon: <Trash2 aria-hidden="true" />, run: () => review("delete") }] : [])] : undefined}
             title={icons ? [name, ...(!local ? [source.name] : []), row.latestReplyPreview].filter(Boolean).join(" · ") : undefined}
             onPin={source.status === "online" && controller.pinSourcePartner ? () => {
@@ -281,5 +289,18 @@ export function SidebarPartners({ controller, navigation, list, change, t, onClo
     toggle={{ label: unfolded ? m.less : m.more, click: () => setUnfoldedOwner(unfolded ? undefined : owner) }}
     header={<><SidebarPartnerHeader key={owner} list={list} change={change} showAll={showAll} t={t}
       pinnedPartner={entries.some(entry => entry.source.status === "online" && !!entry.row?.pinnedAt)} />
+      {transferring && transferring.row && <Modal open showClose closeLabel={t("common.close")} title={t("partners.transfer")}
+        description={t("partners.transferChoose")} onClose={() => setTransfer(undefined)}>
+        <div className="partner-group-form">
+          <strong>{transferring.name} · {transferring.source.name}</strong>
+          {destinations(transferring.profile.serverId).map(profile => <Button key={partnerSourceKey(profile)} onClick={() => {
+            setTransfer(undefined); setFailure(undefined);
+            const { row, source, key } = transferring;
+            if (row && controller.openSourcePartner) void controller.openSourcePartner(source.key, row.id, {
+              kind: "transfer", epoch: source.epoch, revision: row.revision, name: row.displayName, targetKey: partnerSourceKey(profile)
+            }).then(onClose).catch(() => setFailure({ owner, entryKey: key }));
+          }}><Monitor aria-hidden="true" />{profile.name}</Button>)}
+        </div>
+      </Modal>}
       {navigation.hidden.length > 0 && <HiddenPartners key={"hidden:" + owner} entries={navigation.hidden} visibility={navigation.visibility} t={t} />}</>} />;
 }

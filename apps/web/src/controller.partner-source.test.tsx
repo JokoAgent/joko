@@ -50,6 +50,31 @@ it("carries a deletion review only from the displayed paired source into its aut
     connectionGeneration: state.connectionGeneration, serviceGeneration: String(state.snapshot.generation), revision: "1", name: "Partner" } });
   expect(window.location.hash).toBe("#/partners");
 });
+it.each([false, true])("adopts only the selected destination and rechecks the other computer's original profile (remote source %s)", async remote => {
+  const view = await mount();
+  const origin = remote ? second : first, target = remote ? first : second;
+  const sourceKey = partnerSourceKey(origin), targetKey = partnerSourceKey(target);
+  await act(async () => { await Promise.all([sourceKey, targetKey].map(key => view.app()!.refreshPartnerSource!(key))); });
+  const source = view.app()!.state.partnerSources!.find(item => item.key === sourceKey)!;
+  const review = { kind: "transfer", epoch: source.epoch, revision: 1n, name: "Partner", targetKey } as const;
+  await act(async () => {
+    await expect(view.app()!.openSourcePartner!(sourceKey, "same-partner", { ...review, targetKey: sourceKey })).rejects.toThrow("unavailable");
+    await view.app()!.openSourcePartner!(sourceKey, "same-partner", review);
+    await settle();
+  });
+  const app = view.app()!, route = app.state.route;
+  expect(app.state.activeProfile?.id).toBe(target.id);
+  if (route.kind !== "partners" || route.rosterSelection?.kind !== "transfer") throw new Error("Missing transfer review");
+  const intent = route.rosterSelection;
+  expect(intent).toMatchObject({ sourceKey, targetKey, revision: "1", sessionId: "session-" + origin.serverId });
+  expect(window.location.hash).toBe("#/partners");
+  const signal = new AbortController().signal;
+  await act(async () => {
+    await expect(app.readPartnerTransfer!(intent, signal)).resolves.toMatchObject({ homeTargetId: "home-" + origin.serverId });
+    await expect(app.readPartnerTransfer!({ ...intent, revision: "2" }, signal)).rejects.toThrow("changed");
+    await expect(app.readPartnerTransfer!({ ...intent, targetKey: sourceKey }, signal)).rejects.toThrow("changed");
+  });
+});
 it("rejects a canonical relationship that changes after node adoption without routing to the ordinary task", async () => {
   const view = await mount(true);
   await act(async () => { await expect(view.app()!.openSourcePartner!(partnerSourceKey(second), "same-partner", "session")).rejects.toThrow("canonical task or home changed"); });

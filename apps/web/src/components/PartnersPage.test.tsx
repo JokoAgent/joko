@@ -870,6 +870,57 @@ describe("PartnersPage", () => {
     expect(localStorage.length).toBe(0);
   });
 
+  it.each(["create", "update", "source changed", "target changed", "unknown"] as const)("reviews the original cross-computer Partner profile and retains destination permissions (%s)", async mode => {
+    const base = controller(), active = base.state.activeProfile!;
+    const peer = { ...active, id: "peer", serverId: "studio", name: "Studio" };
+    const key = (node: typeof active) => JSON.stringify([node.serverId, node.id, node.deviceId, node.origin]);
+    const source = partner({ identitySource: "The original instructions", description: "Original profile", avatar: "mint-crane",
+      homeTargetId: "another-home", canonicalSessionId: "another-session", usesDirectoryDefaults: false,
+      capabilities: { ...capabilities(), permissionMode: "bypassPermissions" } });
+    const target = partner({ identitySource: "The destination instructions", revision: 20n });
+    const rosterSelection = { kind: "transfer" as const, sourceKey: key(peer), targetKey: key(active), partnerId: source.id,
+      name: source.displayName, revision: String(source.revision), connectionGeneration: 1, serviceGeneration: "1",
+      homeTargetId: source.homeTargetId, sessionId: source.canonicalSessionId! };
+    const readPartnerTransfer = vi.fn(async () => source);
+    if (mode === "source changed") readPartnerTransfer.mockResolvedValueOnce(source).mockRejectedValueOnce(new Error("revoked"));
+    const updatePartner = vi.fn(async () => ({ partner: { ...target, revision: 21n, identitySource: source.identitySource, description: source.description },
+      directory: directory() }));
+    if (mode === "unknown") updatePartner.mockRejectedValueOnce(new Error("Lost response"));
+    const createPartner = vi.fn(async () => ({ partner: partner({ id: "copy", displayName: "Aster-2" }), directory: directory() }));
+    const view = await mount({ partners: [target], updatePartner, createPartner,
+      getPartner: vi.fn(async () => mode === "target changed" ? { ...target, revision: 21n } : target),
+      controllerOverrides: { readPartnerTransfer, state: { ...base.state, profiles: [active, peer], route: { kind: "partners", rosterSelection } } } });
+    const modal = () => required(document.querySelector<HTMLElement>('[role="dialog"]'));
+    expect(modal().textContent).toContain("Studio → Work node");
+    expect(modal().textContent).toContain(source.identitySource);
+    expect(createPartner).not.toHaveBeenCalled();
+    expect(updatePartner).not.toHaveBeenCalled();
+    if (mode === "create") {
+      await act(async () => { button(modal(), "partners.transferNew").click(); await settle(); });
+      await act(async () => { button(modal(), "partners.invite").click(); await settle(); });
+      expect(createPartner).toHaveBeenCalledExactlyOnceWith(4n, { displayName: "Aster-2", templateId: source.templateId,
+        description: source.description, identitySource: source.identitySource, avatar: source.avatar, usesDirectoryDefaults: true },
+      expect.any(String), expect.any(AbortSignal));
+      expect(updatePartner).not.toHaveBeenCalled();
+    } else {
+      const select = required(modal().querySelector<HTMLSelectElement>("select"));
+      await act(async () => { setNativeValue(select, target.id); select.dispatchEvent(new Event("change", { bubbles: true })); });
+      const confirm = vi.spyOn(window, "confirm").mockReturnValueOnce(false).mockReturnValue(true);
+      await act(async () => button(modal(), "common.save").click());
+      expect(updatePartner).not.toHaveBeenCalled();
+      await act(async () => { button(modal(), "common.save").click(); await settle(); });
+      expect(confirm.mock.calls.at(-1)?.[0]).toContain("Work node");
+      confirm.mockRestore();
+      if (mode === "update" || mode === "unknown") expect(updatePartner).toHaveBeenCalledExactlyOnceWith(target.id, target.revision,
+        { identitySource: source.identitySource, description: source.description, avatar: source.avatar }, expect.any(AbortSignal));
+      else expect(updatePartner).not.toHaveBeenCalled();
+      expect(createPartner).not.toHaveBeenCalled();
+    }
+    expect(readPartnerTransfer).toHaveBeenCalledTimes(2);
+    expect(modal().textContent).toContain(mode === "unknown" ? "partners.transferUnknown" : mode.endsWith("changed") ? "partners.transferChanged" : "partners.transferSaved");
+    expect(view.navigate).not.toHaveBeenCalled();
+  });
+
   it("invites from a template and archives then restores the same durable profile", async () => {
     const first = partner();
     let directoryValue = directory();

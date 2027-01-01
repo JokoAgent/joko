@@ -106,6 +106,7 @@ import type {
   BrowserView,
   ComposerDraft,
   ConnectionProfile,
+  PartnerProfileView,
   InboxTaskSource,
   DiscoveredOrchestratorView,
   FederatedSessionMessageSearchOutcome,
@@ -217,11 +218,11 @@ export type ToolsTab = "browser" | "extensions" | "skills" | "resources" | "mcp"
 const TOOLS_TABS: readonly ToolsTab[] = ["browser", "extensions", "skills", "resources", "mcp", "activity"];
 
 type PartnerDestination = "session" | "settings" | "preparation" |
-  { readonly kind: "delete" | "duplicate"; readonly epoch: number; readonly revision: bigint; readonly name: string };
+  ({ readonly epoch: number; readonly revision: bigint; readonly name: string } &
+    ({ readonly kind: "delete" | "duplicate" } | { readonly kind: "transfer"; readonly targetKey: string }));
 
 // Passed once by an authenticated list click. A URL cannot start a roster action.
-interface PartnerRosterSelection {
-  readonly kind: "delete" | "duplicate";
+interface PartnerSelection {
   readonly sourceKey: string;
   readonly connectionGeneration: number;
   readonly serviceGeneration: string;
@@ -229,6 +230,13 @@ interface PartnerRosterSelection {
   readonly revision: string;
   readonly name: string;
 }
+export interface PartnerTransferSelection extends PartnerSelection {
+  readonly kind: "transfer";
+  readonly targetKey: string;
+  readonly homeTargetId: string;
+  readonly sessionId: string;
+}
+type PartnerRosterSelection = (PartnerSelection & { readonly kind: "delete" | "duplicate" }) | PartnerTransferSelection;
 
 export type AppRoute =
   | { readonly kind: "sharedTask"; readonly joinId: string; readonly profileId: string }
@@ -458,6 +466,7 @@ export interface AppController extends OperationApi {
   pinSourcePartner?(sourceKey: string, epoch: number, partner: import("./partner-sources.js").PartnerSourceRow): Promise<void>;
   refreshPartnerSource?(sourceKey: string): Promise<void>;
   openSourcePartner?(sourceKey: string, partnerId: string, destination: PartnerDestination): Promise<void>;
+  readPartnerTransfer?(selection: PartnerTransferSelection, signal: AbortSignal): Promise<PartnerProfileView>;
   readSourcePartnerTasks?(sourceKey: string, partnerId: string, revision: bigint, signal: AbortSignal, assistant?: PartnerTaskGroup): Promise<PartnerSourceTaskView>;
   openSourcePartnerTask?(sourceKey: string, partnerId: string, revision: bigint, row: PartnerGlanceRow, signal: AbortSignal): Promise<void>;
   readSourcePartnerAvatar?(sourceKey: string, partnerId: string, revision: bigint, image: import("./partner-avatar.js").PartnerAvatarImageView, signal: AbortSignal): Promise<string>;
@@ -2524,6 +2533,10 @@ export function useAppController(): AppController {
       if (profile === undefined || !profilesRef.current.some(candidate => partnerSourceKey(candidate) === sourceKey)) throw new Error("The Partner source is no longer saved on this client.");
       const preparing = destination === "preparation";
       const review = typeof destination === "object" ? destination : undefined;
+      if (review?.kind === "transfer" && (directory.getProfile(review.targetKey)?.serverId === profile.serverId
+        || !directory.getSources().some(item => item.key === review.targetKey && item.status === "online"))) {
+        throw new Error("The selected computer is unavailable.");
+      }
       if (review?.kind === "duplicate" && (!activeProfileRef.current || partnerSourceKey(activeProfileRef.current) !== sourceKey)) {
         throw new Error("Open this Partner on its original computer before duplicating it.");
       }
@@ -2536,12 +2549,30 @@ export function useAppController(): AppController {
       if (review && (review.revision !== originalPartner.revision || review.name !== originalPartner.displayName)) {
         throw new Error("The selected Partner changed. Refresh the directory.");
       }
-      if (activeProfileRef.current === undefined || partnerSourceKey(activeProfileRef.current) !== sourceKey || connectionStateRef.current !== "connected") {
-        if (!await connectProfile(profile, undefined, current)) return;
+      const targetKey = review?.kind === "transfer" ? review.targetKey : sourceKey;
+      const target = directory.getProfile(targetKey);
+      if (!target || !profilesRef.current.some(candidate => partnerSourceKey(candidate) === targetKey)
+        || review?.kind === "transfer" && (profile.serverId === target.serverId || !directory.getSources().some(item =>
+          item.key === targetKey && item.status === "online"))) throw new Error("The selected computer is unavailable.");
+      if (activeProfileRef.current === undefined || partnerSourceKey(activeProfileRef.current) !== targetKey || connectionStateRef.current !== "connected") {
+        if (!await connectProfile(target, undefined, current)) return;
       }
       if (!current()) return;
       const active = activeProfileRef.current, gateway = gatewayRef.current, generation = gatewayGenerationRef.current;
-      if (active === undefined || partnerSourceKey(active) !== sourceKey || gateway === undefined || connectionStateRef.current !== "connected") throw new Error("The original Partner node could not be adopted.");
+      if (active === undefined || partnerSourceKey(active) !== targetKey || gateway === undefined || connectionStateRef.current !== "connected") throw new Error("The selected Partner node could not be adopted.");
+      if (review?.kind === "transfer") {
+        validatePartnerSourceOwner(active, snapshotRef.current);
+        navigate({ kind: "partners", rosterSelection: { kind: "transfer", sourceKey, targetKey, partnerId,
+          name: review.name, revision: review.revision.toString(), homeTargetId: originalPartner.homeTargetId,
+          sessionId: resolved!.link.sessionId, connectionGeneration: generation, serviceGeneration: String(snapshotRef.current.generation) } }, {
+          signal: abort.signal,
+          isCurrent: () => !abort.signal.aborted && document.visibilityState !== "hidden" && machineSwitchIntentRef.current === intent
+            && gatewayGenerationRef.current === generation && gatewayRef.current === gateway
+            && profilesRef.current.some(candidate => partnerSourceKey(candidate) === sourceKey)
+            && activeProfileRef.current !== undefined && partnerSourceKey(activeProfileRef.current) === targetKey
+        });
+        return;
+      }
       const verified = preparing ? undefined : await resolvePartnerSourceSession(gateway, partnerId, () => snapshotRef.current, abort.signal);
       const verifiedPartner = preparing ? await resolvePartnerSourceProfile(gateway, partnerId, abort.signal) : verified!.partner;
       if (!current() || gatewayGenerationRef.current !== generation || gatewayRef.current !== gateway) return;
@@ -5837,6 +5868,27 @@ export function useAppController(): AppController {
     finishSetupSshHost,
     memoryTidy,
     openSourcePartner,
+    readPartnerTransfer: async (selection, signal) => {
+      const check = () => {
+        signal.throwIfAborted();
+        const active = activeProfileRef.current;
+        if (document.visibilityState === "hidden" || !active || partnerSourceKey(active) !== selection.targetKey
+          || gatewayGenerationRef.current !== selection.connectionGeneration || connectionStateRef.current !== "connected"
+          || String(snapshotRef.current.generation) !== selection.serviceGeneration
+          || !profilesRef.current.some(item => item.serverId !== active.serverId && partnerSourceKey(item) === selection.sourceKey)) {
+          throw new Error("The selected computers changed.");
+        }
+        validatePartnerSourceOwner(active, snapshotRef.current);
+      };
+      check();
+      const result = await partnerDirectoryRef.current!.resolve(selection.sourceKey, selection.partnerId, signal);
+      check();
+      if (result.partner.revision.toString() !== selection.revision || result.partner.displayName !== selection.name
+        || result.partner.homeTargetId !== selection.homeTargetId || result.link.sessionId !== selection.sessionId) {
+        throw new Error("The selected Partner changed. Refresh the directory.");
+      }
+      return result.partner;
+    },
     pinSourcePartner: (key, epoch, partner) => partnerDirectoryRef.current!.pin(key, epoch, partner),
     refreshPartnerSource: (sourceKey) => partnerDirectoryRef.current!.refresh(sourceKey),
     readSourcePartnerAvatar: (sourceKey, partnerId, revision, image, signal) => partnerDirectoryRef.current!.readAvatar(sourceKey, partnerId, revision, image, signal),
