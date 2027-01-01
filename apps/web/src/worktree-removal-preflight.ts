@@ -1,7 +1,7 @@
 import type { SessionView, SessionWorktreeRemovalPreviewView } from "./model.js";
 import { readSessionArchivePreview, type SessionArchivePreview } from "@joko/contracts";
 
-export type WorktreeRemovalPreflight = "clean" | "dirty" | "unknown";
+export type WorktreeRemovalPreflight = "clean" | "dirty" | "git-operation" | "unknown";
 
 /** Only unsupported archive/restore transitions are blocked, not metadata-only archive changes. */
 export function peerWorktreeArchiveBlocker(session: SessionView, archived: boolean):
@@ -16,7 +16,9 @@ export function peerWorktreeArchiveBlocker(session: SessionView, archived: boole
 
 export interface WorktreeRemovalPreflightSummary {
   readonly clean: number;
+  /** Includes checkouts with a pending Git operation. */
   readonly dirty: number;
+  readonly gitOperationCount?: number;
   readonly unknown: number;
   readonly activeBoundScheduleCount?: number;
   readonly activeBoundScheduleNames?: readonly string[];
@@ -59,7 +61,8 @@ export function resolveWorktreeRemovalPreflight(
       if (preview === undefined || typeof preview.hasWorktree !== "boolean" || typeof preview.dirty !== "boolean") {
         return "unknown";
       }
-      if (!preview.hasWorktree && preview.dirty) return "unknown";
+      if (!preview.hasWorktree && preview.dirty || typeof preview.gitOperation !== "boolean" || preview.gitOperation && !preview.dirty) return "unknown";
+      if (preview.gitOperation) return "git-operation";
       return preview.hasWorktree && preview.dirty ? "dirty" : "clean";
     }
   ).catch((): WorktreeRemovalPreflight => "unknown");
@@ -93,7 +96,8 @@ export async function summarizeWorktreeRemovalPreflights(
   ));
   return Object.freeze({
     clean: results.filter((result) => result === "clean").length,
-    dirty: results.filter((result) => result === "dirty").length,
+    dirty: results.filter((result) => result === "dirty" || result === "git-operation").length,
+    gitOperationCount: results.filter((result) => result === "git-operation").length,
     unknown: results.filter((result) => result === "unknown").length
   });
 }
@@ -127,6 +131,7 @@ export async function summarizeSessionArchivePreflights(
   return {
     clean: results.filter(({ preview }) => preview !== undefined && !preview.dirty).length,
     dirty: results.filter(({ preview }) => preview?.dirty === true).length,
+    gitOperationCount: results.filter(({ preview }) => preview?.gitOperation === true).length,
     unknown: results.filter(({ preview }) => preview === undefined).length,
     archiveUnavailable: results.some(({ preview }) => preview === undefined),
     activeBoundScheduleCount: results.reduce((count, { preview }) => count + (preview?.activeBoundScheduleCount ?? 0), 0),

@@ -6365,6 +6365,7 @@ export interface TargetWorktreeProbeView {
 }
 
 export interface SessionWorktreeRemovalPreviewView {
+  readonly gitOperation: boolean;
   readonly hasWorktree: boolean;
   readonly dirty: boolean;
   readonly activeBoundScheduleCount?: number;

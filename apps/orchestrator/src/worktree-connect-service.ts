@@ -294,6 +294,7 @@ export function createWorktreeConnectService(
         sessionId,
         hasWorktree: preview.hasWorktree,
         dirty: preview.dirty,
+        gitOperation: preview.gitOperation,
         activeBoundScheduleCount: schedules.count,
         activeBoundScheduleNames: [...schedules.names],
         archiveConfirmation: schedules.confirmation

@@ -112,7 +112,7 @@ it("blocks native archive on preview failure, lets the user retry, and confirms 
       attentionCursor: { opaqueToken: "5", generation: 2n, sequence: 5n }, readThroughCursor: { opaqueToken: "0", generation: 2n, sequence: 0n } } };
   const profile: ConnectionProfile = { id: "profile", serverId: "node", deviceId: "desktop", name: "Local", origin: "https://node.example" };
   const archive = vi.fn(async () => undefined);
-  const readArchivePreview = vi.fn(async () => ({ hasWorktree: false, dirty: false, activeBoundScheduleCount: 1,
+  const readArchivePreview = vi.fn(async () => ({ hasWorktree: true, gitOperation: true, dirty: true, activeBoundScheduleCount: 1,
     activeBoundScheduleNames: ["Nightly review"], archiveConfirmation: "b".repeat(64) })).mockRejectedValueOnce(new Error("offline"));
   const base = controller("en");
   const current: AppController = { ...base, nativeTaskStatusCompletionSource: () => ({
@@ -132,6 +132,8 @@ it("blocks native archive on preview failure, lets the user retry, and confirms 
   await act(async () => button("Retry").click());
   expect(readArchivePreview).toHaveBeenCalledTimes(2);
   expect(document.body.textContent).toContain("Nightly review");
+  expect(document.body.textContent).toContain("Git operations or unresolved conflicts");
+  expect(document.body.textContent).not.toContain("Workspaces with uncommitted changes");
   expect(document.body.textContent).not.toContain("Active automation bindings could not be verified");
   expect(archive).not.toHaveBeenCalled();
   await act(async () => button("Archive task").click());

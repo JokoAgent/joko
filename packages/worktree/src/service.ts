@@ -728,7 +728,7 @@ export class EphemeralWorktreeService {
       if (entry.status === "reserved") {
         await this.#validateManagedPath(entry, true);
         await verifyReservation(entry, control);
-        return Object.freeze({ state: "active" as const, dirty: false });
+        return Object.freeze({ state: "active" as const, dirty: false, gitOperation: false });
       }
       if (entry.status === "active") {
         if (entry.archiveSnapshot !== undefined || entry.pendingOwnerRefTransition !== undefined
@@ -746,9 +746,10 @@ export class EphemeralWorktreeService {
             "The Session worktree branch changed before removal preview."
           );
         }
+        const dirty = !(await isWorktreeCompletelyClean(entry.path, control, entry.source?.sparseProfile));
         return Object.freeze({
-          state: "active" as const,
-          dirty: !(await isWorktreeCompletelyClean(entry.path, control, entry.source?.sparseProfile))
+          state: "active" as const, dirty,
+          gitOperation: dirty && await needsOperationCheckout(entry.path, control)
         });
       }
       if (entry.status === "preserved" && entry.archiveSnapshot !== undefined) {
@@ -756,7 +757,7 @@ export class EphemeralWorktreeService {
           if (!await isOperationCheckoutArchived(entry, entry.archiveSnapshot, control)) {
             throw new WorktreeServiceError("SESSION_CONFLICT", "The interrupted Git checkout is still being archived.");
           }
-          return Object.freeze({ state: "preserved" as const, dirty: true });
+          return Object.freeze({ state: "preserved" as const, dirty: true, gitOperation: true });
         }
         if (await pathExists(entry.path)) {
           throw new WorktreeServiceError(
@@ -795,7 +796,7 @@ export class EphemeralWorktreeService {
         }
         return Object.freeze({
           state: "preserved" as const,
-          dirty: entry.archiveSnapshot.kind === "dirty"
+          gitOperation: false, dirty: entry.archiveSnapshot.kind === "dirty"
         });
       }
       throw new WorktreeServiceError(

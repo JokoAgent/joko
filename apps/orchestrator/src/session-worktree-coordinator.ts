@@ -196,6 +196,7 @@ export interface DeriveSessionWorktreeInput extends WorktreeCallOptions {
 }
 
 export interface SessionWorktreeRemovalPreview {
+  readonly gitOperation: boolean;
   readonly hasWorktree: boolean;
   readonly dirty: boolean;
 }
@@ -967,7 +968,7 @@ export class SessionWorktreeCoordinator {
     this.#requireInitialized();
     const session = this.#store.getSession(sessionId);
     const binding = session.descriptor.worktree;
-    if (binding === undefined) return Object.freeze({ hasWorktree: false, dirty: false });
+    if (binding === undefined) return Object.freeze({ hasWorktree: false, dirty: false, gitOperation: false });
     if (binding.remote !== undefined) {
       if (binding.remote.binding.kind === "ssh" && session.descriptor.archived && binding.state === "preserved") {
         options?.assertCurrent?.();
@@ -979,7 +980,7 @@ export class SessionWorktreeCoordinator {
       }
       // The remote checkout owner does not expose a read-only dirty preview.
       // Treat it as dirty so a removal never promises a clean discard.
-      return Object.freeze({ hasWorktree: true, dirty: true });
+      return Object.freeze({ hasWorktree: true, dirty: true, gitOperation: false });
     }
     const result = await this.#service.previewRemoval({ sessionId, leaseId: binding.leaseId }, options);
     if (!result.ok) throw new SessionWorktreeCoordinatorError(result.error.code);
@@ -988,7 +989,7 @@ export class SessionWorktreeCoordinator {
     if (result.value.state !== binding.state && !keptArchive) {
       throw new SessionWorktreeCoordinatorError("SESSION_CONFLICT");
     }
-    return Object.freeze({ hasWorktree: true, dirty: result.value.dirty });
+    return Object.freeze({ hasWorktree: true, dirty: result.value.dirty, gitOperation: result.value.gitOperation });
   }
 
   listRecycleStatus(): readonly SessionWorktreeRecycleRecord[] {

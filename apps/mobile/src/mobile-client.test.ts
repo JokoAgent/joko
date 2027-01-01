@@ -1144,7 +1144,7 @@ function fakeNetwork(): MobileNetwork {
       targetId, eligibility: "eligible" as const, canRefreshRemote: true
     })),
     listTargetWorktreeSources: vi.fn(async () => []),
-    readSessionArchivePreview: vi.fn(async () => ({ hasWorktree: false, dirty: false,
+    readSessionArchivePreview: vi.fn(async () => ({ hasWorktree: false, gitOperation: false, dirty: false,
       activeBoundScheduleCount: 0, activeBoundScheduleNames: [], archiveConfirmation: "a".repeat(64) })),
     downloadBlob: vi.fn(async () => { throw new Error("No Blob fixture was configured."); }),
     readImageThumbnail: vi.fn(async () => undefined),

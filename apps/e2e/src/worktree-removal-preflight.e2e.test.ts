@@ -67,7 +67,7 @@ describe("managed worktree removal preflight", () => {
       sessionId: ordinarySessionId
     })).resolves.toMatchObject({
       sessionId: ordinarySessionId,
-      hasWorktree: false,
+      hasWorktree: false, gitOperation: false,
       dirty: false
     });
 
@@ -96,9 +96,23 @@ describe("managed worktree removal preflight", () => {
     expect(initialBinding).toMatchObject({ state: "active" });
     await expect(paired.clients.worktree.getSessionWorktreeRemovalPreview({ sessionId })).resolves.toMatchObject({
       sessionId,
-      hasWorktree: true,
+      hasWorktree: true, gitOperation: false,
       dirty: false
     });
+
+    // A real, pending merge may leave the working tree and index identical to HEAD.
+    const otherHead = (await git(initialBinding.path, ["commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", "same tree"])).trim();
+    await git(initialBinding.path, ["merge", "--no-ff", "--no-commit", otherHead]);
+    try {
+      expect(await git(initialBinding.path, ["status", "--porcelain"])).toBe("");
+      await expect(paired.clients.worktree.getSessionWorktreeRemovalPreview({ sessionId })).resolves.toMatchObject({
+        sessionId, hasWorktree: true, dirty: true, gitOperation: true
+      });
+      expect((await git(initialBinding.path, ["rev-parse", "MERGE_HEAD"])).trim()).toBe(otherHead);
+    } finally {
+      await git(initialBinding.path, ["merge", "--abort"]);
+    }
+    expect((await git(initialBinding.path, ["rev-parse", "HEAD"])).trim()).toBe(originalHead);
 
     const trackedPath = join(initialBinding.path, "README.md");
     const untrackedPath = join(initialBinding.path, "recovery-note.txt");
@@ -110,7 +124,7 @@ describe("managed worktree removal preflight", () => {
     if (keepCheckout) await writeFile(keepPath, "Keep this checkout\n", "utf8");
     await expect(paired.clients.worktree.getSessionWorktreeRemovalPreview({ sessionId })).resolves.toMatchObject({
       sessionId,
-      hasWorktree: true,
+      hasWorktree: true, gitOperation: false,
       dirty: true
     });
 
@@ -151,7 +165,7 @@ describe("managed worktree removal preflight", () => {
     if (!removeBranch) {
       await expect(restartedClients.worktree.getSessionWorktreeRemovalPreview({ sessionId })).resolves.toMatchObject({
         sessionId,
-        hasWorktree: true,
+        hasWorktree: true, gitOperation: false,
         dirty: true
       });
     }
@@ -189,7 +203,7 @@ describe("managed worktree removal preflight", () => {
     }
     await expect(restartedClients.worktree.getSessionWorktreeRemovalPreview({ sessionId })).resolves.toMatchObject({
       sessionId,
-      hasWorktree: true,
+      hasWorktree: true, gitOperation: false,
       dirty: true
     });
   });

@@ -144,6 +144,7 @@ export interface WorktreeRemovalPreviewRequest {
 }
 
 export interface WorktreeRemovalPreview {
+  readonly gitOperation: boolean;
   readonly state: "active" | "preserved";
   readonly dirty: boolean;
 }

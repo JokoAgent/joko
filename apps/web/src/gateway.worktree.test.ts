@@ -201,7 +201,7 @@ describe("isolated-workspace gateway", () => {
   it("maps an exact Session removal preview and rejects contradictory identities", async () => {
     let preview = create(GetSessionWorktreeRemovalPreviewResponseSchema, {
       sessionId: "session-1",
-      hasWorktree: true,
+      hasWorktree: true, gitOperation: true,
       dirty: true,
       activeBoundScheduleCount: 1,
       activeBoundScheduleNames: ["Nightly"],
@@ -219,7 +219,7 @@ describe("isolated-workspace gateway", () => {
     await gateway.connect();
 
     await expect(gateway.getSessionWorktreeRemovalPreview("session-1")).resolves.toEqual({
-      hasWorktree: true,
+      hasWorktree: true, gitOperation: true,
       dirty: true,
       activeBoundScheduleCount: 1,
       activeBoundScheduleNames: ["Nightly"],
@@ -228,8 +228,13 @@ describe("isolated-workspace gateway", () => {
     expect(requests).toEqual([{ sessionId: "session-1" }]);
 
     preview = create(GetSessionWorktreeRemovalPreviewResponseSchema, {
+      sessionId: "session-1", hasWorktree: true, dirty: false, gitOperation: true, archiveConfirmation: "a".repeat(64)
+    });
+    await expect(gateway.getSessionWorktreeRemovalPreview("session-1")).rejects.toThrow("archive preview is incomplete");
+
+    preview = create(GetSessionWorktreeRemovalPreviewResponseSchema, {
       sessionId: "different-session",
-      hasWorktree: true,
+      hasWorktree: true, gitOperation: false,
       dirty: false
     });
     await expect(gateway.getSessionWorktreeRemovalPreview("session-1"))
@@ -237,7 +242,7 @@ describe("isolated-workspace gateway", () => {
 
     preview = create(GetSessionWorktreeRemovalPreviewResponseSchema, {
       sessionId: "session-1",
-      hasWorktree: false,
+      hasWorktree: false, gitOperation: false,
       dirty: true
     });
     await expect(gateway.getSessionWorktreeRemovalPreview("session-1"))

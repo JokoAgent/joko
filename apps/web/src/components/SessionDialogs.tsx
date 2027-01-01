@@ -182,10 +182,14 @@ export function WorktreeRemovalWarnings({ disposition, preflight, t }: {
   readonly t: Translator;
 }): JSX.Element | null {
   if (preflight === undefined || preflight.dirty === 0 && preflight.unknown === 0) return null;
+  const operations = preflight.gitOperationCount ?? 0;
   return <>
-    {preflight.dirty > 0 && <p className="delete-dialog__worktree-warning" role="alert">{t(
+    {operations > 0 && <p className="delete-dialog__worktree-warning" role="alert">{t(
+      disposition === "archive" ? "session.archiveGitOperationWarning" : "session.deleteGitOperationWarning", { count: operations }
+    )}</p>}
+    {preflight.dirty > operations && <p className="delete-dialog__worktree-warning" role="alert">{t(
       disposition === "archive" ? "session.archiveDirtyWorktreeWarning" : "session.deleteDirtyWorktreeWarning",
-      { count: preflight.dirty }
+      { count: preflight.dirty - operations }
     )}</p>}
     {preflight.unknown > 0 && <p className="delete-dialog__worktree-warning" role="alert">{t(
       "session.worktreePreflightUnknown",

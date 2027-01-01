@@ -93,7 +93,7 @@ const queueOfflineInbox = vi.fn<MobileClient["queueOfflineInbox"]>(async () => t
 const setSessionArchived = vi.fn(async (_sessionId: string, _archived: boolean, _archiveConfirmation?: string) => true);
 const archiveConfirmation = "a".repeat(64);
 const prepareSessionArchive = vi.fn<MobileClient["prepareSessionArchive"]>(async sessionId => ({
-  preview: { hasWorktree: false, dirty: false, activeBoundScheduleCount: 0, activeBoundScheduleNames: [], archiveConfirmation },
+  preview: { hasWorktree: false, gitOperation: false, dirty: false, activeBoundScheduleCount: 0, activeBoundScheduleNames: [], archiveConfirmation },
   archive: async onConfirmed => {
     const accepted = await setSessionArchived(sessionId, true, archiveConfirmation);
     if (accepted) onConfirmed?.();
@@ -2297,7 +2297,7 @@ describe("actual Home navigation hosts", () => {
     expect(headerProps.actions.find(action => action.id === "archive")?.label).toBe(message("common.restore"));
     expect(onBack).not.toHaveBeenCalled();
     await setVisibleArchive(false);
-    prepareSessionArchive.mockResolvedValueOnce({ preview: { hasWorktree: true, dirty: true,
+    prepareSessionArchive.mockResolvedValueOnce({ preview: { hasWorktree: true, gitOperation: false, dirty: true,
       activeBoundScheduleCount: 0, activeBoundScheduleNames: [], archiveConfirmation }, archive: vi.fn() });
     await archive();
     const buttons = alert.mock.calls.at(-1)![2] as { style?: string; onPress?: () => void }[];

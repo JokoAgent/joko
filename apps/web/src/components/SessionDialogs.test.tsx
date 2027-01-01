@@ -181,6 +181,32 @@ describe("Session removal dialogs", () => {
     expect(onArchive).toHaveBeenCalledOnce();
   });
 
+  it("counts a conflicted checkout once in a mixed archive", async () => {
+    await mount(<ArchiveSessionDialog
+      sessions={[session(), { ...session(), id: "session-b", name: "Second task" }]}
+      preflight={{ clean: 0, dirty: 2, gitOperationCount: 1, unknown: 0 }}
+      t={(key, values) => translate("en", key, values)}
+      onClose={vi.fn()} onArchive={vi.fn()}
+    />);
+    expect([...document.querySelectorAll('[role="alert"]')].map(alert => alert.textContent)).toEqual([
+      translate("en", "session.archiveGitOperationWarning", { count: 1 }),
+      translate("en", "session.archiveDirtyWorktreeWarning", { count: 1 })
+    ]);
+  });
+
+  it("shows a dedicated Git operation warning before deletion", async () => {
+    await mount(<DeleteSessionDialog
+      session={session()}
+      preflight={{ clean: 0, dirty: 1, gitOperationCount: 1, unknown: 0 }}
+      t={(key, values) => translate("zh-CN", key, values)}
+      onClose={vi.fn()} onDelete={vi.fn()}
+    />);
+    const alerts = document.querySelectorAll('[role="alert"]');
+    expect(alerts).toHaveLength(1);
+    expect(alerts[0]?.textContent).toContain("Git 操作");
+    expect(alerts[0]?.textContent).toContain("删除任务前");
+  });
+
   it("keeps the native deletion choice while warning about a dirty workspace", async () => {
     const onDelete = vi.fn();
     await mount(<DeleteSessionDialog

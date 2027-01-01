@@ -187,7 +187,7 @@ jobs:
           pnpm --filter @joko/desktop exec vitest run --reporter=verbose test/menu-bar.test.ts test/native-menu-bar-build.test.ts test/device-boolean-settings.test.ts test/keep-awake-settings-coordinator.test.ts test/tray-menu.test.ts
           pnpm --filter @joko/desktop exec vitest run --reporter=verbose test/mac-native-task-status-host.test.ts
           pnpm --filter @joko/desktop exec vitest run --reporter=verbose src/input-handoff-native-host.test.ts test/input-handoff-native-host.test.ts
-          pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/NativeTaskStatusBridge.test.tsx src/components/NativeTaskStatusBridge.remote.test.tsx src/native-task-status-completion.test.ts
+          pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/NativeTaskStatusBridge.test.tsx src/components/NativeTaskStatusBridge.remote.test.tsx src/native-task-status-completion.test.ts src/worktree-removal-preflight.test.ts src/gateway.worktree.test.ts
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/setup-skill-migration.test.ts src/setup-extension-migration.test.ts src/setup-extension-git.test.ts src/components/SkillMarketTools.test.tsx src/gateway.skill.test.ts
       - name: Verify the native import filters beside external history on the mounted Settings page
         if: ${{ !cancelled() && steps.portable_browser.outcome == 'success' }}
@@ -1013,10 +1013,11 @@ jobs:
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         shell: bash
         run: |
+          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/worktree-connect-service.test.ts
           pnpm --filter @joko/worktree exec vitest run --reporter=verbose src/branch-sync.test.ts
           pnpm --filter @joko/worktree exec vitest run --reporter=verbose src/idle-cleanup.test.ts -t 'origin checkout|keeps a reviewed checkout|binds reviewed checkout|reviews occupied|restores only a reviewed|inspects main checkout|preserves draft bytes'
           pnpm --filter @joko/connection-transport exec vitest run --reporter=verbose src/project-checkout.test.ts src/worktree-source-preference.test.ts
-          pnpm --filter @joko/worktree exec vitest run --reporter=verbose src/service.test.ts -t 'preferred handoff base|resolves handoff bases|restores a running Git bisect|preserves the detached HEAD|archives an unmerged index|advances only an opted-in clean rebuild|rolls back a worktree creation|reconciles an interrupted worktree creation'
+          pnpm --filter @joko/worktree exec vitest run --reporter=verbose src/service.test.ts -t 'preferred handoff base|resolves handoff bases|reopens the exact conflicted merge|preserves a status-clean|honors Git locks|orphan REBASE_HEAD|restores a running Git bisect|preserves the detached HEAD|archives an unmerged index|advances only an opted-in clean rebuild|rolls back a worktree creation|reconciles an interrupted worktree creation'
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/worktree-branch-sync-service.test.ts src/worktree-cleanup-connect.test.ts
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/WorktreeBranchSync.test.tsx src/components/WorktreeRecycleSettings.test.tsx src/components/SettingsHelpAndRecovery.test.tsx src/components/SessionWorktreeStorage.test.tsx
       - name: Verify native parent authority for individual nested helper actions
@@ -2567,7 +2568,7 @@ jobs:
         if: ${{ matrix.workload == 'product' && !cancelled() && steps.source_check.outcome == 'success' && inputs.scope == 'windows-native' }}
         timeout-minutes: 8
         shell: bash
-        run: pnpm --filter @joko/worktree exec vitest run --reporter=verbose src/service.test.ts -t 'hibernat|archives tracked, staged|transfers an archived snapshot'
+        run: pnpm --filter @joko/worktree exec vitest run --reporter=verbose src/service.test.ts -t 'hibernat|archives tracked, staged|transfers an archived snapshot|reopens the exact conflicted merge|preserves a status-clean|preserves the detached HEAD|restores a running Git bisect|archives an unmerged index|orphan REBASE_HEAD'
 
       - name: Restore offline Git LFS contents and the original index on Windows
         if: ${{ matrix.workload == 'product' && !cancelled() && steps.source_check.outcome == 'success' && inputs.scope == 'windows-native' }}

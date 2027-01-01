@@ -2167,6 +2167,9 @@ message GetSessionWorktreeRemovalPreviewResponse {
   repeated string active_bound_schedule_names = 5;
   // Exact binding set observed by the user; not an authorization credential.
   string archive_confirmation = 6;
+  // A paused Git operation or unmerged index was identified in this worktree.
+  // Such a checkout is always dirty, even if porcelain status is empty.
+  bool git_operation = 7;
 }
 
 enum WorktreeRecycleState {

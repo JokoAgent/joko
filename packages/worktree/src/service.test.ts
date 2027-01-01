@@ -195,7 +195,7 @@ describe("EphemeralWorktreeService", () => {
     expect(await gitBranchExists(root, lease.branch)).toBe(false);
     expect(await readdir(lease.path)).toEqual([".git"]);
     expect((await git(root, ["worktree", "list", "--porcelain"])).match(/^worktree /gmu)).toHaveLength(1);
-    expect(unwrap(await service.previewRemoval({ leaseId, sessionId }))).toEqual({ state: "active", dirty: false });
+    expect(unwrap(await service.previewRemoval({ leaseId, sessionId }))).toEqual({ state: "active", gitOperation: false, dirty: false });
     expect(unwrap(await service.releaseExact(exact, { retainForRestore: true }))).toMatchObject({ status: "preserved" });
     service.dispose();
     await writeFile(join(root, "tracked.txt"), "main moved\n");
@@ -436,7 +436,7 @@ describe("EphemeralWorktreeService", () => {
     } }), "SESSION_CONFLICT");
     expect(await readFile(path, "utf8")).toBe("late");
     expect(service.listRecycleStatus()).toEqual([]);
-    expect(unwrap(await service.previewRemoval({ sessionId: lease.sessionId, leaseId }))).toEqual({ state: "active", dirty: true });
+    expect(unwrap(await service.previewRemoval({ sessionId: lease.sessionId, leaseId }))).toEqual({ state: "active", gitOperation: false, dirty: true });
   });
 
   test("hibernation losing authority after the index reset recovers every file without retrying removal", { timeout: 90_000 }, async () => {
@@ -1304,14 +1304,14 @@ describe("EphemeralWorktreeService", () => {
     expect(again.existing).toBe(true);
     expect(again.lease.path).toBe(first.lease.path);
     expect(unwrap(await service.previewRemoval({ sessionId: "session-a", leaseId: first.lease.id })))
-      .toEqual({ state: "active", dirty: false });
+      .toEqual({ state: "active", gitOperation: false, dirty: false });
     expectFailure(await service.previewRemoval({
       sessionId: "session-a",
       leaseId: "0".repeat(24)
     }), "SESSION_CONFLICT");
     await writeFile(join(first.lease.path, "preview-only.txt"), "uncommitted\n", "utf8");
     expect(unwrap(await service.previewRemoval({ sessionId: "session-a", leaseId: first.lease.id })))
-      .toEqual({ state: "active", dirty: true });
+      .toEqual({ state: "active", gitOperation: false, dirty: true });
     expect(service.snapshot()).toMatchObject({ initialized: true, residualCount: 0 });
     expect(service.snapshot().active).toHaveLength(1);
   });
@@ -2123,7 +2123,7 @@ describe("EphemeralWorktreeService", () => {
     expect(unwrap(await service.previewRemoval({
       sessionId: "restorable-owner",
       leaseId: acquired.lease.id
-    }))).toEqual({ state: "active", dirty: true });
+    }))).toEqual({ state: "active", gitOperation: false, dirty: true });
 
     expect(unwrap(await service.release("restorable-owner", { retainForRestore: true }))).toMatchObject({
       status: "preserved",
@@ -2134,7 +2134,7 @@ describe("EphemeralWorktreeService", () => {
     expect(unwrap(await service.previewRemoval({
       sessionId: "restorable-owner",
       leaseId: acquired.lease.id
-    }))).toEqual({ state: "preserved", dirty: true });
+    }))).toEqual({ state: "preserved", gitOperation: false, dirty: true });
     await expect(lstat(acquired.lease.path)).rejects.toMatchObject({ code: "ENOENT" });
     expect(await gitBranchExists(fixture.repositoryRoot, acquired.lease.branch)).toBe(true);
     const cleanupStash = await git(fixture.repositoryRoot, ["stash", "list", "--format=%H%x09%gs"]);
@@ -2197,7 +2197,7 @@ describe("EphemeralWorktreeService", () => {
 
     const reopened = new EphemeralWorktreeService({ storageRoot: fixture.storageRoot });
     expect(unwrap(await reopened.initialize({ preserveSessionIds: [sessionId] }))).toMatchObject({ removed: 0, preserved: 1 });
-    expect(unwrap(await reopened.previewRemoval({ sessionId, leaseId: lease.id }))).toEqual({ state: "preserved", dirty: true });
+    expect(unwrap(await reopened.previewRemoval({ sessionId, leaseId: lease.id }))).toEqual({ state: "preserved", gitOperation: true, dirty: true });
     await git(fixture.repositoryRoot, ["worktree", "add", "--detach", lease.path, "HEAD"]);
     expectFailure(await reopened.acquire({ sessionId, cwd: fixture.repositoryRoot }), "SESSION_CONFLICT");
     expectFailure(await reopened.release(sessionId), "SESSION_CONFLICT");
@@ -2233,7 +2233,7 @@ describe("EphemeralWorktreeService", () => {
     await git(lease.path, ["merge", "--no-ff", "--no-commit", "main"]);
     expect(await git(lease.path, ["status", "--porcelain"])).toBe("");
     const parent = await git(lease.path, ["rev-parse", "MERGE_HEAD"]);
-    expect(unwrap(await service.previewRemoval({ sessionId, leaseId: lease.id }))).toEqual({ state: "active", dirty: true });
+    expect(unwrap(await service.previewRemoval({ sessionId, leaseId: lease.id }))).toEqual({ state: "active", gitOperation: true, dirty: true });
     if (state === "archived") {
       expect(unwrap(await service.release(sessionId, { retainForRestore: true }))).toMatchObject({ reason: "restorable", pathRemoved: true });
     }
@@ -2267,7 +2267,7 @@ describe("EphemeralWorktreeService", () => {
     const heads = ["rev-parse", "HEAD", "REBASE_HEAD", `refs/heads/${lease.branch}`];
     const before = await git(lease.path, heads);
     const index = await git(lease.path, ["ls-files", "--stage"]);
-    expect(unwrap(await service.previewRemoval({ sessionId, leaseId: lease.id }))).toEqual({ state: "active", dirty: true });
+    expect(unwrap(await service.previewRemoval({ sessionId, leaseId: lease.id }))).toEqual({ state: "active", gitOperation: true, dirty: true });
     expect(unwrap(await service.release(sessionId, { retainForRestore: true }))).toMatchObject({ reason: "restorable", pathRemoved: true });
     service.dispose();
     const live = new EphemeralWorktreeService({ storageRoot: fixture.storageRoot });
@@ -2300,7 +2300,7 @@ describe("EphemeralWorktreeService", () => {
     const log = await git(lease.path, ["bisect", "log"]);
     const refs = ["for-each-ref", "--format=%(refname) %(objectname)", "refs/bisect/"];
     const marks = await git(lease.path, refs);
-    expect(unwrap(await service.previewRemoval({ sessionId, leaseId: lease.id }))).toEqual({ state: "active", dirty: true });
+    expect(unwrap(await service.previewRemoval({ sessionId, leaseId: lease.id }))).toEqual({ state: "active", gitOperation: true, dirty: true });
     expect(unwrap(await service.release(sessionId, { retainForRestore: true }))).toMatchObject({ reason: "restorable", pathRemoved: true });
     service.dispose();
     await git(fixture.repositoryRoot, ["gc", "--prune=now"]);
@@ -2328,6 +2328,9 @@ describe("EphemeralWorktreeService", () => {
     await git(lease.path, ["update-index", "--index-info"], `0 ${"0".repeat(base.length)}\ttracked.txt\n100644 ${base} 1\ttracked.txt\n100644 ${theirs} 3\ttracked.txt\n`);
     const unmerged = await git(lease.path, ["ls-files", "--unmerged"]);
     expect(unmerged).toContain(`100644 ${theirs} 3\ttracked.txt`);
+    expect(unwrap(await service.previewRemoval({ sessionId, leaseId: lease.id }))).toEqual({
+      state: "active", gitOperation: true, dirty: true
+    });
     expect(unwrap(await service.release(sessionId, { retainForRestore: true }))).toMatchObject({ reason: "restorable", pathRemoved: true });
     await expect(lstat(lease.path)).rejects.toMatchObject({ code: "ENOENT" });
     await git(fixture.repositoryRoot, ["gc", "--prune=now"]);
@@ -2357,7 +2360,7 @@ describe("EphemeralWorktreeService", () => {
       if (++guardChecks === 2) await writeFile(join(lease.path, ".worktree-keep"), "");
       return true;
     }))).toMatchObject({ reason: "keep", pathRemoved: false });
-    expect(unwrap(await service.previewRemoval({ sessionId, leaseId: lease.id }))).toEqual({ state: "active", dirty: true });
+    expect(unwrap(await service.previewRemoval({ sessionId, leaseId: lease.id }))).toEqual({ state: "active", gitOperation: true, dirty: true });
     await unlink(join(lease.path, ".worktree-keep"));
     expect(unwrap(await archive())).toMatchObject({ reason: "restorable", pathRemoved: true });
     const ref = `refs/joko/worktree-operations/${lease.id}`;
@@ -2413,7 +2416,7 @@ describe("EphemeralWorktreeService", () => {
     expect(unwrap(await service.previewRemoval({
       sessionId: "clean-owner",
       leaseId: acquired.lease.id
-    }))).toEqual({ state: "preserved", dirty: false });
+    }))).toEqual({ state: "preserved", gitOperation: false, dirty: false });
     expect((await persistedEntries(fixture.storageRoot))[0]?.["archiveSnapshot"]).toMatchObject({ kind: "clean" });
     expect(await snapshotRefSha(fixture.repositoryRoot, "clean-owner")).toBe("");
 
@@ -2634,7 +2637,7 @@ describe("EphemeralWorktreeService", () => {
     await writeFile(join(gitDir, "REBASE_HEAD"), `${head}\n`, "utf8");
     expect(unwrap(await service.previewRemoval({ sessionId: "orphan-rebase-head", leaseId: lease.id }))).toEqual({
       state: "active",
-      dirty: false
+      gitOperation: false, dirty: false
     });
   });
 

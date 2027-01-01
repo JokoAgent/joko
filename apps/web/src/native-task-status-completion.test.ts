@@ -5,7 +5,7 @@ import { executeNativeTaskStatusCompletion } from "./native-task-status-completi
 function fixture() {
   let current = true;
   const source = { session: { id: "task" } as SessionView, isCurrent: () => current,
-    readArchivePreview: vi.fn(async (_signal: AbortSignal) => ({ hasWorktree: true, dirty: true,
+    readArchivePreview: vi.fn(async (_signal: AbortSignal) => ({ hasWorktree: true, gitOperation: false, dirty: true,
       activeBoundScheduleCount: 1, activeBoundScheduleNames: ["Nightly"], archiveConfirmation: "a".repeat(64) })),
     archive: vi.fn(async () => undefined), markRead: vi.fn(async () => undefined) };
   return { source, retire: () => { current = false; } };

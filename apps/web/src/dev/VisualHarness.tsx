@@ -2163,7 +2163,7 @@ export function VisualHarness({ archiveSessions }: { readonly archiveSessions?: 
         if (scenario.worktreeRemoval === "unknown") throw new Error("The visual workspace state is unavailable.");
         const fixture = archiveSessions?.[sessionId];
         const hasWorktree = fixture === undefined || fixture.worktree !== undefined;
-        return { hasWorktree, dirty: hasWorktree && scenario.worktreeRemoval === "dirty",
+        return { hasWorktree, gitOperation: false, dirty: hasWorktree && scenario.worktreeRemoval === "dirty",
           activeBoundScheduleCount: 0, activeBoundScheduleNames: [], archiveConfirmation: "a".repeat(64) };
       },
       deleteSession: async (sessionId: string): Promise<void> => {

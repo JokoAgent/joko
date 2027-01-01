@@ -111,7 +111,7 @@ describe("WorktreeService removal preview", () => {
   it("authenticates and forwards the exact public task identity and cancellation scope", async () => {
     const signal = new AbortController().signal;
     const authenticate = vi.fn();
-    const previewRemoval = vi.fn(async () => ({ hasWorktree: true, dirty: true }));
+    const previewRemoval = vi.fn(async () => ({ hasWorktree: true, gitOperation: true, dirty: true }));
     const service = createWorktreeConnectService(
       { previewRemoval } as unknown as SessionWorktreeCoordinator,
       { readSessionArchiveSchedules: () => ({ count: 1, names: ["Nightly"], confirmation: "a".repeat(64) }) } as unknown as OperationalStore,
@@ -122,7 +122,7 @@ describe("WorktreeService removal preview", () => {
     await expect(service.getSessionWorktreeRemovalPreview(
       create(contract.GetSessionWorktreeRemovalPreviewRequestSchema, { sessionId: "task-one" }),
       context
-    )).resolves.toMatchObject({ sessionId: "task-one", hasWorktree: true, dirty: true,
+    )).resolves.toMatchObject({ sessionId: "task-one", hasWorktree: true, gitOperation: true, dirty: true,
       activeBoundScheduleCount: 1, activeBoundScheduleNames: ["Nightly"], archiveConfirmation: "a".repeat(64) });
     expect(authenticate).toHaveBeenCalledTimes(2);
     expect(previewRemoval).toHaveBeenCalledExactlyOnceWith("task-one", { signal });

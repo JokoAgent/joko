@@ -161,7 +161,7 @@ describe("SessionWorktreeCoordinator lifecycle", () => {
       .toEqual([{ path: "tracked.txt", line: 1, text: "initial" }]);
     await worktrees.archive(id);
     store.updateSession(id, { archived: true }, store.getSession(id).revision);
-    expect(await worktrees.previewRemoval(id)).toEqual({ hasWorktree: true, dirty: false });
+    expect(await worktrees.previewRemoval(id)).toEqual({ hasWorktree: true, gitOperation: false, dirty: false });
     expect(registered()).toBeUndefined();
     await expect(worktrees.queryReservation(owner, "snapshot_list", {})).rejects.toThrow();
     await worktrees.restore(id);
@@ -1356,12 +1356,12 @@ test.each(["Connect message", "task helper", "bound schedule"])("wakes a hiberna
     if (binding === undefined) throw new Error("Expected an isolated workspace binding.");
     await writeFile(join(binding.path, "tracked.txt"), "preserved across archive\n", "utf8");
     await writeFile(join(binding.path, "new-file.txt"), "new content\n", "utf8");
-    expect(await worktrees.previewRemoval(sessionId)).toEqual({ hasWorktree: true, dirty: true });
+    expect(await worktrees.previewRemoval(sessionId)).toEqual({ hasWorktree: true, gitOperation: false, dirty: true });
 
     await host.close(sessionId);
     await worktrees.archive(sessionId);
     store.updateSession(sessionId, { archived: true });
-    expect(await worktrees.previewRemoval(sessionId)).toEqual({ hasWorktree: true, dirty: true });
+    expect(await worktrees.previewRemoval(sessionId)).toEqual({ hasWorktree: true, gitOperation: false, dirty: true });
     expect(store.getSession(sessionId).descriptor.worktree?.state).toBe("preserved");
     expect(workspaces.listRegistrations().some((entry) => entry.id === binding.workspaceId)).toBe(false);
 
@@ -1385,7 +1385,7 @@ test.each(["Connect message", "task helper", "bound schedule"])("wakes a hiberna
       state: "active"
     });
     expect(worktrees.effectiveTarget(restored).workspaceRoot).toBe(resolve(binding.path));
-    expect(await worktrees.previewRemoval(sessionId)).toEqual({ hasWorktree: true, dirty: true });
+    expect(await worktrees.previewRemoval(sessionId)).toEqual({ hasWorktree: true, gitOperation: false, dirty: true });
     expect(workspaces.listRegistrations()).toContainEqual(expect.objectContaining({
       id: binding.workspaceId,
       root: resolve(binding.path)
@@ -1835,7 +1835,7 @@ describe("remote checkout coordination", () => {
     f.store.finalizeSessionLifecycleCleanup({ operationId });
     expect(f.store.getSession(task.id).descriptor).toMatchObject({ archived: true, binding: task.binding,
       worktree: { leaseId: binding.leaseId, remote: binding.remote, state: "preserved" } });
-    await expect(f.worktrees.previewRemoval(task.id)).resolves.toEqual({ hasWorktree: true, dirty: true });
+    await expect(f.worktrees.previewRemoval(task.id)).resolves.toEqual({ hasWorktree: true, gitOperation: false, dirty: true });
     expect(f.workspaces.listRegistrations()).toEqual([]);
 
     const connection = f.store.createConnection({ id: "restore-ssh-owner", name: "Owner", authKeyDigest: "restore-digest" });
@@ -2198,7 +2198,7 @@ describe("remote checkout coordination", () => {
     }));
     expect(f.worktrees.effectiveTarget(f.store.getSession("child")).remoteWorkspace?.workspaceRoot)
       .toBe(f.plan.path);
-    expect(await f.worktrees.previewRemoval("child")).toEqual({ hasWorktree: true, dirty: true });
+    expect(await f.worktrees.previewRemoval("child")).toEqual({ hasWorktree: true, gitOperation: false, dirty: true });
 
     f.owner.releaseExact.mockResolvedValueOnce("preserved");
     await expect(f.worktrees.release("child", binding)).rejects.toMatchObject({ code: "SESSION_CONFLICT" });

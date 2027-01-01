@@ -58,7 +58,7 @@ describe("durable task lifecycle cleanup", () => {
             if (mode === "revoked") approved = false;
             if (mode === "changed") store.updateSession(sessionId, { pinned: true });
           }
-          return { hasWorktree: true, dirty: checks > 1 && mode === "dirty" };
+          return { hasWorktree: true, gitOperation: false, dirty: checks > 1 && mode === "dirty" };
         } }
       });
       const review = await services.extensionCards.reviewArchive(create(contract.ExtensionCardServiceReviewArchiveRequestSchema, {
