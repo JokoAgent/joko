@@ -112,7 +112,7 @@ import { isStartupUpdateInteractionBlocked } from "./startup-update-interaction.
 import { promptRecommendationOwnerKey, promptRecommendationStore } from "./prompt-recommendation-store.js";
 import { visionBridgeToastStore } from "./vision-bridge-toast-store.js";
 import { useDocumentForeground } from "./document-foreground.js";
-import { deleteScheduleWithGeneratedSessions, prepareScheduleDeletion } from "./schedule-deletion.js";
+import { prepareScheduleDeletion } from "./schedule-deletion.js";
 import { ComputerDriverNotice, driverNoticeMatches } from "./components/ComputerDriverNotice.js";
 import { SessionNotificationTracker, shouldDispatchSessionNotifications } from "./session-notifications.js";
 import { hasUnrecoveredScheduleFailure, ScheduleNotificationTracker } from "./schedule-notifications.js";
@@ -4104,12 +4104,7 @@ function ApplicationWorkspace({ controller, initialInspectorSubagentFocusRequest
         onToggleSchedule={(schedule) => runSidebarScheduleAction(() => controller.setScheduleEnabled(schedule.id, !schedule.enabled))}
         onPreviewScheduleDeletion={(schedule) => prepareScheduleDeletion(controller, schedule, state.snapshot.sessions, prepareWorktreeRemoval)}
         onDeleteSchedule={(schedule, disposition) => runSidebarScheduleAction(async () => {
-          const result = await deleteScheduleWithGeneratedSessions(
-            controller,
-            schedule,
-            disposition,
-            state.snapshot.sessions
-          );
+          const result = await controller.deleteSchedule(schedule.id, disposition);
           const completed = state.snapshot.sessions.filter((session) => result.completedSessionIds.includes(session.id));
           if (completed.length > 0) removeSessionsFromNavigation(completed);
           if (result.failures.length > 0) {

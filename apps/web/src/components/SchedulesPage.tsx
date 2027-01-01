@@ -30,7 +30,7 @@ import {
   buildUsageLimitScheduleDraft,
   consumeUsageLimitScheduleIntent
 } from "../usage-limit-recovery.js";
-import { deleteScheduleWithGeneratedSessions, prepareScheduleDeletion, type GeneratedSessionDisposition, type ScheduleDeletionPreview, type SessionRemovalPreparer } from "../schedule-deletion.js";
+import { prepareScheduleDeletion, type GeneratedSessionDisposition, type ScheduleDeletionPreview, type SessionRemovalPreparer } from "../schedule-deletion.js";
 import { createScheduleRunNowDispatchTracker } from "../schedule-run-now-dispatch.js";
 import { SchedulePluginEventFields, SchedulePluginEventSummary } from "./SchedulePluginEventFields.js";
 import { ScheduleDeleteDialog } from "./ScheduleDeleteDialog.js";
@@ -443,7 +443,7 @@ export function SchedulesPage({ controller, schedules, sessions, targets, models
           return;
         }
       }
-      const result = await deleteScheduleWithGeneratedSessions(controller, schedule, deleteScheduleDisposition, sessions);
+      const result = await controller.deleteSchedule(schedule.id, deleteScheduleDisposition);
       deleteSchedulePreviewRequestRef.current += 1;
       setDeleteSchedule(undefined);
       await controller.refresh();

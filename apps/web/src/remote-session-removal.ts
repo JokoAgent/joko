@@ -23,7 +23,7 @@ export function reviewRemoteSessionRemoval(
   action: RemoteSessionRemovalAction,
   gateway: Pick<OrchestratorGateway, "getSession" | "getSessionWorktreeRemovalPreview">,
   current: () => AppSnapshot | undefined,
-  write: (deleteNative: boolean, archiveConfirmation?: string) => Promise<void>
+  write: (deleteNative: boolean, archiveConfirmation: string | undefined, validate: () => void) => Promise<void>
 ): ReturnType<BeginRemoteSessionRemoval> {
   const { id } = original;
   const owner = JSON.stringify([source.profile.id, source.profile.serverId, source.epoch]);
@@ -40,10 +40,11 @@ export function reviewRemoteSessionRemoval(
   };
   const lookup = (request: number) => {
     const snapshot = current();
-    if (submitted || sequence !== request || !snapshot || snapshot.generation !== source.snapshot.generation) throw changed();
+    if (sequence !== request || !snapshot || snapshot.generation !== source.snapshot.generation) throw changed();
     return snapshot.sessions.find(task => task.id === id);
   };
   return async () => {
+    if (submitted) throw changed();
     const request = ++sequence;
     const before = lookup(request);
     if (before) verify(before);
@@ -59,11 +60,14 @@ export function reviewRemoteSessionRemoval(
       session: reviewed,
       preflight,
       async apply(deleteNative) {
-        const now = lookup(request);
-        if (latest && !now || now && verify(now).activeCollaborationLead !== reviewed.activeCollaborationLead
-          || preflight.archiveUnavailable || action !== "delete" && deleteNative) throw changed();
+        if (submitted || preflight.archiveUnavailable || action !== "delete" && deleteNative) throw changed();
+        const validate = () => {
+          const now = lookup(request);
+          if (latest && !now || now && verify(now).activeCollaborationLead !== reviewed.activeCollaborationLead) throw changed();
+        };
+        validate();
         submitted = true;
-        await write(deleteNative, preflight.archiveConfirmations?.[id]);
+        await write(deleteNative, preflight.archiveConfirmations?.[id], validate);
       }
     };
   };

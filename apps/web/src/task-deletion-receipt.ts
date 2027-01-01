@@ -76,7 +76,7 @@ export function bindTaskDeletions(profile: ConnectionProfile, store: DeletionSto
   };
   return {
     pending,
-    async remove(intent: TaskDeletionIntent): Promise<ScheduleDeletionResultView | undefined> {
+    async remove(intent: TaskDeletionIntent, validate?: () => void): Promise<ScheduleDeletionResultView | undefined> {
       current();
       const request = savedTaskDeletion({ ...intent, operationId: randomUuid() });
       const record = await store.claimTaskDeletion(profile, request);
@@ -89,6 +89,7 @@ export function bindTaskDeletions(profile: ConnectionProfile, store: DeletionSto
           }
           receipt = await gateway.read(record).catch(unconfirmed);
         } else {
+          validate?.();
           dispatched = true;
           if (record.kind === "session") {
             await gateway.deleteSession(record.id, record.deleteNative, record.operationId);
@@ -131,4 +132,31 @@ export function bindTaskDeletions(profile: ConnectionProfile, store: DeletionSto
       return awaitingResult;
     }
   };
+}
+
+/** A live pairing resumes only its own receipts, never the destructive request. */
+export function watchTaskDeletions(pendingDeletions: ReturnType<typeof bindTaskDeletions>) {
+  const abort = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let running = false, requested = false, delay = 2000;
+  const recover = async () => {
+    if (abort.signal.aborted) return;
+    if (running) { requested = true; return; }
+    clearTimeout(timer);
+    running = true;
+    const pending = await pendingDeletions.recover(abort.signal).catch(() => false);
+    running = false;
+    if (requested) { requested = false; void recover(); return; }
+    if (pending && !abort.signal.aborted) {
+      timer = setTimeout(() => void recover(), delay);
+      delay = Math.min(delay * 2, 60_000);
+    } else delay = 2000;
+  };
+  const wake = () => { delay = 2000; void recover(); };
+  void recover();
+  pendingDeletions.pending.addEventListener("pending", wake);
+  window.addEventListener("focus", wake);
+  window.addEventListener("online", wake);
+  return () => { abort.abort(); clearTimeout(timer); pendingDeletions.pending.removeEventListener("pending", wake);
+    window.removeEventListener("focus", wake); window.removeEventListener("online", wake); };
 }

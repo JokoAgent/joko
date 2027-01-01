@@ -145,7 +145,7 @@ import { readHostSystemLocale, resolveLocalePreference } from "./system-locale.j
 import { appendTextToComposerDocument, composerDocumentKeepingQuotes } from "./composer-quote-document.js";
 import { restoreRejectedComposerDraft } from "./composer-draft-recovery.js";
 import { reviewRemoteSessionRemoval, type BeginRemoteSessionRemoval } from "./remote-session-removal.js";
-import { bindTaskDeletions, confirmedScheduleDraftDeletions } from "./task-deletion-receipt.js";
+import { bindTaskDeletions, confirmedScheduleDraftDeletions, watchTaskDeletions } from "./task-deletion-receipt.js";
 import { bindTaskInputRecovery, offlineTaskInputSessionKey, replayOfflineTaskInputs, type TaskInputRecoveryApi } from "./task-input-admission.js";
 import { offlineCreationTargetKey, offlineDialogueBackendKey, offlineDialogueDestination, queuedCreationDraft, queuedTaskCreationView, replayQueuedTaskCreations, type QueuedTaskCreationPresentation, type QueuedTaskCreationView } from "./offline-task-creation.js";
 import type { DelayedNewSessionDraft } from "./new-session-flow.js";
@@ -782,6 +782,8 @@ export function useAppController(pane?: RemotePartnerPaneInput): AppController {
     failures: number;
     retryTimer?: number;
     activityTimer?: number;
+    deletions?: ReturnType<typeof bindTaskDeletions>;
+    stopDeletions?: () => void;
   }>());
 
   const enqueuePreferenceOperation = useCallback(<T,>(operation: () => Promise<T>): Promise<T> => {
@@ -1246,6 +1248,7 @@ export function useAppController(pane?: RemotePartnerPaneInput): AppController {
       for (const binding of remoteMachineGatewaysRef.current.values()) {
         if (binding.retryTimer !== undefined) window.clearTimeout(binding.retryTimer);
         if (binding.activityTimer !== undefined) window.clearTimeout(binding.activityTimer);
+        binding.stopDeletions?.();
         binding.gateway?.disconnect();
       }
       remoteMachineGatewaysRef.current.clear();
@@ -2717,6 +2720,7 @@ export function useAppController(pane?: RemotePartnerPaneInput): AppController {
       remoteMachineGatewaysRef.current.delete(profile.id);
       if (binding.retryTimer !== undefined) window.clearTimeout(binding.retryTimer);
       if (binding.activityTimer !== undefined) window.clearTimeout(binding.activityTimer);
+      binding.stopDeletions?.();
       binding.gateway?.disconnect();
     }
     setState(current => machineCacheAuthorityRef.current.get(profile.id) === retired ? ({
@@ -3416,10 +3420,12 @@ export function useAppController(pane?: RemotePartnerPaneInput): AppController {
       throw new Error("The original task connection changed. Review it again.");
     }
     const current = () => isCurrent() ? binding.snapshot : undefined;
-    return reviewRemoteSessionRemoval(original, task, action, remoteGateway, current, async (deleteNative, confirmation) => {
+    return reviewRemoteSessionRemoval(original, task, action, remoteGateway, current, async (deleteNative, confirmation, validate) => {
       const archived = action === "archive";
-      if (action === "delete") await remoteGateway.deleteSession(task.id, deleteNative);
-      else await remoteGateway.archiveSession(task.id, archived, confirmation);
+      if (action === "delete") {
+        if (!binding.deletions) throw new Error("The original task deletion cannot be tracked.");
+        await binding.deletions.remove({ kind: "session", id: task.id, deleteNative }, validate);
+      } else await remoteGateway.archiveSession(task.id, archived, confirmation);
       if (!current()) throw new Error("The original task connection changed. Review it again.");
       syncRemoteMachineSessionState(profile, binding, liveEpoch, task.id, action === "delete"
         ? { kind: "delete" } : { kind: "patch", patch: { archived } });
@@ -3472,6 +3478,7 @@ export function useAppController(pane?: RemotePartnerPaneInput): AppController {
       if (profile !== undefined && binding.profileKey === remoteMachineProfileKey(profile)) continue;
       if (binding.retryTimer !== undefined) window.clearTimeout(binding.retryTimer);
       if (binding.activityTimer !== undefined) window.clearTimeout(binding.activityTimer);
+      binding.stopDeletions?.();
       binding.gateway?.disconnect();
       remoteMachineGatewaysRef.current.delete(profileId);
       setState(value => ({
@@ -3497,7 +3504,9 @@ export function useAppController(pane?: RemotePartnerPaneInput): AppController {
         artworkByPartnerId: {} as Record<string, string>,
         failures: 0,
         retryTimer: undefined as number | undefined,
-        activityTimer: undefined as number | undefined
+        activityTimer: undefined as number | undefined,
+        deletions: undefined as ReturnType<typeof bindTaskDeletions> | undefined,
+        stopDeletions: undefined as (() => void) | undefined
       };
       remoteMachineGatewaysRef.current.set(profile.id, binding);
       const current = (): boolean => {
@@ -3511,6 +3520,11 @@ export function useAppController(pane?: RemotePartnerPaneInput): AppController {
       const publishActivity = (): void => {
         if (!current()) return;
         binding.liveEpoch = binding.connected && binding.snapshot ? streamEpoch : undefined;
+        if (binding.liveEpoch === undefined) {
+          binding.stopDeletions?.();
+          binding.stopDeletions = undefined;
+          binding.deletions = undefined;
+        }
         setState(value => current() ? ({
           ...value,
           remoteMachineSnapshots: binding.connected && binding.snapshot
@@ -3584,6 +3598,7 @@ export function useAppController(pane?: RemotePartnerPaneInput): AppController {
           if (identity.serverId !== profile.serverId) {
             await local.deleteMachineCache(profile.id);
             if (!current()) return;
+            binding.stopDeletions?.();
             binding.gateway?.disconnect();
             remoteMachineGatewaysRef.current.delete(profile.id);
             setState((value) => ({
@@ -3600,6 +3615,7 @@ export function useAppController(pane?: RemotePartnerPaneInput): AppController {
           if (authKey === undefined) {
             await local.deleteMachineCache(profile.id);
             if (!current()) return;
+            binding.stopDeletions?.();
             binding.gateway?.disconnect();
             remoteMachineGatewaysRef.current.delete(profile.id);
             setState((value) => ({
@@ -3638,6 +3654,19 @@ export function useAppController(pane?: RemotePartnerPaneInput): AppController {
               binding.snapshot = snapshot;
               if (!snapshot) { binding.partners = []; binding.artworkByPartnerId = {}; artworkRequests.clear(); }
               publishActivity();
+              if (snapshot && !binding.deletions && gateway.readTaskDeletion) {
+                const original = streamEpoch;
+                binding.deletions = bindTaskDeletions(profile, local, {
+                  deleteSession: (id, native, operationId) => gateway.deleteSession(id, native, operationId),
+                  deleteSchedule: (id, disposition, operationId) => gateway.deleteSchedule(id, disposition, operationId),
+                  read: gateway.readTaskDeletion.bind(gateway)
+                }, () => {
+                  if (!current() || binding.gateway !== gateway || binding.liveEpoch !== original || machineCacheRevoked(profile)) {
+                    throw new Error("The original deletion connection changed.");
+                  }
+                });
+                binding.stopDeletions = watchTaskDeletions(binding.deletions);
+              }
               if (snapshot) void refreshActivityPartners();
             },
             onError: (error) => {
@@ -3679,6 +3708,7 @@ export function useAppController(pane?: RemotePartnerPaneInput): AppController {
           if (!current()) return;
           binding.connected = false;
           publishActivity();
+          binding.stopDeletions?.();
           binding.gateway?.disconnect();
           binding.gateway = undefined;
           if (isEndpointTrustError(error)) {
@@ -4646,27 +4676,7 @@ export function useAppController(pane?: RemotePartnerPaneInput): AppController {
   useEffect(() => {
     if (pane) return;
     if (!pendingDeletions) return;
-    const abort = new AbortController();
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    let running = false, delay = 2000;
-    const recover = async () => {
-      if (running || abort.signal.aborted) return;
-      clearTimeout(timer);
-      running = true;
-      const pending = await pendingDeletions.recover(abort.signal).catch(() => false);
-      running = false;
-      if (pending && !abort.signal.aborted) {
-        timer = setTimeout(() => void recover(), delay);
-        delay = Math.min(delay * 2, 60_000);
-      } else delay = 2000;
-    };
-    const wake = () => { delay = 2000; void recover(); };
-    void recover();
-    pendingDeletions.pending.addEventListener("pending", wake);
-    window.addEventListener("focus", wake);
-    window.addEventListener("online", wake);
-    return () => { abort.abort(); clearTimeout(timer); pendingDeletions.pending.removeEventListener("pending", wake);
-      window.removeEventListener("focus", wake); window.removeEventListener("online", wake); };
+    return watchTaskDeletions(pendingDeletions);
   }, [pendingDeletions]);
   const taskDeletion = useMemo<Pick<AppController, "deleteSession" | "deleteSchedule">>(() => {
     const discard = async (sessionIds: readonly string[]) => {
@@ -5799,7 +5809,15 @@ export function useAppController(pane?: RemotePartnerPaneInput): AppController {
         }
         const current = () => isCurrent() ? binding.snapshot : undefined;
         const owner = JSON.stringify([profile.id, profile.serverId, liveEpoch]);
-        return beginScheduleDeletionReview(schedule, remoteGateway, current, async sessions => {
+        return beginScheduleDeletionReview(schedule, {
+          getSchedulerRuntime: remoteGateway.getSchedulerRuntime.bind(remoteGateway),
+          deleteSchedule: async (id, disposition, validate) => {
+            if (disposition !== "delete") return remoteGateway.deleteSchedule(id, disposition);
+            const result = await binding.deletions?.remove({ kind: "schedule", id }, validate);
+            if (!result || !current()) throw new Error("The original Schedule deletion has not been confirmed.");
+            return result;
+          }
+        }, current, async sessions => {
           const preview = await summarizeWorktreeRemovalPreflights(owner, sessions.map(task => task.id),
             id => remoteGateway.getSessionWorktreeRemovalPreview(id));
           const latest = current();

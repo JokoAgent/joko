@@ -6,6 +6,7 @@ import { create } from "@bufbuild/protobuf";
 import { GetPartnerGlanceResponseSchema, PartnerGlanceRowSchema, PartnerTaskGroupSchema, partnerChannelSelection,
   ReadPartnerChannelResponseSchema, type PartnerChannelSelection } from "@joko/contracts";
 import { rememberEndpointTransport, trustedEndpointPublicKey, trustedEndpointTransport } from "@joko/connection-transport/trust";
+import { watchTaskDeletions, type PendingTaskDeletion, type TaskDeletionReceipt } from "./task-deletion-receipt.js";
 import { useAppController, type AppController } from "./controller.js";
 import { createOrchestratorGateway, probeOrchestratorOrigin, type OrchestratorGateway } from "./gateway.js";
 import { DEFAULT_UI_PREFERENCES, LocalState } from "./local-state.js";
@@ -160,7 +161,74 @@ it("binds search deletion and archive confirmations to the reviewed task and its
   const final = await begin(fresh, task, "delete")();
   await act(async () => { await final.apply(false); });
   await expect(final.apply(false)).rejects.toThrow();
-  expect(view.deleteRemote).toHaveBeenCalledExactlyOnceWith(second.id, task.id, false);
+  const [owner, record] = view.claimDeletion.mock.calls[0]!;
+  expect(owner.id).toBe(second.id);
+  expect(record).toMatchObject({ kind: "session", id: task.id, deleteNative: false });
+  expect(view.deleteRemote).toHaveBeenCalledExactlyOnceWith(second.id, task.id, false, record.operationId);
+  expect(view.finishDeletion).toHaveBeenCalledExactlyOnceWith(owner, record, [task.id]);
+});
+
+it("rechecks the original task after claiming a deletion and before sending it", async () => {
+  const view = await mount(false, undefined, second, undefined, false, true);
+  await vi.waitFor(() => expect(view.app()!.state.machinePresenceByProfile[second.id]).toBe("online"));
+  const app = view.app()!, source = app.state.remoteMachineSnapshots![second.id]!;
+  const task = source.snapshot.sessions.at(-1)!;
+  const reviewed = await app.beginRemoteSessionRemoval!(source, task, "delete")();
+  view.claimDeletion.mockImplementationOnce(async (_, record) => {
+    await act(async () => {
+      view.remoteStreams.get(second.id)!({ ...source.snapshot, sessions: [{ ...task, generation: task.generation + 1n }] });
+      await settle();
+    });
+    return record;
+  });
+  await expect(reviewed.apply(false)).rejects.toThrow("task changed");
+  expect(view.deleteRemote).not.toHaveBeenCalled();
+  expect(view.finishDeletion).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ id: second.id }),
+    view.claimDeletion.mock.calls[0]![1], []);
+});
+
+it("checks again when a new uncertain receipt arrives during the pairing startup read", async () => {
+  let complete!: (pending: boolean) => void;
+  const recover = vi.fn(async (_signal: AbortSignal) => false)
+    .mockImplementationOnce(() => new Promise(resolve => { complete = resolve; }));
+  const pending = new EventTarget();
+  const stop = watchTaskDeletions({ pending, recover, remove: vi.fn() });
+  try {
+    pending.dispatchEvent(new Event("pending"));
+    window.dispatchEvent(new Event("focus"));
+    expect(recover).toHaveBeenCalledTimes(1);
+    complete(false);
+    await vi.waitFor(() => expect(recover).toHaveBeenCalledTimes(2));
+  } finally { stop(); }
+  window.dispatchEvent(new Event("online"));
+  expect(recover).toHaveBeenCalledTimes(2);
+  expect(recover.mock.calls[1]![0].aborted).toBe(true);
+});
+
+it("resumes a lost removal reply on the same paired computer without deleting twice or clearing local drafts", async () => {
+  const view = await mount(false, undefined, second, undefined, false, true);
+  await vi.waitFor(() => expect(view.app()!.state.machinePresenceByProfile[second.id]).toBe("online"));
+  const app = view.app()!, source = app.state.remoteMachineSnapshots![second.id]!;
+  const task = source.snapshot.sessions.at(-1)!;
+  const review = app.beginRemoteSessionRemoval!(source, task, "delete");
+  view.deleteRemote.mockRejectedValueOnce(new Error("reply lost"));
+  await expect((await review()).apply(true)).rejects.toThrow("reply lost");
+  const [owner, record] = view.claimDeletion.mock.calls[0]!;
+  expect(owner.id).toBe(second.id);
+  expect(record).toMatchObject({ kind: "session", id: task.id, deleteNative: true });
+  expect(view.readDeletion).toHaveBeenCalledWith(second.id, record);
+  expect(view.finishDeletion).not.toHaveBeenCalled();
+  await expect((await app.beginRemoteSessionRemoval!(source, task, "delete")()).apply(true)).rejects.toThrow("original task deletion");
+  expect(view.deleteRemote).toHaveBeenCalledExactlyOnceWith(second.id, task.id, true, record.operationId);
+  const publish = view.remoteStreams.get(second.id)!;
+  await act(async () => { publish(undefined); await settle(); });
+  view.readDeletion.mockResolvedValue({ state: "succeeded" });
+  window.dispatchEvent(new Event("focus"));
+  await settle();
+  expect(view.finishDeletion).not.toHaveBeenCalled();
+  await act(async () => { publish(source.snapshot); await settle(); });
+  await vi.waitFor(() => expect(view.finishDeletion).toHaveBeenCalledExactlyOnceWith(owner, record, [task.id]));
+  expect(view.deleteRemote).toHaveBeenCalledTimes(1);
 });
 
 it("reviews generated checkouts on the original schedule computer and drops a replaced stream before deletion", async () => {
@@ -187,7 +255,11 @@ it("reviews generated checkouts on the original schedule computer and drops a re
   expect(view.removal).toHaveBeenCalledExactlyOnceWith(second.id, "same-independent");
   expect(view.deleteSchedule).not.toHaveBeenCalled();
   await review.remove("delete");
-  expect(view.deleteSchedule).toHaveBeenCalledExactlyOnceWith(second.id, "sync", "delete");
+  const [owner, record] = view.claimDeletion.mock.calls[0]!;
+  expect(owner.id).toBe(second.id);
+  expect(record).toMatchObject({ kind: "schedule", id: "sync" });
+  expect(view.deleteSchedule).toHaveBeenCalledExactlyOnceWith(second.id, "sync", "delete", record.operationId);
+  expect(view.finishDeletion).toHaveBeenCalledExactlyOnceWith(owner, record, ["same-independent"]);
   await expect(review.remove("delete")).rejects.toThrow("Review");
   const changed = begin();
   await changed.preview();
@@ -477,12 +549,22 @@ async function mount(drift = false, initializationState?: "pending" | "error", r
   const network = vi.fn<(owner: ConnectionProfile, active: boolean) => unknown>();
   const linkReads = vi.fn();
   const around = vi.fn();
+  const tracked = new Map<string, PendingTaskDeletion>();
+  const claimDeletion = vi.fn(async (profile: ConnectionProfile, record: PendingTaskDeletion) => {
+    const key = JSON.stringify([profile.id, record.kind, record.id]);
+    if (!tracked.has(key)) tracked.set(key, record);
+    return tracked.get(key)!;
+  });
+  const finishDeletion = vi.fn(async (profile: ConnectionProfile, record: PendingTaskDeletion, _removed: readonly string[]) => {
+    tracked.delete(JSON.stringify([profile.id, record.kind, record.id]));
+  });
+  const readDeletion = vi.fn(async (_profile: string, _record: PendingTaskDeletion): Promise<TaskDeletionReceipt> => ({ state: "pending" }));
   const remoteLookup = vi.fn(async (_profile: string, _task: string): Promise<AppSnapshot["sessions"][number] | undefined> => undefined);
-  const deleteRemote = vi.fn(async (_profile: string, _id: string, _native: boolean) => undefined);
+  const deleteRemote = vi.fn(async (_profile: string, _id: string, _native: boolean, _operationId: string) => undefined);
   const archiveRemote = vi.fn(async (_profile: string, _id: string, _archived: boolean, _confirmation?: string) => undefined);
   const removal = vi.fn(async (_profile: string, _task: string): Promise<{ hasWorktree: boolean; dirty: boolean; gitOperation: boolean;
     activeBoundScheduleCount?: number; activeBoundScheduleNames?: string[]; archiveConfirmation?: string }> => ({ hasWorktree: true, dirty: true, gitOperation: true }));
-  const deleteSchedule = vi.fn(async (_profile: string, scheduleId: string, disposition: string) =>
+  const deleteSchedule = vi.fn(async (_profile: string, scheduleId: string, disposition: string, _operationId?: string) =>
     ({ scheduleId, disposition, generatedSessionIds: ["same-independent"], completedSessionIds: ["same-independent"], failures: [], inflightCount: 0 }));
   const readDraft = vi.fn(async () => undefined);
   const remoteStreams = new Map<string, (snapshot: AppSnapshot | undefined) => void>();
@@ -492,6 +574,8 @@ async function mount(drift = false, initializationState?: "pending" | "error", r
   });
   vi.spyOn(LocalState, "open").mockResolvedValue({ taskTeams: emptyTaskTeams, readDraft, listProfiles: async () => [first, remote], listMachineCaches: async () => [], readPreferences: async () => DEFAULT_UI_PREFERENCES,
     readAuthKey: async (profile: ConnectionProfile) => { observe?.read(profile); return "private"; }, saveProfile: async () => undefined, saveMachineCache: async () => undefined,
+    claimTaskDeletion: claimDeletion, finishTaskDeletion: finishDeletion,
+    listTaskDeletions: async (owner: ConnectionProfile) => [...tracked].filter(([key]) => JSON.parse(key)[0] === owner.id).map(([, item]) => item),
     loadEndpointTransport: observe?.load ?? LocalState.prototype.loadEndpointTransport,
     mutatePreferences: async (update: (value: typeof DEFAULT_UI_PREFERENCES) => typeof DEFAULT_UI_PREFERENCES) => update(DEFAULT_UI_PREFERENCES)
   } as unknown as LocalState);
@@ -510,10 +594,11 @@ async function mount(drift = false, initializationState?: "pending" | "error", r
     }, disconnect: () => undefined,
       getSession: (id: string) => remoteLookup(value.id, id),
       archiveSession: (id: string, archived: boolean, confirmation?: string) => archiveRemote(value.id, id, archived, confirmation),
-      deleteSession: (id: string, native: boolean) => deleteRemote(value.id, id, native),
+      deleteSession: (id: string, native: boolean, operationId: string) => deleteRemote(value.id, id, native, operationId),
+      readTaskDeletion: (record: PendingTaskDeletion) => readDeletion(value.id, record),
       getSessionWorktreeRemovalPreview: (id: string) => removal(value.id, id),
       getSchedulerRuntime: async () => ({ runs: [] }),
-      deleteSchedule: (scheduleId: string, disposition: string) => deleteSchedule(value.id, scheduleId, disposition),
+      deleteSchedule: (scheduleId: string, disposition: string, operationId?: string) => deleteSchedule(value.id, scheduleId, disposition, operationId),
       loadSessionTimelineAround: (sessionId: string, eventId: string, limit: number) => around(value.id, sessionId, eventId, limit),
       taskSharingApi: () => undefined,
       inputHandoffApi: () => undefined, providerSharingApi: () => undefined, partnerNetworkApi: () => network(value, active), partnerIdentityApi: () => undefined, providerGroupSettingsApi: () => undefined,
@@ -553,7 +638,7 @@ async function mount(drift = false, initializationState?: "pending" | "error", r
   await vi.waitFor(() => expect(app?.state.ready).toBe(true));
   await act(async () => { await app!.connect(first); await settle(); });
   await vi.waitFor(() => expect(app?.state.connectionState).toBe("connected"));
-  return { app: () => app, reads, network, linkReads, taskReads, readDraft, remoteStreams, around, removal, deleteSchedule, archiveRemote, deleteRemote, remoteLookup };
+  return { app: () => app, reads, network, linkReads, taskReads, readDraft, remoteStreams, around, removal, deleteSchedule, archiveRemote, deleteRemote, remoteLookup, claimDeletion, finishDeletion, readDeletion };
 }
 function partner(owner: ConnectionProfile): PartnerProfileView { return { id: "same-partner", revision: 1n, profileVersion: 1n, displayName: "Partner", description: "", avatar: "mint-crane", identitySource: "private identity", templateId: "general", lifecycle: "active", initializationState: "ready", invitationStage: "ready", homeTargetId: "home-" + owner.serverId, canonicalSessionId: "session-" + owner.serverId,
   capabilities: { permissionMode: "ask", planMode: false, modelChain: [] }, usesDirectoryDefaults: true, createdAt: 1, updatedAt: 1,
