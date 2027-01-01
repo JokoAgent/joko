@@ -4,7 +4,7 @@ import type { AppController } from "../controller.js";
 import { resolveNativeTaskStatusPermissionAction } from "../native-task-status-bridge.js";
 import { composeNativeTaskStatusProjection, nativeTaskArchivedCompletions, nativeTaskStatusRouteKey, nativeTaskStatusProfileKey, type NativeTaskStatusRoute } from "../native-task-status-projection.js";
 import { selectedMachineProfileIds } from "../machine-federation.js";
-import { executeNativeTaskStatusCompletion } from "../native-task-status-completion.js";
+import { executeNativeTaskStatusCompletion, type NativeArchiveDecision } from "../native-task-status-completion.js";
 import type { WorktreeRemovalPreflightSummary } from "../worktree-removal-preflight.js";
 import type { SessionView } from "../model.js";
 import { ArchiveSessionDialog } from "./SessionDialogs.js";
@@ -49,19 +49,20 @@ export function NativeTaskStatusBridge({ controller, ownsProjection, visibleSess
   const pendingFocus = useRef<{ readonly sessionId: string; readonly token: string; readonly route: NativeTaskStatusRoute; readonly initialRoute: string } | undefined>(undefined);
   const [focusReceiptRevision, setFocusReceiptRevision] = useState(0);
   const [projectionRequest, setProjectionRequest] = useState(0);
+  const completionEpoch = useRef(0);
   const refreshAfterResume = useRef<{ readonly snapshot: typeof state.snapshot; pending: boolean } | undefined>(undefined);
   const [archivePrompt, setArchivePrompt] = useState<{ readonly session: SessionView;
     readonly summary: WorktreeRemovalPreflightSummary; readonly isCurrent: () => boolean;
-    readonly resolve: (accepted: boolean) => void }>();
+    readonly resolve: (decision: NativeArchiveDecision) => void }>();
   const archivePromptRef = useRef(archivePrompt); archivePromptRef.current = archivePrompt;
   useEffect(() => {
     const prompt = archivePromptRef.current;
-    if (prompt && !prompt.isCurrent()) { prompt.resolve(false); setArchivePrompt(undefined); }
+    if (prompt && !prompt.isCurrent()) { prompt.resolve("cancel"); setArchivePrompt(undefined); }
   }, [projection]);
-  useEffect(() => () => { archivePromptRef.current?.resolve(false); }, []);
+  useEffect(() => () => { archivePromptRef.current?.resolve("cancel"); }, []);
   useEffect(() => {
     if (ownsProjection && supported) return;
-    archivePromptRef.current?.resolve(false); archivePromptRef.current = undefined; setArchivePrompt(undefined);
+    archivePromptRef.current?.resolve("cancel"); archivePromptRef.current = undefined; setArchivePrompt(undefined);
   }, [ownsProjection, supported]);
   useEffect(() => {
     const pending = pendingFocus.current;
@@ -86,7 +87,8 @@ export function NativeTaskStatusBridge({ controller, ownsProjection, visibleSess
     if (!supported || !desktop) return;
     const unsubscribe = desktop.nativeTaskStatus.onProjectionRequested?.(refresh => {
       pendingFocus.current = undefined;
-      archivePromptRef.current?.resolve(false);
+      completionEpoch.current++;
+      archivePromptRef.current?.resolve("cancel");
       archivePromptRef.current = undefined;
       setArchivePrompt(undefined);
       setProjectionRequest(value => value + 1);
@@ -160,7 +162,8 @@ export function NativeTaskStatusBridge({ controller, ownsProjection, visibleSess
         : current.nativeTaskStatusLiveSources?.find(value => value.profile.id === route.profileId && value.profile.serverId === route.serverId && value.epoch === route.epoch)?.snapshot;
       return source?.generation === route.sourceGeneration && source.sessions.some(session => session.id === route.sessionId && session.generation === route.generation && !session.hidden && !session.archived);
     };
-    return desktop.nativeTaskStatus.onAction(action => {
+    let listening = true;
+    const unsubscribe = desktop.nativeTaskStatus.onAction(action => {
       const published = projectionRef.current;
       const route = published.routes.get(action.sessionId);
       if (action.kind === "completion") {
@@ -171,12 +174,14 @@ export function NativeTaskStatusBridge({ controller, ownsProjection, visibleSess
         const source = controllerRef.current.nativeTaskStatusCompletionSource?.(route);
         if (!source) { void settle(false); return; }
         settling.add(action.sessionId);
-        void executeNativeTaskStatusCompletion(source, action.action, (session, summary) => new Promise<boolean>(resolve => {
-          archivePromptRef.current?.resolve(false);
-          const isCurrent = () => {
-            const current = projectionRef.current.snapshot.sessions.find(value => value.sessionId === action.sessionId);
-            return source.isCurrent() && current !== undefined && remoteEntryToken(current) === action.entryToken;
-          };
+        const request = completionEpoch.current;
+        const isCurrent = () => {
+          const current = projectionRef.current.snapshot.sessions.find(value => value.sessionId === action.sessionId);
+          return listening && request === completionEpoch.current && source.isCurrent()
+            && current !== undefined && remoteEntryToken(current) === action.entryToken;
+        };
+        void executeNativeTaskStatusCompletion({ ...source, isCurrent }, action.action, (session, summary) => new Promise<NativeArchiveDecision>(resolve => {
+          archivePromptRef.current?.resolve("cancel");
           const prompt = { session, summary, isCurrent, resolve };
           archivePromptRef.current = prompt; setArchivePrompt(prompt);
         })).then(settle, () => settle(false)).finally(() => settling.delete(action.sessionId));
@@ -202,14 +207,20 @@ export function NativeTaskStatusBridge({ controller, ownsProjection, visibleSess
       void resolveNativeTaskStatusPermissionAction(controllerRef.current, { ...action, sessionId: route.sessionId })
         .catch(() => false).finally(() => settling.delete(key));
     });
+    return () => { listening = false; unsubscribe(); };
   }, [desktop, ownsProjection, supported]);
 
   useEffect(() => () => {
     if (!ownsProjection || !supported || !desktop) return;
     void desktop.nativeTaskStatus.publish({ ownerId: "renderer-unmounted", revision: "0", locale: controllerRef.current.state.effectiveLocale, sessions: [] }).catch(() => undefined);
   }, [desktop, ownsProjection, supported]);
+  const decide = (decision: NativeArchiveDecision) => {
+    if (!archivePrompt || archivePromptRef.current !== archivePrompt) return;
+    archivePrompt.resolve(decision !== "cancel" && archivePrompt.isCurrent() ? decision : "cancel");
+    archivePromptRef.current = undefined;
+    setArchivePrompt(undefined);
+  };
   return archivePrompt === undefined ? null : <ArchiveSessionDialog sessions={[archivePrompt.session]} preflight={archivePrompt.summary}
     t={(key, values) => translate(state.effectiveLocale, key, values)}
-    onClose={() => { archivePrompt.resolve(false); archivePromptRef.current = undefined; setArchivePrompt(undefined); }}
-    onArchive={() => { archivePrompt.resolve(archivePrompt.isCurrent()); archivePromptRef.current = undefined; setArchivePrompt(undefined); }} />;
+    onClose={() => decide("cancel")} onRetry={() => decide("retry")} onArchive={() => decide("archive")} />;
 }

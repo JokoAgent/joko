@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
 import { act } from "react";
+import { remoteEntryToken } from "@joko/contracts";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
@@ -92,6 +93,51 @@ it("publishes only the concrete effective locale, including the unmount tombston
     ownerId: "renderer-unmounted",
     locale: "en-XA"
   }));
+});
+
+it("blocks native archive on preview failure, lets the user retry, and confirms only the refreshed schedule", async () => {
+  const publish = vi.fn<JokoDesktopApi["nativeTaskStatus"]["publish"]>(async () => undefined);
+  const finishCompletion = vi.fn(async () => undefined);
+  let dispatch!: (action: JokoDesktopNativeTaskStatusAction) => void;
+  Object.defineProperty(window, "jokoDesktop", { configurable: true, value: {
+    capabilities: ["native.taskStatus"], nativeTaskStatus: {
+      getSettings: async () => ({ enabled: true }), onSettingsChanged: () => vi.fn(), publish, finishCompletion,
+      setVisibleSessions: vi.fn(async () => undefined),
+      onAction: (listener: typeof dispatch) => { dispatch = listener; return vi.fn(); }
+    }
+  } });
+  const session: SessionView = { id: "task", backendId: "backend", targetId: "target", name: "Original task",
+    state: "idle", generation: 2n, archived: false, pinned: false, fastMode: false, permissionMode: "ask", planMode: false,
+    updatedAt: 10, attention: { kind: "done", unread: true, updatedAt: 10, subjectCursor: { opaqueToken: "4", generation: 2n, sequence: 4n },
+      attentionCursor: { opaqueToken: "5", generation: 2n, sequence: 5n }, readThroughCursor: { opaqueToken: "0", generation: 2n, sequence: 0n } } };
+  const profile: ConnectionProfile = { id: "profile", serverId: "node", deviceId: "desktop", name: "Local", origin: "https://node.example" };
+  const archive = vi.fn(async () => undefined);
+  const readArchivePreview = vi.fn(async () => ({ hasWorktree: false, dirty: false, activeBoundScheduleCount: 1,
+    activeBoundScheduleNames: ["Nightly review"], archiveConfirmation: "b".repeat(64) })).mockRejectedValueOnce(new Error("offline"));
+  const base = controller("en");
+  const current: AppController = { ...base, nativeTaskStatusCompletionSource: () => ({
+    session, readArchivePreview, archive, isCurrent: () => true, markRead: vi.fn()
+  }), state: { ...base.state, connectionState: "connected", activeProfile: profile,
+    profiles: [profile], connectionGeneration: 1, snapshot: { ...emptySnapshot(), generation: 3n, sessions: [session] } } };
+  root = createRoot(document.body.appendChild(document.createElement("div")));
+  await act(async () => root?.render(<NativeTaskStatusBridge controller={current} ownsProjection visibleSessionIds={[]} />));
+  const entry = publish.mock.lastCall![0].sessions[0]!, entryToken = remoteEntryToken(entry);
+  await act(async () => dispatch({ kind: "completion", action: "archive", sessionId: entry.sessionId, entryToken }));
+  const button = (text: string) => [...document.querySelectorAll<HTMLButtonElement>(".modal__actions button")]
+    .find(candidate => candidate.textContent?.trim() === text)!;
+  expect(document.body.textContent).toContain("Active automation bindings could not be verified");
+  expect(button("Archive task").disabled).toBe(true);
+  expect(archive).not.toHaveBeenCalled();
+  expect(finishCompletion).not.toHaveBeenCalled();
+  await act(async () => button("Retry").click());
+  expect(readArchivePreview).toHaveBeenCalledTimes(2);
+  expect(document.body.textContent).toContain("Nightly review");
+  expect(document.body.textContent).not.toContain("Active automation bindings could not be verified");
+  expect(archive).not.toHaveBeenCalled();
+  await act(async () => button("Archive task").click());
+  expect(archive).toHaveBeenCalledExactlyOnceWith("b".repeat(64));
+  expect(finishCompletion).toHaveBeenCalledExactlyOnceWith(entry.sessionId, entryToken, true);
+  expect(document.querySelector(".modal__actions")).toBeNull();
 });
 
 it("keeps an observed archived completion retired after restore and publishes a fresh turn as error priority expires", async () => {
