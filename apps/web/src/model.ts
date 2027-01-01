@@ -1,4 +1,4 @@
-import type { ExtensionHostUiPosition, WorktreeProfileChoice as WorktreeSparseProfileSelection, WorktreeSparseCatalog } from "@joko/contracts";
+import type { PartnerProfilePreferences, ExtensionHostUiPosition, WorktreeProfileChoice as WorktreeSparseProfileSelection, WorktreeSparseCatalog } from "@joko/contracts";
 import type { JSONContent } from "@tiptap/core";
 import type { AuxiliaryTextReference } from "@joko/contracts";
 import type { PartnerAvatarView, PartnerAvatarInputView } from "./partner-avatar.js";
@@ -777,7 +777,7 @@ export interface PartnerDirectoryView {
   readonly defaultCapabilities?: PartnerCapabilitiesView;
 }
 
-export interface PartnerProfileView {
+export interface PartnerProfileView extends PartnerProfilePreferences {
   readonly pinnedAt?: number;
   readonly hiddenAt?: number;
   readonly id: string;
@@ -901,7 +901,7 @@ export interface PartnerDelegationView {
   readonly completedAt?: number;
 }
 
-export interface PartnerDraftView {
+export interface PartnerDraftView extends PartnerProfilePreferences {
   readonly displayName: string;
   readonly description?: string;
   readonly avatar: PartnerAvatarInputView;
@@ -911,7 +911,7 @@ export interface PartnerDraftView {
   readonly usesDirectoryDefaults: boolean;
 }
 
-export interface PartnerPatchView {
+export interface PartnerPatchView extends PartnerProfilePreferences {
   readonly displayName?: string;
   readonly description?: string;
   readonly avatar?: PartnerAvatarInputView;

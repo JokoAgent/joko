@@ -185,6 +185,7 @@ export * from "./partner-deletion.js";
 export * from "./partner-restart.js";
 export * from "./partner-resume.js";
 export * from "./partner-memory.js";
+export * from "./partner-profile-preferences.js";
 export * from "./saved-memory-editor.js";
 export * from "./memory-drafts.js";
 export * from "./saved-memory-api.js";

@@ -228,6 +228,14 @@ message PartnerAvatarInput {
   }
 }
 
+// Profile presentation only. Does not change the Backend prompt.
+enum PartnerGender {
+  PARTNER_GENDER_UNSPECIFIED = 0;
+  PARTNER_GENDER_NEUTRAL = 1;
+  PARTNER_GENDER_FEMALE = 2;
+  PARTNER_GENDER_MALE = 3;
+}
+
 message PartnerProfile {
   string partner_id = 1;
   Revision revision = 2;
@@ -254,6 +262,9 @@ message PartnerProfile {
   google.protobuf.Timestamp pinned_at = 22;
   // Home roster only. Does not pause the Partner or hide it on other computers.
   google.protobuf.Timestamp hidden_at = 23;
+  optional PartnerGender gender = 24;
+  // A profile preference, never a schedule or tool authorization.
+  optional bool allow_scheduler_follow = 25;
 }
 
 message PartnerActivity {
@@ -405,6 +416,8 @@ message PartnerDraft {
   PartnerCapabilities capabilities = 5;
   bool uses_directory_defaults = 6;
   string description = 7;
+  optional PartnerGender gender = 8;
+  optional bool allow_scheduler_follow = 9;
 }
 
 message PartnerPatch {
@@ -421,6 +434,8 @@ message PartnerPatch {
   }
   optional string description = 10;
   optional bool input_handoff = 11;
+  optional PartnerGender gender = 12;
+  optional bool allow_scheduler_follow = 13;
 }
 
 message GetPartnerDirectoryRequest {}

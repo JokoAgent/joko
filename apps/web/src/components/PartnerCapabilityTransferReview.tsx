@@ -31,6 +31,7 @@ export function PartnerCapabilityTransferReview({ controller, original, target, 
     const lines = proposal.changes.map(kind => [labels[kind], format(kind, proposal.target.connections)
       + " → " + format(kind, proposal.draft)].join(" · "));
     if (proposal.memory) lines.push(t("partners.transferMemory") + " · " + toggle(proposal.source.memory.enabled));
+    if (proposal.follow) lines.push(t("partners.schedulerFollow") + " · " + toggle(proposal.source.allowSchedulerFollow));
     if (proposal.handoff) {
       lines.push(t("partners.inputHandoffTitle") + " · " + toggle(proposal.source.inputHandoff));
       if (target.usesDirectoryDefaults) lines.push(t("partners.transferOverride"));

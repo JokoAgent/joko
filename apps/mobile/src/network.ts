@@ -1,6 +1,6 @@
 import { remoteDesktopPeerKey } from "./remote-desktop-peer";
 import { Code, ConnectError, createClient, type Interceptor, type Transport } from "@connectrpc/connect";
-import { mapSparseProfiles, type WorktreeSparseCatalog } from "@joko/contracts";
+import { encodePartnerProfilePreferences, mapSparseProfiles, type WorktreeSparseCatalog } from "@joko/contracts";
 import type { MobileBranchRpc } from "./mobile-worktree-branch";
 import { watchWorktreePreferences, readCheckoutDefault, readWorktreeSourcePreference, writeWorktreeSourcePreference, projectCheckout, type ProjectCheckout, createProjectCreationClient, type ProjectCreationClient } from "@joko/connection-transport";
 import { isViewedPartnerReply, type ViewedPartnerPrivateThread, type ViewedPartnerReply } from "@joko/contracts";
@@ -2454,6 +2454,7 @@ export const mobileNetwork: MobileNetwork = {
       const response = await createClient(PartnerService, credentialTransport(credential)).createPartner({ requestId,
         expectedDirectoryRevision: { value: expectedDirectoryRevision }, draft: { displayName: draft.displayName,
           description: draft.description,
+          ...encodePartnerProfilePreferences(draft),
           avatar: protoPartnerAvatar(draft.avatar), identitySource: draft.identitySource, templateId: draft.templateId,
           usesDirectoryDefaults: draft.usesDirectoryDefaults, ...(draft.usesDirectoryDefaults ? {} : { capabilities: {
             modelChain: capabilities.modelChain.map(route => ({ ...route, ...encodeModelSpeed(route.fastMode) })), permissionMode: mobilePartnerPermissionToProto(capabilities.permissionMode),
@@ -2582,6 +2583,7 @@ export const mobileNetwork: MobileNetwork = {
     if (!validMobilePartnerId(partnerId) || expectedRevision < 1n) throw new Error("Select a current Partner profile.");
     const response = await createClient(PartnerService, credentialTransport(credential))
       .updatePartner({ partnerId, expectedRevision: { value: expectedRevision }, patch: {
+        ...encodePartnerProfilePreferences(draft),
         displayName: draft.displayName, description: draft.description, identitySource: draft.identitySource,
         taskModelPreference: draft.taskModelOverride === undefined ? { case: "inheritTaskModel", value: true }
           : { case: "taskModelOverride", value: { ...draft.taskModelOverride, ...encodeModelSpeed(draft.taskModelOverride.fastMode) } },

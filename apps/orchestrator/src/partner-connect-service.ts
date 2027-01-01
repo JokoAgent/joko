@@ -184,6 +184,7 @@ export function createPartnerConnectService(
           expectedDirectoryRevision: fromProtoRevision(request.expectedDirectoryRevision, "expected_directory_revision"),
           displayName: draft.displayName,
           description: draft.description,
+          ...profilePreferences(draft),
           avatar: fromProtoAvatarInput(draft.avatar),
           identitySource: draft.identitySource,
           templateId: draft.templateId,
@@ -252,6 +253,7 @@ export function createPartnerConnectService(
           {
             ...(patch.displayName === undefined ? {} : { displayName: patch.displayName }),
             ...(patch.description === undefined ? {} : { description: patch.description }),
+            ...profilePreferences(patch),
             ...(patch.avatar === undefined ? {} : { avatar: fromProtoAvatarInput(patch.avatar) }),
             ...(patch.identitySource === undefined ? {} : { identitySource: patch.identitySource }),
             ...(patch.taskModelPreference.case === undefined ? {} : { taskModelOverride: patch.taskModelPreference.case === "inheritTaskModel"
@@ -504,6 +506,11 @@ function toProtoRestart(record: PartnerRestartRecord): contract.PartnerRestart {
     createdAt: toProtoTimestamp(record.createdAt), updatedAt: toProtoTimestamp(record.updatedAt) });
 }
 
+function profilePreferences(value: contract.PartnerDraft | contract.PartnerPatch) {
+  try { return contract.readPartnerProfilePreferences(value); }
+  catch { throw new ConnectError("Invalid Partner profile preferences.", Code.InvalidArgument); }
+}
+
 function toProtoDeletion(record: PartnerDeletionRecord): contract.PartnerDeletion {
   return create(contract.PartnerDeletionSchema, { requestId: record.requestId, partnerId: record.partnerId, keepLocalProject: record.keepLocalProject,
     phase: record.phase === "closing" ? contract.PartnerDeletionPhase.CLOSING : record.phase === "cleanup"
@@ -543,6 +550,7 @@ function toProtoProfile(
     profileVersion: BigInt(profile.profileVersion),
     displayName: profile.displayName,
     description: profile.description,
+    ...contract.encodePartnerProfilePreferences(profile),
     avatar: toProtoPartnerAvatar(profile.avatar),
     identitySource: profile.identitySource,
     templateId: profile.templateId,

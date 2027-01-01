@@ -67,6 +67,21 @@ const close = vi.fn(); const saved = vi.fn();
 const transport = (ownerKey = "owner"): MobilePartnerProfileTransport => ({ ownerKey,
   load: vi.fn(async () => ({ ...profileSnapshot, ownerKey })),
   save: vi.fn(async (_snapshot, draft) => ({ ...profilePartner, ...draft, revision: 3n, profileVersion: 4n })) });
+it("saves the Partner pronoun and follow-up preference independently of inherited execution settings", async () => {
+  const inherited = { ...profilePartner, usesDirectoryDefaults: true };
+  const active = transport();
+  active.load = vi.fn(async () => ({ ...profileSnapshot, partner: inherited, ownerKey: active.ownerKey }));
+  await render(active, undefined, inherited);
+  await press(mobileMessage("en", "partnerProfile.gender.female"));
+  const label = mobileMessage("en", "partnerProfile.schedulerFollow");
+  const toggle = container.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`)!;
+  expect(toggle.disabled).toBe(false);
+  expect(toggle.checked).toBe(false);
+  await act(async () => toggle.click());
+  await press("Save Partner");
+  expect(active.save).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+    usesDirectoryDefaults: true, gender: "female", allowSchedulerFollow: true }), expect.any(AbortSignal));
+});
 it("edits and saves the independent input handoff switch while disabling edits for inherited capability settings", async () => {
   const active = transport(); await render(active);
   const label = mobileMessage("en", "partnerProfile.inputHandoff"), toggle = container.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`)!;

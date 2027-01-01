@@ -846,7 +846,7 @@ describe("PartnersPage", () => {
   it.each(["preset", "photo", "unreadable"] as const)("duplicates the selected profile into an independent invitation with its own name and receipt (%s)", async mode => {
     const base = controller(), active = base.state.activeProfile!;
     const image = { mimeType: "image/png" as const, sha256: "a".repeat(64), byteLength: 4 };
-    const original = partner({ description: "Release owner", pinnedAt: 500, usesDirectoryDefaults: false,
+    const original = partner({ description: "Release owner", pinnedAt: 500, gender: "female", allowSchedulerFollow: true, usesDirectoryDefaults: false,
       avatar: mode === "preset" ? "mint-crane" : image, capabilities: { ...capabilities(), inputHandoff: false } });
     const selection = { kind: "duplicate" as const, sourceKey: JSON.stringify([active.serverId, active.id, active.deviceId, active.origin]),
       partnerId: original.id, name: original.displayName, revision: String(original.revision), connectionGeneration: 1,
@@ -890,7 +890,7 @@ describe("PartnersPage", () => {
     await act(async () => { button(modal, "partners.invite").click(); await settle(); });
     expect(createPartner).toHaveBeenCalledExactlyOnceWith(4n, {
       displayName: "Aster-3", avatar: mode === "preset" ? original.avatar : { base64: "AQIDBA==" },
-      description: original.description, templateId: original.templateId, identitySource: original.identitySource,
+      description: original.description, templateId: original.templateId, identitySource: original.identitySource, gender: "female", allowSchedulerFollow: true,
       usesDirectoryDefaults: false, capabilities: original.capabilities
     }, expect.any(String), expect.any(AbortSignal));
     const review = required(document.querySelector<HTMLElement>('[role="dialog"]'));
@@ -920,7 +920,7 @@ describe("PartnersPage", () => {
     const base = controller(), active = base.state.activeProfile!;
     const peer = { ...active, id: "peer", serverId: "studio", name: "Studio" };
     const key = (node: typeof active) => JSON.stringify([node.serverId, node.id, node.deviceId, node.origin]);
-    const source = partner({ identitySource: "The original instructions", description: "Original profile", avatar: "mint-crane",
+    const source = partner({ identitySource: "The original instructions", description: "Original profile", avatar: "mint-crane", gender: "male",
       homeTargetId: "another-home", canonicalSessionId: "another-session", usesDirectoryDefaults: false,
       capabilities: { ...capabilities(), permissionMode: "bypassPermissions" } });
     const target = partner({ identitySource: "The destination instructions", revision: 20n });
@@ -929,7 +929,7 @@ describe("PartnersPage", () => {
       homeTargetId: source.homeTargetId, sessionId: source.canonicalSessionId! };
     const readPartnerTransfer = vi.fn(async () => source);
     if (mode === "source changed") readPartnerTransfer.mockResolvedValueOnce(source).mockRejectedValueOnce(new Error("revoked"));
-    const updatePartner = vi.fn(async () => ({ partner: { ...target, revision: 21n, identitySource: source.identitySource, description: source.description },
+    const updatePartner = vi.fn(async () => ({ partner: { ...target, revision: 21n, gender: "male" as const, identitySource: source.identitySource, description: source.description },
       directory: directory() }));
     if (mode === "unknown") updatePartner.mockRejectedValueOnce(new Error("Lost response"));
     const createPartner = vi.fn(async () => ({ partner: partner({ id: "copy", displayName: "Aster-2" }), directory: directory() }));
@@ -955,7 +955,7 @@ describe("PartnersPage", () => {
       expect(current).toEqual(prefs);
       return prefs = { ...prefs, ...patch, revision: 2n };
     });
-    const readPartnerTransferCapabilities = vi.fn(async () => ({ memory: { enabled: true }, inputHandoff: true,
+    const readPartnerTransferCapabilities = vi.fn(async () => ({ memory: { enabled: true }, inputHandoff: true, allowSchedulerFollow: false,
       connections: { ...connections, owner: remoteSkill.owner, mcp: { mode: "allowlist" as const, ids: ["local", "missing"] } } }));
     const save = vi.fn(async () => ({ ...connections, revision: 2n, mcp: { mode: "allowlist" as const, ids: ["local"] } }));
     if (mode === "prior receipt") {
@@ -991,7 +991,7 @@ describe("PartnersPage", () => {
       await act(async () => { button(modal(), "partners.transferNew").click(); await settle(); });
       await act(async () => { button(modal(), "partners.invite").click(); await settle(); });
       expect(createPartner).toHaveBeenCalledExactlyOnceWith(4n, { displayName: "Aster-2", templateId: source.templateId,
-        description: source.description, identitySource: source.identitySource, avatar: source.avatar, usesDirectoryDefaults: true },
+        description: source.description, identitySource: source.identitySource, avatar: source.avatar, gender: "male", usesDirectoryDefaults: true },
       expect.any(String), expect.any(AbortSignal));
       expect(updatePartner).not.toHaveBeenCalled();
     } else {
@@ -1004,7 +1004,7 @@ describe("PartnersPage", () => {
       expect(confirm.mock.calls.at(-1)?.[0]).toContain("Work node");
       confirm.mockRestore();
       if (mode === "update" || mode === "unknown") expect(updatePartner).toHaveBeenCalledExactlyOnceWith(target.id, target.revision,
-        { identitySource: source.identitySource, description: source.description, avatar: source.avatar }, expect.any(AbortSignal));
+        { identitySource: source.identitySource, description: source.description, avatar: source.avatar, gender: "male" }, expect.any(AbortSignal));
       else expect(updatePartner).not.toHaveBeenCalled();
       expect(createPartner).not.toHaveBeenCalled();
     }

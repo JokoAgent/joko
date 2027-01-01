@@ -14,6 +14,7 @@ export interface TransferCapabilities {
   readonly connections: ConnectionsDetail;
   readonly memory: Pick<MemoryPreferencesDetail, "enabled" | "revision">;
   readonly inputHandoff: boolean;
+  readonly allowSchedulerFollow: boolean;
 }
 
 function assertOwner(partner: PartnerProfileView, owner: ConnectionsOwner) {
@@ -47,7 +48,7 @@ export async function readTransferCapabilities(api: SettingsApi, partner: Partne
   // Only selection identifiers, display names and switches are portable. Never retain memory text.
   return { connections: { ...connections, entries: connections.entries.filter(item => !item.personal)
     .map(({ kind, id, name, available, inherited }) => ({ kind, id, name, available, inherited })) },
-    memory: { enabled, revision }, inputHandoff: partner.capabilities.inputHandoff !== false };
+    memory: { enabled, revision }, allowSchedulerFollow: partner.allowSchedulerFollow ?? false, inputHandoff: partner.capabilities.inputHandoff !== false };
 }
 
 function sameSelection(a: ConnectionsDraft, b: ConnectionsDraft, kind: ConnectionKind) {
@@ -70,7 +71,7 @@ export function reviewTransferCapabilities(source: TransferCapabilities, target:
   const draft: ConnectionsDraft = { skills: available("skills"), mcp: available("mcp"), toolsets: available("toolsets") };
   const changes = transferKinds.filter(kind => !sameSelection(draft, target.connections, kind));
   return { source, target, draft, changes, missing, memory: source.memory.enabled !== target.memory.enabled,
-    handoff: source.inputHandoff !== target.inputHandoff };
+    follow: source.allowSchedulerFollow !== target.allowSchedulerFollow, handoff: source.inputHandoff !== target.inputHandoff };
 }
 
 export function assertReviewedCapabilities(before: TransferCapabilities, after: TransferCapabilities) {
@@ -79,6 +80,7 @@ export function assertReviewedCapabilities(before: TransferCapabilities, after: 
     || a.owner.canonicalSessionId !== b.owner.canonicalSessionId || a.owner.revision !== b.owner.revision
     || b.owner.readOnly || a.revision !== b.revision || a.catalogRevision !== b.catalogRevision
     || before.memory.revision !== after.memory.revision || before.memory.enabled !== after.memory.enabled
+    || before.allowSchedulerFollow !== after.allowSchedulerFollow
     || before.inputHandoff !== after.inputHandoff || transferKinds.some(kind => !sameSelection(a, b, kind))) {
     throw new Error("The reviewed settings changed.");
   }
@@ -111,16 +113,19 @@ export async function applyTransferCapabilities(api: Pick<OperationApi, "partner
     assertOwner(partner, saved.owner);
     if (saved.enabled !== source.memory.enabled || (saved.revision ?? 0n) <= (current.revision ?? 0n)) throw new Error("Memory update was not confirmed.");
   }
-  if (review.handoff) {
+  if (review.handoff || review.follow) {
     signal.throwIfAborted();
     beforeWrite();
-    const saved = await api.updatePartner(partner.id, partner.revision, { inputHandoff: source.inputHandoff,
-      ...(partner.usesDirectoryDefaults && { usesDirectoryDefaults: false }) }, signal);
+    const saved = await api.updatePartner(partner.id, partner.revision, {
+      ...(review.follow && { allowSchedulerFollow: source.allowSchedulerFollow }),
+      ...(review.handoff && { inputHandoff: source.inputHandoff }),
+      ...(review.handoff && partner.usesDirectoryDefaults && { usesDirectoryDefaults: false }) }, signal);
     const updated = saved.partner;
     if (updated.id !== partner.id || updated.homeTargetId !== partner.homeTargetId || updated.canonicalSessionId !== partner.canonicalSessionId
-      || updated.revision <= partner.revision || updated.usesDirectoryDefaults || (updated.capabilities.inputHandoff !== false) !== source.inputHandoff
+      || updated.revision <= partner.revision || updated.usesDirectoryDefaults !== (!review.handoff && partner.usesDirectoryDefaults)
+      || (updated.allowSchedulerFollow ?? false) !== source.allowSchedulerFollow || (updated.capabilities.inputHandoff !== false) !== source.inputHandoff
       || updated.capabilities.permissionMode !== partner.capabilities.permissionMode || updated.capabilities.planMode !== partner.capabilities.planMode
-      || JSON.stringify(updated.capabilities.modelChain) !== JSON.stringify(partner.capabilities.modelChain)) throw new Error("Input handoff was not confirmed.");
+      || JSON.stringify(updated.capabilities.modelChain) !== JSON.stringify(partner.capabilities.modelChain)) throw new Error("Partner preferences were not confirmed.");
     return saved;
   }
   return undefined;

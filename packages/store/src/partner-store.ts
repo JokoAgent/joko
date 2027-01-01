@@ -137,6 +137,8 @@ CREATE TABLE partners (
   normalized_name TEXT NOT NULL,
   avatar_json TEXT NOT NULL,
   identity_source TEXT NOT NULL,
+  gender TEXT NOT NULL CHECK (gender IN ('neutral', 'female', 'male')),
+  allow_scheduler_follow INTEGER NOT NULL CHECK (allow_scheduler_follow IN (0, 1)),
   template_id TEXT NOT NULL,
   lifecycle TEXT NOT NULL CHECK (lifecycle IN ('active', 'paused', 'archived', 'deleted')),
   pinned_at INTEGER CHECK (pinned_at BETWEEN 1 AND 9007199254740991),
@@ -226,6 +228,8 @@ CREATE TABLE partner_profile_versions (
   partner_id TEXT NOT NULL REFERENCES partners(id) ON DELETE CASCADE,
   version INTEGER NOT NULL CHECK (version BETWEEN 1 AND 9007199254740991),
   identity_source TEXT NOT NULL,
+  gender TEXT NOT NULL CHECK (gender IN ('neutral', 'female', 'male')),
+  allow_scheduler_follow INTEGER NOT NULL CHECK (allow_scheduler_follow IN (0, 1)),
   model_chain_json TEXT NOT NULL,
   task_model_json TEXT,
   permission_mode TEXT NOT NULL CHECK (permission_mode IN ('ask', 'acceptEdits', 'auto', 'bypassPermissions')),
@@ -512,7 +516,7 @@ export class PartnerStore {
         `).run(nextRevision, nextVersion, modelChainJson(effective.modelChain), effective.permissionMode,
           effective.planMode ? 1 : 0, effective.inputHandoff === false ? 0 : 1, at, current.id, Number(current.revision));
         if (Number(result.changes) !== 1) throw changed(current.id);
-        this.#insertVersion(current.id, nextVersion, current.identitySource, effective, true, at, current.taskModelOverride);
+        this.#insertVersion(current.id);
       }
       this.#database.prepare(`
         UPDATE partner_directory SET default_model_chain_json = ?, default_permission_mode = ?,
@@ -1235,16 +1239,16 @@ export class PartnerStore {
       this.#persistAvatar(input.avatar);
       this.#database.prepare(`
         INSERT INTO partners(
-          id, creation_request_id, creation_fingerprint, revision, profile_version, display_name, description, normalized_name, avatar_json, identity_source, template_id,
+          id, creation_request_id, creation_fingerprint, revision, profile_version, display_name, description, normalized_name, avatar_json, identity_source, gender, allow_scheduler_follow, template_id,
           lifecycle, initialization_state, invitation_stage, initialization_error_code,
           home_target_id, canonical_session_id, model_chain_json, task_model_json, permission_mode, plan_mode, input_handoff,
           uses_directory_defaults, created_at, updated_at
-        ) VALUES (?, ?, ?, 1, 1, ?, ?, ?, ?, ?, ?, 'active', 'pending', 'home', NULL, ?, NULL, ?, NULL, ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, 1, 1, ?, ?, ?, ?, ?, ?, ?, ?, 'active', 'pending', 'home', NULL, ?, NULL, ?, NULL, ?, ?, ?, ?, ?, ?)
       `).run(id, requestId, fingerprint, draft.displayName, draft.description, normalizedPartnerName(draft.displayName), JSON.stringify(draft.avatar),
-        draft.identitySource, draft.templateId, homeTargetId, modelChainJson(draft.capabilities.modelChain),
+        draft.identitySource, draft.gender, Number(draft.allowSchedulerFollow), draft.templateId, homeTargetId, modelChainJson(draft.capabilities.modelChain),
         draft.capabilities.permissionMode, draft.capabilities.planMode ? 1 : 0, draft.capabilities.inputHandoff === false ? 0 : 1,
         draft.usesDirectoryDefaults ? 1 : 0, at, at);
-      this.#insertVersion(id, 1, draft.identitySource, draft.capabilities, draft.usesDirectoryDefaults, at);
+      this.#insertVersion(id);
       this.#bumpDirectory(at);
       return this.getPartner(id);
     });
@@ -1271,6 +1275,8 @@ export class PartnerStore {
         description: patch.description ?? current.description,
         avatar: patch.avatar === undefined ? current.avatar : avatarInput(patch.avatar),
         identitySource: patch.identitySource ?? current.identitySource,
+        gender: patch.gender ?? current.gender ?? "neutral",
+        allowSchedulerFollow: patch.allowSchedulerFollow ?? current.allowSchedulerFollow ?? false,
         templateId: current.templateId,
         capabilities,
         usesDirectoryDefaults,
@@ -1283,14 +1289,14 @@ export class PartnerStore {
       if (patch.avatar !== undefined) this.#persistAvatar(patch.avatar);
       const result = this.#database.prepare(`
         UPDATE partners SET
-          revision = ?, profile_version = ?, display_name = ?, description = ?, normalized_name = ?, avatar_json = ?, identity_source = ?,
+          revision = ?, profile_version = ?, display_name = ?, description = ?, normalized_name = ?, avatar_json = ?, identity_source = ?, gender = ?, allow_scheduler_follow = ?,
           model_chain_json = ?, task_model_json = ?, permission_mode = ?, plan_mode = ?, input_handoff = ?, uses_directory_defaults = ?,
           initialization_state = CASE WHEN lifecycle = 'paused' THEN 'ready' ELSE 'pending' END,
           invitation_stage = CASE WHEN lifecycle = 'paused' THEN 'ready' ELSE 'home' END,
           initialization_error_code = NULL, updated_at = ?
         WHERE id = ? AND revision = ?
       `).run(nextRevision, nextVersion, next.displayName, next.description, normalizedPartnerName(next.displayName), JSON.stringify(next.avatar),
-        next.identitySource, modelChainJson(next.capabilities.modelChain), taskModelJson(next.taskModelOverride), next.capabilities.permissionMode,
+        next.identitySource, next.gender, Number(next.allowSchedulerFollow), modelChainJson(next.capabilities.modelChain), taskModelJson(next.taskModelOverride), next.capabilities.permissionMode,
         next.capabilities.planMode ? 1 : 0, next.capabilities.inputHandoff === false ? 0 : 1, next.usesDirectoryDefaults ? 1 : 0,
         at, current.id, Number(current.revision));
       if (Number(result.changes) !== 1) throw changed(current.id);
@@ -1299,8 +1305,7 @@ export class PartnerStore {
           AND NOT EXISTS (SELECT 1 FROM partners WHERE json_extract(avatar_json, '$.sha256') = ?)`)
           .run(current.avatar.sha256, current.avatar.sha256);
       }
-      this.#insertVersion(current.id, nextVersion, next.identitySource, next.capabilities,
-        next.usesDirectoryDefaults, at, next.taskModelOverride);
+      this.#insertVersion(current.id);
       this.#bumpDirectory(at);
       return this.getPartner(current.id);
     });
@@ -1555,7 +1560,7 @@ export class PartnerStore {
       if (Number(updated.changes) !== 1) throw changed(current.id);
       this.#database.prepare(`INSERT INTO partner_session_links(session_id, partner_id, role, profile_version, parent_session_id, delegation_id, created_at)
         VALUES (?, ?, 'canonical', ?, NULL, NULL, ?)`).run(sessionId, current.id, version, at);
-      this.#insertVersion(current.id, version, current.identitySource, capabilities, false, at);
+      this.#insertVersion(current.id);
       this.#bumpDirectory(at); return this.getPartner(current.id);
     });
   }
@@ -1594,6 +1599,7 @@ export class PartnerStore {
       partnerId: stringValue(row["partner_id"], "Partner version owner"),
       version: safeInteger(row["version"], "Partner profile version"),
       identitySource: identityValue(row["identity_source"]),
+      ...profilePreferencesFromRow(row),
       capabilities: capabilitiesFromRow(row),
       ...taskModelFromRow(row),
       usesDirectoryDefaults: booleanInteger(row["uses_directory_defaults"], "Partner version default inheritance"),
@@ -2136,6 +2142,7 @@ export class PartnerStore {
         description: descriptionValue(row["description"]),
         avatar: avatarRecord(JSON.parse(stringValue(row["avatar_json"], "Partner avatar"))),
         identitySource: identityValue(row["identity_source"]),
+        ...profilePreferencesFromRow(row),
         templateId: templateId(row["template_id"]),
         lifecycle,
         ...(pause === undefined ? {} : { pauseCleanupPending: pause.phase !== "paused" }),
@@ -2156,22 +2163,16 @@ export class PartnerStore {
     }
   }
 
-  #insertVersion(
-    partnerId: string,
-    version: number,
-    identitySource: string,
-    capabilities: PartnerCapabilitiesRecord,
-    usesDirectoryDefaults: boolean,
-    at: number,
-    taskModelOverride?: PartnerModelRouteRecord
-  ): void {
-    this.#database.prepare(`
+  #insertVersion(partnerId: string): void {
+    const inserted = this.#database.prepare(`
       INSERT INTO partner_profile_versions(
-        partner_id, version, identity_source, model_chain_json, task_model_json, permission_mode, plan_mode, input_handoff,
-        uses_directory_defaults, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(partnerId, version, identitySource, modelChainJson(capabilities.modelChain), taskModelJson(taskModelOverride),
-      capabilities.permissionMode, capabilities.planMode ? 1 : 0, capabilities.inputHandoff === false ? 0 : 1, usesDirectoryDefaults ? 1 : 0, at);
+        partner_id, version, identity_source, gender, allow_scheduler_follow, model_chain_json, task_model_json,
+        permission_mode, plan_mode, input_handoff, uses_directory_defaults, created_at
+      ) SELECT id, profile_version, identity_source, gender, allow_scheduler_follow, model_chain_json, task_model_json,
+        permission_mode, plan_mode, input_handoff, uses_directory_defaults, updated_at
+      FROM partners WHERE id = ?
+    `).run(partnerId);
+    if (Number(inserted.changes) !== 1) throw changed(partnerId);
   }
 
   #bumpDirectory(at: number): void {
@@ -2499,7 +2500,7 @@ function creationRequestId(value: unknown): string {
   return value;
 }
 
-type NormalizedPartnerDraft = Omit<PartnerDraft, "avatar" | "description"> & { readonly description: string; readonly avatar: PartnerAvatarRecord; readonly taskModelOverride?: PartnerModelRouteRecord };
+type NormalizedPartnerDraft = Omit<PartnerDraft, "avatar" | "description"> & Required<Pick<PartnerDraft, "gender" | "allowSchedulerFollow">> & { readonly description: string; readonly avatar: PartnerAvatarRecord; readonly taskModelOverride?: PartnerModelRouteRecord };
 
 function creationFingerprint(input: CreatePartnerInput, draft: NormalizedPartnerDraft): string {
   const revision = revisionNumber(input.expectedDirectoryRevision, "Partner directory revision");
@@ -2511,6 +2512,8 @@ function creationFingerprint(input: CreatePartnerInput, draft: NormalizedPartner
     description: draft.description,
     avatar: draft.avatar,
     identitySource: draft.identitySource,
+    gender: draft.gender,
+    allowSchedulerFollow: draft.allowSchedulerFollow,
     templateId: draft.templateId,
     usesDirectoryDefaults: draft.usesDirectoryDefaults,
     capabilities: draft.usesDirectoryDefaults ? null : {
@@ -2522,13 +2525,27 @@ function creationFingerprint(input: CreatePartnerInput, draft: NormalizedPartner
   })).digest("hex");
 }
 
-function partnerDraft(input: Omit<NormalizedPartnerDraft, "description"> & { readonly description?: string }, allowUnconfiguredModel = false): NormalizedPartnerDraft {
+function profilePreferencesFromRow(row: Row) {
+  const gender = row["gender"];
+  if (gender !== "neutral" && gender !== "female" && gender !== "male") throw unavailable("Invalid Partner gender.");
+  return { gender, allowSchedulerFollow: booleanInteger(row["allow_scheduler_follow"], "Partner scheduler follow") } as const;
+}
+
+function partnerDraft(input: Omit<PartnerDraft, "avatar"> & { readonly avatar: PartnerAvatarRecord; readonly taskModelOverride?: PartnerModelRouteRecord }, allowUnconfiguredModel = false): NormalizedPartnerDraft {
   if (typeof input.usesDirectoryDefaults !== "boolean") {
     throw new PartnerStoreError("PARTNER_INVALID", "Partner default inheritance must be boolean.");
+  }
+  if (input.gender !== undefined && input.gender !== "neutral" && input.gender !== "female" && input.gender !== "male") {
+    throw new PartnerStoreError("PARTNER_INVALID", "Invalid Partner gender.");
+  }
+  if (input.allowSchedulerFollow !== undefined && typeof input.allowSchedulerFollow !== "boolean") {
+    throw new PartnerStoreError("PARTNER_INVALID", "The scheduler follow preference must be boolean.");
   }
   return {
     displayName: displayName(input.displayName),
     description: descriptionValue(input.description ?? ""),
+    gender: input.gender ?? "neutral",
+    allowSchedulerFollow: input.allowSchedulerFollow ?? false,
     avatar: avatarRecord(input.avatar),
     identitySource: identityValue(input.identitySource),
     templateId: templateId(input.templateId),
@@ -2657,6 +2674,7 @@ function sameProfileContent(current: PartnerProfileRecord, next: NormalizedPartn
     && current.description === next.description
     && JSON.stringify(current.avatar) === JSON.stringify(next.avatar)
     && current.identitySource === next.identitySource
+    && current.gender === next.gender && current.allowSchedulerFollow === next.allowSchedulerFollow
     && current.templateId === next.templateId
     && current.usesDirectoryDefaults === next.usesDirectoryDefaults
     && taskModelJson(current.taskModelOverride) === taskModelJson(next.taskModelOverride)

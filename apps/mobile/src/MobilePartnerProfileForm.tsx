@@ -31,7 +31,7 @@ export function MobilePartnerProfileForm({ fields: snapshot, original, draft, di
       backgroundColor: selected ? colors.brandBackground : colors.surface }, disabled && styles.disabled]}>
     <Text style={[styles.body, { color: colors.ink }]}>{label}</Text>
   </Pressable>;
-  const caption = (key: "name" | "avatar" | "description" | "identity" | "models" | "permission" | "effort") => <Text
+  const caption = (key: "name" | "avatar" | "description" | "identity" | "models" | "permission" | "effort" | "gender") => <Text
     style={[styles.label, { color: colors.ink }]}>{mobileMessage(locale, `partnerProfile.${key}`)}</Text>;
   const effective = draft?.usesDirectoryDefaults ? snapshot?.options.defaultCapabilities : draft?.capabilities;
   const modelLabel = (model: MobilePartnerDraftFields["models"][number]): string =>
@@ -173,6 +173,19 @@ export function MobilePartnerProfileForm({ fields: snapshot, original, draft, di
                 disabled={!capabilitiesEditable} onValueChange={inputHandoff => change({ ...draft, capabilities: { ...draft.capabilities, inputHandoff } })} />
             </View>
             <Text style={[styles.body, { color: colors.muted }]}>{mobileMessage(locale, "partnerProfile.inputHandoffHint")}</Text>
+            {caption("gender")}
+            <View style={styles.choices}>
+              {(["neutral", "female", "male"] as const).map(gender => <View key={gender}>
+                {action(mobileMessage(locale, `partnerProfile.gender.${gender}`), () => change({ ...draft, gender }),
+                  !editable, (draft.gender ?? "neutral") === gender)}
+              </View>)}
+            </View>
+            <View style={styles.toggle}>
+              <Text style={[styles.body, styles.grow, { color: colors.ink }]}>{mobileMessage(locale, "partnerProfile.schedulerFollow")}</Text>
+              <Switch accessibilityLabel={mobileMessage(locale, "partnerProfile.schedulerFollow")} value={draft.allowSchedulerFollow ?? false}
+                disabled={!editable} onValueChange={allowSchedulerFollow => change({ ...draft, allowSchedulerFollow })} />
+            </View>
+            <Text style={[styles.body, { color: colors.muted }]}>{mobileMessage(locale, "partnerProfile.schedulerFollowHint")}</Text>
   </>;
 }
 

@@ -2,6 +2,7 @@ import { create } from "@bufbuild/protobuf";
 import { createHash, webcrypto } from "node:crypto";
 import { Code, ConnectError, type Transport } from "@connectrpc/connect";
 import {
+  PartnerGender,
   PartnerDelegationStatus,
   PartnerInitializationState,
   PartnerInvitationStage,
@@ -131,13 +132,14 @@ describe("Partner gateway", () => {
     const gateway = connectedGateway(partnerTransport(method => {
       const result = partnerResponse(method);
       return ["getPartner", "createPartner", "updatePartner"].includes(method)
-        ? { ...result, partner: { ...profile(), capabilities: { ...capabilities(), inputHandoff } } } : result;
+        ? { ...result, partner: { ...profile(), gender: PartnerGender.FEMALE, allowSchedulerFollow: false, capabilities: { ...capabilities(), inputHandoff } } } : result;
     }, requests));
     await gateway.connect(); expect((await gateway.getPartner("partner-one")).capabilities.inputHandoff).toBe(true);
     inputHandoff = false;
     expect((await gateway.getPartner("partner-one")).capabilities.inputHandoff).toBe(false);
-    await gateway.updatePartner("partner-one", 8n, { inputHandoff: false });
-    expect(requests.find(request => request.method === "updatePartner")?.input.patch).toMatchObject({ inputHandoff: false });
+    expect(await gateway.getPartner("partner-one")).toMatchObject({ gender: "female", allowSchedulerFollow: false });
+    await gateway.updatePartner("partner-one", 8n, { inputHandoff: false, gender: "neutral", allowSchedulerFollow: true });
+    expect(requests.find(request => request.method === "updatePartner")?.input.patch).toMatchObject({ inputHandoff: false, gender: PartnerGender.NEUTRAL, allowSchedulerFollow: true });
     await gateway.updatePartnerDefaults(4n, { ...capabilities(), permissionMode: "ask", inputHandoff: false });
     expect(requests.find(request => request.method === "updatePartnerDefaults")?.input.capabilities.inputHandoff).toBe(false);
     gateway.disconnect();

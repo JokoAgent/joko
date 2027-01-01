@@ -16,6 +16,27 @@ afterEach(async () => {
 });
 
 describe("PartnerStore", () => {
+  it("persists Partner address and scheduler follow choices in the original profile versions", async () => {
+    const f = await fileStore();
+    const input = { expectedDirectoryRevision: 1n, ...draft("Owner"), gender: "female" as const, allowSchedulerFollow: true };
+    const first = f.store.createPartner(input);
+    expect(f.store.createPartner(input)).toEqual(first);
+    expectStoreError(() => f.store.createPartner({ ...input, gender: "male" }), "PARTNER_CREATION_CONFLICT");
+    expectStoreError(() => f.store.createPartner({ ...input, allowSchedulerFollow: false }), "PARTNER_CREATION_CONFLICT");
+    expectStoreError(() => f.store.updatePartner(first.id, first.revision, { gender: "other" as "male" }), "PARTNER_INVALID");
+    const updated = f.store.updatePartner(first.id, first.revision, { gender: "neutral", allowSchedulerFollow: false });
+    expect(updated).toMatchObject({ gender: "neutral", allowSchedulerFollow: false, capabilities: first.capabilities });
+    expect(f.store.updatePartner(updated.id, updated.revision, { allowSchedulerFollow: false })).toEqual(updated);
+    f.store.close();
+    const reopened = new PartnerStore(f.path);
+    cleanups.push(async () => reopened.close());
+    expect(reopened.getPartner(first.id)).toEqual(updated);
+    expect(reopened.listProfileVersions(first.id)).toMatchObject([
+      { version: 2, gender: "neutral", allowSchedulerFollow: false },
+      { version: 1, gender: "female", allowSchedulerFollow: true }
+    ]);
+  });
+
   it("persists a model-only directory change and a return to the application picker without overwriting separate follower modes", async () => {
     const f = await fileStore();
     const directory = { ...capabilities(), permissionMode: "bypassPermissions" as const, planMode: true, inputHandoff: false };

@@ -83,6 +83,7 @@ import type {
 } from "../model.js";
 import { NativeArtifactFileActionsMenu } from "./NativeFileCopyMenu.js";
 import { formatPartnerDuration, partnerDelegationActive } from "./PartnerDelegationInlineCard.js";
+import { partnerProfilePreferences, type PartnerProfilePreferences } from "@joko/contracts";
 import { Button, CheckboxControl, IconButton, Modal, Pill, SelectControl, Spinner, cx, formatBytes } from "./ui.js";
 import type { Translator } from "./types.js";
 import { PartnerSkillTransferReview } from "./PartnerSkillTransferReview.js";
@@ -99,7 +100,7 @@ interface PartnerCatalogState {
   readonly pendingRestarts?: readonly import("@joko/contracts").PartnerRestartView[];
 }
 
-interface PartnerEditorDraft {
+interface PartnerEditorDraft extends PartnerProfilePreferences {
   readonly displayName: string;
   readonly description: string;
   readonly avatar: PartnerAvatarDraft;
@@ -530,7 +531,7 @@ function PartnerTransferDialog({ selection, partners, directory, controller, sna
   controller: AppController; snapshot: AppSnapshot; ownerKey: string; t: Translator;
   onClose(): void; onSaved(result: PartnerMutationView): void;
 }) {
-  const [profile, setProfile] = useState<Pick<PartnerDraftView, "avatar" | "description" | "identitySource" | "templateId">>();
+  const [profile, setProfile] = useState<Pick<PartnerDraftView, "avatar" | "description" | "identitySource" | "templateId" | "gender">>();
   const [target, setTarget] = useState<PartnerProfileView>();
   const [draft, setDraft] = useState<PartnerDraftView>();
   const [saved, setSaved] = useState<PartnerProfileView>();
@@ -556,7 +557,8 @@ function PartnerTransferDialog({ selection, partners, directory, controller, sna
       const row = await original(request.signal);
       const avatar = await copyAvatar(row, (id, revision, image) => current.current.readSourcePartnerAvatar!(
         selection.sourceKey, id, revision, image, request.signal), request.signal);
-      if (!request.signal.aborted) setProfile({ avatar, identitySource: row.identitySource, description: row.description, templateId: row.templateId });
+      if (!request.signal.aborted) setProfile({ avatar, identitySource: row.identitySource, description: row.description, templateId: row.templateId,
+        ...(row.gender && row.gender !== "neutral" && { gender: row.gender }) });
     };
     void prepare().catch(() => { if (!request.signal.aborted) setFailed(true); });
     return () => request.abort();
@@ -583,10 +585,11 @@ function PartnerTransferDialog({ selection, partners, directory, controller, sna
       app.assertPartnerTransfer!(selection, signal);
       dispatched = true;
       const result = await app.updatePartner(target.id, target.revision, { identitySource: profile.identitySource,
-        description: profile.description, avatar: profile.avatar }, signal);
+        description: profile.description, avatar: profile.avatar, ...(profile.gender && { gender: profile.gender }) }, signal);
       signal.throwIfAborted();
       if (result.partner.id !== prior.id || result.partner.homeTargetId !== prior.homeTargetId || result.partner.displayName !== prior.displayName
         || result.partner.revision < prior.revision || result.partner.identitySource !== profile.identitySource
+        || result.partner.gender !== (profile.gender ?? prior.gender)
         || (typeof source.avatar === "string" ? result.partner.avatar !== source.avatar
           : typeof result.partner.avatar === "string" || result.partner.avatar.sha256 !== source.avatar.sha256)
         || result.partner.description !== profile.description) throw new Error("Unconfirmed Partner settings.");
@@ -623,7 +626,9 @@ function PartnerTransferDialog({ selection, partners, directory, controller, sna
           <Button disabled={busy} onClick={() => controller.navigate({ kind: "partners", partnerId: saved.id }, { replace: true })}>{t("common.edit")}</Button></>
         : !profile ? <Spinner /> : <>
           <p>{t("partners.transferScope")}</p>
-          <details><summary>{t("partners.identity")}</summary><p>{profile.description}</p><pre>{profile.identitySource}</pre></details>
+          <details><summary>{t("partners.identity")}</summary><p>{profile.description}</p>
+            {profile.gender && <p>{t("partners.gender")} · {t(`partners.gender.${profile.gender}`)}</p>}
+            <pre>{profile.identitySource}</pre></details>
           <Button disabled={busy} onClick={() => {
             try {
               const displayName = partners.some(p => p.displayName.trim().toLowerCase() === selection.name.trim().toLowerCase())
@@ -664,7 +669,7 @@ function PartnerCopyDialog({ source, partners, directory, controller, snapshot, 
       const { source: row, partners: rows, controller: app } = original.current;
       const displayName = partnerCopyName(row.displayName, rows);
       const avatar = await copyAvatar(row, app.readPartnerAvatar, abort.signal);
-      if (!abort.signal.aborted) setDraft({ displayName, avatar, description: row.description, templateId: row.templateId,
+      if (!abort.signal.aborted) setDraft({ displayName, avatar, ...partnerProfilePreferences(row), description: row.description, templateId: row.templateId,
         identitySource: row.identitySource, usesDirectoryDefaults: row.usesDirectoryDefaults,
         ...(!row.usesDirectoryDefaults && { capabilities: row.capabilities }) });
     };
@@ -916,12 +921,36 @@ function PartnerInviteDialog({ open, copy, validateTransfer, nearby, directory, 
       <label className="field"><span>{t("partners.identity")}</span><textarea required disabled={locked} rows={8} maxLength={8_000} value={draft.identitySource} onChange={(event) => setDraft((current) => ({ ...current, identitySource: event.target.value }))} /><small>{t("partners.identityHelp")}</small></label>
       {formDirectory.defaultCapabilities !== undefined && <label className="check-row"><CheckboxControl disabled={locked} checked={draft.usesDirectoryDefaults} onChange={(event) => setDraft((current) => ({ ...current, usesDirectoryDefaults: event.target.checked, capabilities: event.target.checked ? undefined : current.capabilities ?? formDirectory.defaultCapabilities }))} /><span><strong>{t("partners.useDefaults")}</strong><small>{t("partners.useDefaultsHelp")}</small></span></label>}
       {!draft.usesDirectoryDefaults && draft.capabilities !== undefined && <CapabilitiesEditor controller={controller} value={draft.capabilities} snapshot={snapshot} disabled={locked} t={t} onChange={(capabilities) => setDraft((current) => ({ ...current, capabilities }))} />}
+      <ProfilePreferencesFields value={draft} t={t} disabled={locked} onChange={patch => setDraft(current => ({ ...current, ...patch }))} />
       {receipts.length > 0 && <p role="status">{t(resolution === "absent" ? "partners.creationAbsent" : resolution === "retired" ? "partners.creationRetired" : "partners.creationUnknown")}</p>}
       {!modelsAvailable && receipts.length === 0 && <p role="status">{t("partners.error.modelUnavailable")}</p>}
       {error !== undefined && <p className="partner-editor__error" role="alert">{error}</p>}
       <div className="modal__actions"><Button onClick={onClose} disabled={submitting || avatarPreparing}>{t(receipts.length > 0 ? "common.close" : "common.cancel")}</Button>{receipts.length > 0 ? <Button tone="primary" disabled={submitting} onClick={() => void (resolution === undefined ? recover() : newIntent())}>{submitting ? t("common.working") : t(resolution === undefined ? "partners.creationCheck" : "partners.creationNewIntent")}</Button> : <Button type="submit" tone="primary" disabled={!valid || locked || avatarPreparing}>{submitting ? t("partners.preparing") : t("partners.invite")}</Button>}</div>
     </form>
   </Modal>;
+}
+
+function ProfilePreferencesFields({ value, t, disabled, onChange }: {
+  readonly value: PartnerProfilePreferences;
+  readonly t: Translator;
+  readonly disabled: boolean;
+  readonly onChange: (patch: PartnerProfilePreferences) => void;
+}): JSX.Element {
+  return <>
+    <label className="field"><span>{t("partners.gender")}</span>
+      <SelectControl value={value.gender ?? "neutral"} disabled={disabled} onChange={event => {
+        const gender = event.target.value;
+        if (gender === "neutral" || gender === "female" || gender === "male") onChange({ gender });
+      }}>
+        {(["neutral", "female", "male"] as const).map(gender =>
+          <option key={gender} value={gender}>{t(`partners.gender.${gender}`)}</option>)}
+      </SelectControl>
+    </label>
+    <label className="check-row"><CheckboxControl checked={value.allowSchedulerFollow ?? false} disabled={disabled}
+      onChange={event => onChange({ allowSchedulerFollow: event.target.checked })} />
+      <span><strong>{t("partners.schedulerFollow")}</strong><small>{t("partners.schedulerFollow.hint")}</small></span>
+    </label>
+  </>;
 }
 
 function PartnerDefaultsDialog({ open, directory, snapshot, controller, ownerKey, t, onClose, onSaved }: {
@@ -1192,6 +1221,7 @@ export function PartnerSettingsDialog({ partner, partners, directory, snapshot, 
           const { taskModelOverride: _previous, ...rest } = current;
           return taskModelOverride === undefined ? rest : { ...rest, taskModelOverride };
         })} />
+      <ProfilePreferencesFields value={draft} t={t} disabled={saving || conflict} onChange={patch => setDraft(current => ({ ...current, ...patch }))} />
       <div className="partner-editor__footer"><span>{t("partners.updatedAt", { time: new Date(baseline.updatedAt).toLocaleString() })}</span>{baseline.canonicalSessionId !== undefined && <Button onClick={() => controller.navigate({ kind: "session", sessionId: baseline.canonicalSessionId })}><MessageSquare aria-hidden="true" />{t("partners.openTask")}</Button>}</div>
       </fieldset></div> : <div id={`${tabsId}-activity-panel`} role="tabpanel" aria-labelledby={`${tabsId}-activity-tab`}><PartnerActivityPanel key={initialPrivateThreadId ?? "activity"} partner={partner} partners={partners} controller={controller} ownerKey={ownerKey} t={t} initialThreadId={initialPrivateThreadId} onPartnerUpdated={onActivityUpdated} /></div>}
     </div>
@@ -1766,6 +1796,7 @@ function validPartnerDraft(draft: PartnerDraftView): boolean {
 
 function editorDraft(partner: PartnerProfileView): PartnerEditorDraft {
   return {
+    ...partnerProfilePreferences(partner),
     displayName: partner.displayName,
     description: partner.description,
     avatar: partner.avatar,
@@ -1788,6 +1819,7 @@ function validEditorDraft(draft: PartnerEditorDraft, directory: PartnerDirectory
 
 function editorPatch(draft: PartnerEditorDraft): PartnerPatchView {
   return {
+    ...partnerProfilePreferences(draft),
     displayName: draft.displayName,
     description: draft.description,
     ...(partnerAvatarInput(draft.avatar) ? { avatar: draft.avatar } : {}),

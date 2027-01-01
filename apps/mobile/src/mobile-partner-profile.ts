@@ -1,4 +1,4 @@
-import { partnerAvatarAvailable, type PartnerDirectory, type UpdatePartnerResponse } from "@joko/contracts";
+import { partnerAvatarAvailable, partnerProfilePreferences, type PartnerProfilePreferences, type PartnerDirectory, type UpdatePartnerResponse } from "@joko/contracts";
 import { mobilePartnerPhotoValid, type MobilePartnerAvatarDraft } from "./mobile-partner-avatar";
 import { projectMobilePartnerCapabilities, projectMobilePartnerProfile,
   type MobilePartnerCapabilities, type MobilePartnerDirectoryProfile, type MobilePartnerModelRoute } from "./mobile-partner-directory";
@@ -10,7 +10,7 @@ export interface MobilePartnerProfileOptions {
   readonly revision: bigint;
   readonly defaultCapabilities?: MobilePartnerCapabilities;
 }
-export interface MobilePartnerProfileDraft {
+export interface MobilePartnerProfileDraft extends PartnerProfilePreferences {
   readonly displayName: string;
   readonly description: string;
   readonly avatar: MobilePartnerAvatarDraft;
@@ -70,7 +70,7 @@ export function projectMobilePartnerProfileOptions(value: PartnerDirectory | und
 }
 
 export function mobilePartnerProfileDraft(partner: MobilePartnerDirectoryProfile): MobilePartnerProfileDraft {
-  return { displayName: partner.displayName, description: partner.description, avatar: partner.avatar, identitySource: partner.identitySource,
+  return { ...partnerProfilePreferences(partner), displayName: partner.displayName, description: partner.description, avatar: partner.avatar, identitySource: partner.identitySource,
     capabilities: { ...partner.capabilities, inputHandoff: partner.capabilities.inputHandoff ?? true }, usesDirectoryDefaults: partner.usesDirectoryDefaults,
     ...(partner.taskModelOverride === undefined ? {} : { taskModelOverride: partner.taskModelOverride }) };
 }

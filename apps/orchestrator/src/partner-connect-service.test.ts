@@ -420,6 +420,27 @@ describe("PartnerService", () => {
     expect((await tools.callTool("get_partner_state", {}, undefined, { ...caller, sessionId: other.canonicalSessionId! })).isError).toBe(true);
   });
 
+  it("round-trips Partner address and scheduler follow without changing the model or authorizing a schedule", async () => {
+    const f = await createFixture(), profile = await f.manager.createPartner(partnerInput(f.partnerStore, "Settings"));
+    const service = createPartnerConnectService(f.manager, () => ({ connectionId: "connection-1" }));
+    const apply = (value: bigint, gender: contract.PartnerGender, allowSchedulerFollow: boolean) =>
+      service.updatePartner(create(contract.UpdatePartnerRequestSchema, { partnerId: profile.id,
+        expectedRevision: revision(value), patch: { gender, allowSchedulerFollow } }), context());
+    await expect(apply(profile.revision, contract.PartnerGender.UNSPECIFIED, true)).rejects.toMatchObject({ code: Code.InvalidArgument });
+    const first = await apply(profile.revision, contract.PartnerGender.MALE, true);
+    expect(first.partner).toMatchObject({ gender: contract.PartnerGender.MALE, allowSchedulerFollow: true, identitySource: profile.identitySource });
+    const firstRevision = first.partner?.revision?.value;
+    if (firstRevision === undefined) throw new Error("Missing Partner profile revision.");
+    expect(firstRevision).toBeGreaterThan(profile.revision);
+    const latest = await apply(firstRevision, contract.PartnerGender.NEUTRAL, false);
+    expect(latest.partner).toMatchObject({ gender: contract.PartnerGender.NEUTRAL, allowSchedulerFollow: false });
+    const result = await service.getPartner(create(contract.GetPartnerRequestSchema, { partnerId: profile.id }), context());
+    expect(result.partner?.capabilities).toEqual(first.partner?.capabilities);
+    expect(result.partner?.allowSchedulerFollow).toBe(false);
+    expect(f.partnerStore.getPartner(profile.id).capabilities).toEqual(profile.capabilities);
+    expect(f.operationalStore.listSchedules({})).toHaveLength(0);
+  });
+
   it("round-trips an introduction through authenticated generated profile patches with stale protection", async () => {
     const f = await createFixture(), profile = await f.manager.createPartner(partnerInput(f.partnerStore, "Wire introduction"));
     const service = createPartnerConnectService(f.manager, () => ({ connectionId: "connection-1" }));

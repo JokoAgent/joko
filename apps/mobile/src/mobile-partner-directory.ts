@@ -1,5 +1,5 @@
 import { projectMobilePartnerAvatar, type MobilePartnerAvatarValue } from "./mobile-partner-avatar";
-import { projectPartnerDeletion } from "@joko/contracts";
+import { projectPartnerDeletion, readPartnerProfilePreferences, type PartnerProfilePreferences } from "@joko/contracts";
 import { decodeModelSpeed } from "@joko/contracts";
 import { projectPartnerRestart } from "@joko/contracts";
 import {
@@ -55,7 +55,7 @@ export interface MobilePartnerActivity {
   readonly workingStatus?: SessionWorkingStatus;
 }
 
-export interface MobilePartnerDirectoryProfile {
+export interface MobilePartnerDirectoryProfile extends PartnerProfilePreferences {
   readonly partnerId: string;
   readonly revision: bigint;
   readonly profileVersion: bigint;
@@ -241,6 +241,7 @@ export function projectMobilePartnerProfile(value: PartnerProfile): MobilePartne
     displayName: label(value.displayName, 200, "Partner name"),
     description: introduction(value.description),
     avatar: projectMobilePartnerAvatar(value.avatar),
+    ...readPartnerProfilePreferences(value),
     identitySource: text(value.identitySource, 8_000, "Partner identity"),
     templateId: id(value.templateId, "Partner template ID"),
     lifecycle,

@@ -106,6 +106,7 @@ import { projectPartnerLearningFeedback } from "@joko/contracts";
 import { createPartnerConnectionsApi, createPartnerSkillsApi } from "@joko/contracts";
 import { base64Encode } from "@bufbuild/protobuf/wire";
 import { protoPartnerAvatar } from "@joko/contracts";
+import { encodePartnerProfilePreferences, readPartnerProfilePreferences } from "@joko/contracts";
 import { mapPartnerAvatar, type PartnerAvatarImageView } from "./partner-avatar.js";
 import { mapPartnerWorkingStatus } from "./partner-working-status.js";
 import { partnerPrivateSentReceipt } from "./partner-private-sent.js";
@@ -11954,6 +11955,7 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
         description: draft.description ?? "",
         avatar: protoPartnerAvatar(draft.avatar),
         identitySource: draft.identitySource,
+        ...encodePartnerProfilePreferences(draft),
         templateId: draft.templateId,
         ...(draft.capabilities === undefined ? {} : { capabilities: protoPartnerCapabilities(draft.capabilities) }),
         usesDirectoryDefaults: draft.usesDirectoryDefaults
@@ -27049,6 +27051,7 @@ function protoPartnerPatch(value: PartnerPatchView) {
     ...(value.displayName === undefined ? {} : { displayName: value.displayName }),
     ...(value.description === undefined ? {} : { description: value.description }),
     ...(value.avatar === undefined ? {} : { avatar: protoPartnerAvatar(value.avatar) }),
+    ...encodePartnerProfilePreferences(value),
     ...(value.identitySource === undefined ? {} : { identitySource: value.identitySource }),
     ...(value.modelChain === undefined ? {} : { modelChain: { routes: value.modelChain.map(protoPartnerRoute) } }),
     ...(value.permissionMode === undefined ? {} : { permissionMode: protoPartnerPermission(value.permissionMode) }),
@@ -27138,6 +27141,7 @@ function mapPartnerProfile(value: ProtoPartnerProfile | undefined): PartnerProfi
     displayName: value.displayName,
     description: value.description,
     avatar: mapPartnerAvatar(value.avatar),
+    ...readPartnerProfilePreferences(value),
     identitySource: value.identitySource,
     templateId: value.templateId,
     lifecycle,

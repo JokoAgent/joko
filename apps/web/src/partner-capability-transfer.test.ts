@@ -36,6 +36,22 @@ const fixture = (row: PartnerProfileView) => {
   return { api, connections, read, prefs, preferences, save, savePreferences, updatePartner,
     inspect: () => readTransferCapabilities(api, row, "here", signal) };
 };
+it("copies a reviewed scheduler follow preference without leaving inherited model or permission settings", async () => {
+  const a = fixture({ ...profile, homeTargetId: "original", allowSchedulerFollow: true }), b = fixture(profile);
+  const review = reviewTransferCapabilities(await a.inspect(), await b.inspect());
+  expect(review).toMatchObject({ follow: true, handoff: false, memory: false, changes: [] });
+  b.updatePartner.mockResolvedValueOnce({ partner: { ...profile, revision: 4n, allowSchedulerFollow: true,
+    capabilities: { ...profile.capabilities, inputHandoff: true } } });
+  const result = await applyTransferCapabilities(b.api, profile, "here", review, a.inspect, signal, vi.fn());
+  expect(result?.partner.usesDirectoryDefaults).toBe(true);
+  expect(b.updatePartner).toHaveBeenCalledExactlyOnceWith(profile.id, 3n, { allowSchedulerFollow: true }, signal);
+  expect(b.save).not.toHaveBeenCalled();
+  expect(b.savePreferences).not.toHaveBeenCalled();
+  await expect(applyTransferCapabilities(b.api, profile, "here", review,
+    async () => ({ ...await a.inspect(), allowSchedulerFollow: false }), signal, vi.fn())).rejects.toThrow("reviewed settings changed");
+  expect(b.updatePartner).toHaveBeenCalledTimes(1);
+});
+
 it("copies only destination references by kind and id and never forwards memory text, credentials, models or permissions", async () => {
   const a = fixture(source), b = fixture(profile);
   const original = await a.inspect();

@@ -102,7 +102,12 @@ export interface PartnerDirectoryState {
   readonly updatedAt: number;
 }
 
-export interface PartnerProfileRecord {
+interface PartnerProfilePreferences {
+  readonly gender?: "female" | "male" | "neutral";
+  readonly allowSchedulerFollow?: boolean;
+}
+
+export interface PartnerProfileRecord extends PartnerProfilePreferences {
   readonly id: string;
   readonly revision: bigint;
   readonly profileVersion: number;
@@ -127,7 +132,7 @@ export interface PartnerProfileRecord {
   readonly taskModelOverride?: PartnerModelRouteRecord;
 }
 
-export interface PartnerProfileVersionRecord {
+export interface PartnerProfileVersionRecord extends PartnerProfilePreferences {
   readonly partnerId: string;
   readonly version: number;
   readonly identitySource: string;
@@ -226,7 +231,7 @@ export interface PartnerDelegationRecord {
   readonly completedAt?: number;
 }
 
-export interface PartnerDraft {
+export interface PartnerDraft extends PartnerProfilePreferences {
   readonly displayName: string;
   readonly description?: string;
   readonly avatar: PartnerAvatarInput;
@@ -236,7 +241,7 @@ export interface PartnerDraft {
   readonly usesDirectoryDefaults: boolean;
 }
 
-export interface PartnerPatch {
+export interface PartnerPatch extends PartnerProfilePreferences {
   readonly displayName?: string;
   readonly description?: string;
   readonly avatar?: PartnerAvatarInput;
