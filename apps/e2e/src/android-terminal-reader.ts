@@ -62,7 +62,7 @@ export async function readDeviceTerminal(
 // random reply and command inside the process that owns the test fixture.
 function terminalDiagnostics(report: string): string {
   const fields = report.matchAll(
-    /^INSTRUMENTATION_RESULT: (originalDevice|originalTerminal|buttons|fields|completeTree|nodeCount|terminalScreens|controls|documents|outputs|surfaces|visibleRows|webView|webChildren|documentDepth|documentChildren|documentFocused|focused|outputFocused|afterSend|announced)=(true|false|\d{1,5}|open|input|send)\r?$/gmu);
+    /^INSTRUMENTATION_RESULT: (originalDevice|originalTerminal|buttons|fields|completeTree|nodeCount|terminalScreens|controls|documents|outputs|surfaces|visibleRows|initialRows|stableOutput|webView|webChildren|documentPath|documentDepth|documentChildren|documentFocused|focused|outputFocused|afterSend|announced)=(true|false|\d{1,5}|open|input|send)\r?$/gmu);
   return Array.from(fields, field => field[1] + "=" + field[2]).join(", ");
 }
 
@@ -71,6 +71,9 @@ export function confirmDeviceTerminal(report: string, expected: string): void {
   if (!/^INSTRUMENTATION_CODE: -1\r?$/mu.test(report) || rows.length !== 1 || rows[0]![1] !== expected
     || !/^INSTRUMENTATION_RESULT: originalDevice=true\r?$/mu.test(report)
     || !/^INSTRUMENTATION_RESULT: originalTerminal=true\r?$/mu.test(report)
+    || !/^INSTRUMENTATION_RESULT: completeTree=true\r?$/mu.test(report)
+    || !/^INSTRUMENTATION_RESULT: stableOutput=true\r?$/mu.test(report)
+    || !/^INSTRUMENTATION_RESULT: initialRows=[1-9]\d{0,3}\r?$/mu.test(report)
     || !/^INSTRUMENTATION_RESULT: afterSend=true\r?$/mu.test(report)
     || !/^INSTRUMENTATION_RESULT: terminalScreens=1\r?$/mu.test(report)
     || !/^INSTRUMENTATION_RESULT: controls=true\r?$/mu.test(report)

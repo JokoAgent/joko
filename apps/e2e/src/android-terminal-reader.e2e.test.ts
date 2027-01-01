@@ -87,16 +87,16 @@ it("propagates a failed input without replaying or sending on repeated reader up
 
 it("rejects a focused virtual document without the original row and reports only structural evidence", () => {
   const report = ["originalDevice=true", "originalTerminal=true", "terminalScreens=1", "controls=true", "outputs=1", "surfaces=1",
-    "afterSend=true", "webChildren=1", "visibleRows=2", "documentDepth=2", "documentChildren=0", "documentFocused=true",
+    "afterSend=true", "webChildren=1", "visibleRows=2", "documentPath=2", "documentDepth=2", "documentChildren=0", "documentFocused=true",
     "documentChildren=private", "row=private"].map(field => "INSTRUMENTATION_RESULT: " + field).join("\n") + "\nINSTRUMENTATION_CODE: -1";
   expect(() => confirmDeviceTerminal(report, "Original PTY reply abc123def0"))
-    .toThrow(/visibleRows=2, documentDepth=2, documentChildren=0, documentFocused=true$/u);
+    .toThrow(/visibleRows=2, documentPath=2, documentDepth=2, documentChildren=0, documentFocused=true$/u);
 });
 
 it("requires the exact visible reply after Send in the same terminal surface and never prints row contents", () => {
   const expected = "Original PTY reply abc123def0";
   const report = ["originalDevice=true", "originalTerminal=true", "terminalScreens=1", "controls=true", "outputs=1", "surfaces=1",
-    "documents=2", "webChildren=1", "visibleRows=36",
+    "documents=2", "webChildren=1", "completeTree=true", "stableOutput=true", "initialRows=2", "visibleRows=36",
     "afterSend=true", "outputFocused=true", "row=" + expected].map(value => "INSTRUMENTATION_RESULT: " + value).join("\r\n")
     + "\r\nINSTRUMENTATION_CODE: -1\r\n";
   confirmDeviceTerminal(report, expected);
@@ -104,6 +104,8 @@ it("requires the exact visible reply after Send in the same terminal surface and
     report.replace("terminalScreens=1", "terminalScreens=2"), report.replace("terminalScreens=1", "terminalScreens=0"),
     report.replace("outputs=1", "outputs=2"), report.replace("outputs=1", "outputs=0"),
     report.replace("controls=true", "controls=false"), report.replace("surfaces=1", "surfaces=0"),
+    report.replace("completeTree=true", "completeTree=false"), report.replace("stableOutput=true", "stableOutput=false"),
+    report.replace("initialRows=2", "initialRows=0"), report.replace("initialRows=2", "initialRows=private"),
     report.replace("afterSend=true", "afterSend=false"), report.replace("originalTerminal=true", "originalTerminal=false"),
     report.replace("abc123def0", "0123456789"), report.replace("CODE: -1", "CODE: 0"), report + report]) {
     expect(() => confirmDeviceTerminal(bad, expected)).toThrow(/Missing the exact original device PTY row.*visibleRows=36/u);

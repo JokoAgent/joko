@@ -49,6 +49,13 @@ public final class TerminalReader extends Instrumentation {
     private static final class Document {
         final AccessibilityNodeInfo web;
         final ArrayList<AccessibilityNodeInfo> rows = new ArrayList<>();
+        final ArrayList<AccessibilityNodeInfo> path = new ArrayList<>();
+        void rememberChild(AccessibilityNodeInfo parent, AccessibilityNodeInfo child) {
+            // Keep the actual nodes from this traversal. A second getChild()
+            // can already describe a different Chromium accessibility tree.
+            if (path.size() < 8 && parent.getChildCount() == 1
+                    && parent == (path.isEmpty() ? web : path.get(path.size() - 1))) path.add(child);
+        }
         Document(AccessibilityNodeInfo web) { this.web = web; }
     }
 
@@ -73,11 +80,10 @@ public final class TerminalReader extends Instrumentation {
         // in that output frame. Never act on a sibling WebView or an editor.
         AccessibilityNodeInfo surface = selected.web;
         ArrayList<AccessibilityNodeInfo> chain = new ArrayList<>();
-        AccessibilityNodeInfo node = surface;
         Rect bounds = new Rect();
-        while (chain.size() < 8 && node.getChildCount() == 1) {
-            node = node.getChild(0);
-            if (node == null || node.getWindowId() != surface.getWindowId() || node.isPassword()
+        result.putInt("documentPath", selected.path.size());
+        for (AccessibilityNodeInfo node : selected.path) {
+            if (node.getWindowId() != surface.getWindowId() || node.isPassword()
                     || node.isEditable() || !node.isVisibleToUser()
                     || !"app.joko.mobile".equals(String.valueOf(node.getPackageName()))) break;
             node.getBoundsInScreen(bounds);
@@ -121,7 +127,8 @@ public final class TerminalReader extends Instrumentation {
         info.feedbackType |= AccessibilityServiceInfo.FEEDBACK_SPOKEN;
         automation.setServiceInfo(info);
         boolean opened = false, entering = false, sending = false;
-        Rect originalSend = new Rect();
+        Rect originalSend = new Rect(), readyOutput = new Rect(), readyInput = new Rect();
+        int readyWindow = -1;
         int terminalWindow = -1;
         boolean focused = false, outputFocused = false;
         long deadline = SystemClock.elapsedRealtime() + (coldStart ? 45000 : 25000);
@@ -174,7 +181,7 @@ public final class TerminalReader extends Instrumentation {
                                 node.getBoundsInScreen(output);
                             }
                             if (document != null) {
-                                if (sending && !node.isPassword()) document.rows.add(node);
+                                if (opened && !node.isPassword()) document.rows.add(node);
                             } else if (web) {
                                 document = new Document(node);
                                 documents.add(document);
@@ -233,7 +240,10 @@ public final class TerminalReader extends Instrumentation {
                     if (node.getChildCount() > 4096 - pending.size()) truncated = true;
                     for (int i = 0; i < node.getChildCount() && pending.size() < 4096; ++i) {
                         AccessibilityNodeInfo child = node.getChild(i);
-                        if (child != null) pending.add(new Visit(child, document));
+                        if (child != null) {
+                            if (opened && document != null) document.rememberChild(node, child);
+                            pending.add(new Visit(child, document));
+                        }
                     }
                 }
                 boolean completeTree = !truncated && pending.isEmpty();
@@ -272,6 +282,17 @@ public final class TerminalReader extends Instrumentation {
                     if (!opened) result.putBoolean("originalDevice", originalDevice);
                     result.putInt("buttons", buttons);
                     result.putInt("fields", fields);
+                }
+                boolean ready = originalTerminal && webChildren > 0 && !selected.rows.isEmpty();
+                boolean stable = ready && readyWindow == root.getWindowId() && readyOutput.equals(output)
+                        && readyInput.equals(field) && originalSend.equals(button);
+                if (!entering && opened) {
+                    readyWindow = ready ? root.getWindowId() : -1;
+                    readyOutput.set(output);
+                    readyInput.set(field);
+                    originalSend.set(button);
+                    result.putBoolean("stableOutput", stable);
+                    result.putInt("initialRows", selected == null ? 0 : selected.rows.size());
                 }
                 if (originalTerminal) {
                     AccessibilityNodeInfo terminalSurface = selected.web;
@@ -335,12 +356,13 @@ public final class TerminalReader extends Instrumentation {
                         opened = true;
                         announce("open", button);
                     } else if (originalTerminal && webChildren > 0 && !field.isEmpty()) {
-                        if (!entering) {
+                        // Wait for a visible virtual tree and the same output, field
+                        // and Send bounds in two complete reads before keyboard input.
+                        if (!entering && stable) {
                             terminalWindow = root.getWindowId();
                             entering = true;
-                            originalSend.set(button);
                             announce("input", field);
-                        } else if (!sending && matches == 1 && originalSend.equals(button)) {
+                        } else if (entering && !sending && matches == 1 && originalSend.equals(button)) {
                             // Do not hand out coordinates while the keyboard has displaced Send.
                             sending = true;
                             announce("send", button);
