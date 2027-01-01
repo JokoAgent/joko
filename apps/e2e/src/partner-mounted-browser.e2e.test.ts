@@ -14,6 +14,7 @@ import {
   PartnerCapabilitiesSchema,
   PartnerDelegationStatus,
   PartnerDraftSchema,
+  PartnerGender,
   PartnerModelRouteSchema,
   ClaimPartnerNetworkRequestSchema,
   PublishPartnerNetworkActorRequestSchema,
@@ -53,7 +54,7 @@ import {
   type CapturedProviderRequest,
   type RealPiProviderResponder
 } from "./real-pi-fixture.js";
-import { waitFor } from "./fixture.js";
+import { pairMountedNode, waitFor } from "./fixture.js";
 import { verifyBundledPartner } from "./partner-import-product.js";
 import { TELEGRAM_SYSTEM_OWNER_ID, TELEGRAM_SYSTEM_TOKEN, TelegramSystemFixture } from "./telegram-system-fixture.js";
 
@@ -83,6 +84,7 @@ async function captureGlance(page: Page, label: string) {
 
 describe("mounted Partner collaboration product chain", () => {
   let fixture: RealPiSystemFixture | undefined;
+  let pairedSource: RealPiSystemFixture | undefined;
   let browser: Browser | undefined;
   let telegramFixture: TelegramSystemFixture | undefined;
   let restoreNativeRpcObservation: (() => void) | undefined;
@@ -119,6 +121,8 @@ describe("mounted Partner collaboration product chain", () => {
     try { await fixture?.close({ removeRoot: true }); }
     finally {
       fixture = undefined;
+      await pairedSource?.close({ removeRoot: true });
+      pairedSource = undefined;
       await telegramFixture?.close();
       telegramFixture = undefined;
     }
@@ -492,6 +496,107 @@ describe("mounted Partner collaboration product chain", () => {
       } finally { release(); }
     });
   }
+
+  mountedIt("reviews settings between two paired computers and returns to the original partner for deletion", { timeout: 120_000 }, async () => {
+    fixture = await RealPiSystemFixture.start({ webDirectory: requiredEnvironment("JOKO_MOUNTED_WEB_DIR"), enableInternalServer: true });
+    const destination = fixture;
+    const prepareTarget = async () => {
+      const second = await destination.pair("Destination owner");
+      const other = await createPartner(destination, second, "Morgan", "mint-crane");
+      return { second, other };
+    };
+    const prepareSource = async () => {
+      pairedSource = await RealPiSystemFixture.start({ corsOrigins: [destination.baseUrl], enableInternalServer: true });
+      const first = await pairedSource.pair("Source owner");
+      const original = await createPartner(pairedSource, first, "Aster", "mint-crane");
+      return { source: pairedSource, first, original };
+    };
+    const [{ second, other }, { source, first, original }] = await Promise.all([prepareTarget(), prepareSource()]);
+    const from = first.clients.partner, to = second.clients.partner;
+    const sourceProfile = async () => required((await from.getPartner({ partnerId: original.partnerId })).partner, "source");
+    const targetProfile = async () => required((await to.getPartner({ partnerId: other.partnerId })).partner, "destination");
+    const [target, before] = await Promise.all([targetProfile(), sourceProfile()]);
+    await from.updatePartner({ partnerId: original.partnerId, expectedRevision: before.revision,
+      patch: { description: "Cross-node review", gender: PartnerGender.FEMALE, allowSchedulerFollow: true } });
+    const [current, originalMemory] = await Promise.all([sourceProfile(), from.getPartnerMemoryPreferences({ partnerId: original.partnerId })]);
+    browser = await chromium.launch({ executablePath: requiredEnvironment("JOKO_BROWSER_EXECUTABLE"), headless: true });
+    const [page] = await Promise.all([
+      browser.newPage({ locale: "en-US", viewport: { width: 1440, height: 900 } }),
+      from.updatePartnerMemoryPreferences({ partnerId: original.partnerId, expectedPartnerRevision: current.revision,
+        expectedRevision: originalMemory.preferences!.revision, userContext: "Review the weekly release together." }),
+      from.importPartnerSkill({ partnerId: original.partnerId, expectedPartnerRevision: current.revision, slug: "reports",
+        name: "Reports", description: "Summarize weekly results", body: "Read the totals.", enabled: false })
+    ]);
+    await page.goto(`${destination.baseUrl}/#/partners`, { waitUntil: "domcontentloaded" });
+    await pairMountedNode(page, destination, "Workstation");
+    const entry = (id: string) => page.locator(`.sidebar-partners [data-sidebar-partner-id="${id}"] .partner-group-directory-row`);
+    await page.locator(partnerCard(other.partnerId)).waitFor();
+    await entry(other.partnerId).waitFor();
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await pairMountedNode(page, source, "Studio");
+    await page.locator(partnerCard(original.partnerId)).waitFor();
+    await entry(other.partnerId).waitFor();
+    await entry(original.partnerId).click({ button: "right" });
+    const transfer = "Copy settings to another computer";
+    await page.getByRole("menuitem", { name: transfer, exact: true }).click();
+    const choose = page.getByRole("dialog", { name: transfer, exact: true });
+    const candidates = choose.locator(".partner-group-form > button");
+    expect(await candidates.count()).toBe(1);
+    await candidates.click();
+    const review = page.getByRole("dialog", { name: "Review partner settings", exact: true });
+    const press = async (name: string) => review.getByRole("button", { name, exact: true }).click();
+    const confirm = async (name: string, match: string) => {
+      const accepted = page.waitForEvent("dialog").then(async dialog => {
+        const message = dialog.message();
+        if (!message.includes(match)) { await dialog.dismiss(); throw new Error("Unexpected confirmation for " + name); }
+        await dialog.accept();
+      });
+      await Promise.all([accepted, press(name)]);
+    };
+    await review.getByRole("combobox").click();
+    await page.getByRole("option", { name: "Morgan · " + other.partnerId, exact: true }).click();
+    await confirm("Save", "Morgan");
+    await review.getByText(/^Settings saved on /u).waitFor();
+    const updated = await targetProfile();
+    expect(updated).toMatchObject({ partnerId: target.partnerId, canonicalSessionId: target.canonicalSessionId, homeTargetId: target.homeTargetId,
+      displayName: "Morgan", identitySource: current.identitySource, description: "Cross-node review", gender: PartnerGender.FEMALE,
+      allowSchedulerFollow: false, capabilities: target.capabilities });
+    const context = async () => (await to.getPartnerMemoryPreferences({ partnerId: other.partnerId })).preferences!;
+    const skills = async () => (await to.listPartnerSkills({ partnerId: other.partnerId, limit: 50 })).skills;
+    const [initialContext, initialSkills] = await Promise.all([context(), skills()]);
+    expect(initialContext.userContext).toBe("");
+    expect(initialSkills).toHaveLength(0);
+    await press("Review connections and switches");
+    await review.getByText(/Prefer follow-up on scheduled tasks/u).waitFor();
+    await confirm("Apply these settings", other.partnerId);
+    await review.getByText("Connection and switch changes saved.", { exact: true }).waitFor();
+    expect(await targetProfile()).toMatchObject({ allowSchedulerFollow: true, capabilities: target.capabilities });
+    await press("Review user context");
+    await review.getByText("Review the weekly release together.", { exact: true }).waitFor();
+    await confirm("Replace user context", other.partnerId);
+    await review.getByText("User context saved for the destination partner.", { exact: true }).waitFor();
+    expect((await context()).userContext).toBe("Review the weekly release together.");
+    await press("Review personal skills");
+    await review.locator("summary").filter({ hasText: "Reports (reports)" }).click();
+    await review.getByText("Read the totals.", { exact: true }).waitFor();
+    await confirm("Apply skill changes", other.partnerId);
+    await review.getByText(/^Confirmed changes/u).waitFor();
+    const [copied] = await skills();
+    expect(copied).toMatchObject({ slug: "reports", enabled: false });
+    expect((await to.readPartnerSkill({ partnerId: other.partnerId, skillId: copied!.id })).skill!.body.trim()).toBe("Read the totals.");
+    await review.getByRole("button", { name: "Close", exact: true }).click();
+    await review.waitFor({ state: "detached" });
+    await entry(original.partnerId).click({ button: "right" });
+    await page.getByRole("menuitem", { name: "Delete", exact: true }).click();
+    const removal = page.getByRole("dialog", { name: "Delete Aster?", exact: true });
+    await removal.getByRole("textbox").fill("Aster");
+    expect(await removal.getByRole("button", { name: "Delete", exact: true }).isEnabled()).toBe(true);
+    await removal.getByRole("button", { name: "Cancel", exact: true }).click();
+    await removal.waitFor({ state: "detached" });
+    const [remainingSource, remainingDestination] = await Promise.all([sourceProfile(), targetProfile()]);
+    expect(remainingSource.canonicalSessionId).toBe(original.canonicalSessionId);
+    expect(remainingDestination.canonicalSessionId).toBe(other.canonicalSessionId);
+  });
 
   mountedIt("follows a group question from an ordinary Pi task and labels the original reply without a task link", { timeout: 120_000 }, async () => {
     const name = "Review room", question = "Which plan?", answer = "Use plan B.";
