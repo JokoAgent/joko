@@ -730,6 +730,14 @@ describe("mounted Partner collaboration product chain", () => {
       });
       await pairPartnerBrowser(page, fixture, "Original reader");
       await page.locator(".partner-network-section .partner-group-directory-row").filter({ hasText: room.name }).click();
+      const composer = page.locator(".partner-network-main .partner-network-composer textarea");
+      const hint = page.getByRole("button", { name: "Mentioned you · 1", exact: true });
+      await hint.waitFor();
+      await composer.fill("Preserved group draft");
+      await page.getByRole("button", { name: "Dismiss mention alert", exact: true }).click();
+      await hint.waitFor({ state: "detached" });
+      expect(await composer.evaluate(node => document.activeElement === node)).toBe(true);
+      expect(await composer.inputValue()).toBe("Preserved group draft");
       const original = page.locator(".partner-network-main article").filter({ hasText: "Friday proposal" });
       await original.getByRole("button", { name: "Sent", exact: true }).click();
       const readers = page.getByRole("dialog", { name: "Read by", exact: true });

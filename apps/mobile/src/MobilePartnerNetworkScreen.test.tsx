@@ -1254,6 +1254,33 @@ it("keeps mobile message readers on the exact message and distinguishes sent fro
   expect(document.body.textContent).toContain("Second");
 });
 
+it("keeps dismissed personal mentions unread and locates only a new mobile alert after returning", async () => {
+  const f = fixture();
+  f.room.availability = "available";
+  const items = [3n, 2n].map(sequence => ({ messageId: "mention-" + sequence, threadRootId: "topic",
+    text: "Review " + sequence, sequence, authorName: "Peer", unread: true, revision: 1 }));
+  const getPartnerNetwork = vi.fn(async (request: MessageInitShape<typeof contract.GetPartnerNetworkRequestSchema>) =>
+    create(contract.GetPartnerNetworkResponseSchema, { snapshot: { room: f.room, readingAfterSequence: request.afterSequence,
+      personalMentions: { items, unreadCount: items.length },
+      messages: request.threadRootId ? [{ id: "topic", sequence: 1n, text: "Original topic" },
+        { id: "latest", sequence: 4n, threadRootId: "topic", text: "Newest original", authorName: "Peer" }] : [] } }));
+  const view = await mount(f, { ...f.api, ownerKey: "personal-hint", getPartnerNetwork });
+  await click("Shared room");
+  expect(document.body.textContent).toContain("Mentioned you · 2");
+  await click("Dismiss mention alert");
+  expect(document.body.textContent).not.toContain("Mentioned you ·");
+  await click("Mentions of me");
+  expect(document.body.textContent).toContain("Review 2");
+  await click("Close");
+  await view.setForeground(false);
+  items.unshift({ ...items[0]!, messageId: "latest", sequence: 4n });
+  await view.setForeground(true);
+  await click("Mentioned you · 1");
+  expect(getPartnerNetwork).toHaveBeenCalledWith(expect.objectContaining({ threadRootId: "topic", afterSequence: 3n }), expect.anything());
+  expect(document.body.textContent).toContain("Newest original");
+  expect(f.manage).not.toHaveBeenCalled();
+});
+
 it("reads personal mentions separately on mobile and checks the original offscreen reply without leaving the current timeline", async () => {
   const f = fixture();
   f.room.availability = "available";

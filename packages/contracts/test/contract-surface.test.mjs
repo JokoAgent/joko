@@ -1985,6 +1985,59 @@ test("message readers keep the current author and reject leaked lists, stale roo
   assert.equal(panel.result, undefined);
 });
 
+test("personal mention alerts span pages, dismiss once per owner, and leave all read receipts untouched", async context => {
+  context.mock.timers.enable({ apis: ["setTimeout"] });
+  const room = create(contract.PartnerNetworkRoomSchema, { id: "hint", joinId: "joined", selfId: "me", hostServerId: "host",
+    availability: "available", state: "active", members: [{ id: "me", kind: "human", state: "joined" }] });
+  const mentions = Array.from({ length: 101 }, (_, i) => ({ messageId: "id-" + i, sequence: BigInt(101 - i),
+    threadRootId: "thread", revision: 1, unread: true }));
+  const page = create(contract.PartnerNetworkMentionPageSchema, { unreadCount: 101, items: mentions.slice(0, 100), nextBeforeSequence: 2n });
+  const signal = new AbortController().signal;
+  const writes = [], reads = [];
+  const inbox = new contract.PartnerMentionInbox({
+    async getPartnerNetwork(request) {
+      reads.push(request.mentionQuery.beforeSequence);
+      return { snapshot: create(contract.PartnerNetworkSnapshotSchema, { room, personalMentions: { items: mentions.slice(100) } }) };
+    },
+    async managePartnerNetwork(request) { writes.push(request); return { room }; }
+  }, signal, () => "unused", () => {}, () => {});
+  let leave = inbox.enterHints("owner", false);
+  await inbox.syncHints(room, page);
+  assert.equal(inbox.hint("owner").count, 101);
+  assert.equal(inbox.hint("owner").target.messageId, "id-100");
+  assert.equal(inbox.hint("elsewhere"), undefined);
+  context.mock.timers.tick(3999);
+  await inbox.syncHints(room, { ...page });
+  assert.equal(inbox.hint("owner").count, 101);
+  context.mock.timers.tick(1);
+  assert.equal(inbox.hint("owner"), undefined);
+  assert.deepEqual(reads, [2n]);
+  const next = create(contract.PartnerNetworkMentionPageSchema, { unreadCount: 2, items: [
+    { ...mentions[0], messageId: "later", sequence: 102n }, mentions[0]] });
+  await inbox.syncHints(room, next);
+  assert.equal(inbox.hint("owner").count, 1);
+  leave();
+  await Promise.resolve();
+  leave = inbox.enterHints("owner", false);
+  await inbox.syncHints(room, next);
+  assert.equal(inbox.hint("owner"), undefined);
+  leave();
+  leave = inbox.enterHints("other", true);
+  await inbox.syncHints(room, next);
+  context.mock.timers.tick(8000);
+  assert.equal(inbox.hint("other").count, 2);
+  leave();
+  await Promise.resolve();
+  leave = inbox.enterHints("other", true);
+  await inbox.syncHints(room, next);
+  assert.equal(inbox.hint("other").count, 2);
+  inbox.dismissHint();
+  assert.equal(inbox.hint("other"), undefined);
+  leave();
+  assert.deepEqual(writes, []);
+  assert.equal(inbox.open, false);
+});
+
 test("personal mentions require one continuous visible interval and retain an exact guest read batch on lost confirmation", async () => {
   const room = create(contract.PartnerNetworkRoomSchema, { id: "original", joinId: "joined", selfId: "reader",
     hostServerId: "host", availability: "available", state: "active", members: [{ id: "reader", kind: "human", state: "joined" }] });

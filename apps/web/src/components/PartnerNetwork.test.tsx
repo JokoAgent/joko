@@ -1079,6 +1079,29 @@ describe("Shared conversation UI receipts", () => {
     expect(view.element.querySelector(".partner-network-thread")).toBeNull();
   });
 
+  it("keeps the original draft and focus when dismissing a batch of personal mentions", async () => {
+    const f = setup();
+    const items = [3n, 2n].map(sequence => ({ messageId: "notice-" + sequence, threadRootId: "original",
+      text: "Mention " + sequence, sequence, authorName: "Peer", unread: true, revision: 1 }));
+    f.api.getPartnerNetwork.mockImplementation(async () => create(wire.GetPartnerNetworkResponseSchema, {
+      snapshot: { room, personalMentions: { items, unreadCount: 2 } }
+    }));
+    const view = await mount(<PartnerNetworkPage controller={f.controller} route="network:host:room" t={t} onOpenNavigation={() => {}} />);
+    const editor = view.element.querySelector<HTMLTextAreaElement>("textarea")!;
+    editor.focus();
+    await fill(editor, "An unsent thought");
+    expect(button("Mentioned you · 2")).toBeTruthy();
+    const dismiss = button("Dismiss mention alert");
+    expect(dismiss.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }))).toBe(false);
+    await act(async () => { dismiss.click(); await settle(); });
+    expect(document.activeElement).toBe(editor);
+    expect(editor.value).toBe("An unsent thought");
+    expect(view.element.querySelector(".partner-mention-hint")).toBeNull();
+    await act(async () => { button("Mentions of me").click(); await settle(); });
+    expect(document.querySelector('[role="dialog"]')?.textContent).toContain("Mention 2");
+    expect(f.api.managePartnerNetwork).not.toHaveBeenCalled();
+  });
+
   it("opens personal mentions without marking the list read and locates the original older reply", async () => {
     const f = setup(), mention = { messageId: "answer", threadRootId: "original", text: "Earlier reply", sequence: 311n,
       authorName: "Peer", unread: true, revision: 2 };

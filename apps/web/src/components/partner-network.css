@@ -38,6 +38,20 @@
 .partner-network-thread-resize:focus-visible { background: var(--line); }
 .partner-network-reader { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; overflow-wrap: anywhere; }
 .partner-network-reader time { margin-inline-start: auto; font-size: var(--text-12); }
+.partner-mention-anchor { position: relative; flex: none; }
+.partner-mention-hint {
+  position: absolute;
+  right: 16px;
+  bottom: 12px;
+  z-index: 1;
+  max-width: calc(100% - 32px);
+  display: flex;
+  align-items: center;
+  background: var(--surface);
+  color: var(--text);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+}
 .partner-network-thread-hint { display: flex; align-self: flex-end; gap: 4px; padding: 8px 16px; }
 .partner-network-thread-unread, .partner-network-unread-divider { color: var(--msg-link, var(--text)); }
 .partner-network-unread-divider { width: 100%; margin: 8px 0; font-size: var(--text-12); text-align: center; border-top: 1px solid var(--line); padding-top: 8px; }

@@ -811,12 +811,21 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
   const refreshMentions = useRef(load); refreshMentions.current = load;
   const inbox = useMemo(() => api && new contract.PartnerMentionInbox(api, roomSignal, randomUUID, () => updateMentions(n => n + 1),
     () => { void refreshMentions.current(); }), [api?.ownerKey, roomSignal]);
+  const hintScope = api && room && !thread && foreground && !selectedPollingStopped ? roomPositionOwner(api.ownerKey, room) : "";
+  const persistentHint = room?.chatMode === "topic";
+  useLayoutEffect(() => {
+    if (hintScope) return inbox?.enterHints(hintScope, persistentHint);
+  }, [inbox, hintScope, persistentHint]);
+  useLayoutEffect(() => {
+    if (hintScope && room) void inbox?.syncHints(room, snapshot?.personalMentions);
+  }, [inbox, hintScope, persistentHint, room, snapshot?.personalMentions]);
   const timelineAvailable = foreground && !selectedPollingStopped && !members && !image && !threadList && !inbox?.open && !receiptMessage;
   const alerts = timelineAvailable
     ? (snapshot?.room?.pendingFailures ?? []).filter(row => !thread || row.threadRootId === thread) : [];
   const failureListVisible = failureList && alerts.length > 0;
   useLayoutEffect(() => { if (!failureListVisible) setFailureList(false); }, [failureListVisible]);
   const exposed = timelineAvailable && !failureListVisible;
+  const hint = hintScope && exposed ? inbox?.hint(hintScope) : undefined;
   useLayoutEffect(() => {
     if (!room || !inbox || !exposed || !messages.some(row => row.unreadMention && row.threadRootId === thread)) return;
     const exposure = new contract.PartnerMentionExposure();
@@ -1124,6 +1133,7 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
           {button(failureLabel.dismiss, () => void markFailures(alerts))}
         </View>}
         <View style={styles.screen} onLayout={event => setConversationHeight(event.nativeEvent.layout.height)}>
+        <View style={styles.screen}>
         <FlatList key={JSON.stringify([selected.id, selected.joinId, thread])} ref={list} data={timeline} keyExtractor={item => item.id} keyboardShouldPersistTaps="handled" contentContainerStyle={styles.timeline}
         CellRendererComponent={Cell}
         onLayout={({ nativeEvent }) => {
@@ -1276,6 +1286,17 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
                 style={[styles.button, { borderColor: colors.border }]}><Text style={{ color: colors.ink }}>{emoji}</Text></Pressable>)}{!fullPicker && button(m.moreReactions, () => setFullPicker(true))}</View>}
           </View>}
         </View>} />
+        {hint && room && inbox && <View style={[styles.mentionHint, { backgroundColor: colors.surface, borderColor: colors.border }]}>
+          <Pressable accessibilityRole="button" style={styles.mentionTarget} onPress={() =>
+            selectRoom(room, hint.target.threadRootId, undefined, hint.target.messageId, hint.target.sequence)}>
+            <Text numberOfLines={1} style={{ color: colors.ink }}>{m.mentionHint} · {hint.count}</Text>
+          </Pressable>
+          <Pressable accessibilityRole="button" accessibilityLabel={m.dismissMentionHint}
+            style={styles.mentionDismiss} onPress={() => inbox.dismissHint()}>
+            <Text style={{ color: colors.ink }}>×</Text>
+          </Pressable>
+        </View>}
+        </View>
         <View style={[styles.composer, readingSurface, { borderColor: colors.border }]}>
           {deletedThread ? <Text style={{ color: colors.muted }}>{m.deletedThread}</Text> : topic.blocked ? <Text style={{ color: colors.muted }}>{topic.locked ? m.topicLocked : m.topicRestricted}</Text>
             : topic.post && <TextInput accessibilityLabel={m.topicTitle} placeholder={m.topicTitle} value={topicTitle} editable={canSend && !busy}
@@ -1686,4 +1707,9 @@ function MobileNetworkPlan({ plan, room, colors, locale, busy, action }: { plan?
     {manager && plan && <View style={styles.actions}>{plan.status === "proposed" && <>{control(m.start, "start")}{control(m.dismiss, "dismiss")}</>}{plan.status === "waiting" && <>{control(plan.steps[plan.currentStep]?.status === "failed" ? m.retry : talk ? n.nextSpeaker : m.next, plan.steps[plan.currentStep]?.status === "failed" ? "retry" : "continue")}{control(talk ? n.endQueue : m.stop, "stop")}</>}</View>}
   </View>;
 }
-const styles = StyleSheet.create({ screen: { flex: 1 }, header: { minHeight: 54, padding: 12, gap: 12, flexDirection: "row", alignItems: "center" }, actions: { gap: 12, flexDirection: "row", flexWrap: "wrap" }, title: { flex: 1, fontWeight: "600", fontSize: 16 }, author: { fontSize: 12 }, button: { minHeight: 44, justifyContent: "center", borderWidth: 1, borderRadius: mobileRadius.control, paddingVertical: 9, paddingHorizontal: 12 }, touchTarget: { minHeight: 44, justifyContent: "center" }, memberInfo: { gap: 8 }, row: { padding: 16, gap: 8, borderBottomWidth: StyleSheet.hairlineWidth, maxWidth: "100%" }, roomRow: { flexDirection: "row", alignItems: "center" }, roomRowMain: { flex: 1, minWidth: 0, flexDirection: "row", alignItems: "center", gap: 12 }, roomRowText: { flex: 1, minWidth: 0, gap: 4 }, notice: { padding: 16 }, timeline: { padding: 16, gap: 12 }, composer: { padding: 12, gap: 12, borderTopWidth: StyleSheet.hairlineWidth }, input: { padding: 12, borderWidth: 1, borderRadius: mobileRadius.control, minHeight: 52, maxHeight: 160 } });
+const styles = StyleSheet.create({
+  mentionHint: { position: "absolute", bottom: 12, right: 16, maxWidth: "90%", flexDirection: "row",
+    alignItems: "center", borderWidth: 1, borderRadius: mobileRadius.control },
+  mentionDismiss: { alignItems: "center", justifyContent: "center", width: 44, height: 44 },
+  mentionTarget: { flexShrink: 1, minHeight: 44, paddingLeft: 12, justifyContent: "center" },
+  screen: { flex: 1 }, header: { minHeight: 54, padding: 12, gap: 12, flexDirection: "row", alignItems: "center" }, actions: { gap: 12, flexDirection: "row", flexWrap: "wrap" }, title: { flex: 1, fontWeight: "600", fontSize: 16 }, author: { fontSize: 12 }, button: { minHeight: 44, justifyContent: "center", borderWidth: 1, borderRadius: mobileRadius.control, paddingVertical: 9, paddingHorizontal: 12 }, touchTarget: { minHeight: 44, justifyContent: "center" }, memberInfo: { gap: 8 }, row: { padding: 16, gap: 8, borderBottomWidth: StyleSheet.hairlineWidth, maxWidth: "100%" }, roomRow: { flexDirection: "row", alignItems: "center" }, roomRowMain: { flex: 1, minWidth: 0, flexDirection: "row", alignItems: "center", gap: 12 }, roomRowText: { flex: 1, minWidth: 0, gap: 4 }, notice: { padding: 16 }, timeline: { padding: 16, gap: 12 }, composer: { padding: 12, gap: 12, borderTopWidth: StyleSheet.hairlineWidth }, input: { padding: 12, borderWidth: 1, borderRadius: mobileRadius.control, minHeight: 52, maxHeight: 160 } });

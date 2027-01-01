@@ -909,6 +909,22 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
   const refreshMentions = useRef(read); refreshMentions.current = read;
   const inbox = useMemo(() => new wire.PartnerMentionInbox(api, lifetime.current.signal, randomUuid, () => updateMentions(n => n + 1),
     () => { void refreshMentions.current(); }), [api, draftScope, thread]);
+  const [hintVisible, setHintVisible] = useState(() => document.visibilityState !== "hidden");
+  useEffect(() => {
+    const update = () => setHintVisible(document.visibilityState !== "hidden");
+    document.addEventListener("visibilitychange", update);
+    return () => document.removeEventListener("visibilitychange", update);
+  }, []);
+  const hintScope = !thread && hintVisible && room ? JSON.stringify([draftScope, room.hostServerId, room.selfId]) : "";
+  const persistentHint = room?.chatMode === "topic";
+  useLayoutEffect(() => {
+    if (hintScope) return inbox.enterHints(hintScope, persistentHint);
+  }, [inbox, hintScope, persistentHint]);
+  useLayoutEffect(() => {
+    if (hintScope && room) void inbox.syncHints(room, snapshot?.personalMentions);
+  }, [inbox, hintScope, persistentHint, room, snapshot?.personalMentions]);
+  const hint = hintScope && !shareMode && !settings && !threadList && !failureListVisible && !inbox.open && !receiptMessage
+    ? inbox.hint(hintScope) : undefined;
   useEffect(() => {
     const timeline = list.current;
     if (!room || !hasTimelineViewport(timeline) || settings || threadList || failureListVisible || inbox.open || receiptMessage || shareMode
@@ -1156,6 +1172,14 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
       }}>{planCopy.planFailed} · {m.retry}</Button>)}
       {allowed && <NetworkOwnerControls api={api} target={{ ...target, threadRootId: thread }} controller={controller} t={t} />}
     </div></div>
+    {hint && <div className="partner-mention-anchor">
+      <div className="partner-mention-hint" onMouseDown={event => event.preventDefault()}>
+        <Button tone="ghost" onClick={() => setThread(hint.target.threadRootId, undefined, undefined, hint.target)}>
+          {m.mentionHint} · {hint.count}
+        </Button>
+        <IconButton label={m.dismissMentionHint} onClick={() => inbox.dismissHint()}>×</IconButton>
+      </div>
+    </div>}
     {!thread && newestUnread > dismissedThreads && <div className="partner-network-thread-hint"><Button onClick={() => interestingThreads.length === 1 ? setThread(interestingThreads[0]!.rootId) : setThreadList(true)}>{m.threadUpdates} · {interestingThreads.length}</Button><IconButton label={m.close} onClick={() => setDismissedThreads(newestUnread)}>×</IconButton></div>}
     {!thread && threadList && <Modal open showClose closeLabel={m.close} title={m.threadList} onClose={() => setThreadList(false)}><div className="partner-group-form">{snapshot?.threads.map(value => <Button key={value.rootId} tone="ghost" onClick={() => { setThreadList(false); setThread(value.rootId); }}>{wire.groupOwnWords(value.rootText || value.text)} · {value.unreadCount > 0n ? m.newReplies.replace("{count}", value.unreadCount.toString()) : value.replyCount.toString()}{value.mentioned ? ` · ${m.mentionedYou}` : ""}</Button>)}</div></Modal>}
     {shareMode && <ShareSelectionBar ownerKey={`${journal.scope}:${thread}`} sessionId={timelineId} sessionName={room?.name ?? m.title} messages={shareable} selectedIds={shareIds} locale={controller.state.effectiveLocale} t={t} getTimelineRoot={() => list.current} onToggleAll={() => setSharing(previous => ({ ...previous, [thread]: shareIds.size === shareable.length ? [] : shareable.map(message => message.id) }))} onCancel={() => setSharing(previous => { const value = { ...previous }; delete value[thread]; return value; })} />}

@@ -29,6 +29,22 @@ function sameMember(room: PartnerNetworkRoom, current?: PartnerNetworkRoom) {
 }
 const key = (pointer: Pointer) => pointer.messageId + ":" + pointer.revision;
 
+interface HintVisit {
+  scope: string;
+  persistent: boolean;
+  source?: string;
+  batch: PartnerNetworkMention[];
+  timer?: ReturnType<typeof setTimeout>;
+}
+const dismissed = new Map<string, Set<string>>();
+function dismiss(scope: string, batch: PartnerNetworkMention[]) {
+  const ids = dismissed.get(scope) ?? new Set<string>();
+  for (const item of batch) ids.add(item.messageId);
+  dismissed.delete(scope);
+  dismissed.set(scope, ids);
+  if (dismissed.size > 200) dismissed.delete(dismissed.keys().next().value!);
+}
+
 /** The list and the timeline share a queue scoped to one authenticated room visit. */
 export class PartnerMentionInbox {
   #page = 0;
@@ -47,6 +63,92 @@ export class PartnerMentionInbox {
   before?: bigint;
   constructor(private readonly api: MentionApi, private readonly signal: AbortSignal, private readonly newId: () => string,
     private readonly update: () => void, private readonly refresh: () => void) {}
+
+  #visit?: HintVisit;
+
+  // Dismissing an attention hint affects this device's presentation alone.
+  // The host still owns unread state. The list and the timeline stay usable.
+  enterHints(scope: string, persistent: boolean) {
+    const visit: HintVisit = { scope, persistent, batch: [] };
+    this.#visit = visit;
+    return () => {
+      clearTimeout(visit.timer);
+      if (this.#visit === visit) this.#visit = undefined;
+      if (!persistent && visit.batch.length) queueMicrotask(() => {
+        // React may immediately remount effects for the same visit.
+        if (this.#visit?.scope !== scope) dismiss(scope, visit.batch);
+      });
+    };
+  }
+  hint(scope: string) {
+    const visit = this.#visit;
+    if (!visit || visit.scope !== scope || this.signal.aborted) return;
+    const target = visit.batch.at(-1);
+    if (target) return { count: visit.batch.length, target };
+  }
+  dismissHint() {
+    const visit = this.#visit;
+    if (visit?.batch.length) {
+      dismiss(visit.scope, visit.batch);
+      this.#setBatch(visit, []);
+    }
+  }
+  #setBatch(visit: HintVisit, items: PartnerNetworkMention[]) {
+    const seen = dismissed.get(visit.scope);
+    const fresh = items.filter(item => item.unread && !this.#confirmed.has(key(item)) && !seen?.has(item.messageId));
+    if (visit.batch.length === fresh.length && fresh.every((item, index) => key(item) === key(visit.batch[index]!))) return;
+    clearTimeout(visit.timer);
+    visit.batch = fresh;
+    if (fresh.length && !visit.persistent) {
+      visit.timer = setTimeout(() => {
+        if (this.#visit === visit && visit.batch === fresh && !this.signal.aborted) this.dismissHint();
+      }, 4000);
+    }
+    this.update();
+  }
+  async syncHints(room: PartnerNetworkRoom, page?: PartnerNetworkSnapshot["personalMentions"]) {
+    const visit = this.#visit;
+    if (!visit || this.signal.aborted) return;
+    if (!page || !sameMember(room, room)) {
+      visit.source = undefined;
+      this.#setBatch(visit, []);
+      return;
+    }
+    const source = JSON.stringify([page.unreadCount, page.nextBeforeSequence?.toString(), ...page.items.map(key)]);
+    if (visit.source === source) return;
+    visit.source = source;
+    const current = () => this.#visit === visit && visit.source === source && !this.signal.aborted;
+    try {
+      const mentions = new Map<string, PartnerNetworkMention>();
+      let cursor = this.#append(mentions, page, false);
+      while (cursor !== undefined) {
+        const { snapshot } = await this.api.getPartnerNetwork({ roomId: room.id, joinId: room.joinId,
+          mentionQuery: { history: false, beforeSequence: cursor } }, { signal: this.signal });
+        if (!current()) return;
+        if (!sameMember(room, snapshot?.room) || !snapshot?.personalMentions) throw new Error();
+        cursor = this.#append(mentions, snapshot.personalMentions, false, cursor);
+      }
+      this.#setBatch(visit, [...mentions.values()]);
+    } catch {
+      if (!current()) return;
+      visit.source = undefined;
+      this.#setBatch(visit, []);
+    }
+  }
+  #append(items: Map<string, PartnerNetworkMention>, page: NonNullable<PartnerNetworkSnapshot["personalMentions"]>,
+    history: boolean, cursor?: bigint) {
+    if (page.items.length > 100) throw new Error();
+    let sequence = cursor;
+    for (const item of page.items) {
+      if (!item.messageId || !item.revision || item.sequence <= 0n || sequence !== undefined && item.sequence >= sequence
+        || !history && !item.unread || items.has(item.messageId)) throw new Error();
+      sequence = item.sequence;
+      if (!this.#confirmed.has(key(item))) items.set(item.messageId, item);
+      else if (history) items.set(item.messageId, { ...item, unread: false });
+    }
+    if (page.nextBeforeSequence !== undefined && (!page.items.length || page.nextBeforeSequence !== sequence)) throw new Error();
+    return page.nextBeforeSequence;
+  }
 
   close() {
     this.#page++;
@@ -77,17 +179,8 @@ export class PartnerMentionInbox {
           mentionQuery: { history, beforeSequence: cursor } }, { signal: this.signal });
         if (this.signal.aborted || generation !== this.#page) return;
         const page = snapshot?.personalMentions;
-        if (!sameMember(room, snapshot?.room) || !page || page.items.length > 100) throw new Error();
-        let sequence = cursor;
-        for (const item of page.items) {
-          if (!item.messageId || !item.revision || item.sequence <= 0n || sequence !== undefined && item.sequence >= sequence
-            || !history && !item.unread || items.has(item.messageId)) throw new Error();
-          sequence = item.sequence;
-          if (!this.#confirmed.has(key(item))) items.set(item.messageId, item);
-          else if (history) items.set(item.messageId, { ...item, unread: false });
-        }
-        cursor = page.nextBeforeSequence;
-        if (cursor !== undefined && (!page.items.length || cursor !== sequence)) throw new Error();
+        if (!sameMember(room, snapshot?.room) || !page) throw new Error();
+        cursor = this.#append(items, page, history, cursor);
       } while (!history && cursor !== undefined);
       this.items = [...items.values()];
       this.before = cursor;
@@ -154,6 +247,7 @@ export class PartnerMentionInbox {
           this.#waiting.delete(key(pointer));
           this.#confirmed.add(key(pointer));
         }
+        if (this.#visit) this.#setBatch(this.#visit, this.#visit.batch);
         this.items = this.items.flatMap(item => !this.#confirmed.has(key(item)) ? [item] : this.history ? [{ ...item, unread: false }] : []);
         this.#batch = undefined;
       }
