@@ -224,6 +224,24 @@ export async function provisionMobileComputer(platform: "android" | "ios") {
     });
     let groupRead: { connectionId: string; scope: string; groupRevision: bigint; revision: bigint; cursor: bigint;
       models: string; next: "cancelled" | "saved" | "removed" } | undefined;
+    const readGroupFavorite = (phase: "cancelled" | "saved" | "removed", allowPending = false) => {
+      const read = groupRead;
+      const settings = fixture.application.modelFavorites.snapshot();
+      if (!read || read.next !== phase) throw new Error("Unexpected paired group favorite phase.");
+      if (allowPending && settings.revision === read.revision) return;
+      // Settings carry the store transaction's revision. Other owners may
+      // have committed in between, so count the actual favorite events.
+      const changes = store.listEvents({ afterCursor: read.cursor }).filter(row => row.payload.type === "model_favorites_changed");
+      const changedOnce = changes.length === 1 && changes[0]!.revision === settings.revision && settings.revision > read.revision;
+      if (read.connectionId !== phone().id || read.scope !== groupScope()
+        || fixture.application.providerGroups!.taskModels.savedSelection(groupId)?.expectedRevision !== read.groupRevision
+        || JSON.stringify(settings.favorites) !== read.models
+        || JSON.stringify(settings.modelGroupIds) !== JSON.stringify(phase === "saved" ? [groupId] : [])
+        || (phase === "cancelled" ? changes.length !== 0 || settings.revision !== read.revision : !changedOnce)) {
+        throw new Error("The paired group favorite, its owner revision or the original task changed unexpectedly.");
+      }
+      return { read, settings };
+    };
     let workerRead: { connectionId: string; scope: string; groupRevision: bigint; favorites: bigint; next: "configured" | "remembered" } | undefined;
     let automation: { readonly labels: { original: string; paired: string }; close(): void;
       check(phase: "paired" | "original" | "returned" | "discarded"): void } | undefined;
@@ -392,21 +410,11 @@ export async function provisionMobileComputer(platform: "android" | "ios") {
           models: JSON.stringify(before.favorites), next: "cancelled" };
         return { groupId, groupRevision, revision: before.revision };
       },
+      groupFavoriteCommitted(phase: "saved" | "removed") {
+        return readGroupFavorite(phase, true) !== undefined;
+      },
       verifyGroupFavorite(phase: "cancelled" | "saved" | "removed") {
-        const read = groupRead;
-        const settings = fixture.application.modelFavorites.snapshot();
-        if (!read || read.next !== phase) throw new Error("Unexpected paired group favorite phase.");
-        // Settings carry the store transaction's revision. Other owners may
-        // have committed in between, so count the actual favorite events.
-        const changes = store.listEvents({ afterCursor: read.cursor }).filter(row => row.payload.type === "model_favorites_changed");
-        const changedOnce = changes.length === 1 && changes[0]!.revision === settings.revision && settings.revision > read.revision;
-        if (read.connectionId !== phone().id || read.scope !== groupScope()
-          || fixture.application.providerGroups!.taskModels.savedSelection(groupId)?.expectedRevision !== read.groupRevision
-          || JSON.stringify(settings.favorites) !== read.models
-          || JSON.stringify(settings.modelGroupIds) !== JSON.stringify(phase === "saved" ? [groupId] : [])
-          || (phase === "cancelled" ? changes.length !== 0 || settings.revision !== read.revision : !changedOnce)) {
-          throw new Error("The paired group favorite, its owner revision or the original task changed unexpectedly.");
-        }
+        const { read, settings } = readGroupFavorite(phase)!;
         if (phase === "removed") {
           workerRead = { connectionId: read.connectionId, scope: read.scope, groupRevision: read.groupRevision,
             favorites: settings.revision, next: "configured" };

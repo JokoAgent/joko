@@ -1788,8 +1788,26 @@ async function verifyAndroidGroupFavorite(second: Awaited<ReturnType<typeof prov
     // Closing an alert can return focus to the first field. Short gutter
     // swipes keep the two adjacent choices in view without touching a row.
     // Do not reopen the chooser or change the selection to obtain a match.
-    await view.scroll(item => shows(item, "Phone review") && groupChoiceFrame(view.current() ?? [], "Phone review")?.row === item,
-      "the full original group and exact choice", "later", "newTask.form", true, true);
+    const frames: object[] = [];
+    let last: readonly AndroidUiNode[] | undefined;
+    try {
+      await view.scroll(item => {
+        const items = view.current();
+        if (!items) return false;
+        if (last !== items) {
+          last = items;
+          const controls = [picker, "Use a specific model", "Phone review", label, "Model"];
+          frames.push(items.flatMap(node => {
+            const index = controls.findIndex(control => shows(node, control));
+            return index < 0 ? [] : [[index, node.bounds.y1, node.bounds.y2, node.enabled, node.clickable, selected(node)]];
+          }));
+        }
+        return groupChoiceFrame(items, "Phone review")?.row === item;
+      }, "the full original group and exact choice", "later", "newTask.form", true, true);
+    } catch (error) {
+      console.info(JSON.stringify({ phase: "android-group-chooser", saved, frames }));
+      throw error;
+    }
     const bounds = await waitFor(async () => {
       const items = await view.refresh();
       const row = visibleGroupChoice(items, "Phone review");
@@ -1810,8 +1828,17 @@ async function verifyAndroidGroupFavorite(second: Awaited<ReturnType<typeof prov
     if (label === "Cancel") await screenshot("group-favorite-menu");
     const choice = await view.wait(button(label), "the group alert action " + label);
     await interaction("tap", () => tapNode(choice));
-    await view.wait(item => item.resourceId?.endsWith("newTask.form") === true && item.scrollable === true,
-      "the original new task form after the group alert");
+    if (label !== "Cancel") {
+      // The form can reappear while the save still disables the rows. Observe
+      // the original store transition before issuing another gesture. The
+      // later verification independently rejects any extra write or route change.
+      const phase = label === "Add favorite" ? "saved" : "removed";
+      await waitFor(async () => second.groupFavoriteCommitted(phase), Boolean,
+        "the single paired model group favorite transaction: " + phase, 25_000);
+    }
+    await waitFor(() => view.refresh(), items => items.some(item =>
+      item.resourceId?.endsWith("newTask.form") === true && item.scrollable === true),
+      "the original new task form after the group alert", 25_000);
   };
   await choose("Cancel", await inspect(false));
   const afterCancel = await inspect(false);

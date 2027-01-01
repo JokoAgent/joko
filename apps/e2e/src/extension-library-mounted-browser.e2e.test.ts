@@ -669,15 +669,19 @@ describe("mounted Extension Library main-view bridge", () => {
       computer.verifyShortcut("ready");
       const { groupId, groupRevision, revision } = computer.prepareGroupFavorite();
       expect(() => computer.verifyGroupFavorite("saved")).toThrow("paired group favorite");
+      expect(() => computer.groupFavoriteCommitted("saved")).toThrow("paired group favorite");
       expect(computer.verifyGroupFavorite("cancelled")).toBe(revision);
       let expected = revision;
       for (const saved of [true, false]) {
+        const phase = saved ? "saved" : "removed";
+        expect(computer.groupFavoriteCommitted(phase)).toBe(false);
         const result = await submit(clients.operation, connectionId, create(OperationMutationSchema, {
           payload: { case: "updateModelFavorites", value: { expectedRevision: { value: expected },
             change: { case: "modelGroup", value: { groupId, expectedGroupRevision: { value: groupRevision }, saved } } } }
         }));
         expect(result.state).toBe(OperationState.SUCCEEDED);
-        const committed = computer.verifyGroupFavorite(saved ? "saved" : "removed");
+        expect(computer.groupFavoriteCommitted(phase)).toBe(true);
+        const committed = computer.verifyGroupFavorite(phase);
         expect(committed).toBeGreaterThan(expected);
         expect((await clients.settings.getSettings({})).settings?.modelFavorites?.revision?.value).toBe(committed);
         expected = committed;
