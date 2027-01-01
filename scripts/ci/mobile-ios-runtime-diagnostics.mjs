@@ -100,6 +100,17 @@ export const privateInputPhases = ["start", "checked", "cancelled", "login", "re
 export const privateInputScreenshots = ["private-input-open", "private-input-checked", "private-input-cancelled",
   "login-qr-chooser", "login-qr-returned"];
 
+const privateInputFailures = new Set(["missing-check", "unexpected-check", "missing-end", "unexpected-end", "task-count",
+  "scope-changed", "request-changed", "invalid-order", "runs-changed", "login-mismatch", "check-timeout", "end-timeout", "fixture-error"]);
+
+export function privateInputReceipt(message) {
+  if (message.verified !== true) return { verified: false,
+    failure: privateInputFailures.has(message.failure) ? message.failure : "fixture-error" };
+  return { verified: true,
+    ...(message.phase === "login" && typeof message.digest === "string" && /^[a-f0-9]{64}$/u.test(message.digest)
+      ? { digest: message.digest } : {}) };
+}
+
 export function privateInputVerified(observations, steps) {
   return privateInputPhases.every(phase => observations[phase]?.verified === true)
     && /^[a-f0-9]{64}$/u.test(observations.login.digest) && observations.returned.digest === observations.login.digest

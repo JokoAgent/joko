@@ -29,7 +29,7 @@ import type { AdapterContext, AudioArtifactMetadata as CoreAudioArtifactMetadata
 import { VoiceInputCoordinator, type VoiceInputProviderFactory } from "@joko/orchestrator";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { InstrumentedFakeAdapter, OrchestratorE2eFixture, waitFor } from "./fixture.js";
-import { provisionMobileVerification } from "./native-mobile-input-handoff-fixture.js";
+import { privateVerificationFailure, provisionMobileVerification } from "./native-mobile-input-handoff-fixture.js";
 import { nativeHandoffPriorInput, nativeHandoffProfiles, nativeHandoffReceiverId, nativeHandoffReply, NativeMobileHandoffReceiver, provisionNativeHandoff } from "./native-mobile-handoff-fixture.js";
 import { PdfTaskAdapter } from "./ios-workspace-pdf-adapter.js";
 import { NativeMobileModelAdapter, nativeMobileModelProfile } from "./native-mobile-model-fixture.js";
@@ -320,7 +320,7 @@ describe("native mobile device through the durable product chain", () => {
     expect(() => manager.listGoals()).toThrow(/closed/iu);
   });
 
-  it("reads private input requests on the original paired phone without leaking the verification link", async () => {
+  it.each([true, false])("reads private input requests on the original paired phone without leaking the verification link (claim %s)", async claim => {
     fixture = await OrchestratorE2eFixture.start({ collaborationGoals: true, inputHandoff: true });
     const active = fixture, owner = await active.pair("Input request owner");
     const makeTask = async (displayName: string) => sessionIdFrom(await submit(owner.clients.operation, owner.connectionId,
@@ -341,11 +341,23 @@ describe("native mobile device through the durable product chain", () => {
       const offered = await api.list(signal);
       expect(offered).toMatchObject([{ accountVerification: true, phase: "ready", controls: [] }]);
       expect(JSON.stringify(offered)).not.toContain("fixture-only");
-      expect(await api.decide(offered[0]!, "claim", signal)).toBe(true);
+      // The verification dialog offers Check directly, before any text entry or claim.
+      const requests = async () => (await owner.clients.inputHandoff.listInputHandoffTasks({})).tasks;
+      const task = { sessionId: original, generation: BigInt(active.application.store.getSession(original).descriptor.binding.generation),
+        requestId: offered[0]?.requestId };
+      expect(privateVerificationFailure("start", verification, await requests(), task)).toBeUndefined();
+      expect(privateVerificationFailure("checked", verification, await requests(), task)).toBe("missing-check");
+      if (claim) expect(await api.decide(offered[0]!, "claim", signal)).toBe(true);
       const [held] = await api.list(signal);
-      expect(held?.holder?.deviceId).toBe(api.deviceId);
+      expect(held?.holder?.deviceId).toBe(claim ? api.deviceId : undefined);
       expect(await api.decide(held!, "done", signal)).toBe(true);
       expect(verification.checks).toBe(1);
+      const after = await requests();
+      expect(privateVerificationFailure("checked", verification, after, task)).toBeUndefined();
+      expect(privateVerificationFailure("checked", verification, after, { ...task, requestId: "other" })).toBe("request-changed");
+      expect(privateVerificationFailure("checked", verification, after, { ...task, generation: task.generation + 1n })).toBe("scope-changed");
+      expect(privateVerificationFailure("checked", verification, [...after, ...after], task)).toBe("task-count");
+      expect(privateVerificationFailure("checked", { checks: 2, ends: 0 }, after, task)).toBe("unexpected-check");
       expect((await api.list(signal))[0]?.phase).toBe("ready");
       await phone.select(other);
       expect(api.isCurrent()).toBe(false);
@@ -357,6 +369,8 @@ describe("native mobile device through the durable product chain", () => {
       expect(current?.requestId).toBe(held?.requestId);
       expect(await again.decide(current!, "cancel", signal)).toBe(true);
       expect(verification.ends).toBe(1);
+      expect(privateVerificationFailure("cancelled", verification, await requests(), task)).toBeUndefined();
+      expect(privateVerificationFailure("checked", verification, after, task)).toBe("unexpected-end");
       expect((await owner.clients.inputHandoff.listInputHandoffTasks({})).tasks).toEqual([]);
       expect(active.adapter().sendCalls).toHaveLength(0);
     } finally { phone.dispose(); }

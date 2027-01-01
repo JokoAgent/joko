@@ -60,6 +60,23 @@ export async function mobileLoginQrWindow() {
   };
 }
 
+/** Only return fixed failure codes. Request identities stay inside the fixture. */
+export function privateVerificationFailure(
+  phase: "start" | "checked" | "cancelled",
+  card: { checks: number; ends: number },
+  tasks: readonly { sessionId: string; generation: bigint; requestId: string }[],
+  original: { sessionId: string; generation: bigint; requestId: string | undefined }
+) {
+  if (card.checks !== (phase === "start" ? 0 : 1)) return card.checks === 0 ? "missing-check" : "unexpected-check";
+  if (card.ends !== (phase === "cancelled" ? 1 : 0)) return card.ends === 0 ? "missing-end" : "unexpected-end";
+  if (phase === "cancelled") return tasks.length === 0 ? undefined : "task-count";
+  const [task] = tasks;
+  if (!task || tasks.length !== 1) return "task-count";
+  if (task.sessionId !== original.sessionId || task.generation !== original.generation) return "scope-changed";
+  if (!original.requestId || task.requestId !== original.requestId) return "request-changed";
+  return undefined;
+}
+
 /** Only the verifier is simulated. No browser, account or model is contacted. */
 export async function provisionMobileVerification(fixture: OrchestratorE2eFixture, sessionId: string, signal: AbortSignal) {
   const { store, inputHandoff } = fixture.application;

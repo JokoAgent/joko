@@ -15,7 +15,7 @@ import { assertNoNativeModuleError, collectHostResources, collectRuntimeFailureD
   groupHtmlPhases, groupHtmlScreenshots, groupHtmlVerified,
   workspaceHtmlPhases, workspaceHtmlScreenshots, workspaceHtmlVerified,
   pairedDraftPhases, pairedDraftScreenshots, pairedDraftVerified,
-  privateInputPhases, privateInputScreenshots, privateInputVerified,
+  privateInputPhases, privateInputReceipt, privateInputScreenshots, privateInputVerified,
   projectIconChanges, readUiTestSummary, recoverSimulatorApplicationLaunch, terminalScreenshots, terminalVerified,
   simulatorApplicationLookupLabels, simulatorProcessLookupLabels, stopOwnedMetroGroup, stopOwnedPdfFixtureProcess } from "./mobile-ios-runtime-diagnostics.mjs";
 
@@ -564,8 +564,7 @@ function startWorkspacePdfFixture() {
     } else if (message.kind === "paired-draft-receipt" && pairedDraftRequests.has(message.phase)) {
       pairedDraftReceipts.set(message.phase, { verified: message.verified === true, text: message.text });
     } else if (message.kind === "private-input-receipt" && privateInputRequests.has(message.phase)) {
-      privateInputReceipts.set(message.phase, { verified: message.verified === true,
-        ...(message.phase === "login" && /^[a-f0-9]{64}$/u.test(message.digest) ? { digest: message.digest } : {}) });
+      privateInputReceipts.set(message.phase, privateInputReceipt(message));
     } else if (message.kind === "wallpaper-sample-receipt" && wallpaperSampleRequested) {
       wallpaperSampleVerified = message.verified === true;
     } else if (message.kind === "runtime-handoff-receipt" && runtimeHandoffRequested) {

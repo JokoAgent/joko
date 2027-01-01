@@ -14,7 +14,7 @@ import { nativeHandoffProfiles, nativeHandoffReceiverId, provisionNativeHandoff 
 import { provisionNativeGroupHtml } from "./native-mobile-group-html-fixture.js";
 import { nativeLocalGroupName, nativeNetworkGroupName, observeNativeGroupPhoto, provisionNativeGroupPhotos } from "./native-mobile-group-photo-fixture.js";
 import { nativeMobileImportFixture } from "./native-mobile-import-fixture.js";
-import { mobileLoginQrWindow, provisionMobileVerification } from "./native-mobile-input-handoff-fixture.js";
+import { mobileLoginQrWindow, privateVerificationFailure, provisionMobileVerification } from "./native-mobile-input-handoff-fixture.js";
 import { assertMobileUsageComparison, interruptMobileCatalog, provisionMobileComputer } from "./native-mobile-computer-fixture.js";
 import { provisionNativeMobileDeviceTerminal } from "./native-mobile-device-terminal-fixture.js";
 import { mobileFavoriteModel, nativeMobileModelProfile, provisionMobileModelFavorites } from "./native-mobile-model-fixture.js";
@@ -279,37 +279,42 @@ async function observePdfTask(): Promise<void> {
         || !("kind" in message) || message.kind !== "private-input-read" || !("phase" in message)) return;
       const { phase } = message;
       if (phase !== "start" && phase !== "checked" && phase !== "cancelled" && phase !== "login" && phase !== "returned") return;
-      const reply = (verified: boolean) => {
-        if (process.connected) process.send?.({ kind: "private-input-receipt", phase, verified,
-          ...(verified && phase === "login" ? { digest: login.sha256 } : {}) });
+      const unchanged = () => JSON.stringify(runIds()) === JSON.stringify(originalRuns);
+      const reply = (failure?: string) => {
+        if (process.connected) process.send?.({ kind: "private-input-receipt", phase, verified: !failure,
+          ...(failure ? { failure } : phase === "login" ? { digest: login.sha256 } : {}) });
       };
       void (async () => {
         if (phase === "start") {
-          if (verification) return false;
+          if (verification) return "invalid-order";
           verification = await provisionMobileVerification(fixture, sessionId, verificationScope.signal);
         }
         const card = verification;
-        if (!card || JSON.stringify(runIds()) !== JSON.stringify(originalRuns)) return false;
+        if (!card) return "invalid-order";
+        if (!unchanged()) return "runs-changed";
         if (phase === "login") {
-          if (finishLogin || card.ends !== 1 || card.checks !== 1) return false;
+          if (finishLogin || card.ends !== 1 || card.checks !== 1) return "invalid-order";
           finishLogin = await login.open(fixture, sessionId);
           const { tasks } = await manager.clients.inputHandoff.listInputHandoffTasks({});
           return tasks.length === 1 && tasks[0]?.requestId !== requestId
-            && tasks[0]?.sessionId === sessionId && tasks[0].generation === generation;
+            && tasks[0]?.sessionId === sessionId && tasks[0].generation === generation ? undefined : "login-mismatch";
         }
         if (phase === "returned") {
-          if (!finishLogin) return false;
+          if (!finishLogin) return "invalid-order";
           finishLogin();
-          return (await manager.clients.inputHandoff.listInputHandoffTasks({})).tasks.length === 0;
+          return (await manager.clients.inputHandoff.listInputHandoffTasks({})).tasks.length === 0 ? undefined : "task-count";
         }
-        if (phase === "checked") await waitFor(async () => card.checks, value => value === 1, "one private account check");
-        if (phase === "cancelled") await waitFor(async () => card.ends, value => value === 1, "the original verification cancellation");
+        if (phase !== "start") {
+          const checking = phase === "checked";
+          const observed = await waitFor(async () => checking ? card.checks : card.ends,
+            value => value === 1, "one private decision").catch(() => undefined);
+          if (observed === undefined) return checking ? card.checks > 1 ? "unexpected-check" : "check-timeout"
+            : card.ends > 1 ? "unexpected-end" : "end-timeout";
+        }
         const { tasks } = await manager.clients.inputHandoff.listInputHandoffTasks({});
-        if (phase === "cancelled") return card.checks === 1 && card.ends === 1 && tasks.length === 0;
-        if (tasks.length !== 1 || tasks[0]?.sessionId !== sessionId || tasks[0].generation !== generation) return false;
-        if (phase === "start") requestId = tasks[0].requestId;
-        return !!requestId && requestId === tasks[0].requestId && card.ends === 0 && card.checks === (phase === "start" ? 0 : 1);
-      })().then(reply, () => reply(false));
+        if (phase === "start") requestId = tasks[0]?.requestId;
+        return privateVerificationFailure(phase, card, tasks, { sessionId, generation, requestId });
+      })().then(failure => reply(unchanged() ? failure : "runs-changed"), () => reply("fixture-error"));
     };
 
     let runsBeforeProtectedPdf: readonly string[] | undefined;

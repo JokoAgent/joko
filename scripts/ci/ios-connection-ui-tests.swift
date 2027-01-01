@@ -946,11 +946,20 @@ final class JokoConnectionUITests: XCTestCase {
             // The card behind the modal shares its labels. Only the exposed
             // modal action may be used for a verification decision.
             let buttons = app.buttons.matching(NSPredicate(format: "label == %@", label))
+            var previous: CGRect?
             var exposed: XCUIElement?
             let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
                 let hits = buttons.allElementsBoundByIndex.filter { $0.isEnabled && $0.isHittable }
-                exposed = hits.count == 1 ? hits.first : nil
-                return exposed != nil
+                guard hits.count == 1, let button = hits.first else { previous = nil; return false }
+                let frame = button.frame
+                guard !frame.isEmpty, !frame.isInfinite, self.app.windows.firstMatch.frame.contains(frame) else {
+                    previous = nil
+                    return false
+                }
+                defer { previous = frame }
+                guard previous == frame else { return false }
+                exposed = button
+                return true
             }, object: nil)
             XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 25), .completed, "Expected one active \(label) control.")
             return try XCTUnwrap(exposed)

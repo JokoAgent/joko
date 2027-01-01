@@ -4,7 +4,7 @@ import { once } from "node:events";
 import { test } from "node:test";
 import { assertNoNativeModuleError, isSimulatorStartupTimeout, isUiRunnerAccessibilityStartupFailure, locateInstalledSimulatorApplication, locateSimulatorApplicationProcess, parseCrashReport,
   computerPhases, computerScreenshots, computerVerified,
-  privateInputPhases, privateInputScreenshots, privateInputVerified,
+  privateInputPhases, privateInputReceipt, privateInputScreenshots, privateInputVerified,
   partnerWallpaperScreenshots, partnerWallpaperVerified,
   groupPhotoScreenshots, groupPhotoVerified, pairedDraftScreenshots, pairedDraftVerified, terminalScreenshots, terminalVerified,
   groupHtmlScreenshots, groupHtmlVerified,
@@ -24,6 +24,17 @@ test("keeps only controlled icon request and readback values from this installat
   assert.deepEqual(projectIconChanges([{ ...entry, timestamp: new Date(start - 1).toISOString() },
     { ...entry, eventMessage: "icon rejected 0 3 0 35 private" }, { ...entry, processImagePath: "/other/Joko.app/Joko" },
     { ...entry, category: "unrelated" }, { ...entry, eventMessage: "icon read 7 0 0 0" }], owner), []);
+});
+
+test("exports only verification outcomes and the ordinary login image digest", () => {
+  const challenge = { phase: "checked", requestId: "private", digest: "ab".repeat(32), url: "private", error: "private" };
+  assert.deepEqual(privateInputReceipt({ ...challenge, verified: true }), { verified: true });
+  assert.deepEqual(privateInputReceipt({ ...challenge, verified: false, failure: "private" }), { verified: false, failure: "fixture-error" });
+  for (const failure of ["scope-changed", "request-changed", "check-timeout", "unexpected-check", "end-timeout", "runs-changed"]) {
+    assert.deepEqual(privateInputReceipt({ ...challenge, failure }), { verified: false, failure });
+  }
+  assert.deepEqual(privateInputReceipt({ ...challenge, phase: "login", verified: true }), { verified: true, digest: challenge.digest });
+  assert.deepEqual(privateInputReceipt({ ...challenge, phase: "login", verified: true, digest: [challenge.digest] }), { verified: true });
 });
 
 test("requires the original task's private challenge, one check and confirmed cancellation on iOS", () => {
