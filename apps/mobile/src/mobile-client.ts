@@ -1287,6 +1287,7 @@ export class MobileClient {
     readonly stop: () => void;
   };
   readonly #taskOutbox?: MobileTaskOutboxStore;
+  readonly #outboxWatches = new Set<string>();
   #taskOutboxFlight?: { readonly epoch: number; readonly promise: Promise<void> };
   readonly #taskOutboxCleanup = new Map<MobileTaskOutboxRecord, Promise<void>>();
   #newTaskUploadObserver?: MobileNewTaskUploadObserver;
@@ -5844,6 +5845,7 @@ export class MobileClient {
     this.#projectionTimer = undefined;
     this.#historyOwner = undefined;
     this.#projectionReading = undefined;
+    this.#outboxWatches.clear();
     this.#projectionMisses = 0;
     this.#streamCursor = undefined;
     this.#ownerStreamConfirmed = false;
@@ -14666,6 +14668,42 @@ export class MobileClient {
     return false;
   }
 
+  // An accepted create or input may still be running when the phone reconnects.
+  // Don't hold the mutation lock while watching it. A matching terminal update
+  // only wakes the durable queue, which re-reads both the local intent and receipt.
+  async #watchOutboxOperation(operation: Operation, credential: PairedCredential, signal: AbortSignal): Promise<void> {
+    const { operationId, mutation } = operation, epoch = this.#epoch;
+    if (signal.aborted || this.#outboxWatches.has(operationId) || !mutation || operation.sharedTaskAuthor
+      || operation.connectionId !== credential.connectionId || ![OperationState.ACCEPTED, OperationState.RUNNING, OperationState.WAITING].includes(operation.state)) return;
+    this.#outboxWatches.add(operationId);
+    const current = () => this.#current(epoch) && !signal.aborted && this.#credential === credential && !this.#joinedTask
+      && this.#state.status === "connected" && this.#activeProfileId === credential.profileId;
+    try {
+      const completed = await waitForConnectionResponse(signal, () => this.network.waitOperation(credential, operationId, signal));
+      if (!current() || !isTerminal(completed.state) || completed.operationId !== operationId || completed.sharedTaskAuthor
+        || completed.connectionId !== credential.connectionId || !completed.mutation || !equals(OperationMutationSchema, mutation, completed.mutation)) return;
+      if (this.#state.busy) await new Promise<void>(resolve => {
+        const idle = () => {
+          if (current() && this.#state.busy) return;
+          this.#listeners.delete(idle);
+          signal.removeEventListener("abort", idle);
+          resolve();
+        };
+        this.#listeners.add(idle);
+        signal.addEventListener("abort", idle, { once: true });
+      });
+      if (this.#taskOutboxFlight?.epoch === epoch) await this.#taskOutboxFlight.promise;
+      if (!current()) return;
+      if (mutation.payload.case === "createSession") await this.#resumeQueuedNewTasks(epoch);
+      if (current()) await this.#drainTaskOutbox(epoch);
+    } catch (error) {
+      // The durable record remains available for the next authenticated read.
+      if (current()) await this.#invalidateRevokedOwnerRead(error, epoch, credential);
+    } finally {
+      if (this.#epoch === epoch) this.#outboxWatches.delete(operationId);
+    }
+  }
+
   #drainTaskOutbox(epoch: number): Promise<void> {
     if (!this.#current(epoch)) return Promise.resolve();
     // A native request can outlive its abort. The next foreground connection
@@ -14748,7 +14786,10 @@ export class MobileClient {
             || operation.sharedTaskAuthor || !operation.mutation || !equals(OperationMutationSchema, operation.mutation, retainedTaskInputMutation(record))) {
             blocked.add(record.sessionId); continue;
           }
-          if (!isTerminal(operation.state)) { blocked.add(record.sessionId); continue; }
+          if (!isTerminal(operation.state)) {
+            void this.#watchOutboxOperation(operation, credential, signal);
+            blocked.add(record.sessionId); continue;
+          }
           if (operation.state !== OperationState.SUCCEEDED) {
             await store.update(record, { state: "failed", failureKind: "rejected",
               error: (operation.error?.message || "The task input was rejected. Retry or remove it explicitly.").slice(0, 4_096) });
@@ -22617,7 +22658,11 @@ export class MobileClient {
       receipt = await waitForConnectionResponse(signal, () =>
         this.network.submit(credential, original.createOperationId, this.#newTaskCreateMutation(original), signal));
     }
-    if (!current() || !receipt.mutation || !this.#matchesNewTaskCreation(receipt, original) || !isTerminal(receipt.state) || unknownCreationOutcome(receipt)) return;
+    if (!current() || !receipt.mutation || receipt.sharedTaskAuthor || !this.#matchesNewTaskCreation(receipt, original) || unknownCreationOutcome(receipt)) return;
+    if (!isTerminal(receipt.state)) {
+      void this.#watchOutboxOperation(receipt, credential, signal);
+      return;
+    }
     if (receipt.state !== OperationState.SUCCEEDED) {
       await drafts.clearSubmission(identity, original.createOperationId, receipt.error?.message || "The original task creation was declined.");
       return;

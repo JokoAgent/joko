@@ -158,6 +158,7 @@ async function fixture(savedCredential = credential) {
       return receipt(operationId, mutation);
     }),
     getOperation: vi.fn(async (_credential: PairedCredential, _operationId: string): Promise<Operation | undefined> => undefined),
+    waitOperation: vi.fn<MobileNetwork["waitOperation"]>(),
     readHistory: vi.fn<MobileNetwork["readHistory"]>(async () => ({ events: [] })),
     readAround: vi.fn<MobileNetwork["readAround"]>(async () => []),
     uploadBlob: vi.fn(async (_credential: PairedCredential, source: Parameters<MobileNetwork["uploadBlob"]>[1]) => create(BlobRefSchema, {
@@ -435,7 +436,7 @@ describe("durable ordinary mobile task inputs", () => {
     }
   });
 
-  it("recovers a committed offline creation during a live refresh before its old response arrives", async () => {
+  it.each(["committed", "running"])("recovers a %s offline creation during a live refresh before its old response arrives", async stage => {
     const f = await fixture(), offline = f.makeClient();
     await offline.client.start();
     const input = plainTextMobileComposerDraft("Queued once for the new task");
@@ -443,6 +444,7 @@ describe("durable ordinary mobile task inputs", () => {
     const creationId = offline.client.state.newTaskOutbox![0]!.operationId;
     offline.client.dispose();
     const sessionId = "created-during-refresh";
+    let complete: (() => void) | undefined;
     f.network.readSession.mockImplementation(async (_owner, id) => create(SnapshotSchema, {
       ...f.owner, scope: create(SnapshotScopeSchema, { kind: { case: "session", value: { sessionId: id } } }),
       sessions: f.owner.sessions.filter(candidate => candidate.sessionId === id)
@@ -456,7 +458,15 @@ describe("durable ordinary mobile task inputs", () => {
         f.owner.sessions.push(session);
         const accepted = create(OperationSchema, { operationId, connectionId: owner.connectionId, mutation, state: OperationState.SUCCEEDED,
           result: { createdTaskRuntimeGeneration: nativeGeneration, payload: { case: "session", value: session } } });
-        f.network.getOperation.mockImplementation(async (_pairing, id) => id === creationId ? accepted : undefined);
+        let visible = stage === "committed" ? accepted : create(OperationSchema, {
+          operationId, connectionId: owner.connectionId, mutation, state: OperationState.RUNNING
+        });
+        f.network.getOperation.mockImplementation(async (_pairing, id) => id === creationId ? visible : undefined);
+        f.network.waitOperation.mockImplementation(async () => {
+          await new Promise<void>(resolve => { complete = resolve; });
+          visible = accepted;
+          return accepted;
+        });
         await new Promise<void>(resolve => { release = resolve; });
         return accepted;
       }
@@ -475,6 +485,16 @@ describe("durable ordinary mobile task inputs", () => {
       expect(client.state).toMatchObject({ status: "connected", busy: true });
       await client.refresh();
       expect(f.network.getOperation.mock.calls.map(([, id]) => id)).toContain(creationId);
+      if (stage === "running") {
+        expect(client.state.busy).toBe(false);
+        expect(f.network.submit).toHaveBeenCalledOnce();
+        expect(f.network.waitOperation).toHaveBeenCalledWith(expect.objectContaining({ connectionId: credential.connectionId }),
+          creationId, expect.any(AbortSignal));
+        await client.reconcile();
+        expect(f.network.waitOperation).toHaveBeenCalledOnce();
+        complete!();
+        await vi.waitFor(() => expect(f.network.submit).toHaveBeenCalledTimes(2));
+      } else expect(f.network.waitOperation).not.toHaveBeenCalled();
       expect(f.network.submit.mock.calls.map(([, id]) => id)).toEqual([creationId, creationId + "-first-input"]);
       expect(client.state).toMatchObject({ status: "connected", busy: false });
       await expect(newTaskDrafts.queuedCreations(credential.profileId)).resolves.toHaveLength(0);
@@ -964,6 +984,60 @@ describe("durable ordinary mobile task inputs", () => {
     } finally { release?.(); await retired; }
     expect(f.network.submit.mock.calls.map(([, id]) => id)).toEqual([operationId]);
     expect(client.taskOutboxItems()).toMatchObject([{ operationId, state: "accepted" }]);
+  });
+
+  it.each(["accepted", "immediate", "foreign", "changed", "retired"])("follows an in-progress send without reissuing it or adopting a different receipt (%s)", async stage => {
+    const f = await fixture(), { client } = f.makeClient();
+    await client.start();
+    const id = "accepted-before-delivery";
+    await client.send(plainTextMobileComposerDraft("Queued once"), { operationId: id });
+    let finish!: () => void;
+    f.network.submit.mockImplementationOnce(async (owner, operationId, mutation) => {
+      const completed = receipt(operationId, mutation);
+      const running = create(OperationSchema, { operationId, mutation, connectionId: owner.connectionId, state: OperationState.ACCEPTED });
+      f.network.getOperation.mockResolvedValue(running);
+      f.network.waitOperation.mockImplementationOnce(async () => {
+        if (stage !== "immediate") await new Promise<void>(resolve => { finish = resolve; });
+        f.network.getOperation.mockResolvedValue(completed);
+        if (stage === "foreign") return create(OperationSchema, { ...completed, connectionId: "other" });
+        if (stage === "changed") {
+          const different = clone(OperationSchema, completed);
+          different.mutation!.preconditions[0]!.expectedGeneration++;
+          return different;
+        }
+        return completed;
+      });
+      return running;
+    });
+    f.online();
+    await client.refresh();
+    if (stage === "immediate") {
+      await vi.waitFor(() => expect(client.taskOutboxItems()).toMatchObject([{ operationId: id, state: "accepted" }]));
+      expect(client.state.busy).toBe(false);
+      expect(f.network.waitOperation).toHaveBeenCalledOnce();
+      expect(f.network.submit).toHaveBeenCalledOnce();
+      return;
+    }
+    expect(client.state.busy).toBe(false);
+    expect(client.taskOutboxItems()).toMatchObject([{ operationId: id, state: "confirming" }]);
+    expect(f.network.waitOperation).toHaveBeenCalledOnce();
+    await client.reconcile();
+    expect(f.network.waitOperation).toHaveBeenCalledOnce();
+    const reads = f.network.getOperation.mock.calls.length;
+    if (stage === "retired") {
+      client.setForeground(false);
+      expect(f.network.waitOperation.mock.calls[0]![2]!.aborted).toBe(true);
+    }
+    finish();
+    await f.network.waitOperation.mock.results[0]!.value;
+    if (stage === "accepted") {
+      await vi.waitFor(() => expect(client.taskOutboxItems()).toMatchObject([{ operationId: id, state: "accepted" }]));
+    } else {
+      await new Promise(resolve => setTimeout(resolve, 0));
+      expect(f.network.getOperation).toHaveBeenCalledTimes(reads);
+      expect(client.taskOutboxItems()).toMatchObject([{ operationId: id, state: "confirming" }]);
+    }
+    expect(f.network.submit).toHaveBeenCalledOnce();
   });
 
   it("retains multiple offline sends before clearing the composer, then restarts and dispatches their original operations in order", async () => {
