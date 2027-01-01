@@ -170,16 +170,16 @@ export interface RevokedDeviceResult {
   readonly connections: readonly ConnectionRecord[];
 }
 
-export type MobilePushProvider = "apns" | "fcm";
-export type MobilePushEnvironment = "apns_sandbox" | "apns_production" | "fcm";
+export type MobilePushProvider = "apns" | "fcm" | "android_direct";
+export type MobilePushEnvironment = "apns_sandbox" | "apns_production" | "fcm" | "android_direct";
 export type MobilePushLocale = "en" | "zh-CN" | "zh-TW" | "ja" | "ko";
 
 export function mobilePushProviderForEnvironment(environment: MobilePushEnvironment): MobilePushProvider {
-  return environment === "fcm" ? "fcm" : "apns";
+  return environment === "fcm" || environment === "android_direct" ? environment : "apns";
 }
 
 export function mobilePushPlatform(provider: MobilePushProvider): "android" | "ios" {
-  return provider === "fcm" ? "android" : "ios";
+  return provider === "apns" ? "ios" : "android";
 }
 
 /** Ciphertext-only representation accepted by Store. Raw device tokens and

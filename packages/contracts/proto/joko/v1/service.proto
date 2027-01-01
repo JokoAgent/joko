@@ -70,6 +70,7 @@ service ConnectionService {
   rpc ListDeviceControlRelations(ListDeviceControlRelationsRequest) returns (ListDeviceControlRelationsResponse);
   rpc GetMobilePushCapability(GetMobilePushCapabilityRequest) returns (GetMobilePushCapabilityResponse);
   rpc RegisterMobilePush(RegisterMobilePushRequest) returns (RegisterMobilePushResponse);
+  rpc ReadMobileNotification(ReadMobileNotificationRequest) returns (ReadMobileNotificationResponse);
   // Authentication is optional only for possession of the exact, scoped
   // MobilePushRevocationTicket returned by RegisterMobilePush.
   rpc UnregisterMobilePush(UnregisterMobilePushRequest) returns (UnregisterMobilePushResponse);

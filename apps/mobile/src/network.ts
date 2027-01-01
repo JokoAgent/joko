@@ -198,7 +198,7 @@ export interface NodeIdentity {
   readonly pairingEnabled: boolean;
 }
 
-export type MobilePushEnvironment = "sandbox" | "production" | "fcm";
+export type MobilePushEnvironment = "sandbox" | "production" | "fcm" | "android_direct";
 export type MobilePushLocale = "en" | "zh-CN" | "zh-TW" | "ja" | "ko";
 
 export interface MobilePushRevocationTicket {
@@ -542,7 +542,9 @@ export interface MobileNetwork {
     throughSequence: number, maximumSequence: number, signal?: AbortSignal): Promise<MobilePrivateReadState>;
   acknowledgeViewedPartnerPrivateThread?(credential: PairedCredential, row: ViewedPartnerPrivateThread,
     signal: AbortSignal): Promise<MobilePrivateReadState>;
-  getMobilePushCapability(origin: string, signal?: AbortSignal, platform?: "ios" | "android"): Promise<MobilePushCapabilityResult>;
+  getMobilePushCapability(origin: string, signal?: AbortSignal, platform?: "ios" | "android" | "android_direct"): Promise<MobilePushCapabilityResult>;
+  readMobileNotification(credential: PairedCredential, input: { registrationId: string; channelToken: string; acknowledgedDeliveryId: string },
+    signal: AbortSignal): Promise<import("./android-notification-receiver").AndroidNotification | undefined>;
   registerMobilePush(credential: PairedCredential, input: MobilePushRegistrationInput,
     signal?: AbortSignal): Promise<MobilePushRegistrationResult>;
   unregisterMobilePush(origin: string, route: MobilePushRetirementRoute, ticket: MobilePushRevocationTicket, signal?: AbortSignal): Promise<void>;
@@ -1632,6 +1634,7 @@ function normalizedMobilePushTicket(ticket: MobilePushRevocationTicket): MobileP
 }
 
 function wireMobilePushEnvironment(value: MobilePushEnvironment): WireMobilePushEnvironment {
+  if (value === "android_direct") return WireMobilePushEnvironment.ANDROID_DIRECT;
   if (value === "fcm") return WireMobilePushEnvironment.FCM;
   return value === "sandbox" ? WireMobilePushEnvironment.APNS_SANDBOX : WireMobilePushEnvironment.APNS_PRODUCTION;
 }
@@ -3060,7 +3063,8 @@ export const mobileNetwork: MobileNetwork = {
   },
   async getMobilePushCapability(rawOrigin, signal, platform = "ios") {
     const origin = normalizeNodeOrigin(rawOrigin);
-    const provider = platform === "android" ? MobilePushProvider.FCM : MobilePushProvider.APNS;
+    const provider = platform === "android_direct" ? MobilePushProvider.ANDROID_DIRECT
+      : platform === "android" ? MobilePushProvider.FCM : MobilePushProvider.APNS;
     const capability = (await createClient(ConnectionService, transport(origin))
       .getMobilePushCapability({ provider }, options(signal))).capability;
     if (!capability || capability.provider !== provider) {
@@ -3080,7 +3084,8 @@ export const mobileNetwork: MobileNetwork = {
     const ticket = normalizedMobilePushTicket(input.ticket);
     if (ticket.serverId !== credential.serverId) throw new Error("The mobile push ticket belongs to another Joko node.");
     const environment = wireMobilePushEnvironment(input.environment);
-    const provider = input.environment === "fcm" ? MobilePushProvider.FCM : MobilePushProvider.APNS;
+    const provider = input.environment === "android_direct" ? MobilePushProvider.ANDROID_DIRECT
+      : input.environment === "fcm" ? MobilePushProvider.FCM : MobilePushProvider.APNS;
     const locale = wireMobilePushLocale(input.locale);
     const previewEnabled = input.previewEnabled === true, groupPreviewEnabled = input.groupPreviewEnabled === true;
     const response = await createClient(ConnectionService, credentialTransport(credential)).registerMobilePush({
@@ -3118,6 +3123,10 @@ export const mobileNetwork: MobileNetwork = {
       revision,
       ticket
     };
+  },
+  async readMobileNotification(credential, input, signal) {
+    const { notification } = await createClient(ConnectionService, credentialTransport(credential)).readMobileNotification(input, options(signal));
+    return notification;
   },
   async unregisterMobilePush(rawOrigin, route, rawTicket, signal) {
     const origin = normalizeNodeOrigin(rawOrigin);

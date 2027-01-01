@@ -396,6 +396,7 @@ function mount(options: {
   const client = options.client ?? mobileClient();
   const onThemeChange = vi.fn(async () => undefined);
   const onLocaleChange = vi.fn(async () => undefined);
+  const onPushBackgroundModeChange = vi.fn(async (_mode: string) => undefined);
   const onPushEnabledChange = vi.fn(async (_enabled: boolean) => undefined);
   const onPushPreviewEnabledChange = vi.fn(async (_enabled: boolean) => undefined);
   const onDiagnosticsEnabledChange = vi.fn(async (_enabled: boolean) => undefined);
@@ -435,6 +436,7 @@ function mount(options: {
     onThemeChange,
     onLocaleChange,
     onPushEnabledChange,
+    onPushBackgroundModeChange,
     onPushPreviewEnabledChange,
     onDiagnosticsEnabledChange,
     onDiagnosticsClear,
@@ -457,6 +459,7 @@ function mount(options: {
     onThemeChange,
     onLocaleChange,
     onPushEnabledChange,
+    onPushBackgroundModeChange,
     onPushPreviewEnabledChange,
     onDiagnosticsEnabledChange,
     onDiagnosticsClear,
@@ -1027,6 +1030,21 @@ describe("MobileSettingsScreen", () => {
     await act(async () => picked.resolve({ canceled: false, assets: [{ uri: "file:///retired.jpg", width: 120, height: 240 }] }));
     expect(loadFiles).not.toHaveBeenCalled();
     expect(storage.setItem).not.toHaveBeenCalled();
+  });
+
+  it("keeps group notification previews available while selecting the Android connection and reading back stop", async () => {
+    const view = mount({ push: { status: "registered", enabled: true, backgroundMode: "auto", saving: false } });
+    const byName = (label: string) => view.container.querySelector<HTMLElement>('[aria-label="' + label + '"]');
+    expect(byName("Show group message previews")).not.toBeNull();
+    expect(byName("Show reply previews")).toBeNull();
+    await act(async () => byName("Always on")!.click());
+    expect(view.onPushBackgroundModeChange).toHaveBeenCalledExactlyOnceWith("on");
+    view.rerender({ push: { status: "registered", enabled: true, direct: true, backgroundMode: "on", saving: false } });
+    expect(view.container.textContent).toContain("Receiving notifications over the background connection");
+    expect(byName("Show reply previews")).not.toBeNull();
+    view.rerender({ push: { status: "unsupported-node", enabled: true, backgroundMode: "off", saving: false } });
+    expect(view.container.textContent).not.toContain("Receiving notifications over the background connection");
+    expect(byName("Show reply previews")).toBeNull();
   });
 
   it("keeps group notification previews off until this phone opts in separately", async () => {

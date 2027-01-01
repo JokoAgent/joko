@@ -1,3 +1,5 @@
+import { AndroidNotificationReceiver, type AndroidBackgroundMode, type AndroidNotificationInbox,
+  type AndroidNotificationService } from "./android-notification-receiver";
 import type { MobilePushAuthority, MobilePushLifecycleScope } from "./mobile-client";
 import type { MobilePushRevocationTicket } from "./network";
 import type { NativeNotificationsApi } from "./native-notifications.types";
@@ -34,6 +36,8 @@ export type MobilePushControllerError = "storage" | "token" | "sync" | "retireme
 
 export interface MobilePushControllerState {
   readonly enabled: boolean;
+  readonly backgroundMode?: AndroidBackgroundMode;
+  readonly direct?: boolean;
   readonly previewEnabled?: boolean;
   readonly groupPreviewEnabled?: boolean;
   readonly saving: boolean;
@@ -47,7 +51,8 @@ export interface MobilePushClientPort {
   mobilePushLifecycleScope(): MobilePushLifecycleScope;
   mobilePushAuthority(): MobilePushAuthority | undefined;
   captureMobilePushRetirementRoute(authority: MobilePushAuthority): MobilePushRetirementRoute;
-  getMobilePushCapability(authority: MobilePushAuthority, signal?: AbortSignal): Promise<{
+  openAndroidNotificationInbox?(authority: MobilePushAuthority, registrationId: string, channelToken: string): AndroidNotificationInbox;
+  getMobilePushCapability(authority: MobilePushAuthority, signal?: AbortSignal, direct?: boolean): Promise<{
     readonly supported: boolean;
     readonly unavailableReasonCode?: string;
   }>;
@@ -69,6 +74,7 @@ export interface MobilePushControllerOptions {
   readonly client: MobilePushClientPort;
   readonly deviceStore: MobilePushDeviceStore;
   readonly notifications: NativeNotificationsApi;
+  readonly androidNotifications?: AndroidNotificationService;
   readonly prepareAndroidChannel?: (locale: MobilePushStoredLocale) => Promise<void>;
   readonly digest: (value: string) => Promise<string>;
   readonly registrationId: () => string | Promise<string>;
@@ -93,6 +99,9 @@ export class MobilePushController {
   readonly #platform: string;
   readonly #prepareAndroidChannel: MobilePushControllerOptions["prepareAndroidChannel"];
   readonly #supported: boolean;
+  readonly #receiver?: AndroidNotificationReceiver;
+  #backgroundMode?: AndroidBackgroundMode;
+  #channelToken?: string;
   readonly #registrationId: () => string | Promise<string>;
   readonly #revocationSecret: () => string | Promise<string>;
   #activeController: AbortController | undefined;
@@ -120,7 +129,8 @@ export class MobilePushController {
     this.#platform = options.platform;
     this.#environment = options.environment;
     this.#prepareAndroidChannel = options.prepareAndroidChannel;
-    this.#supported = (options.platform === "ios" && options.environment !== "fcm")
+    if (options.platform === "android" && options.androidNotifications) this.#receiver = new AndroidNotificationReceiver(options.androidNotifications);
+    this.#supported = (options.platform === "ios" && (options.environment === "sandbox" || options.environment === "production"))
       || (options.platform === "android" && options.environment === "fcm" && options.prepareAndroidChannel !== undefined);
     this.#locale = options.locale;
     this.#client = options.client;
@@ -175,10 +185,11 @@ export class MobilePushController {
     if (this.#interactive) void this.#readLastResponse();
     try {
       const snapshot = await this.#deviceStore.hydrate();
+      this.#backgroundMode = (await this.#receiver?.service.settings())?.mode;
       if (!this.#started) return;
       this.#hydrated = true;
       this.#enabled = snapshot.enabled;
-      this.#previewEnabled = this.#platform === "ios" && snapshot.previewEnabled;
+      this.#previewEnabled = (this.#platform === "ios" || !!this.#receiver) && snapshot.previewEnabled;
       this.#groupPreviewEnabled = snapshot.groupPreviewEnabled;
       this.#publish({
         enabled: this.#enabled,
@@ -200,6 +211,8 @@ export class MobilePushController {
     this.#generation += 1;
     this.#activeController?.abort();
     this.#activeController = undefined;
+    this.#receiver?.stop();
+    this.#channelToken = undefined;
     this.#removeClient?.();
     this.#removeClient = undefined;
     this.#responseSubscription?.remove();
@@ -268,6 +281,8 @@ export class MobilePushController {
         this.#enabled = true;
         this.#publish({ enabled: true, saving: true, status: "syncing" });
       } else {
+        this.#receiver?.stop();
+        this.#channelToken = undefined;
         await this.#deviceStore.setEnabled(false);
         this.#enabled = false;
         this.#generation += 1;
@@ -287,9 +302,23 @@ export class MobilePushController {
     return this.#enqueue(() => this.#reconcileNow());
   }
 
+  setBackgroundMode(mode: AndroidBackgroundMode) {
+    return this.#enqueue(async () => {
+      if (!this.#receiver || !this.#hydrated) throw new Error("Android notification connection is unavailable.");
+      this.#publish({ ...this.#state, saving: true, error: undefined });
+      try {
+        await this.#receiver.service.setMode(mode);
+        this.#backgroundMode = mode;
+        this.#receiver.stop();
+        this.#serverConfirmationRequired = true;
+        await this.#reconcileNow();
+      } finally { this.#publish({ ...this.#state, saving: false }); }
+    });
+  }
+
   setPreviewEnabled(enabled: boolean, source: "task" | "group" = "task"): Promise<void> {
     return this.#enqueue(async () => {
-      if ((source === "task" && this.#platform !== "ios") || !this.#supported || !this.#hydrated || !this.#enabled) {
+      if ((source === "task" && this.#platform !== "ios" && !this.#state.direct) || !this.#supported || !this.#hydrated || !this.#enabled) {
         throw new Error("Notification previews require enabled notifications on this phone.");
       }
       this.#publish({ ...this.#state, saving: true, error: undefined });
@@ -312,6 +341,7 @@ export class MobilePushController {
   }
 
   #handleClientChange(): void {
+    this.#receiver?.checkOwner();
     const scope = this.#client.mobilePushLifecycleScope();
     const authority = this.#client.mobilePushAuthority();
     const observation = `${scope.ready ? "1" : "0"}\u001f${scope.activeProfileId ?? ""}\u001f${authority?.key ?? ""}`;
@@ -370,10 +400,21 @@ export class MobilePushController {
       && this.#client.mobilePushAuthority()?.key === authority.key;
     this.#publish({ enabled: true, saving: this.#state.saving, status: "syncing" });
     try {
-      const capability = await this.#client.getMobilePushCapability(authority, controller.signal);
+      const settings = await this.#receiver?.service.settings();
       if (!current()) return;
-      if (!capability.supported) {
-        this.#publish({ enabled: true, saving: this.#state.saving, status: "unsupported-node" });
+      this.#backgroundMode = settings?.mode;
+      const auto = settings?.mode === "auto";
+      let direct = settings?.mode === "on" || auto && (settings.automatic || !settings.fcm);
+      const canPush = !direct && settings?.fcm !== false
+        && (await this.#client.getMobilePushCapability(authority, controller.signal)).supported;
+      if (!current()) return;
+      if (!canPush && auto) direct = true;
+      if (!canPush && !direct) {
+        this.#receiver?.stop();
+        const previous = records.find(item => recordMatchesAuthority(item, authority));
+        const failed = previous?.environment === "android_direct" && !await this.#retire(previous);
+        this.#publish({ enabled: true, saving: this.#state.saving, status: failed ? "error" : "unsupported-node",
+          ...(failed ? { error: "retirement" as const } : {}) });
         return;
       }
       await this.#prepareAndroidChannel?.(this.#locale);
@@ -381,12 +422,33 @@ export class MobilePushController {
       const permission = await this.#notifications.getPermissionsAsync();
       if (!current()) return;
       if (!permission.granted) {
+        this.#receiver?.stop();
         this.#publish({ enabled: true, saving: this.#state.saving, status: "permission-denied" });
         return;
       }
-      const nativeToken = await this.#notifications.getDevicePushTokenAsync();
+      let token: string | undefined;
+      if (!direct) {
+        try {
+          const nativeToken = await this.#notifications.getDevicePushTokenAsync();
+          if (nativeToken.type === this.#platform) token = normalizedToken(nativeToken.data);
+        } catch (error) { if (!auto) throw error; }
+        if (!token && auto) direct = true;
+      }
       if (!current()) return;
-      const token = nativeToken.type === this.#platform ? normalizedToken(nativeToken.data) : undefined;
+      if (direct) {
+        if (!this.#receiver || !this.#client.openAndroidNotificationInbox
+          || !(await this.#client.getMobilePushCapability(authority, controller.signal, true)).supported) {
+          this.#publish({ enabled: true, saving: this.#state.saving, status: "unsupported-node" });
+          return;
+        }
+        token = this.#channelToken ??= await this.#revocationSecret();
+      } else {
+        this.#receiver?.stop();
+        this.#channelToken = undefined;
+      }
+      if (!current()) return;
+      const environment = direct ? "android_direct" : this.#environment;
+      const previewEnabled = (direct || this.#platform === "ios") && this.#previewEnabled;
       if (!token) {
         this.#publish({ enabled: true, saving: this.#state.saving, status: "error", error: "token" });
         return;
@@ -395,10 +457,19 @@ export class MobilePushController {
       if (!current()) return;
       if (!/^[0-9a-f]{64}$/u.test(tokenDigest)) throw new Error("The notification token digest is invalid.");
       let record = this.#deviceStore.snapshot.registrations.find((item) => recordMatchesAuthority(item, authority));
+      if (record && record.environment !== environment) {
+        this.#receiver?.stop();
+        if (!await this.#retire(record)) {
+          this.#publish({ enabled: true, saving: this.#state.saving, status: "error", error: "retirement" });
+          return;
+        }
+        if (!current()) return;
+        record = undefined;
+      }
       // A live node can remove a confirmed registration after a terminal provider response.
-      if (!this.#serverConfirmationRequired && record?.confirmed && record.retirementRoute
-        && record.environment === this.#environment && record.locale === this.#locale
-        && (record.previewEnabled === true) === this.#previewEnabled
+      if (!direct && !this.#serverConfirmationRequired && record?.confirmed && record.retirementRoute
+        && record.locale === this.#locale
+        && (record.previewEnabled === true) === previewEnabled
         && (record.groupPreviewEnabled === true) === this.#groupPreviewEnabled
         && record.tokenDigest === tokenDigest && record.expiresAt > this.#now() + RENEWAL_WINDOW_MS) {
         this.#publish({ enabled: true, saving: this.#state.saving, status: "registered" });
@@ -413,7 +484,7 @@ export class MobilePushController {
           deviceId: authority.deviceId,
           registrationId: await this.#registrationId(),
           secret: await this.#revocationSecret(),
-          environment: this.#environment,
+          environment,
           locale: this.#locale,
           tokenDigest,
           confirmed: false,
@@ -422,29 +493,41 @@ export class MobilePushController {
       } else {
         record = {
           ...record,
-          environment: this.#environment,
+          environment,
           locale: this.#locale,
           tokenDigest,
           confirmed: false
         };
       }
       if (!current()) return;
-      record = { ...record, previewEnabled: this.#previewEnabled, groupPreviewEnabled: this.#groupPreviewEnabled, retirementRoute: this.#client.captureMobilePushRetirementRoute(authority) };
+      record = { ...record, previewEnabled, groupPreviewEnabled: this.#groupPreviewEnabled, retirementRoute: this.#client.captureMobilePushRetirementRoute(authority) };
       await this.#deviceStore.putRegistration(record);
       if (!current()) return;
       const result = await this.#client.registerMobilePush(authority, {
-        environment: this.#environment,
+        environment,
         locale: this.#locale,
         deviceToken: token,
-        previewEnabled: this.#previewEnabled, groupPreviewEnabled: this.#groupPreviewEnabled,
+        previewEnabled, groupPreviewEnabled: this.#groupPreviewEnabled,
         ticket: ticketOf(record)
       }, controller.signal);
       if (!current()) return;
       const confirmed = { ...record, confirmed: true, expiresAt: result.expiresAt };
       await this.#deviceStore.putRegistration(confirmed);
+      if (current() && direct) {
+        const session = await this.#registrationId();
+        if (!current()) return;
+        const inbox = this.#client.openAndroidNotificationInbox!(authority, confirmed.registrationId, token);
+        await this.#receiver!.start(session, inbox, this.#locale, reason => {
+          this.#serverConfirmationRequired = true;
+          if (reason === "revoked") {
+            this.#generation += 1;
+            this.#publish({ enabled: true, saving: this.#state.saving, status: "error", error: "sync" });
+          } else if (this.#foreground) void this.reconcile();
+        });
+      }
       if (current()) {
         this.#serverConfirmationRequired = false;
-        this.#publish({ enabled: true, saving: this.#state.saving, status: "registered" });
+        this.#publish({ enabled: true, saving: this.#state.saving, status: "registered", ...(direct ? { direct } : {}) });
       }
     } catch {
       if (current()) this.#publish({ enabled: true, saving: this.#state.saving, status: "error", error: "sync" });
@@ -498,8 +581,9 @@ export class MobilePushController {
   }
 
   #publish(next: MobilePushControllerState): void {
-    this.#state = Object.freeze({ ...next, ...(this.#supported ? { groupPreviewEnabled: this.#groupPreviewEnabled } : {}),
-      ...(this.#platform === "ios" ? { previewEnabled: this.#previewEnabled } : {}) });
+    this.#state = Object.freeze({ ...next, ...(this.#backgroundMode ? { backgroundMode: this.#backgroundMode } : {}),
+      ...(this.#supported ? { groupPreviewEnabled: this.#groupPreviewEnabled } : {}),
+      ...(this.#platform === "ios" || next.direct ? { previewEnabled: this.#previewEnabled } : {}) });
     for (const listener of this.#listeners) listener();
   }
 }

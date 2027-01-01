@@ -75,7 +75,6 @@ describe("native photo-library config boundary", () => {
     });
     expect(new Set(app.android.blockedPermissions)).toEqual(new Set([
       "android.permission.ACCESS_MEDIA_LOCATION",
-      "android.permission.POST_NOTIFICATIONS",
       "android.permission.READ_EXTERNAL_STORAGE",
       "android.permission.READ_MEDIA_AUDIO",
       "android.permission.READ_MEDIA_IMAGES",
@@ -84,6 +83,7 @@ describe("native photo-library config boundary", () => {
     ]));
     expect(app.android.permissions).toEqual(expect.arrayContaining([
       "android.permission.MODIFY_AUDIO_SETTINGS",
+      "android.permission.POST_NOTIFICATIONS",
       "android.permission.RECORD_AUDIO"
     ]));
     const audioIndex = app.plugins.findIndex((plugin) => Array.isArray(plugin) && plugin[0] === "expo-audio");

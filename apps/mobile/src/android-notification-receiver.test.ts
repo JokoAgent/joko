@@ -1,0 +1,76 @@
+import { Code, ConnectError } from "@connectrpc/connect";
+import { expect, it, vi } from "vitest";
+import { AndroidNotificationReceiver, type AndroidNotification, type AndroidNotificationService } from "./android-notification-receiver";
+
+const task = { deliveryId: "task-event", title: "Task finished", body: "", intent: "joko://task/first?server=owner" };
+const group = { deliveryId: "group-event", title: "New group message", body: "",
+  intent: "joko://partner-group/network%3Ahost%3Aroom?server=owner&message=one&sequence=3" };
+
+function fixture(queue: AndroidNotification[]) {
+  let tick = () => {}, pause = () => {}, live = true;
+  const paused = vi.fn(), stop = vi.fn(), dismiss = vi.fn(async (_id: string) => {});
+  const show = vi.fn(async (_item: AndroidNotification) => {});
+  const permitted = vi.fn(async () => true);
+  const service: AndroidNotificationService = {
+    settings: async () => ({ mode: "auto", automatic: false, fcm: false }),
+    setMode: async () => {},
+    start: async (_session, _locale, onTick, onPaused) => { tick = onTick; pause = onPaused; },
+    stop, permitted, dismiss, show
+  };
+  const receiver = new AndroidNotificationReceiver(service);
+  const read = vi.fn(async (receipt: string, _signal: AbortSignal) => {
+    if (queue[0]?.deliveryId === receipt) queue.shift();
+    return queue[0];
+  });
+  const start = () => receiver.start("session", { serverId: "owner", current: () => live, read }, "en", paused);
+  return { start, receiver, show, dismiss, stop, paused, permitted, read,
+    tick: () => tick(), pause: () => pause(), retire: () => { live = false; receiver.checkOwner(); } };
+}
+
+it("only advances a presented Android notification and retries the original id after a failed presentation", async () => {
+  const view = fixture([task, group]);
+  view.show.mockRejectedValueOnce(new Error("not presented"));
+  await view.start();
+  await vi.waitFor(() => expect(view.show).toHaveBeenCalledOnce());
+  expect(view.read.mock.calls.map(([id]) => id)).toEqual([""]);
+  view.tick();
+  await vi.waitFor(() => expect(view.show).toHaveBeenCalledTimes(3));
+  expect(view.read.mock.calls.map(([id]) => id)).toEqual(["", "", "task-event", "group-event"]);
+  expect(view.show.mock.calls.map(([item]) => item)).toEqual([task, task, group]);
+  view.pause(); view.tick();
+  expect(view.stop).toHaveBeenCalledExactlyOnceWith("session");
+  expect(view.paused).toHaveBeenCalledOnce();
+  expect(view.read).toHaveBeenCalledTimes(4);
+});
+
+it.each([Code.Unauthenticated, Code.PermissionDenied])("stops a revoked listener without requesting fresh access on %s", async code => {
+  const view = fixture([task]);
+  view.read.mockRejectedValueOnce(new ConnectError("revoked", code));
+  await view.start();
+  await vi.waitFor(() => expect(view.paused).toHaveBeenCalledExactlyOnceWith("revoked"));
+  view.tick();
+  expect(view.read).toHaveBeenCalledOnce();
+  expect(view.stop).toHaveBeenCalledExactlyOnceWith("session");
+  expect(view.show).not.toHaveBeenCalled();
+});
+
+it.each(["stop", "owner", "permission", "server", "scheme"])("fences an in-flight notification on %s", async reason => {
+  const view = fixture([{ ...task, intent: reason === "server" ? "joko://task/first?server=other"
+    : reason === "scheme" ? "https://example.org" : task.intent }]);
+  if (reason === "permission") view.permitted.mockResolvedValue(false);
+  if (reason === "stop" || reason === "owner") view.show.mockImplementationOnce(async () => {
+    view.tick();
+    if (reason === "stop") view.pause(); else view.retire();
+  });
+  await view.start();
+  await vi.waitFor(() => expect(view.permitted).toHaveBeenCalled());
+  if (reason === "stop" || reason === "owner") {
+    await vi.waitFor(() => expect(view.dismiss).toHaveBeenCalledExactlyOnceWith(task.deliveryId));
+    expect(view.read).toHaveBeenCalledOnce();
+    expect(view.read.mock.calls[0]![1].aborted).toBe(true);
+  } else {
+    if (reason !== "permission") await vi.waitFor(() => expect(view.read).toHaveBeenCalledOnce());
+    else expect(view.read).not.toHaveBeenCalled();
+    expect(view.show).not.toHaveBeenCalled();
+  }
+});

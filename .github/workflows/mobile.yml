@@ -277,8 +277,8 @@ jobs:
       - name: Install dependencies from lockfile
         run: pnpm install --frozen-lockfile
 
-      - name: Confirm the phone OAuth receiver in the actual Android autolinking graph
-        run: node apps/mobile/scripts/assert-plugin-oauth-autolinking.mjs android
+      - name: Confirm the phone OAuth receiver and notification service in the actual Android autolinking graph
+        run: node apps/mobile/scripts/assert-native-autolinking.mjs android
 
       - name: Verify Android build observations and dependency retry
         run: pnpm --filter @joko/mobile exec vitest run src/android-build-observer.test.mjs src/mobile-release-artifact.test.mjs
@@ -604,7 +604,7 @@ jobs:
 
       - name: Check the exact phone OAuth callback receiver and cancellation
         run: |
-          node apps/mobile/scripts/assert-plugin-oauth-autolinking.mjs apple
+          node apps/mobile/scripts/assert-native-autolinking.mjs apple
           node apps/mobile/scripts/test-plugin-oauth-native.mjs
 
       - name: Check the selected native CONNECT engine

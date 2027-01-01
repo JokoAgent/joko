@@ -131,6 +131,7 @@ import { loadNetworkNotice, reconcileNetworkNotices, type MobileNetworkNotice } 
 import nativeNotifications, { presentedGroupNotifications, prepareAndroidTaskNotificationChannel } from "./native-notifications";
 import { mobilePushMessages } from "./mobile-push-messages";
 import { useMobileHomeViewPreference } from "./mobile-home-view-preference";
+import { androidNotificationConnection } from "./android-notification-connection";
 import { MobilePushController } from "./mobile-push-controller";
 import {
   MobileAppLifecycleCoordinator,
@@ -526,9 +527,10 @@ const partnerGroupRoster = new MobilePartnerGroupRoster(mobilePlainStorage,
 const mobilePush = new MobilePushController({
   platform: Platform.OS,
   environment: Platform.OS === "android" ? "fcm" : __DEV__ ? "sandbox" : "production",
-  ...(Platform.OS === "android" && Constants.expoConfig?.extra?.["jokoAndroidPushConfigured"] === true
-    ? { prepareAndroidChannel: (locale) => prepareAndroidTaskNotificationChannel(mobilePushMessages[locale]["settings.notifications.title"]) }
-    : {}),
+  ...(Platform.OS === "android" ? {
+    androidNotifications: androidNotificationConnection(Constants.expoConfig?.extra?.["jokoAndroidPushConfigured"] === true),
+    prepareAndroidChannel: (locale) => prepareAndroidTaskNotificationChannel(mobilePushMessages[locale]["settings.notifications.title"])
+  } : {}),
   locale: mobileLocalePreferences.snapshot.effectiveLocale,
   client,
   deviceStore: mobilePushDeviceStore,
@@ -1522,6 +1524,7 @@ export function App() {
                   onThemeChange={(preference) => mobileThemePreferences.setPreference(preference)}
                   onLocaleChange={(preference) => mobileLocalePreferences.setPreference(preference)}
                   onPushEnabledChange={(enabled) => mobilePush.setEnabled(enabled)}
+                  onPushBackgroundModeChange={(mode) => mobilePush.setBackgroundMode(mode)}
                   onPushPreviewEnabledChange={(enabled, source) => mobilePush.setPreviewEnabled(enabled, source)}
                   onDiagnosticsEnabledChange={(enabled) => mobileDiagnostics.setEnabled(enabled)}
                   onDiagnosticsClear={() => mobileDiagnostics.clear()}

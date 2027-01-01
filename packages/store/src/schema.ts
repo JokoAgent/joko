@@ -247,7 +247,8 @@ CREATE TABLE mobile_push_registrations (
         revision INTEGER NOT NULL CHECK (revision >= 1),
         UNIQUE(provider, token_digest),
         CHECK ((provider = 'apns' AND environment IN ('apns_sandbox', 'apns_production'))
-          OR (provider = 'fcm' AND environment = 'fcm'))
+          OR (provider = 'fcm' AND environment = 'fcm')
+          OR (provider = 'android_direct' AND environment = 'android_direct'))
       ) STRICT;
 
 CREATE TABLE mobile_push_deliveries (

@@ -2233,6 +2233,16 @@ export function createConnectServices(application: OrchestratorApplication, proj
         })
       };
     },
+    readMobileNotification: async (request, context) => {
+      const connection = authenticate(context);
+      const coordinator = dependencies.mobilePush;
+      if (!coordinator) throw new MobilePushUnavailableError(mobilePushUnconfiguredReason("android_direct"));
+      const notification = await coordinator.readAndroidNotification({
+        registrationId: request.registrationId, channelToken: request.channelToken, acknowledgedDeliveryId: request.acknowledgedDeliveryId,
+        connectionId: connection.id, deviceId: connection.deviceId
+      }, context.signal);
+      return notification ? { notification } : {};
+    },
     unregisterMobilePush: (request, context) => {
       const coordinator = dependencies.mobilePush;
       if (coordinator === undefined) throw new MobilePushUnavailableError("APNS_NOT_CONFIGURED");
@@ -9898,11 +9908,13 @@ function nativeMobilePushProvider(value: contract.MobilePushProvider): MobilePus
   switch (value) {
     case contract.MobilePushProvider.APNS: return "apns";
     case contract.MobilePushProvider.FCM: return "fcm";
+    case contract.MobilePushProvider.ANDROID_DIRECT: return "android_direct";
     default: throw invalidArgument("provider is required");
   }
 }
 
 function wireMobilePushProvider(value: MobilePushProvider): contract.MobilePushProvider {
+  if (value === "android_direct") return contract.MobilePushProvider.ANDROID_DIRECT;
   return value === "fcm" ? contract.MobilePushProvider.FCM : contract.MobilePushProvider.APNS;
 }
 
@@ -9913,6 +9925,7 @@ function nativeMobilePushEnvironment(
     case contract.MobilePushEnvironment.APNS_SANDBOX: return "apns_sandbox";
     case contract.MobilePushEnvironment.APNS_PRODUCTION: return "apns_production";
     case contract.MobilePushEnvironment.FCM: return "fcm";
+    case contract.MobilePushEnvironment.ANDROID_DIRECT: return "android_direct";
     default: throw invalidArgument("environment is required");
   }
 }
@@ -9936,7 +9949,8 @@ function toProtoMobilePushRegistration(
     connectionId: record.connectionId,
     deviceId: record.deviceId,
     provider: wireMobilePushProvider(record.provider),
-    environment: record.environment === "fcm" ? contract.MobilePushEnvironment.FCM
+    environment: record.environment === "android_direct" ? contract.MobilePushEnvironment.ANDROID_DIRECT
+      : record.environment === "fcm" ? contract.MobilePushEnvironment.FCM
       : record.environment === "apns_sandbox" ? contract.MobilePushEnvironment.APNS_SANDBOX
         : contract.MobilePushEnvironment.APNS_PRODUCTION,
     locale: record.locale === "en"

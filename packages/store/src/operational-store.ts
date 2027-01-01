@@ -573,11 +573,12 @@ export function messagingConversationContextAad(
 const MESSAGE_SEARCH_RRF_K = 60;
 const MOBILE_PUSH_PREVIEW_SETTING_KEY = "mobile-push-preview.v1";
 const GROUP_PUSH_PREVIEW_SETTING_KEY = "group-push-preview.v1";
-const MOBILE_PUSH_PROVIDERS: readonly MobilePushProvider[] = ["apns", "fcm"];
+const SERVICE_PUSH_PROVIDERS: readonly MobilePushProvider[] = ["apns", "fcm"];
+const MOBILE_PUSH_PROVIDERS: readonly MobilePushProvider[] = [...SERVICE_PUSH_PROVIDERS, "android_direct"];
 const ACTIVE_MOBILE_PUSH_DEVICE_SQL = `
   connection.state = 'active' AND connection.device_id = registration.device_id
   AND device.state = 'active' AND device.kind = 'mobile'
-  AND lower(trim(device.platform)) = CASE registration.provider WHEN 'fcm' THEN 'android' ELSE 'ios' END
+  AND lower(trim(device.platform)) = CASE registration.provider WHEN 'apns' THEN 'ios' ELSE 'android' END
 `;
 const STORE_SCAN_PAGE_SIZE = 100_000;
 const NATIVE_BLANK_RECOVERY_SETTING_KEY = "runtime.native_blank_recovery";
@@ -2341,7 +2342,7 @@ export class OperationalStore {
     return this.write(() => {
       const now = input.now ?? this.now();
       const id = boundedPrivateIdentity(input.id, "Mobile push registration ID");
-      if (!(input.environment === "apns_sandbox" || input.environment === "apns_production" || input.environment === "fcm")) {
+      if (!(input.environment === "apns_sandbox" || input.environment === "apns_production" || input.environment === "fcm" || input.environment === "android_direct")) {
         throw new StoreError("Mobile push environment is invalid.");
       }
       const provider = mobilePushProviderForEnvironment(input.environment);
@@ -2604,16 +2605,44 @@ export class OperationalStore {
       UPDATE mobile_push_deliveries
       SET status = 'unknown', claim_token = NULL, claimed_at = NULL,
           outcome_code = 'INTERRUPTED_UNKNOWN', updated_at = ?, revision = ?
-      WHERE status = 'dispatching'
+      WHERE status = 'dispatching' AND registration_id IN (
+        SELECT id FROM mobile_push_registrations WHERE provider <> 'android_direct'
+      )
     `).run(
       safeNonNegativeInteger(now, "Mobile push recovery time"),
       asSqlInteger(this.requireActiveRevision())
     ).changes));
   }
 
+  // Direct deliveries use their stable id as the Android notification identity.
+  // Only a receipt from this registration advances its single in-flight item.
+  claimAndroidNotification(registrationId: string, acknowledgedId: string, now: number): ClaimedMobilePushDelivery | undefined {
+    const registration = this.getMobilePushRegistration(registrationId);
+    if (registration.provider !== "android_direct" || registration.expiresAt <= now) return undefined;
+    const pending = this.database.prepare(`
+      SELECT * FROM mobile_push_deliveries
+      WHERE registration_id = ? AND status = 'dispatching' LIMIT 1
+    `).get(registration.id) as Row | undefined;
+    if (pending) {
+      const delivery = mobilePushDeliveryFromRow(pending);
+      if (delivery.id !== acknowledgedId) return { delivery, registration };
+      this.finishMobilePushDelivery({
+        deliveryId: delivery.id, claimToken: delivery.claimToken!, registrationRevision: registration.revision,
+        outcome: "delivered", outcomeCode: "ANDROID_ACKNOWLEDGED", now
+      });
+    }
+    if (!this.database.prepare(`SELECT 1 FROM mobile_push_deliveries
+      WHERE registration_id = ? AND status = 'pending' AND available_at <= ? LIMIT 1`).get(registration.id, now)) return;
+    return this.#claimPush(now, ["android_direct"], registration.id);
+  }
+
   claimNextMobilePushDelivery(
-    now = this.now(), providers: readonly MobilePushProvider[] = MOBILE_PUSH_PROVIDERS
+    now = this.now(), providers: readonly MobilePushProvider[] = SERVICE_PUSH_PROVIDERS
   ): ClaimedMobilePushDelivery | undefined {
+    return this.#claimPush(now, providers.filter(provider => provider !== "android_direct"));
+  }
+
+  #claimPush(now: number, providers: readonly MobilePushProvider[], registrationId?: string): ClaimedMobilePushDelivery | undefined {
     return this.write(() => {
       const at = safeNonNegativeInteger(now, "Mobile push claim time");
       this.database.prepare(
@@ -2631,10 +2660,11 @@ export class OperationalStore {
             AND (delivery.group_id IS NOT NULL OR (session.archived = 0 AND session.deleted_at IS NULL))))
           AND registration.expires_at > ?
           AND registration.provider IN (SELECT value FROM json_each(?))
+          AND (? IS NULL OR registration.id = ?)
           AND ${ACTIVE_MOBILE_PUSH_DEVICE_SQL}
         ORDER BY delivery.available_at, delivery.created_at, delivery.id
         LIMIT 1
-      `).get(at, at, JSON.stringify(providers)) as Row | undefined;
+      `).get(at, at, JSON.stringify(providers), registrationId ?? null, registrationId ?? null) as Row | undefined;
       if (row === undefined) return undefined;
       const id = stringValue(row["id"]);
       const claimToken = this.idFactory();
@@ -2753,7 +2783,7 @@ export class OperationalStore {
     });
   }
 
-  nextMobilePushDeliveryAt(providers: readonly MobilePushProvider[] = MOBILE_PUSH_PROVIDERS): number | undefined {
+  nextMobilePushDeliveryAt(providers: readonly MobilePushProvider[] = SERVICE_PUSH_PROVIDERS): number | undefined {
     this.assertOpen();
     const row = this.database.prepare(`
       SELECT MIN(delivery.available_at) AS available_at
@@ -24945,7 +24975,7 @@ function mobilePushRegistrationFromRow(row: Row): MobilePushRegistrationRecord {
     connectionId: stringValue(row["connection_id"]),
     deviceId: stringValue(row["device_id"]),
     provider: enumValue(row["provider"], MOBILE_PUSH_PROVIDERS),
-    environment: enumValue(row["environment"], ["apns_sandbox", "apns_production", "fcm"] as const),
+    environment: enumValue(row["environment"], ["apns_sandbox", "apns_production", "fcm", "android_direct"] as const),
     locale: enumValue(row["locale"], ["en", "zh-CN", "zh-TW", "ja", "ko"] as const),
     tokenDigest: normalizedSha256Digest(stringValue(row["token_digest"]), "Stored mobile push token digest"),
     sealedToken: normalizedSealedMobilePushCredential({

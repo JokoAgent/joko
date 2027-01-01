@@ -14,7 +14,8 @@ describe("mobile push native boundary", () => {
     expect(pkg.dependencies["expo-notifications"]).toBe("~57.0.15");
     expect(pkg.expo.autolinking.android.exclude).not.toContain("expo-notifications");
     expect(app.ios.entitlements["aps-environment"]).toBe("production");
-    expect(app.android.blockedPermissions).toContain("android.permission.POST_NOTIFICATIONS");
+    expect(app.android.blockedPermissions).not.toContain("android.permission.POST_NOTIFICATIONS");
+    expect(app.android.permissions).toContain("android.permission.POST_NOTIFICATIONS");
   });
 
   it("uses the same Android channel in native presentation and the device request", () => {

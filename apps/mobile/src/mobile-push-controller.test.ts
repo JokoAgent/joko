@@ -142,6 +142,7 @@ function controllerFixture(options: {
   enabled?: boolean;
   permission?: typeof granted | typeof denied;
   platform?: string;
+  androidNotifications?: import("./android-notification-receiver").AndroidNotificationService;
   prepareAndroidChannel?: (locale: string) => Promise<void>;
   owner?: MobilePushAuthority;
   persisted?: { plain: Map<string, string>; secure: Map<string, string> };
@@ -152,6 +153,7 @@ function controllerFixture(options: {
   let sequence = 0;
   const controller = new MobilePushController({
     platform: options.platform ?? "ios",
+    ...(options.androidNotifications ? { androidNotifications: options.androidNotifications } : {}),
     environment: options.platform === "android" ? "fcm" : "sandbox",
     ...(options.prepareAndroidChannel === undefined ? {} : { prepareAndroidChannel: options.prepareAndroidChannel }),
     locale: "en",
@@ -407,6 +409,38 @@ describe("MobilePushController", () => {
     expect(fixture.controller.snapshot).toEqual({ enabled: false, saving: false, status: "unsupported-platform" });
     expect(fixture.notifications.getPermissionsAsync).not.toHaveBeenCalled();
     expect(fixture.client.getMobilePushCapability).not.toHaveBeenCalled();
+  });
+
+  it.each(["auto", "on"] as const)("uses the %s Android connection without Google push and retires it before FCM takes over", async initial => {
+    let mode: import("./android-notification-receiver").AndroidBackgroundMode = initial;
+    let google = false;
+    const start = vi.fn(async () => {}), stop = vi.fn(), read = vi.fn(async () => undefined);
+    const f = controllerFixture({ platform: "android", prepareAndroidChannel: async () => {}, androidNotifications: {
+      settings: async () => ({ mode, automatic: false, fcm: google }),
+      setMode: async next => { mode = next; }, start, stop, permitted: async () => true, show: async () => {}, dismiss: async () => {}
+    } });
+    f.client.client.openAndroidNotificationInbox = owner => ({ serverId: owner.serverId, current: () => true, read });
+    await f.controller.start(() => true);
+    expect(start).not.toHaveBeenCalled();
+    expect(f.notifications.requestPermissionsAsync).not.toHaveBeenCalled();
+    await f.controller.setEnabled(true);
+    expect(f.controller.snapshot).toMatchObject({ status: "registered", direct: true, backgroundMode: initial });
+    expect(f.notifications.getDevicePushTokenAsync).not.toHaveBeenCalled();
+    expect(f.client.registerMobilePush).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({
+      environment: "android_direct", groupPreviewEnabled: false, previewEnabled: false
+    }), expect.anything());
+    await vi.waitFor(() => expect(read).toHaveBeenCalledOnce());
+    await f.controller.setPreviewEnabled(true);
+    expect(f.client.registerMobilePush.mock.calls.at(-1)![1]).toMatchObject({ environment: "android_direct", previewEnabled: true });
+    google = true;
+    await f.controller.setBackgroundMode("off");
+    expect(stop).toHaveBeenCalled();
+    expect(f.client.unregisterMobilePush).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ environment: "android_direct" }), expect.anything());
+    expect(f.client.registerMobilePush.mock.calls.at(-1)![1]).toMatchObject({ environment: "fcm", previewEnabled: false });
+    expect(f.controller.snapshot).toMatchObject({ status: "registered", backgroundMode: "off" });
+    expect(f.controller.snapshot.direct).toBeUndefined();
+    await f.controller.setEnabled(false);
+    f.controller.stop();
   });
 
   it("registers the Android token after permission and routes a native push tap for the original task", async () => {

@@ -25,6 +25,14 @@ if (platform === "android") {
     || !projects[0].modules?.some(value => value.classifier === "app.joko.pluginoauth.JokoPluginOauthModule")) {
     throw new Error("The Android callback receiver is not registered through its original Gradle project and native class.");
   }
+  const services = graph.modules.filter(entry => entry.packageName === "@joko/mobile-notification-connection");
+  const serviceProjects = services[0]?.projects?.filter(project => project.name === "joko-mobile-notification-connection") ?? [];
+  if (services.length !== 1 || serviceProjects.length !== 1
+    || realpathSync(serviceProjects[0].sourceDir) !== realpathSync(join(mobileRoot, "modules/joko-notification-connection/android"))
+    || !serviceProjects[0].modules?.some(value => value.classifier === "app.joko.notifications.JokoNotificationConnectionModule")) {
+    throw new Error("The paired Android notification service is missing its original native module or Gradle project.");
+  }
+  console.log("Verified the Android paired notification service in the Expo autolinking graph.");
 } else {
   const pods = module.pods?.filter(pod => pod.podName === "JokoPluginOauth") ?? [];
   if (pods.length !== 1 || realpathSync(pods[0].podspecDir) !== realpathSync(join(expected, "ios"))

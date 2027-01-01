@@ -98,6 +98,7 @@ export interface MobileSettingsScreenProps {
   readonly client: MobileSettingsClient;
   readonly onThemeChange: (preference: MobileThemePreference) => Promise<void>;
   readonly onLocaleChange: (preference: MobileLocalePreference) => Promise<void>;
+  readonly onPushBackgroundModeChange: (mode: import("./android-notification-receiver").AndroidBackgroundMode) => Promise<void>;
   readonly onPushEnabledChange: (enabled: boolean) => Promise<void>;
   readonly onPushPreviewEnabledChange: (enabled: boolean, source?: "task" | "group") => Promise<void>;
   readonly onDiagnosticsEnabledChange: (enabled: boolean) => Promise<void>;
@@ -147,11 +148,18 @@ export function resolveMobileSettingsCurrentDevice(state: MobileState): MobileSe
 
 export function MobileSettingsScreen(props: MobileSettingsScreenProps) {
   const { colors, state, foreground, theme, locale, diagnostics, voiceDictionary, client, onThemeChange,
-  onLocaleChange, onPushEnabledChange, onPushPreviewEnabledChange, onDiagnosticsEnabledChange, onDiagnosticsClear, onDiagnosticsExport, onBack,
+  onLocaleChange, onPushEnabledChange, onPushBackgroundModeChange, onPushPreviewEnabledChange, onDiagnosticsEnabledChange, onDiagnosticsClear, onDiagnosticsExport, onBack,
   onVoiceDictionaryRetry, onVoiceDictionaryReset, onVoiceInstructionsChange, onVoiceAutoLearningChange,
   onConnections, onDevices, updates, updateActions, push,
   appVersion } = props;
   const current = resolveMobileSettingsCurrentDevice(state);
+  const backgroundCopy = locale.effectiveLocale === "zh-CN"
+    ? { title: "后台通知连接", auto: "自动", on: "始终开启", off: "关闭",
+      description: "自动模式在中国大陆或 Google 推送不可用时直连已配对的电脑。常驻通知可以停止连接，可能增加耗电量。",
+      direct: "正在通过后台连接接收通知" }
+    : { title: "Background notification connection", auto: "Automatic", on: "Always on", off: "Off",
+      description: "Automatic connects to your paired computer in mainland China or when Google push is unavailable. You can stop it from the ongoing notification. This may use more battery.",
+      direct: "Receiving notifications over the background connection" };
   const readingLabelStyle = colors.canvas
     ? { backgroundColor: colors.surface, borderRadius: mobileRadius.control, paddingHorizontal: 10, paddingVertical: 4, alignSelf: "flex-start" as const }
     : undefined;
@@ -565,7 +573,7 @@ export function MobileSettingsScreen(props: MobileSettingsScreenProps) {
       <View style={styles.toggleRow}>
         <View style={styles.fill}>
           <Text style={[styles.label, { color: colors.ink }]}>{t("settings.notifications.toggle")}</Text>
-          <Text style={[styles.caption, { color: colors.muted }]}>{t(pushStatusMessage(push))}</Text>
+          <Text style={[styles.caption, { color: colors.muted }]}>{push.direct && push.status === "registered" ? backgroundCopy.direct : t(pushStatusMessage(push))}</Text>
         </View>
         <Switch accessibilityLabel={t("settings.notifications.toggle")} value={push.enabled}
           disabled={push.status === "loading" || push.status === "unsupported-platform" || push.saving}
@@ -576,7 +584,27 @@ export function MobileSettingsScreen(props: MobileSettingsScreenProps) {
             void onPushEnabledChange(value).catch(() => setLocalError(t("settings.notifications.error")));
           }} />
       </View>
-      {push.status !== "unsupported-platform" && <View style={styles.toggleRow}>
+      {push.backgroundMode && <View accessibilityRole="radiogroup" accessibilityLabel={backgroundCopy.title}>
+        <Text style={[styles.label, { color: colors.ink }]}>{backgroundCopy.title}</Text>
+        <Text style={[styles.caption, { color: colors.muted }]}>{backgroundCopy.description}</Text>
+        {(["auto", "on", "off"] as const).map(mode => {
+          const selected = mode === push.backgroundMode;
+          const disabled = push.saving || push.status === "loading";
+          const label = backgroundCopy[mode];
+          return <Pressable key={mode} testID={"settings.notifications." + mode} accessibilityRole="radio" accessibilityLabel={label} disabled={disabled}
+            accessibilityState={{ selected, disabled }} style={[styles.choice, disabled && styles.disabled]}
+            onPress={() => {
+              setLocalError("");
+              void onPushBackgroundModeChange(mode).catch(() => setLocalError(t("settings.notifications.error")));
+            }}>
+            <View style={[styles.radio, { borderColor: selected ? colors.accent : colors.border }]}>
+              {selected && <View style={[styles.radioDot, { backgroundColor: colors.accent }]} />}
+            </View>
+            <Text style={[styles.label, { color: colors.ink }]}>{label}</Text>
+          </Pressable>;
+        })}
+      </View>}
+      {push.status !== "unsupported-platform" && (!push.backgroundMode || push.direct) && <View style={styles.toggleRow}>
         <View style={styles.fill}>
           <Text style={[styles.label, { color: colors.ink }]}>{t("settings.notifications.preview")}</Text>
           <Text style={[styles.caption, { color: colors.muted }]}>{t("settings.notifications.previewDescription")}</Text>

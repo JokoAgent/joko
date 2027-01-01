@@ -80,7 +80,15 @@ export interface RegisteredMobilePush {
   readonly groupPreviewEnabled: boolean;
 }
 
+interface DirectNotification {
+  deliveryId: string;
+  intent: string;
+  title: string;
+  body: string;
+}
+
 export class MobilePushCoordinator {
+  readonly #reading = new Set<string>();
   readonly #now: () => number;
   readonly #providers: Readonly<Partial<Record<MobilePushProvider, MobilePushProviderPort>>>;
   readonly #configuredProviders: readonly MobilePushProvider[];
@@ -115,15 +123,16 @@ export class MobilePushCoordinator {
   get serverId(): string { return this.#serverId; }
 
   capability(provider: MobilePushProvider = "apns"): { readonly supported: boolean; readonly unavailableReasonCode?: string } {
-    return this.#providers[provider] === undefined
+    return provider !== "android_direct" && this.#providers[provider] === undefined
       ? { supported: false, unavailableReasonCode: mobilePushUnconfiguredReason(provider) }
       : { supported: true };
   }
 
   register(input: RegisterMobilePushInput): RegisteredMobilePush {
     const provider = mobilePushProviderForEnvironment(input.environment);
-    if (this.#providers[provider] === undefined) throw new MobilePushUnavailableError(mobilePushUnconfiguredReason(provider));
+    if (provider !== "android_direct" && this.#providers[provider] === undefined) throw new MobilePushUnavailableError(mobilePushUnconfiguredReason(provider));
     const token = normalizedDeviceToken(input.deviceToken);
+    if (provider === "android_direct" && token.length < 32) throw new MobilePushInputError();
     const existing = this.#store.findMobilePushRegistrationForConnection(input.connectionId);
     const registrationId = boundedIdentity(input.registrationId, "Mobile push registration ID");
     const revocationSecret = normalizedRevocationSecret(input.revocationSecret);
@@ -138,7 +147,7 @@ export class MobilePushCoordinator {
       expectedDeviceRevision: input.expectedDeviceRevision,
       environment: input.environment,
       locale: input.locale,
-      previewEnabled: provider === "apns" && input.previewEnabled === true,
+      previewEnabled: provider !== "fcm" && input.previewEnabled === true,
       groupPreviewEnabled: input.groupPreviewEnabled === true,
       tokenDigest: privateDigest(token),
       sealedToken: this.#vault.seal(
@@ -214,9 +223,9 @@ export class MobilePushCoordinator {
   }
 
   observeNetworkRooms(rooms: readonly PartnerNetworkRoom[]): void {
-    if (this.#closed || !this.#network || !this.#configuredProviders.length) return;
+    if (this.#closed || !this.#network) return;
     const active = new Set(this.#store.listMobilePushRegistrations().filter(row => row.expiresAt > this.#now()
-      && this.#providers[row.provider]).map(row => row.id));
+      && (row.provider === "android_direct" || this.#providers[row.provider])).map(row => row.id));
     for (const id of this.#networkAlerts.keys()) if (!active.has(id)) this.#networkAlerts.delete(id);
     let added = 0;
     for (const id of active) {
@@ -249,9 +258,45 @@ export class MobilePushCoordinator {
     await this.#drain?.catch(() => undefined);
   }
 
-  private async drain(signal: AbortSignal): Promise<void> {
+  async readAndroidNotification(input: { connectionId: string; deviceId: string; registrationId: string;
+    channelToken: string; acknowledgedDeliveryId: string }, signal: AbortSignal) {
+    const id = boundedIdentity(input.registrationId, "Mobile notification registration ID");
+    const digest = privateDigest(normalizedDeviceToken(input.channelToken));
+    const verify = () => {
+      const row = this.#store.findMobilePushRegistration(id);
+      if (this.#closed || !row || row.provider !== "android_direct" || row.tokenDigest !== digest
+        || row.connectionId !== input.connectionId || row.deviceId !== input.deviceId || row.expiresAt <= this.#now()) {
+        throw new ConnectError("The Android notification listener is no longer authorized.", Code.PermissionDenied);
+      }
+    };
+    verify();
+    if (this.#reading.has(id)) throw new ConnectError("An Android notification read is already active.", Code.Aborted);
+    this.#reading.add(id);
+    try {
+      let notification: DirectNotification | undefined;
+      let receipt = input.acknowledgedDeliveryId;
+      await this.drain(signal, {
+        claim: () => {
+          verify();
+          const claimed = this.#store.claimAndroidNotification(id, receipt, this.#now());
+          receipt = "";
+          return claimed;
+        },
+        deliver: value => { notification = value; }
+      });
+      signal.throwIfAborted();
+      verify();
+      return notification;
+    } finally { this.#reading.delete(id); }
+  }
+
+  private async drain(signal: AbortSignal, direct?: {
+    claim(): ClaimedMobilePushDelivery | undefined;
+    deliver(notification: DirectNotification): void;
+  }): Promise<void> {
     for (;;) {
-      const claimed = this.#store.claimNextMobilePushDelivery(this.#now(), this.#configuredProviders);
+      if (signal.aborted || this.#closed) return;
+      const claimed = direct ? direct.claim() : this.#store.claimNextMobilePushDelivery(this.#now(), this.#configuredProviders);
       if (claimed === undefined) return;
       const completion = {
         deliveryId: claimed.delivery.id,
@@ -289,8 +334,9 @@ export class MobilePushCoordinator {
           continue;
         }
       }
+      if (direct && signal.aborted) return;
       const current = () => {
-        if (signal.aborted || !this.#store.mobilePushDeliveryIsCurrent(claimed, this.#now())) return false;
+        if (this.#closed || signal.aborted || !this.#store.mobilePushDeliveryIsCurrent(claimed, this.#now())) return false;
         if (!target) return true;
         try {
           const latest = this.#network?.current(target);
@@ -310,7 +356,7 @@ export class MobilePushCoordinator {
         const collapseId = claimed.delivery.kind === "done" && claimed.delivery.groupId === undefined
           ? createHash("sha256").update(JSON.stringify([this.#serverId, claimed.delivery.sessionId]), "utf8").digest("hex").slice(0, 32) : undefined;
         const preview = group ?? this.completionPreview(claimed);
-        result = await this.#providers[claimed.registration.provider]!.send({
+        const payload: MobilePushDeliveryInput = {
           environment: claimed.registration.environment,
           token,
           locale: claimed.registration.locale,
@@ -325,7 +371,13 @@ export class MobilePushCoordinator {
             claimed.delivery.messageId,
             claimed.delivery.messageEventId
           ) : `joko://partner-group/${encodeURIComponent(boundedIdentity(claimed.delivery.groupId, "Push group ID"))}?server=${encodeURIComponent(this.#serverId)}`
-        }, signal, current);
+        };
+        if (direct) {
+          direct.deliver({ deliveryId: claimed.delivery.id, intent: payload.intent,
+            title: payload.title ?? mobilePushAttentionTitle(payload), body: payload.body ?? "" });
+          return;
+        }
+        result = await this.#providers[claimed.registration.provider]!.send(payload, signal, current);
       } catch (error) {
         result = signal.aborted || abortError(error)
           ? { outcome: "unknown", code: "DISPATCH_ABORTED_UNKNOWN" }
@@ -408,6 +460,7 @@ export class MobilePushCoordinator {
 }
 
 export function mobilePushUnconfiguredReason(provider: MobilePushProvider): string {
+  if (provider === "android_direct") return "ANDROID_DIRECT_UNAVAILABLE";
   return provider === "fcm" ? "FCM_NOT_CONFIGURED" : "APNS_NOT_CONFIGURED";
 }
 

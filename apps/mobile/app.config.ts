@@ -45,14 +45,11 @@ export default function mobileExpoConfig({ config }: ConfigContext): ExpoConfig 
     android: {
       ...config.android,
       ...(googleServicesFile === undefined ? {} : { googleServicesFile }),
-      blockedPermissions: [...new Set([
-        ...(config.android?.blockedPermissions ?? []).filter(permission => permission !== notificationPermission),
-        ...(googleServicesFile ? [] : [notificationPermission])
-      ])],
+      blockedPermissions: (config.android?.blockedPermissions ?? []).filter(permission => permission !== notificationPermission),
       permissions: [...new Set([
         ...(config.android?.permissions ?? []).filter(permission => permission !== notificationPermission),
         ...(update.releaseFeedUrl === null ? [] : ["android.permission.REQUEST_INSTALL_PACKAGES"]),
-        ...(googleServicesFile ? [notificationPermission] : [])
+        notificationPermission
       ])]
     },
     runtimeVersion: { policy: "fingerprint" },

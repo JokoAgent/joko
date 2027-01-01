@@ -14,7 +14,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file joko/v1/mobile_push.proto.
  */
 export const file_joko_v1_mobile_push: GenFile = /*@__PURE__*/
-  fileDesc("Chlqb2tvL3YxL21vYmlsZV9wdXNoLnByb3RvEgdqb2tvLnYxInkKFE1vYmlsZVB1c2hDYXBhYmlsaXR5EhEKCXN1cHBvcnRlZBgBIAEoCBItCghwcm92aWRlchgCIAEoDjIbLmpva28udjEuTW9iaWxlUHVzaFByb3ZpZGVyEh8KF3VuYXZhaWxhYmxlX3JlYXNvbl9jb2RlGAMgASgJIvsCChZNb2JpbGVQdXNoUmVnaXN0cmF0aW9uEhcKD3JlZ2lzdHJhdGlvbl9pZBgBIAEoCRIVCg1jb25uZWN0aW9uX2lkGAIgASgJEhEKCWRldmljZV9pZBgDIAEoCRItCghwcm92aWRlchgEIAEoDjIbLmpva28udjEuTW9iaWxlUHVzaFByb3ZpZGVyEjMKC2Vudmlyb25tZW50GAUgASgOMh4uam9rby52MS5Nb2JpbGVQdXNoRW52aXJvbm1lbnQSKQoGbG9jYWxlGAYgASgOMhkuam9rby52MS5Nb2JpbGVQdXNoTG9jYWxlEi4KCmV4cGlyZXNfYXQYByABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wEicKB3ZlcnNpb24YCCABKAsyFi5qb2tvLnYxLkVudGl0eVZlcnNpb24SFwoPcHJldmlld19lbmFibGVkGAkgASgIEh0KFWdyb3VwX3ByZXZpZXdfZW5hYmxlZBgKIAEoCCJYChpNb2JpbGVQdXNoUmV2b2NhdGlvblRpY2tldBIRCglzZXJ2ZXJfaWQYASABKAkSFwoPcmVnaXN0cmF0aW9uX2lkGAIgASgJEg4KBnNlY3JldBgDIAEoCSJPCh5HZXRNb2JpbGVQdXNoQ2FwYWJpbGl0eVJlcXVlc3QSLQoIcHJvdmlkZXIYASABKA4yGy5qb2tvLnYxLk1vYmlsZVB1c2hQcm92aWRlciJUCh9HZXRNb2JpbGVQdXNoQ2FwYWJpbGl0eVJlc3BvbnNlEjEKCmNhcGFiaWxpdHkYASABKAsyHS5qb2tvLnYxLk1vYmlsZVB1c2hDYXBhYmlsaXR5IvgCChlSZWdpc3Rlck1vYmlsZVB1c2hSZXF1ZXN0EhUKDWNvbm5lY3Rpb25faWQYASABKAkSEQoJZGV2aWNlX2lkGAIgASgJEiAKGGV4cGVjdGVkX2RldmljZV9yZXZpc2lvbhgDIAEoBBItCghwcm92aWRlchgEIAEoDjIbLmpva28udjEuTW9iaWxlUHVzaFByb3ZpZGVyEjMKC2Vudmlyb25tZW50GAUgASgOMh4uam9rby52MS5Nb2JpbGVQdXNoRW52aXJvbm1lbnQSKQoGbG9jYWxlGAYgASgOMhkuam9rby52MS5Nb2JpbGVQdXNoTG9jYWxlEhQKDGRldmljZV90b2tlbhgHIAEoCRIXCg9yZWdpc3RyYXRpb25faWQYCCABKAkSGQoRcmV2b2NhdGlvbl9zZWNyZXQYCSABKAkSFwoPcHJldmlld19lbmFibGVkGAogASgIEh0KFWdyb3VwX3ByZXZpZXdfZW5hYmxlZBgLIAEoCCKTAQoaUmVnaXN0ZXJNb2JpbGVQdXNoUmVzcG9uc2USNQoMcmVnaXN0cmF0aW9uGAEgASgLMh8uam9rby52MS5Nb2JpbGVQdXNoUmVnaXN0cmF0aW9uEj4KEXJldm9jYXRpb25fdGlja2V0GAIgASgLMiMuam9rby52MS5Nb2JpbGVQdXNoUmV2b2NhdGlvblRpY2tldCJkChtVbnJlZ2lzdGVyTW9iaWxlUHVzaFJlcXVlc3QSEQoJc2VydmVyX2lkGAEgASgJEhcKD3JlZ2lzdHJhdGlvbl9pZBgCIAEoCRIZChFyZXZvY2F0aW9uX3NlY3JldBgDIAEoCSIeChxVbnJlZ2lzdGVyTW9iaWxlUHVzaFJlc3BvbnNlKncKEk1vYmlsZVB1c2hQcm92aWRlchIkCiBNT0JJTEVfUFVTSF9QUk9WSURFUl9VTlNQRUNJRklFRBAAEh0KGU1PQklMRV9QVVNIX1BST1ZJREVSX0FQTlMQARIcChhNT0JJTEVfUFVTSF9QUk9WSURFUl9GQ00QAiq4AQoVTW9iaWxlUHVzaEVudmlyb25tZW50EicKI01PQklMRV9QVVNIX0VOVklST05NRU5UX1VOU1BFQ0lGSUVEEAASKAokTU9CSUxFX1BVU0hfRU5WSVJPTk1FTlRfQVBOU19TQU5EQk9YEAESKwonTU9CSUxFX1BVU0hfRU5WSVJPTk1FTlRfQVBOU19QUk9EVUNUSU9OEAISHwobTU9CSUxFX1BVU0hfRU5WSVJPTk1FTlRfRkNNEAMqwwEKEE1vYmlsZVB1c2hMb2NhbGUSIgoeTU9CSUxFX1BVU0hfTE9DQUxFX1VOU1BFQ0lGSUVEEAASGQoVTU9CSUxFX1BVU0hfTE9DQUxFX0VOEAESHAoYTU9CSUxFX1BVU0hfTE9DQUxFX1pIX0NOEAISHAoYTU9CSUxFX1BVU0hfTE9DQUxFX1pIX1RXEAMSGQoVTU9CSUxFX1BVU0hfTE9DQUxFX0pBEAQSGQoVTU9CSUxFX1BVU0hfTE9DQUxFX0tPEAViBnByb3RvMw", [file_google_protobuf_timestamp, file_joko_v1_common]);
+  fileDesc("Chlqb2tvL3YxL21vYmlsZV9wdXNoLnByb3RvEgdqb2tvLnYxInkKFE1vYmlsZVB1c2hDYXBhYmlsaXR5EhEKCXN1cHBvcnRlZBgBIAEoCBItCghwcm92aWRlchgCIAEoDjIbLmpva28udjEuTW9iaWxlUHVzaFByb3ZpZGVyEh8KF3VuYXZhaWxhYmxlX3JlYXNvbl9jb2RlGAMgASgJIvsCChZNb2JpbGVQdXNoUmVnaXN0cmF0aW9uEhcKD3JlZ2lzdHJhdGlvbl9pZBgBIAEoCRIVCg1jb25uZWN0aW9uX2lkGAIgASgJEhEKCWRldmljZV9pZBgDIAEoCRItCghwcm92aWRlchgEIAEoDjIbLmpva28udjEuTW9iaWxlUHVzaFByb3ZpZGVyEjMKC2Vudmlyb25tZW50GAUgASgOMh4uam9rby52MS5Nb2JpbGVQdXNoRW52aXJvbm1lbnQSKQoGbG9jYWxlGAYgASgOMhkuam9rby52MS5Nb2JpbGVQdXNoTG9jYWxlEi4KCmV4cGlyZXNfYXQYByABKAsyGi5nb29nbGUucHJvdG9idWYuVGltZXN0YW1wEicKB3ZlcnNpb24YCCABKAsyFi5qb2tvLnYxLkVudGl0eVZlcnNpb24SFwoPcHJldmlld19lbmFibGVkGAkgASgIEh0KFWdyb3VwX3ByZXZpZXdfZW5hYmxlZBgKIAEoCCJYChpNb2JpbGVQdXNoUmV2b2NhdGlvblRpY2tldBIRCglzZXJ2ZXJfaWQYASABKAkSFwoPcmVnaXN0cmF0aW9uX2lkGAIgASgJEg4KBnNlY3JldBgDIAEoCSJPCh5HZXRNb2JpbGVQdXNoQ2FwYWJpbGl0eVJlcXVlc3QSLQoIcHJvdmlkZXIYASABKA4yGy5qb2tvLnYxLk1vYmlsZVB1c2hQcm92aWRlciJUCh9HZXRNb2JpbGVQdXNoQ2FwYWJpbGl0eVJlc3BvbnNlEjEKCmNhcGFiaWxpdHkYASABKAsyHS5qb2tvLnYxLk1vYmlsZVB1c2hDYXBhYmlsaXR5IvgCChlSZWdpc3Rlck1vYmlsZVB1c2hSZXF1ZXN0EhUKDWNvbm5lY3Rpb25faWQYASABKAkSEQoJZGV2aWNlX2lkGAIgASgJEiAKGGV4cGVjdGVkX2RldmljZV9yZXZpc2lvbhgDIAEoBBItCghwcm92aWRlchgEIAEoDjIbLmpva28udjEuTW9iaWxlUHVzaFByb3ZpZGVyEjMKC2Vudmlyb25tZW50GAUgASgOMh4uam9rby52MS5Nb2JpbGVQdXNoRW52aXJvbm1lbnQSKQoGbG9jYWxlGAYgASgOMhkuam9rby52MS5Nb2JpbGVQdXNoTG9jYWxlEhQKDGRldmljZV90b2tlbhgHIAEoCRIXCg9yZWdpc3RyYXRpb25faWQYCCABKAkSGQoRcmV2b2NhdGlvbl9zZWNyZXQYCSABKAkSFwoPcHJldmlld19lbmFibGVkGAogASgIEh0KFWdyb3VwX3ByZXZpZXdfZW5hYmxlZBgLIAEoCCKTAQoaUmVnaXN0ZXJNb2JpbGVQdXNoUmVzcG9uc2USNQoMcmVnaXN0cmF0aW9uGAEgASgLMh8uam9rby52MS5Nb2JpbGVQdXNoUmVnaXN0cmF0aW9uEj4KEXJldm9jYXRpb25fdGlja2V0GAIgASgLMiMuam9rby52MS5Nb2JpbGVQdXNoUmV2b2NhdGlvblRpY2tldCJxCh1SZWFkTW9iaWxlTm90aWZpY2F0aW9uUmVxdWVzdBIXCg9yZWdpc3RyYXRpb25faWQYASABKAkSFQoNY2hhbm5lbF90b2tlbhgCIAEoCRIgChhhY2tub3dsZWRnZWRfZGVsaXZlcnlfaWQYAyABKAkiVgoSTW9iaWxlTm90aWZpY2F0aW9uEhMKC2RlbGl2ZXJ5X2lkGAEgASgJEg4KBmludGVudBgCIAEoCRINCgV0aXRsZRgDIAEoCRIMCgRib2R5GAQgASgJIlMKHlJlYWRNb2JpbGVOb3RpZmljYXRpb25SZXNwb25zZRIxCgxub3RpZmljYXRpb24YASABKAsyGy5qb2tvLnYxLk1vYmlsZU5vdGlmaWNhdGlvbiJkChtVbnJlZ2lzdGVyTW9iaWxlUHVzaFJlcXVlc3QSEQoJc2VydmVyX2lkGAEgASgJEhcKD3JlZ2lzdHJhdGlvbl9pZBgCIAEoCRIZChFyZXZvY2F0aW9uX3NlY3JldBgDIAEoCSIeChxVbnJlZ2lzdGVyTW9iaWxlUHVzaFJlc3BvbnNlKqABChJNb2JpbGVQdXNoUHJvdmlkZXISJAogTU9CSUxFX1BVU0hfUFJPVklERVJfVU5TUEVDSUZJRUQQABIdChlNT0JJTEVfUFVTSF9QUk9WSURFUl9BUE5TEAESHAoYTU9CSUxFX1BVU0hfUFJPVklERVJfRkNNEAISJwojTU9CSUxFX1BVU0hfUFJPVklERVJfQU5EUk9JRF9ESVJFQ1QQAyrkAQoVTW9iaWxlUHVzaEVudmlyb25tZW50EicKI01PQklMRV9QVVNIX0VOVklST05NRU5UX1VOU1BFQ0lGSUVEEAASKAokTU9CSUxFX1BVU0hfRU5WSVJPTk1FTlRfQVBOU19TQU5EQk9YEAESKwonTU9CSUxFX1BVU0hfRU5WSVJPTk1FTlRfQVBOU19QUk9EVUNUSU9OEAISHwobTU9CSUxFX1BVU0hfRU5WSVJPTk1FTlRfRkNNEAMSKgomTU9CSUxFX1BVU0hfRU5WSVJPTk1FTlRfQU5EUk9JRF9ESVJFQ1QQBCrDAQoQTW9iaWxlUHVzaExvY2FsZRIiCh5NT0JJTEVfUFVTSF9MT0NBTEVfVU5TUEVDSUZJRUQQABIZChVNT0JJTEVfUFVTSF9MT0NBTEVfRU4QARIcChhNT0JJTEVfUFVTSF9MT0NBTEVfWkhfQ04QAhIcChhNT0JJTEVfUFVTSF9MT0NBTEVfWkhfVFcQAxIZChVNT0JJTEVfUFVTSF9MT0NBTEVfSkEQBBIZChVNT0JJTEVfUFVTSF9MT0NBTEVfS08QBWIGcHJvdG8z", [file_google_protobuf_timestamp, file_joko_v1_common]);
 
 /**
  * @generated from message joko.v1.MobilePushCapability
@@ -211,6 +211,7 @@ export type RegisterMobilePushRequest = Message<"joko.v1.RegisterMobilePushReque
 
   /**
    * Private input. It must never be copied into an Operation or product Event.
+   * For Android direct delivery this is the private per-listener channel token.
    *
    * @generated from field: string device_token = 7;
    */
@@ -275,6 +276,86 @@ export const RegisterMobilePushResponseSchema: GenMessage<RegisterMobilePushResp
   messageDesc(file_joko_v1_mobile_push, 6);
 
 /**
+ * Only the registered Android Connection and its in-memory channel token
+ * can read. Acknowledge the original id after the device presents it. A
+ * repeated read without acknowledgement returns the same eligible delivery.
+ *
+ * @generated from message joko.v1.ReadMobileNotificationRequest
+ */
+export type ReadMobileNotificationRequest = Message<"joko.v1.ReadMobileNotificationRequest"> & {
+  /**
+   * @generated from field: string registration_id = 1;
+   */
+  registrationId: string;
+
+  /**
+   * @generated from field: string channel_token = 2;
+   */
+  channelToken: string;
+
+  /**
+   * @generated from field: string acknowledged_delivery_id = 3;
+   */
+  acknowledgedDeliveryId: string;
+};
+
+/**
+ * Describes the message joko.v1.ReadMobileNotificationRequest.
+ * Use `create(ReadMobileNotificationRequestSchema)` to create a new message.
+ */
+export const ReadMobileNotificationRequestSchema: GenMessage<ReadMobileNotificationRequest> = /*@__PURE__*/
+  messageDesc(file_joko_v1_mobile_push, 7);
+
+/**
+ * @generated from message joko.v1.MobileNotification
+ */
+export type MobileNotification = Message<"joko.v1.MobileNotification"> & {
+  /**
+   * @generated from field: string delivery_id = 1;
+   */
+  deliveryId: string;
+
+  /**
+   * @generated from field: string intent = 2;
+   */
+  intent: string;
+
+  /**
+   * @generated from field: string title = 3;
+   */
+  title: string;
+
+  /**
+   * @generated from field: string body = 4;
+   */
+  body: string;
+};
+
+/**
+ * Describes the message joko.v1.MobileNotification.
+ * Use `create(MobileNotificationSchema)` to create a new message.
+ */
+export const MobileNotificationSchema: GenMessage<MobileNotification> = /*@__PURE__*/
+  messageDesc(file_joko_v1_mobile_push, 8);
+
+/**
+ * @generated from message joko.v1.ReadMobileNotificationResponse
+ */
+export type ReadMobileNotificationResponse = Message<"joko.v1.ReadMobileNotificationResponse"> & {
+  /**
+   * @generated from field: joko.v1.MobileNotification notification = 1;
+   */
+  notification?: MobileNotification | undefined;
+};
+
+/**
+ * Describes the message joko.v1.ReadMobileNotificationResponse.
+ * Use `create(ReadMobileNotificationResponseSchema)` to create a new message.
+ */
+export const ReadMobileNotificationResponseSchema: GenMessage<ReadMobileNotificationResponse> = /*@__PURE__*/
+  messageDesc(file_joko_v1_mobile_push, 9);
+
+/**
  * @generated from message joko.v1.UnregisterMobilePushRequest
  */
 export type UnregisterMobilePushRequest = Message<"joko.v1.UnregisterMobilePushRequest"> & {
@@ -302,7 +383,7 @@ export type UnregisterMobilePushRequest = Message<"joko.v1.UnregisterMobilePushR
  * Use `create(UnregisterMobilePushRequestSchema)` to create a new message.
  */
 export const UnregisterMobilePushRequestSchema: GenMessage<UnregisterMobilePushRequest> = /*@__PURE__*/
-  messageDesc(file_joko_v1_mobile_push, 7);
+  messageDesc(file_joko_v1_mobile_push, 10);
 
 /**
  * @generated from message joko.v1.UnregisterMobilePushResponse
@@ -315,7 +396,7 @@ export type UnregisterMobilePushResponse = Message<"joko.v1.UnregisterMobilePush
  * Use `create(UnregisterMobilePushResponseSchema)` to create a new message.
  */
 export const UnregisterMobilePushResponseSchema: GenMessage<UnregisterMobilePushResponse> = /*@__PURE__*/
-  messageDesc(file_joko_v1_mobile_push, 8);
+  messageDesc(file_joko_v1_mobile_push, 11);
 
 /**
  * The first-release mobile notification channel is deliberately narrow. The
@@ -339,6 +420,11 @@ export enum MobilePushProvider {
    * @generated from enum value: MOBILE_PUSH_PROVIDER_FCM = 2;
    */
   FCM = 2,
+
+  /**
+   * @generated from enum value: MOBILE_PUSH_PROVIDER_ANDROID_DIRECT = 3;
+   */
+  ANDROID_DIRECT = 3,
 }
 
 /**
@@ -370,6 +456,11 @@ export enum MobilePushEnvironment {
    * @generated from enum value: MOBILE_PUSH_ENVIRONMENT_FCM = 3;
    */
   FCM = 3,
+
+  /**
+   * @generated from enum value: MOBILE_PUSH_ENVIRONMENT_ANDROID_DIRECT = 4;
+   */
+  ANDROID_DIRECT = 4,
 }
 
 /**

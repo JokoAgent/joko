@@ -40,6 +40,8 @@ const evidenceSteps = {
   "install-apk": { action: "installation", assertions: ["fresh-application-data", "installed-apk-sha256"] },
   "prepare-fixture": { action: "fixture-setup", assertions: ["local-orchestrator-ready", "fixture-task-created", "port-reverse-ready"] },
   "pair-application": { action: "pairing", assertions: ["application-started", "trusted-endpoint-public-key-entered", "pairing-request-issued"] },
+  "android-background-notification": { action: "notification", assertions: ["fresh-opt-in", "ongoing-service", "background-task-receipt",
+    "exact-notification-id", "original-task-click", "connection-stopped-and-unregistered"] },
   "open-device-terminal": { action: "device-terminal", assertions: ["original-desktop-device", "native-input", "exact-native-pty-output", "close-returns-to-original-device"] },
   "open-task-header": { action: "navigation", assertions: ["task-title-visible", "title-between-header-controls", "header-actions-within-viewport", "file-attachment-control-enabled", "adb-window-and-activity-focus"] },
   "task-actions-menu": { action: "menu", assertions: ["complete-task-actions", "actions-within-viewport"] },
@@ -138,6 +140,7 @@ type EvidenceScreenshot = "header" | "device-terminal" | "actions" | "timeline" 
   | "html-large-link" | "html-large-chapter" | "html-large-back"
   | "cross-project-import-progress" | "cross-project-import-result" | "cross-project-import-error" | "recovery-anchor-error" | "persisted-accepted-input" | "recovered-accepted-input" | "recovered-canonical-input"
   | "persisted-accepted-input-error" | "recovered-accepted-input-error" | "original-runtime-handoff"
+  | "android-background-notification" | "android-background-error"
   | "settled-input-error" | "group-settings-error" | "pdf-task-list-error" | "device-terminal-error" | "saved-node-error"
   | "automation-keep" | "automation-discard" | "leave-automation-draft-error"
   | "handoff-surface-error" | "handoff-expanded-error" | "wallpaper-surface-error" | "wallpaper-ember" | "wallpaper-animated" | "offline-creation-error"
@@ -1200,6 +1203,7 @@ async function runNativeScenario(): Promise<void> {
     ["offline task creation", () => verifyAndroidOfflineCreation(current, manager, profile.id, projectLabel, deviceId, connectionId)],
     ["original group photos", () => verifyAndroidGroupPhotos(current, manager, groups, connectionId)],
     ["original group HTML", () => verifyAndroidGroupHtml(current, manager, groups, connectionId)],
+    ["Android paired notifications", () => verifyAndroidDirectDelivery(current, manager, profile.id, connectionId)],
     // Keep CONNECT-only builds isolated from direct loopback listeners.
     ...(connectionTransport === "http-connect" ? [] : [
       ["paired computer actions", () => verifyAndroidComputers(current, manager)] as const
@@ -1209,22 +1213,25 @@ async function runNativeScenario(): Promise<void> {
   let recoverHome = false;
   for (const [label, verify] of proofs) {
     try {
-      // The computer proof performs its own mandatory stop and saved-node
-      // reconnect before pairing the other node. Do not start it twice.
-      if (recoverHome && label !== "paired computer actions") {
+      // Both proofs perform their own mandatory stop and saved-node reconnect.
+      if (recoverHome && label !== "paired computer actions" && label !== "Android paired notifications") {
         // A failed assertion still fails the job. Reopen the same app and saved
         // node so the next independent task can provide its own receipt.
         await stopAndroidApplication();
         await connectSavedAndroidNode();
-        recoverHome = false;
       }
       await verify();
+      recoverHome = false;
     } catch (error) {
       // Preserve the actual failing checkpoint even if a later proof exhausts
       // the outer job budget. Do not log account, password or input text.
       const failedStep = activeStep?.name;
       console.info(JSON.stringify({ phase: "android-proof-failure", label, step: failedStep,
         actions: activeStep?.actions.map(action => action.type), error: error instanceof Error ? error.name : "unknown" }));
+      if (failedStep === "android-background-notification") {
+        await screenshot("android-background-error").catch(() => undefined);
+        await adb("shell", "cmd", "statusbar", "collapse").catch(() => undefined);
+      }
       if (failedStep === "open-imported-history") await screenshot("cross-project-import-error").catch(() => undefined);
       if (failedStep === "settle-restored-input") await screenshot("settled-input-error").catch(() => undefined);
       if (failedStep === "update-local-group-photo" || failedStep === "update-network-group-photo")
@@ -2363,6 +2370,75 @@ async function verifyAndroidAutomationDraft(manager: PairedClient): Promise<void
   await view.tap("Back");
   await view.wait(node => shows(node, "Open menu"), "Home after leaving Automations");
   expect(await catalog()).toEqual(before);
+  await completeStep();
+}
+
+async function verifyAndroidDirectDelivery(current: OrchestratorE2eFixture, manager: PairedClient, backendId: string, connectionId: string) {
+  await beginStep("android-background-notification");
+  await stopAndroidApplication();
+  await connectSavedAndroidNode();
+  const store = current.application.store;
+  const registration = () => store.findMobilePushRegistrationForConnection(connectionId);
+  expect(registration()).toBeUndefined();
+  const title = "Delivery on the paired phone";
+  const sessionId = sessionIdFrom(await submit(manager.clients.operation, manager.connectionId,
+    createSessionMutation({ backendId, targetId: current.targetId(backendId), displayName: title })));
+  const settings = async () => {
+    await tap("Open menu", true);
+    await tap("Settings", true);
+  };
+  const toggle = "Notify me about tasks and groups";
+  const choose = async (label: string) => {
+    const mode = await scrollToNode(item => item.enabled && item.clickable && item.resourceId?.endsWith("settings.notifications." + label) === true,
+      "the Android background mode " + label, "later", undefined, true);
+    await interaction("tap", () => tapNode(mode));
+  };
+  await settings();
+  await choose("on");
+  const input = await scrollToNode(item => item.enabled && shows(item, toggle) && item.clickable,
+    "explicit opt-in to notifications", "earlier", undefined, true);
+  await interaction("tap", () => tapNode(input));
+  const allow = await waitFor(async () => (await nativeHierarchy()).find(item =>
+    (item.packageName === "com.android.permissioncontroller" || item.packageName === "com.google.android.permissioncontroller")
+    && item.enabled && item.clickable && item.resourceId?.endsWith("permission_allow_button")),
+    item => !!item, "the fresh Android notification permission sheet", 20_000);
+  await interaction("tap", () => tapNode(allow!));
+  const registered = await waitFor(async () => registration(), row => row?.provider === "android_direct",
+    "the exact Android direct registration", 25_000);
+  const keys = () => adb("shell", "cmd", "notification", "list");
+  const service = (list: string) => list.includes("|" + packageName + "|7928|");
+  await waitFor(keys, service, "the ongoing Android connection notification", 15_000);
+  await interaction("system-home", () => adb("shell", "input", "keyevent", "KEYCODE_HOME"));
+  await waitFor(nativeHierarchy, items => items.some(item => item.packageName?.includes("launcher"))
+    && !items.some(item => item.packageName === packageName), "the launcher before producing the notification", 15_000);
+  const generation = BigInt(store.getSession(sessionId).descriptor.binding.generation);
+  const run = queueRunIdFrom(await submit(manager.clients.operation, manager.connectionId,
+    sendInputMutation(sessionId, generation, nativeHandoffPriorInput)));
+  await waitFor(() => manager.clients.run.getRun({ runId: run }), value => value.run?.state === RunState.SUCCEEDED,
+    "the original background delivery task");
+  const receipts = () => store.listMobilePushDeliveries().filter(item => item.sessionId === sessionId && item.registrationId === registered!.id);
+  const received = await waitFor(async () => receipts(), rows => rows.some(row => row.status === "delivered"),
+    "the Android acknowledgment of this task", 40_000);
+  expect(received).toMatchObject([{ kind: "done", outcomeCode: "ANDROID_ACKNOWLEDGED", attempts: 1 }]);
+  const list = await keys();
+  expect(service(list)).toBe(true);
+  expect(list.split("\n").filter(key => key.includes("|" + packageName + "|") && key.includes("|joko-direct-" + received[0]!.id + "|"))).toHaveLength(1);
+  await adb("shell", "cmd", "statusbar", "expand-notifications");
+  const banner = await waitFor(async () => (await nativeHierarchy()).find(item =>
+    item.packageName === "com.android.systemui" && shows(item, "Task finished")), item => !!item, "the Android task notification", 15_000);
+  await screenshot("android-background-notification");
+  await interaction("tap", () => tapNode(banner!));
+  await waitFor(nodes, items => items.some(node => shows(node, title)) && items.some(node => shows(node, "Back to Tasks"))
+    && items.some(node => shows(node, "The obsidian hinge is recorded.")), "the exact task opened from Android notifications", 30_000);
+  expect(receipts()).toHaveLength(1);
+  await tap("Back to Tasks");
+  await settings();
+  await choose("off");
+  await waitFor(keys, ids => !service(ids), "the stopped Android foreground service", 15_000);
+  const disable = await scrollToNode(item => item.enabled && shows(item, toggle) && item.clickable,
+    "the current notification opt-in after stopping the connection", "earlier", undefined, true);
+  await interaction("tap", () => tapNode(disable));
+  await waitFor(async () => registration(), row => row === undefined, "the original connection without notification authority", 15_000);
   await completeStep();
 }
 

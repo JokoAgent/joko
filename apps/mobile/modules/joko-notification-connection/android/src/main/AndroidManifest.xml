@@ -1,0 +1,12 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+  <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+  <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+  <queries><package android:name="com.google.android.gms" /></queries>
+  <application>
+    <service android:name=".NotificationConnectionService" android:exported="false"
+      android:foregroundServiceType="specialUse">
+      <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+        android:value="User-selected task and group notifications from a paired computer, with a persistent stop action, including on phones without Google push." />
+    </service>
+  </application>
+</manifest>

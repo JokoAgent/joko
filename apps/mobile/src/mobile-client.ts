@@ -5078,10 +5078,39 @@ export class MobileClient {
   }
 
   mobilePushAuthority(): MobilePushAuthority | undefined {
+    return this.#foreground ? this.#notificationAuthority() : undefined;
+  }
+
+  openAndroidNotificationInbox(authority: MobilePushAuthority, registrationId: string, channelToken: string):
+    import("./android-notification-receiver").AndroidNotificationInbox {
+    const credential = this.#credential;
+    if (this.platform !== "android" || !credential || this.mobilePushAuthority()?.key !== authority.key) {
+      throw new Error("The Android notification owner changed.");
+    }
+    const current = () => {
+      const match = this.#notificationAuthority();
+      // Foreground epochs change on backgrounding. This read-only channel is
+      // bound instead to the original credential, paired connection and Device.
+      return !!match && this.#credential === credential && match.serverId === authority.serverId
+        && match.profileId === authority.profileId && match.connectionId === authority.connectionId
+        && match.deviceId === authority.deviceId && match.deviceRevision === authority.deviceRevision;
+    };
+    return {
+      serverId: authority.serverId, current,
+      read: async (acknowledgedDeliveryId, signal) => {
+        if (!current() || signal.aborted) throw new Error("The Android notification owner changed.");
+        const result = await this.network.readMobileNotification(credential, { registrationId, channelToken, acknowledgedDeliveryId }, signal);
+        if (!current() || signal.aborted) throw new Error("The Android notification owner changed.");
+        return result;
+      }
+    };
+  }
+
+  #notificationAuthority(): MobilePushAuthority | undefined {
     const credential = this.#credential;
     const node = this.#state.node;
     const owner = this.#state.owner;
-    if (!this.#foreground || (this.platform !== "ios" && this.platform !== "android") || this.#state.status !== "connected" || !credential || !node || !owner
+    if (this.#disposed || (this.platform !== "ios" && this.platform !== "android") || this.#state.status !== "connected" || !credential || !node || !owner
       || this.#activeProfileId !== credential.profileId || this.#state.activeProfileId !== credential.profileId
       || this.#state.origin !== credential.origin || node.serverId !== credential.serverId
       || owner.server?.serverId !== credential.serverId || owner.server.apiVersion !== node.apiVersion) return undefined;
@@ -5498,11 +5527,12 @@ export class MobileClient {
 
   async getMobilePushCapability(
     authority: MobilePushAuthority,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    direct = false
   ): Promise<MobilePushCapabilityResult> {
     if (this.mobilePushAuthority()?.key !== authority.key) throw new Error("The mobile push owner changed.");
     const result = this.platform === "android"
-      ? await this.network.getMobilePushCapability(authority.origin, signal, "android")
+      ? await this.network.getMobilePushCapability(authority.origin, signal, direct ? "android_direct" : "android")
       : await this.network.getMobilePushCapability(authority.origin, signal);
     if (this.mobilePushAuthority()?.key !== authority.key) throw new Error("The mobile push owner changed.");
     return result;
@@ -5515,7 +5545,7 @@ export class MobileClient {
   ): Promise<MobilePushRegistrationResult> {
     const current = this.mobilePushAuthority();
     if (current?.key !== authority.key) throw new Error("The mobile push owner changed.");
-    if ((this.platform === "android") !== (input.environment === "fcm")) throw new Error("The mobile push provider does not match this phone.");
+    if ((this.platform === "android") !== (input.environment === "fcm" || input.environment === "android_direct")) throw new Error("The mobile push provider does not match this phone.");
     const credential = this.#ready();
     if (credential.profileId !== authority.profileId || credential.origin !== authority.origin
       || credential.serverId !== authority.serverId || credential.connectionId !== authority.connectionId

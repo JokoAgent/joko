@@ -26,6 +26,57 @@ afterEach(async () => {
 });
 
 describe("mobile push Orchestrator boundary", () => {
+  it("delivers directly to the paired Android listener without FCM, replaying only its unacknowledged id through restart", async () => {
+    const { store, vault } = await createFixture();
+    const phone = (id: string) => store.createConnection({ id, name: "Phone", authKeyDigest: id + "-digest",
+      device: { defaultName: "Phone", kind: "mobile", platform: "android", appVersion: "1.0.0" } });
+    const first = phone("direct-first"), second = phone("direct-second");
+    let actor = first;
+    const start = () => {
+      const coordinator = new MobilePushCoordinator({ store, vault, serverId: "server-1", now: () => 1_000 });
+      cleanups.push(() => coordinator.close());
+      coordinator.start();
+      return { coordinator, rpc: createConnectServices(stubApplication(store, { authenticate: () => actor }, coordinator)).connection };
+    };
+    let { coordinator, rpc } = start();
+    const provider = contract.MobilePushProvider.ANDROID_DIRECT;
+    expect(await invoke(rpc.getMobilePushCapability, { provider }, undefined)).toMatchObject({ capability: { supported: true, provider } });
+    const token = "n".repeat(43), id = "registration-service";
+    const register = (deviceToken: string) => invoke(rpc.registerMobilePush, {
+      ...registrationRequest({ connectionId: actor.id, deviceId: actor.deviceId, expectedDeviceRevision: store.getDevice(actor.deviceId).revision }),
+      deviceToken, provider, environment: contract.MobilePushEnvironment.ANDROID_DIRECT, previewEnabled: false
+    }, "Bearer fixture");
+    const read = (channelToken: string, acknowledgedDeliveryId = "") => invoke<contract.ReadMobileNotificationResponse>(rpc.readMobileNotification,
+      { registrationId: id, channelToken, acknowledgedDeliveryId }, "Bearer fixture");
+    expect(await register(token)).toMatchObject({ registration: { provider, previewEnabled: false } });
+    expect((await read(token)).notification).toBeUndefined();
+    store.createRun({ id: "direct-run", sessionId: "session-1", source: "user", state: "running", createdAt: 1_000 });
+    store.updateRunState({ runId: "direct-run", state: "completed", traceId: "direct-run" });
+    expect(store.claimNextMobilePushDelivery(1_000)).toBeUndefined();
+    expect(store.claimNextMobilePushDelivery(1_000, ["android_direct"])).toBeUndefined();
+    actor = second;
+    await expect(read(token)).rejects.toBeDefined();
+    actor = first;
+    await expect(read("x".repeat(43))).rejects.toBeDefined();
+    const sent = (await read(token)).notification!;
+    expect(sent).toMatchObject({ title: "Task finished", body: "", intent: "joko://task/session-1?server=server-1" });
+    expect(sent.deliveryId).toBeTruthy();
+    expect((await read(token, "another-id")).notification).toEqual(sent);
+    expect(store.listMobilePushDeliveries()[0]!.status).toBe("dispatching");
+    await coordinator.close();
+    expect(store.recoverInterruptedMobilePushDeliveries(1_000)).toBe(0);
+    ({ coordinator, rpc } = start());
+    const next = "y".repeat(43);
+    await register(next);
+    await expect(read(token, sent.deliveryId)).rejects.toBeDefined();
+    expect((await read(next)).notification).toEqual(sent);
+    expect((await read(next, sent.deliveryId)).notification).toBeUndefined();
+    expect((await read(next, sent.deliveryId)).notification).toBeUndefined();
+    expect(store.listMobilePushDeliveries()[0]).toMatchObject({ status: "delivered", outcomeCode: "ANDROID_ACKNOWLEDGED" });
+    coordinator.unregisterAuthenticated(id, first.id);
+    await expect(read(next)).rejects.toBeDefined();
+  });
+
   it("dispatches Android task attention through FCM and keeps a newer authorized registration after a late receipt", async () => {
     const fixture = await createFixture();
     const { store } = fixture;

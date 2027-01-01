@@ -53,19 +53,23 @@ describe("mobile update build configuration", () => {
       permissions: ["android.permission.INTERNET"]
     } } } as unknown as ConfigContext;
     vi.stubEnv(JOKO_MOBILE_UPDATE_FEED_ENV, "");
-    expect(mobileExpoConfig(context).android?.permissions).toEqual(["android.permission.INTERNET"]);
+    expect(mobileExpoConfig(context).android?.permissions).toEqual([
+      "android.permission.INTERNET", "android.permission.POST_NOTIFICATIONS"
+    ]);
     vi.stubEnv(JOKO_MOBILE_UPDATE_FEED_ENV, "https://updates.joko.app/latest");
     expect(mobileExpoConfig(context).android?.permissions).toEqual([
-      "android.permission.INTERNET", "android.permission.REQUEST_INSTALL_PACKAGES"
+      "android.permission.INTERNET", "android.permission.REQUEST_INSTALL_PACKAGES", "android.permission.POST_NOTIFICATIONS"
     ]);
   });
 
-  it("requests Android notification permission only in a Firebase-configured build", () => {
+  it("declares Android notifications for direct delivery and only enables FCM with a Google configuration", () => {
     const permission = "android.permission.POST_NOTIFICATIONS";
     const context = { config: { name: "Joko", slug: "joko", android: { blockedPermissions: [permission] } } } as ConfigContext;
     vi.stubEnv(JOKO_ANDROID_GOOGLE_SERVICES_FILE_ENV, "");
     const unconfigured = mobileExpoConfig(context);
-    expect(unconfigured.android?.blockedPermissions).toContain(permission);
+    expect(unconfigured.android?.blockedPermissions).not.toContain(permission);
+    expect(unconfigured.android?.permissions).toContain(permission);
+    expect(unconfigured.android?.googleServicesFile).toBeUndefined();
     expect(unconfigured.extra?.jokoAndroidPushConfigured).toBe(false);
     vi.stubEnv(JOKO_ANDROID_GOOGLE_SERVICES_FILE_ENV, "./owned-fixture-google-services.json");
     const configured = mobileExpoConfig(context);

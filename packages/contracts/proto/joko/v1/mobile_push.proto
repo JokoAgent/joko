@@ -12,6 +12,7 @@ enum MobilePushProvider {
   MOBILE_PUSH_PROVIDER_UNSPECIFIED = 0;
   MOBILE_PUSH_PROVIDER_APNS = 1;
   MOBILE_PUSH_PROVIDER_FCM = 2;
+  MOBILE_PUSH_PROVIDER_ANDROID_DIRECT = 3;
 }
 
 enum MobilePushEnvironment {
@@ -19,6 +20,7 @@ enum MobilePushEnvironment {
   MOBILE_PUSH_ENVIRONMENT_APNS_SANDBOX = 1;
   MOBILE_PUSH_ENVIRONMENT_APNS_PRODUCTION = 2;
   MOBILE_PUSH_ENVIRONMENT_FCM = 3;
+  MOBILE_PUSH_ENVIRONMENT_ANDROID_DIRECT = 4;
 }
 
 enum MobilePushLocale {
@@ -77,6 +79,7 @@ message RegisterMobilePushRequest {
   MobilePushEnvironment environment = 5;
   MobilePushLocale locale = 6;
   // Private input. It must never be copied into an Operation or product Event.
+  // For Android direct delivery this is the private per-listener channel token.
   string device_token = 7;
   // Device-private, precommitted revocation identity. Mobile persists both
   // values before dispatch so an unknown registration response can still be
@@ -92,6 +95,24 @@ message RegisterMobilePushRequest {
 message RegisterMobilePushResponse {
   MobilePushRegistration registration = 1;
   MobilePushRevocationTicket revocation_ticket = 2;
+}
+
+// Only the registered Android Connection and its in-memory channel token
+// can read. Acknowledge the original id after the device presents it. A
+// repeated read without acknowledgement returns the same eligible delivery.
+message ReadMobileNotificationRequest {
+  string registration_id = 1;
+  string channel_token = 2;
+  string acknowledged_delivery_id = 3;
+}
+message MobileNotification {
+  string delivery_id = 1;
+  string intent = 2;
+  string title = 3;
+  string body = 4;
+}
+message ReadMobileNotificationResponse {
+  MobileNotification notification = 1;
 }
 
 message UnregisterMobilePushRequest {

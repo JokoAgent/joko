@@ -1,0 +1,69 @@
+package app.joko.notifications
+
+import android.app.NotificationManager
+import android.content.Context
+import android.content.Intent
+import android.os.Build
+import expo.modules.kotlin.Promise
+import expo.modules.kotlin.modules.Module
+import expo.modules.kotlin.modules.ModuleDefinition
+import java.util.TimeZone
+
+private const val PREFS = "joko_notification_connection"
+
+internal fun preferences(context: Context) = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+
+class JokoNotificationConnectionModule : Module() {
+  private val context get() = requireNotNull(appContext.reactContext).applicationContext
+  private var owner: String? = null
+
+  override fun definition() = ModuleDefinition {
+    Name("JokoNotificationConnection")
+    Events("onTick", "onPaused")
+
+    AsyncFunction("settings") {
+      val app = context
+      val locales = app.resources.configuration.locales
+      val china = (0 until locales.size()).any { locales[it].country == "CN" } ||
+        TimeZone.getDefault().id in setOf("Asia/Shanghai", "Asia/Chongqing")
+      val google = runCatching { app.packageManager.getApplicationInfo("com.google.android.gms", 0).enabled }.getOrDefault(false)
+      mapOf("mode" to preferences(app).getString("mode", "auto"), "automatic" to china, "fcm" to google)
+    }
+    AsyncFunction("setMode") { mode: String ->
+      require(mode in setOf("auto", "on", "off"))
+      check(preferences(context).edit().putString("mode", mode).commit())
+    }
+    AsyncFunction("start") { session: String, title: String, stop: String, promise: Promise ->
+      val app = context
+      if (preferences(app).getString("mode", "auto") == "off" ||
+          app.getSystemService(NotificationManager::class.java)?.areNotificationsEnabled() != true) {
+        promise.reject("NOTIFICATIONS_DISABLED", "Notifications are disabled.", null)
+        return@AsyncFunction
+      }
+      val connection = NotificationConnection(session, title, stop, promise) { event ->
+        sendEvent(event, mapOf("session" to session))
+      }
+      owner = session
+      NotificationConnectionService.install(connection)
+      try {
+        val intent = Intent(app, NotificationConnectionService::class.java).putExtra("session", session)
+        if (Build.VERSION.SDK_INT >= 26) app.startForegroundService(intent) else app.startService(intent)
+      } catch (error: Exception) {
+        NotificationConnectionService.release(session)
+        connection.fail()
+      }
+    }
+    Function("stop") { session: String ->
+      if (NotificationConnectionService.release(session)) {
+        context.stopService(Intent(context, NotificationConnectionService::class.java))
+      }
+      if (owner == session) owner = null
+    }
+    OnDestroy {
+      val session = owner
+      if (session != null && NotificationConnectionService.release(session)) {
+        appContext.reactContext?.let { it.stopService(Intent(it, NotificationConnectionService::class.java)) }
+      }
+    }
+  }
+}
