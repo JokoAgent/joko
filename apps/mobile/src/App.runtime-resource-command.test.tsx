@@ -2141,7 +2141,9 @@ it("closes the native App view when a retained timeline card scrolls out and dis
     return create(McpAppServiceOperateResponseSchema);
   });
   openSystemLink.mockClear();
-  await act(async () => root.render(createElement(MobileMcpAppViewsProvider, { ownerKey: "profile", bind: () => ({ ownerKey: "profile", native, metadata }), children: taskScreen() })));
+  const navigate = vi.fn(() => true);
+  await act(async () => root.render(createElement(MobileMcpAppViewsProvider, { ownerKey: "profile", navigate,
+    bind: () => ({ ownerKey: "profile", native, metadata }), children: taskScreen() })));
   expect(host.textContent).toContain("Retained App");
   expect(native).not.toHaveBeenCalled();
   const item = timelineList!.data[0];
@@ -2150,14 +2152,19 @@ it("closes the native App view when a retained timeline card scrolls out and dis
   const firstSlot = host.querySelector("[data-app-slot]")?.getAttribute("data-app-slot");
   expect(firstSlot).toBeTruthy();
   const url = "https://example.test/approved";
+  const task = "joko://task/other?server=node&message=answer&event=sent";
   await act(async () => {
     receiveAppMessage!({ nativeEvent: { data: JSON.stringify({ key: appBridgeKey, message: { jsonrpc: "2.0", method: "ui/notifications/initialized" } }) } });
     returnLinks(create(McpAppNativeServiceOperateResponseSchema, { eventsJson: JSON.stringify([
-      { seq: 1, openLink: { id: "visible", url } }, { seq: 2, openLink: { id: "late", url } }
+      { seq: 1, openLink: { id: "visible", url } }, { seq: 2, openLink: { id: "task", url: task } },
+      { seq: 3, openLink: { id: "late", url: task } }
     ]) }));
   });
   expect(openSystemLink).toHaveBeenCalledExactlyOnceWith(url);
-  expect(native).toHaveBeenCalledWith(expect.objectContaining({ operation: McpAppNativeOperation.AUTHORIZE_LINK, linkId: "late", url }));
+  expect(navigate).toHaveBeenCalledExactlyOnceWith("session", task, {
+    kind: "session", sessionId: "other", serverId: "node", messageId: "answer", messageEventId: "sent"
+  });
+  expect(native).toHaveBeenCalledWith(expect.objectContaining({ operation: McpAppNativeOperation.AUTHORIZE_LINK, linkId: "late", url: task }));
   await markVisible(false);
   expect(host.textContent).toContain("Retained App");
   expect(host.querySelector("[data-app-slot]")).toBeNull();
@@ -2165,6 +2172,7 @@ it("closes the native App view when a retained timeline card scrolls out and dis
   expect(metadata).toHaveBeenCalledWith(expect.objectContaining({ operation: McpAppOperation.TEARDOWN }));
   await act(async () => approveLateLink(grant));
   expect(openSystemLink).toHaveBeenCalledOnce();
+  expect(navigate).toHaveBeenCalledOnce();
   expect(native).toHaveBeenCalledWith(expect.objectContaining({ operation: McpAppNativeOperation.LINK_RESULT, linkId: "late", success: false }));
   await act(async () => finishTeardown());
   await markVisible(true);
