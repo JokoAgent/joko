@@ -235,7 +235,7 @@ export class PartnerGroupManager {
       speakingMode: group.speakingMode, organizerPartnerId: this.#organizer(group)?.partnerId ?? null,
       projectDir: controller ? null : group.projectDir, projectDirName: group.projectDir === null ? null : basename(group.projectDir), members,
       lastMessage: last ? { authorKind: last.authorKind, authorName: last.authorName, content: clampGroupText(last.authorKind === "user" ? groupOwnWords(last.content) : last.content, 80), createdAt: last.createdAt } : null,
-      lastReplyAt, unread: lastReplySequence > readThrough,
+      lastReplyAt, unreadCount: lastReplySequence > readThrough ? this.options.storage.unreadReplyCount(group.id, readThrough) : 0,
       planningPartnerId: this.#states.get(group.id)?.planning?.partnerId ?? null, speakers: this.#speakers(group.id),
       openPlan: openPlan ? this.#planView(openPlan, controller) : null, createdAt: group.createdAt, updatedAt: group.updatedAt };
     const avatars = roster.map(({ profile }) => profile?.avatar ?? null);

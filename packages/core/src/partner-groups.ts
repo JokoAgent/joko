@@ -160,7 +160,7 @@ export interface PartnerGroupSummary {
   readonly members: readonly PartnerGroupMember[];
   readonly lastMessage: Pick<PartnerGroupMessage, "authorKind" | "authorName" | "content" | "createdAt"> | null;
   readonly lastReplyAt: number | null;
-  readonly unread: boolean;
+  readonly unreadCount: number;
   readonly planningPartnerId: string | null;
   readonly speakers: readonly PartnerGroupSpeaker[];
   readonly openPlan: PartnerGroupPlan | null;

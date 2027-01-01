@@ -264,13 +264,20 @@ describe("Partner group execution owner", () => {
     expect(f.calls).toHaveLength(6);
     expect(f.calls[1]?.prompt).not.toContain("Reply 1");
     expect(f.calls[2]?.prompt).toContain("Reply 1");
-    expect(f.storage.messages(f.group.id).messages.filter(message => message.authorKind === "partner")).toHaveLength(4);
+    const replies = f.storage.messages(f.group.id).messages.filter(message => message.authorKind === "partner");
+    expect(replies).toHaveLength(4);
     expect(await f.send("Discuss the result", "group-user-original")).toEqual(original); expect(f.calls).toHaveLength(6);
     await expect(f.send("A different request", "group-user-original")).rejects.toMatchObject({ code: "changed" }); expect(f.calls).toHaveLength(6);
     for (let i = 0; i < 102; i++) f.storage.appendMessage(f.group.id, { clientId: `quiet-user-${i}`, kind: "message", authorKind: "user", authorPartnerId: null,
       authorName: "", content: "Follow up", mentions: { all: false, partnerIds: [] }, noticeCode: null, planId: null, files: [], attachments: [] });
-    expect(f.manager.list("viewer").groups[0]?.unread).toBe(true);
-    f.manager.markRead(f.group.id, "viewer", f.storage.latestSequence(f.group.id)); expect(f.manager.list("viewer").groups[0]?.unread).toBe(false);
+    const count = (device: string) => f.manager.list(device).groups[0]!.unreadCount;
+    expect(count("viewer")).toBe(4);
+    f.manager.markRead(f.group.id, "viewer", replies[1]!.sequence);
+    expect(count("viewer")).toBe(2);
+    expect(count("another-device")).toBe(4);
+    f.manager.markRead(f.group.id, "viewer", f.storage.latestSequence(f.group.id));
+    expect(count("viewer")).toBe(0);
+    expect(count("another-device")).toBe(4);
   });
   it("persists approved step handoffs atomically and waits for explicit continuation between members", async () => {
     const f = await fixture(true);

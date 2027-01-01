@@ -4,6 +4,10 @@ import { partnerNetworkMessages, type PartnerNetworkIndicator } from "@joko/cont
 import type { MobilePartnersColors } from "./MobilePartnersScreen";
 import { mobileAccentInk } from "./mobile-surface-style";
 
+export function ordinaryGroupCount(count: bigint | number): PartnerNetworkIndicator | undefined {
+  return count > 0 ? { kind: "ordinary", count: BigInt(count) } : undefined;
+}
+
 export function groupCountLabel(indicator: PartnerNetworkIndicator | undefined, locale: string) {
   if (!indicator) return;
   const m = partnerNetworkMessages(locale);

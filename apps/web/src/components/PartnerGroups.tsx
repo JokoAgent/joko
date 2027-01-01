@@ -25,7 +25,7 @@ import { TimelineTextAttachmentLightbox } from "./TimelineTextAttachmentLightbox
 import { timelineArtifactSupportsTextPreview } from "./timeline-text-attachment.js";
 import { NativeArtifactFileActionsMenu, NativeFileActionsContext } from "./NativeFileCopyMenu.js";
 import { TimelineLinkMenu } from "./TimelineLinkMenu.js";
-import { useGroupListView } from "./SidebarPartnerView.js";
+import { GroupOverflow, useGroupListView, useGroupStrip, useSidebarGroupCounts } from "./SidebarPartnerView.js";
 import { localProjectPickerOwner, sameProjectPickerOwner } from "./ProjectEditor.js";
 import { InteractionDialog } from "./InteractionDialog.js";
 import { interactionDecision, mapInteraction } from "../gateway.js";
@@ -78,24 +78,38 @@ function AvatarPile({ group, partners, api }: { group: groupWire.PartnerGroupSum
   return <PartnerGroupAvatar owner={api} groupKey={group.id} sha256={group.avatarSha256}
     read={signal => api.readAvatar(group.id, group.avatarSha256!, signal)} fallback={fallback} />;
 }
+function GroupReplyCount({ count, label }: { count: bigint; label: string }) {
+  if (!count) return null;
+  return <span className="partner-group-count" role="img" aria-label={`${label} · ${count}`} title={`${label} · ${count}`}>
+    {count > 99n ? "99+" : String(count)}
+  </span>;
+}
+
 export function PartnerGroupsNavigation({ controller, t, onClose }: { controller: AppController; t: Translator; onClose(): void }): JSX.Element | null {
   const { icons, className, attentionOnly } = useGroupListView();
   const { root, view, state, key, m } = useGroups(controller), [partners, setPartners] = useState<readonly PartnerProfileView[]>([]), [creating, setCreating] = useState(false);
   const profile = controller.state.activeProfile, pins = useGroupPins(profile);
   useEffect(() => { const abort = new AbortController(); if (view) void controller.listPartners(undefined, abort.signal).then(result => { if (!abort.signal.aborted) setPartners(result.partners); }).catch(() => undefined); return () => abort.abort(); }, [controller, view]);
-  if (!view) return null;
-  const dragProfile = state.status === "ready" && controller.state.connectionState === "connected" ? controller.state.activeProfile : undefined;
+  const catalog = view ? state.catalog?.groups : undefined;
+  const counts = useMemo(() => (catalog ?? []).map(group => ({ name: group.name, count: group.unreadCount })), [catalog]);
+  useSidebarGroupCounts("local", counts);
   const route = controller.state.route;
   const active = route.kind === "partners" ? route.groupId : undefined;
-  const groups = (state.catalog?.groups ?? []).filter(group => !attentionOnly || group.unread || group.id === active);
+  const groups = orderedGroups((catalog ?? []).filter(group => !attentionOnly || group.id === active), pins, group => "group:" + group.id);
+  const { strip, limit, expand } = useGroupStrip(icons, groups.length);
+  if (!view) return null;
+  const dragProfile = state.status === "ready" && controller.state.connectionState === "connected" ? controller.state.activeProfile : undefined;
   return <PartnerAvatarProvider controller={controller} ownerKey={key}><section className={`partner-groups-navigation ${className}`} ref={root} aria-label={m.groups}>
     <header><span>{m.groups}</span><IconButton label={m.create} disabled={state.status !== "ready"} onClick={() => setCreating(true)}><Plus /></IconButton></header>
-    {orderedGroups(groups, pins, group => "group:" + group.id).map(group => <div className="partner-group-pin-row" key={group.id}><button type="button"
+    <div ref={strip} className="partner-group-strip-rows">
+    {groups.slice(0, limit).map(group => <div className="partner-group-pin-row" key={group.id}><button type="button"
       title={icons ? group.name : undefined} className={`partner-group-directory-row${active === group.id ? " is-active" : ""}`}
       {...partnerConversationDragProps(dragProfile, "group", group.id, group.name, t("session.openNewWindow"))}
       onClick={() => { controller.navigate({ kind: "partners", groupId: group.id }); onClose(); }}><AvatarPile group={group} partners={partners} api={view.api} />
-      <span className={icons ? "sr-only" : undefined}><strong>{group.name}</strong><small>{group.speakers.length ? m.replying : group.openPlan ? m.plan : group.lastMessage?.content || group.members.map(member => member.name).join(" · ")}</small></span>{group.unread && <span className="partner-group-unread" aria-label={m.unread} />}</button>
+      <span className={icons ? "sr-only" : undefined}><strong>{group.name}</strong><small>{group.speakers.length ? m.replying : group.openPlan ? m.plan : group.lastMessage?.content || group.members.map(member => member.name).join(" · ")}</small></span>{!icons && <GroupReplyCount count={group.unreadCount} label={m.unread} />}</button>
       <GroupPinButton profile={profile} id={"group:" + group.id} name={group.name} pinned={pins.has("group:" + group.id)} locale={controller.state.effectiveLocale} /></div>)}
+    <GroupOverflow names={groups.slice(limit).map(group => group.name)} label={t("partners.showAll")} expand={expand} />
+    </div>
     {state.error && <p role="alert">{state.unsupported ? m.unsupported : state.error}<Button onClick={() => view.setActive(true)}>{m.refresh}</Button></p>}
     {creating && <GroupCreate key={key} view={view} controller={controller} partners={partners} m={m} onClose={() => setCreating(false)} onCreated={group => { setCreating(false); controller.navigate({ kind: "partners", groupId: group.id }); onClose(); }} ownerDocument={root.current?.ownerDocument} />}
   </section></PartnerAvatarProvider>;
@@ -112,7 +126,7 @@ export function PartnerGroupsSection({ controller, partners, t }: { controller: 
       {...partnerConversationDragProps(dragProfile, "group", group.id, group.name, t("session.openNewWindow"))}
       onClick={() => controller.navigate({ kind: "partners", groupId: group.id })}>
       <AvatarPile group={group} partners={partners} api={view.api} /><span><strong>{group.name}</strong><small>{group.speakers.length ? m.replying : group.openPlan ? m.plan : group.lastMessage?.content || group.members.map(member => member.name).join(" · ")}</small></span>
-      {group.unread && <span className="partner-group-unread" aria-label={m.unread} />}
+      <GroupReplyCount count={group.unreadCount} label={m.unread} />
     </button>)}</div>
     {creating && <GroupCreate key={key} view={view} controller={controller} partners={partners} m={m} onClose={() => setCreating(false)} onCreated={group => { setCreating(false); controller.navigate({ kind: "partners", groupId: group.id }); }} ownerDocument={root.current?.ownerDocument} />}
   </section>;

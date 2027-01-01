@@ -164,7 +164,7 @@ export function toGroup(value: PartnerGroupSummary) {
     projectDir: value.projectDir ?? undefined, projectDirName: value.projectDirName ?? undefined,
     members: value.members.map(member => create(wire.PartnerGroupMemberSchema, { partnerId: member.partnerId, name: member.name, status: enumValue(member.status, memberStates) })),
     lastMessage: value.lastMessage ? create(wire.PartnerGroupPreviewSchema, { ...value.lastMessage, authorKind: enumValue(value.lastMessage.authorKind, authors), createdAt: toProtoTimestamp(value.lastMessage.createdAt) }) : undefined,
-    lastReplyAt: value.lastReplyAt === null ? undefined : toProtoTimestamp(value.lastReplyAt), unread: value.unread, planningPartnerId: value.planningPartnerId ?? undefined,
+    lastReplyAt: value.lastReplyAt === null ? undefined : toProtoTimestamp(value.lastReplyAt), unreadCount: BigInt(value.unreadCount), planningPartnerId: value.planningPartnerId ?? undefined,
     speakers: value.speakers.map(speaker => create(wire.PartnerGroupSpeakerSchema, { partnerId: speaker.partnerId, sessionId: speaker.sessionId ?? undefined, activity: enumValue(speaker.activity, activities) })),
     openPlan: value.openPlan ? toPlan(value.openPlan) : undefined, createdAt: toProtoTimestamp(value.createdAt), updatedAt: toProtoTimestamp(value.updatedAt) });
 }

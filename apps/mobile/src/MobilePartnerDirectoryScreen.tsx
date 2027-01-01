@@ -46,6 +46,7 @@ import { MobilePartnerMemorySheet } from "./MobilePartnerMemorySheet";
 import { partnerMemoryMessages, type PartnerMemoryEditor } from "@joko/contracts";
 import { partnerGroupMessages, type PartnerGroupApi, type PartnerGroupSummary, type RoutineReceiptStorage } from "@joko/contracts";
 import { MobileGroupAction, MobilePartnerGroupChat, MobilePartnerGroupCreateSheet, MobilePartnerGroupRow, useMobilePartnerGroups } from "./MobilePartnerGroups";
+import { groupCountLabel, MobileGroupCount, ordinaryGroupCount } from "./MobileGroupCount";
 import { MobilePartnerGroupAvatar } from "./MobilePartnerGroupAvatar";
 import type { MobileGroupAttachmentTransport } from "./mobile-partner-groups";
 import type { GroupShareStore } from "./use-incoming-group-draft";
@@ -666,6 +667,7 @@ export function MobilePartnerDirectoryScreen({ colors, locale, transport, observ
           const group = live ? shard.catalog?.groups.find(item => item.id === row.groupId) : undefined;
           const partners = source.current && catalog ? catalog.partners : shards.find(item => item.source.key === source.key)?.catalog?.partners ?? [];
           const cachedPartners = shards.find(item => item.source.key === source.key)?.display ?? [];
+          const indicator = ordinaryGroupCount(row.unreadCount);
           const working = !!group?.speakers.length;
           const preview = live ? working ? groupCopy.replying : group?.openPlan ? groupCopy.plan : row.preview || row.members.map(member => member.name).join(" · ")
             : `${mobileMessage(locale, "common.offline")} · ${row.preview || row.members.map(member => member.name).join(" · ")}`;
@@ -676,8 +678,8 @@ export function MobilePartnerDirectoryScreen({ colors, locale, transport, observ
             return <View key={member.partnerId} style={styles.groupAvatar}><MobilePartnerAvatar closeUp preset={partner?.avatar ?? cached?.avatar} fallbackName={member.name} partner={partner} colors={colors} size={26} /></View>;
           })}</View>;
           return <MobilePartnerAvatarProvider transport={roster?.transport(source.key)?.avatar}>
-            <Pressable accessibilityRole="button" accessibilityLabel={`${row.name} · ${groupCopy.groups}${row.unread ? ` · ${groupCopy.unread}` : ""}${!live ? ` · ${mobileMessage(locale, "common.offline")}` : ""}`}
-              accessibilityState={{ disabled }} disabled={disabled} onPress={() => openGroupSource(source, row.groupId)}
+            <Pressable accessibilityRole="button" accessibilityLabel={`${row.name} · ${groupCopy.groups}${indicator ? ` · ${groupCopy.unread}` : ""}${!live ? ` · ${mobileMessage(locale, "common.offline")}` : ""}`}
+              accessibilityHint={groupCountLabel(indicator, locale)} accessibilityState={{ disabled }} disabled={disabled} onPress={() => openGroupSource(source, row.groupId)}
               testID={`partnerGroups.sourceItem.${source.profile.profileId}.${row.groupId}`} style={[styles.row, readingSurface, !live && !readingSurface && styles.unavailable]}>
               <MobilePartnerGroupAvatar owner={avatarSource?.readAvatar ? avatarSource : undefined} groupKey={row.groupId} digest={group?.avatarSha256}
                 read={signal => avatarSource!.readAvatar!(row.groupId, group!.avatarSha256!, signal)} fallback={fallback} />
@@ -686,7 +688,7 @@ export function MobilePartnerDirectoryScreen({ colors, locale, transport, observ
                   {sourceOpening === JSON.stringify([source.key, row.groupId]) ? <ActivityIndicator color={colors.muted} />
                     : <Text style={[styles.time, { color: colors.muted }]}>{working ? groupCopy.replying : formatTime(row.updatedAt, locale)}</Text>}</View>
                 <View style={styles.previewRow}><Text style={[styles.preview, { color: colors.muted }]} numberOfLines={1}>{preview}</Text>
-                  {row.unread && <View accessibilityLabel={groupCopy.unread} style={[styles.unread, { backgroundColor: colors.accent }]} />}</View>
+                  <MobileGroupCount indicator={indicator} colors={colors} locale={locale} /></View>
               </View>
             </Pressable>
           </MobilePartnerAvatarProvider>;

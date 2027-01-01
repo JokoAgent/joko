@@ -276,6 +276,13 @@ export class PartnerGroupStore {
       if (updated.changes !== 1) changed();
     });
   }
+  unreadReplyCount(groupId: string, afterSequence: number): number {
+    const row = this.#db.prepare(`SELECT COUNT(*) AS count FROM group_messages
+      WHERE group_id = ? AND sequence > ?
+        AND json_extract(payload_json, '$.authorKind') = 'partner' AND json_extract(payload_json, '$.kind') = 'message'`)
+      .get(identity(groupId), integer(afterSequence, 0)) as Row;
+    return integer(row["count"], 0);
+  }
   readThrough(groupId: string, deviceId: string): number {
     this.get(groupId); const row = this.#db.prepare("SELECT through_sequence FROM group_reads WHERE group_id = ? AND device_id = ?").get(groupId, identity(deviceId)) as Row | undefined;
     return row ? integer(row["through_sequence"], 0) : 0;

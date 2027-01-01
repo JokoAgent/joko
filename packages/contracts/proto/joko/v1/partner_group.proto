@@ -172,7 +172,7 @@ message PartnerGroupSummary {
   repeated PartnerGroupMember members = 9;
   PartnerGroupPreview last_message = 10;
   google.protobuf.Timestamp last_reply_at = 11;
-  bool unread = 12;
+  uint64 unread_count = 12;
   optional string planning_partner_id = 13;
   repeated PartnerGroupSpeaker speakers = 14;
   PartnerGroupPlan open_plan = 15;

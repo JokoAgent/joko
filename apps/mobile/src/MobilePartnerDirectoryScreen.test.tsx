@@ -28,6 +28,7 @@ import { MobilePhotoLibrary } from "./mobile-photo-library";
 import { MobileAttachmentFiles } from "./mobile-attachment-files";
 import * as partnerPhoto from "./mobile-partner-avatar";
 import { MobilePartnerRoster, mobilePartnerRosterSourceKey, type MobilePartnerRosterSourceTransport } from "./mobile-partner-roster";
+vi.mock("lucide-react-native", () => ({ BellOff: () => null }));
 import { MobileHomePartners, type MobileHomePartnerEntry } from "./MobileHomePartners";
 import { MobilePartnerGroupRoster, type MobilePartnerGroupSelection } from "./mobile-partner-group-roster";
 import { mobileMessage } from "./mobile-messages";
@@ -282,7 +283,7 @@ afterEach(() => {
 });
 
 function groupFixture(empty = false) {
-  const group = create(groupWire.PartnerGroupSummarySchema, { id: "shared-group", name: "Shared project", revision: { value: 1n }, unread: true,
+  const group = create(groupWire.PartnerGroupSummarySchema, { id: "shared-group", name: "Shared project", revision: { value: 1n }, unreadCount: 3n,
     members: [{ partnerId: "ada", name: "Ada", status: groupWire.PartnerGroupMemberStatus.ACTIVE }, { partnerId: "pending", name: "Pending", status: groupWire.PartnerGroupMemberStatus.ACTIVE }] });
   let currentGroups = empty ? [] : [group];
   const plan = create(groupWire.PartnerGroupPlanSchema, { id: "shared-plan", groupId: group.id, revision: { value: 1n }, status: groupWire.PartnerGroupPlanStatus.WAITING, currentStep: 0,
@@ -371,6 +372,7 @@ it("mixes all saved-source Partners and groups in home activity order, retains c
     }
   };
   checkGroupButtons();
+  expect(Array.from(container.querySelectorAll('[data-testid="group.count.ordinary"]'), item => item.textContent)).toEqual(["3", "3"]);
   expect(groupPhoto("First group")).toBe(groupWire.partnerGroupAvatarUri(firstJpeg));
   expect(groupPhoto("Second group")).toBe(groupWire.partnerGroupAvatarUri(secondJpeg));
   expect(f.apis[0]!.readAvatar).toHaveBeenCalledWith("shared-group", f.first.group.avatarSha256, expect.any(AbortSignal));
@@ -383,8 +385,15 @@ it("mixes all saved-source Partners and groups in home activity order, retains c
   expect(open).toHaveBeenLastCalledWith({ kind: "create-group" });
   await press("Collapse Partners"); expect(container.querySelector('[data-testid="home.partners.strip"]')).not.toBeNull();
   checkGroupButtons();
+  expect(container.querySelector('[data-testid="home.partners.groupTotal"]')?.textContent).toBe("6");
+  expect(container.querySelector('[data-testid="home.partners.strip"] [data-testid="group.count.ordinary"]')).toBeNull();
   expect(groupPhoto("Second group")).toBe(groupWire.partnerGroupAvatarUri(secondJpeg));
   expect(storage.setItem).toHaveBeenLastCalledWith("joko.mobile.home-partners.v1", "collapsed");
+  await act(async () => container.querySelector<HTMLButtonElement>('[data-testid="home.partners.groupTotal"]')!.click());
+  expect(container.querySelector('[data-testid="home.partners.strip"]')).toBeNull();
+  expect(container.querySelectorAll('[data-testid="partnerDirectory.item.ada"]')).toHaveLength(2);
+  expect(container.querySelector('[data-testid="home.partners.groupTotal"]')).toBeNull();
+  await press("Collapse Partners");
   await show("Second group"); expect(container.querySelector('[data-testid="home.partners.strip"]')).toBeNull();
   expect(container.textContent).toContain("Second group"); expect(container.textContent).not.toContain("First group");
   const second = container.querySelector<HTMLButtonElement>('button[aria-label="Second group"]')!;
@@ -661,7 +670,7 @@ it("opens a same-ID group from its original source and hides its body synchronou
   const f = pairedGroupsFixture();
   await render(transport(), undefined, undefined, undefined, undefined, undefined, undefined, undefined, f.props());
   await act(async () => { await vi.waitFor(() => expect(f.groupRoster.snapshot.every(item => item.status === "online")).toBe(true)); });
-  expect(container.querySelector('[data-testid="partnerGroups.sourceItem.first.shared-group"]')).not.toBeNull();
+  expect(container.querySelector('[data-testid="partnerGroups.sourceItem.first.shared-group"] [data-testid="group.count.ordinary"]')?.textContent).toBe("3");
   expect(container.querySelector('[data-testid="partnerGroups.sourceItem.second.shared-group"]')).not.toBeNull();
   const search = container.querySelector<HTMLInputElement>('[data-testid="partnerDirectory.search"]')!;
   await act(async () => { search.value = "Second preview"; search.dispatchEvent(new Event("input", { bubbles: true })); });

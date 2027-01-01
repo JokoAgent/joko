@@ -4,6 +4,7 @@ import { AppState } from "./mobile-app-state";
 import { useMobileGroupVisibility } from "./use-mobile-group-visibility";
 import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
 import * as wire from "@joko/contracts";
+import { MobileGroupCount, groupCountLabel, ordinaryGroupCount } from "./MobileGroupCount";
 import { createPartnerMemberSearch } from "@joko/contracts";
 import * as pinyinSearch from "pinyin-pro";
 import type { MobilePartnersColors } from "./MobilePartnersScreen";
@@ -75,14 +76,15 @@ export function MobilePartnerGroupRow({ group, partners, colors, locale, api, on
   group: wire.PartnerGroupSummary; partners: readonly MobilePartnerDirectoryProfile[]; colors: MobilePartnersColors; locale: MobileSupportedLocale; api?: wire.PartnerGroupApi; onOpen(): void; disabled: boolean; pinned?: boolean; onTogglePin?(): void;
 }) {
   const m = wire.partnerGroupMessages(locale);
+  const indicator = ordinaryGroupCount(group.unreadCount);
   const pinLabel = mobileMessage(locale, pinned ? "common.unpin" : "common.pin");
   return <View style={[styles.directoryRow, { backgroundColor: colors.surface, borderColor: colors.border }]}>
-    <Pressable accessibilityRole="button" accessibilityLabel={`${group.name} · ${m.groups}${pinned ? ` · ${mobileMessage(locale, "common.pinned")}` : ""}${group.unread ? ` · ${m.unread}` : ""}`} disabled={disabled} accessibilityState={{ disabled }} onPress={onOpen}
+    <Pressable accessibilityRole="button" accessibilityLabel={`${group.name} · ${m.groups}${pinned ? ` · ${mobileMessage(locale, "common.pinned")}` : ""}${indicator ? ` · ${m.unread}` : ""}`} accessibilityHint={groupCountLabel(indicator, locale)} disabled={disabled} accessibilityState={{ disabled }} onPress={onOpen}
       testID={`partnerGroups.item.${group.id}`} style={[styles.directoryRowMain, styles.grow]}>
       <GroupAvatars group={group} partners={partners} colors={colors} api={api} /><View style={styles.grow}><Text style={[styles.title, { color: colors.ink }]} numberOfLines={1}>{group.name}</Text>
         <Text style={{ color: colors.muted }} numberOfLines={1}>{group.speakers.length ? m.replying : group.openPlan ? m.plan : group.lastMessage?.content || group.members.map(member => member.name).join(" · ")}</Text></View>
       {pinned && <Text style={[styles.caption, { color: colors.accent }]}>{mobileMessage(locale, "common.pinned")}</Text>}
-      {group.unread && <View style={[styles.unread, { backgroundColor: colors.accent }]} />}
+      <MobileGroupCount indicator={indicator} colors={colors} locale={locale} />
     </Pressable>
     {onTogglePin && <MobileGroupAction label={pinLabel} compact colors={colors} selected={pinned} onPress={onTogglePin} testID={`partnerGroups.pin.${group.id}`} />}
   </View>;
@@ -451,7 +453,7 @@ const styles = StyleSheet.create({
   screen: { flex: 1 }, header: { flexDirection: "row", alignItems: "center", gap: 10, paddingHorizontal: 16, paddingVertical: 8, borderBottomWidth: StyleSheet.hairlineWidth }, title: { fontSize: 18, lineHeight: 26, fontWeight: "600" }, grow: { flex: 1, minWidth: 0 }, content: { padding: 16, gap: 12 },
   action: { borderWidth: StyleSheet.hairlineWidth, borderRadius: mobileRadius.control, paddingHorizontal: 12, paddingVertical: 10, minHeight: 44, justifyContent: "center" }, actionText: { fontSize: 15, lineHeight: 20 }, compactAction: { minHeight: 44, paddingVertical: 8, borderRadius: mobileRadius.control, alignItems: "center" }, iconAction: { width: 44, height: 44, borderRadius: mobileRadius.control, borderWidth: StyleSheet.hairlineWidth, alignItems: "center", justifyContent: "center" }, disabled: { opacity: .45 }, choices: { flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 8 },
   input: { borderWidth: StyleSheet.hairlineWidth, borderRadius: mobileRadius.control, minHeight: 44, padding: 12, fontSize: 16 }, composerInput: { maxHeight: 180 }, directoryRow: { flexDirection: "row", alignItems: "center", gap: 12, padding: 16, borderBottomWidth: StyleSheet.hairlineWidth }, directoryRowMain: { flexDirection: "row", alignItems: "center", gap: 12 },
-  avatars: { width: 60, height: 56, flexDirection: "row", flexWrap: "wrap" }, avatar: { width: 30, height: 28 }, unread: { width: 8, height: 8, borderRadius: mobileRadius.pip },
+  avatars: { width: 60, height: 56, flexDirection: "row", flexWrap: "wrap" }, avatar: { width: 30, height: 28 },
   field: { gap: 8 }, notice: { padding: 12, gap: 8 }, center: { flex: 1, justifyContent: "center", alignItems: "center", gap: 12 },
   chatTitle: { fontSize: 16, lineHeight: 22, fontWeight: "500" }, caption: { fontSize: 12, lineHeight: 18 }, body: { fontSize: 17, lineHeight: 26 },
   timeline: { flexGrow: 1, justifyContent: "flex-end", gap: 16, paddingHorizontal: 16, paddingVertical: 12 }, timelineFooter: { gap: 16 }, timelineItem: { gap: 16 }, time: { fontSize: 12, lineHeight: 18, textAlign: "center" }, partnerContinued: { marginTop: -8 }, avatarSpacer: { width: 28 },

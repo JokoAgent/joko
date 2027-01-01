@@ -10,7 +10,7 @@ import { emptySnapshot, type PartnerProfileView } from "../model.js";
 import { DEFAULT_UI_PREFERENCES } from "../local-state.js";
 import { PartnerGroupPage, PartnerGroupsNavigation, PartnerGroupsSection } from "./PartnerGroups.js";
 import { DEFAULT_SIDEBAR_PARTNER_LIST } from "../sidebar-layout.js";
-import { SidebarPartnerView } from "./SidebarPartnerView.js";
+import { SidebarGroupCounts, SidebarPartnerHeader, SidebarPartnerView } from "./SidebarPartnerView.js";
 import * as imageAttachments from "../image-attachment.js";
 import * as partnerAvatar from "../partner-avatar.js";
 import { sha256HexSync } from "../web-crypto.js";
@@ -24,7 +24,7 @@ beforeEach(() => { vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true); localStorage
 });
 afterEach(async () => { await act(async () => root.unmount()); document.body.replaceChildren(); localStorage.clear(); vi.useRealTimers(); vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 function fixture(empty = false) {
-  let group = create(wire.PartnerGroupSummarySchema, { id: "group-one", name: "Shared project", revision: { value: 1n }, unread: true,
+  let group = create(wire.PartnerGroupSummarySchema, { id: "group-one", name: "Shared project", revision: { value: 1n }, unreadCount: 4n,
     replyMode: wire.PartnerGroupReplyMode.MENTIONED, speakingMode: wire.PartnerGroupSpeakingMode.AUTO,
     members: ["first", "second"].map(partnerId => ({ partnerId, name: "Alex", status: wire.PartnerGroupMemberStatus.ACTIVE })) });
   let changeSequence = 1n, groups = empty ? [] : [group], messages = [4n, 5n].map(sequence => create(wire.PartnerGroupMessageSchema, { id: `message-${sequence}`, sequence, kind: wire.PartnerGroupMessageKind.MESSAGE,
@@ -173,22 +173,33 @@ it("identifies a node without group support and rechecks on explicit refresh", a
   expect(host.querySelector('[role="alert"]')).toBeNull();
 });
 
-it("keeps Partner reply previews in the compact group list, includes unread groups when collapsed and opens the original avatar", async () => {
+it("keeps Partner reply previews in the compact group list, totals ordinary replies once when collapsed and opens the original avatar", async () => {
   const f = fixture();
   f.setGroups([create(wire.PartnerGroupSummarySchema, { ...f.group,
     lastMessage: create(wire.PartnerGroupPreviewSchema, { content: "Reply in the group" }) }),
-    create(wire.PartnerGroupSummarySchema, { ...f.group, id: "quiet", name: "Quiet group", unread: false })]);
-  const render = async (collapsedAvatars: boolean) => act(async () => {
-    root.render(<SidebarPartnerView.Provider value={{ ...DEFAULT_SIDEBAR_PARTNER_LIST, compact: true, collapsed: true, collapsedAvatars }}>
+    create(wire.PartnerGroupSummarySchema, { ...f.group, id: "quiet", name: "Quiet group", unreadCount: 0n })]);
+  const expand = vi.fn();
+  const render = async (collapsed: boolean, collapsedAvatars = false) => act(async () => {
+    const list = { ...DEFAULT_SIDEBAR_PARTNER_LIST, compact: true, collapsed, collapsedAvatars };
+    root.render(<SidebarGroupCounts expand={expand}><SidebarPartnerView.Provider value={list}>
+      <SidebarPartnerHeader list={list} change={vi.fn()} t={t} showAll={expand} />
       <PartnerGroupsNavigation controller={f.controller} t={t} onClose={() => undefined} />
-    </SidebarPartnerView.Provider>);
+    </SidebarPartnerView.Provider></SidebarGroupCounts>);
     await settle();
   });
   await render(false);
   expect(host.querySelector(".partner-compact small")?.textContent).toBe("Reply in the group");
-  expect(host.textContent).not.toContain("Quiet group");
+  expect(host.querySelector(".partner-compact .partner-group-count")?.textContent).toBe("4");
   await render(true);
+  expect(host.textContent).not.toContain("Quiet group");
+  expect(host.querySelector(".partner-group-directory-row")).toBeNull();
+  expect(host.querySelector(".partner-group-total")?.textContent).toBe("4");
+  await act(async () => host.querySelector<HTMLButtonElement>(".partner-group-total")!.click());
+  expect(expand).toHaveBeenCalledOnce();
+  await render(true, true);
   expect(host.querySelectorAll(".partner-strip .partner-group-directory-row")).toHaveLength(2);
+  expect(host.querySelector(".partner-strip .partner-group-count, .partner-strip .partner-group-unread")).toBeNull();
+  expect(host.querySelector(".partner-group-total")?.textContent).toBe("4");
   await act(async () => host.querySelector<HTMLButtonElement>('.partner-group-directory-row[title="Quiet group"]')!.click());
   expect(f.controller.navigate).toHaveBeenCalledExactlyOnceWith({ kind: "partners", groupId: "quiet" });
 });

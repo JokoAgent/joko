@@ -11,7 +11,7 @@ const profile = (id: string): MobileConnectionProfile => ({ profileId: id, origi
   connectionId: `connection-${id}`, deviceId: `phone-${id}`, displayName: "Same node name" });
 const source = (id: string) => ({ profile: profile(id), key: mobilePartnerRosterSourceKey(profile(id)), current: id === "a" });
 const catalog = (name: string): ListPartnerGroupsResponse => create(ListPartnerGroupsResponseSchema, { revision: { value: 7n }, groups: [{
-  id: "same-group", revision: { value: 4n }, name, updatedAt: { seconds: 12n }, unread: true,
+  id: "same-group", revision: { value: 4n }, name, updatedAt: { seconds: 12n }, unreadCount: 6n,
   members: [{ partnerId: "first", name: "First" }, { partnerId: "second", name: "Second" }],
   lastMessage: { content: `${name} preview`, createdAt: { seconds: 20n } }
 }] });
@@ -111,10 +111,10 @@ describe("paired group directory display ownership", () => {
     failed = true; roster.refresh(source("b").key);
     await vi.waitFor(() => expect(roster.snapshot[1]?.status).toBe("offline"));
     expect(roster.snapshot[0]?.catalog?.groups[0]?.name).toBe("Group a");
-    expect(roster.snapshot[1]?.display[0]).toMatchObject({ groupId: "same-group", name: "Group b", preview: "Group b preview", unread: true });
+    expect(roster.snapshot[1]?.display[0]).toMatchObject({ groupId: "same-group", name: "Group b", preview: "Group b preview", unreadCount: 6 });
     expect(roster.transport(source("a").key)).toBeDefined(); expect(roster.transport(source("b").key)).toBeUndefined();
     const saved = JSON.parse([...storage.values.values()][0]!);
-    expect(Object.keys(saved.display[0]).sort()).toEqual(["groupId", "members", "name", "preview", "unread", "updatedAt"]);
+    expect(Object.keys(saved.display[0]).sort()).toEqual(["groupId", "members", "name", "preview", "unreadCount", "updatedAt"]);
     expect(saved.display[0].revision).toBeUndefined(); expect(saved.display[0].messages).toBeUndefined();
   });
   it("hydrates display without entry authority and retires revoked source cache", async () => {

@@ -466,10 +466,10 @@ describe("Hidden Partner group native execution", () => {
       expect(detail.detail!.group!.projectionDigest).not.toBe(avatar.projectionDigest);
       expect(detail.changeSequence).toBeGreaterThan(BigInt(cursor));
       const beforeRead = await readGroup();
-      expect(beforeRead.unread).toBe(true);
+      expect(beforeRead.unreadCount).toBe(6n);
       await client.markPartnerGroupRead({ groupId, throughSequence: detail.detail!.messages.at(-1)!.sequence });
       const read = await readGroup();
-      expect(read.unread).toBe(false);
+      expect(read.unreadCount).toBe(0n);
       expect(read.projectionDigest).not.toBe(beforeRead.projectionDigest);
       expect((await client.getPartnerGroup({ groupId })).detail?.group?.projectionDigest).toBe(read.projectionDigest);
       await client.continuePartnerGroup({ groupId }); await client.stopPartnerGroup({ groupId });

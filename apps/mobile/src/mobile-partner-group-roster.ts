@@ -25,7 +25,7 @@ export interface MobilePartnerGroupDisplay {
   readonly members: readonly { readonly partnerId: string; readonly name: string }[];
   readonly preview: string;
   readonly updatedAt: number;
-  readonly unread: boolean;
+  readonly unreadCount: number;
 }
 export interface MobilePartnerGroupRosterShard {
   readonly source: MobilePartnerRosterSource;
@@ -47,7 +47,7 @@ function display(catalog: ListPartnerGroupsResponse): readonly MobilePartnerGrou
     members: group.members.map(member => ({ partnerId: member.partnerId, name: member.name })),
     preview: cleanPreview(group.lastMessage?.content ?? ""),
     updatedAt: Number((group.lastMessage?.createdAt ?? group.updatedAt)?.seconds ?? 0n) * 1000,
-    unread: group.unread })).sort((left, right) => right.updatedAt - left.updatedAt);
+    unreadCount: Number(group.unreadCount) })).sort((left, right) => right.updatedAt - left.updatedAt);
 }
 function record(value: unknown): value is Record<string, unknown> { return typeof value === "object" && value !== null && !Array.isArray(value); }
 function exact(value: Record<string, unknown>, keys: readonly string[]): boolean { return Object.keys(value).sort().join("|") === [...keys].sort().join("|"); }
@@ -65,11 +65,11 @@ function readCache(raw: string, sourceKey: string): { savedAt: number; display: 
     throw new Error("The group display cache is invalid.");
   const ids = new Set<string>();
   for (const row of value.display) {
-    if (!record(row) || !exact(row, ["groupId", "name", "members", "preview", "updatedAt", "unread"])
+    if (!record(row) || !exact(row, ["groupId", "name", "members", "preview", "updatedAt", "unreadCount"])
       || !validId(row.groupId) || ids.has(row.groupId) || !validName(row.name, 40)
       || !Array.isArray(row.members) || row.members.length < 2 || row.members.length > 6
       || typeof row.preview !== "string" || cleanPreview(row.preview) !== row.preview
-      || !Number.isSafeInteger(row.updatedAt) || Number(row.updatedAt) < 0 || typeof row.unread !== "boolean") throw new Error("The cached group row is invalid.");
+      || !Number.isSafeInteger(row.updatedAt) || Number(row.updatedAt) < 0 || !Number.isSafeInteger(row.unreadCount) || Number(row.unreadCount) < 0) throw new Error("The cached group row is invalid.");
     const members = new Set<string>();
     for (const member of row.members) {
       if (!record(member) || !exact(member, ["partnerId", "name"]) || !validId(member.partnerId)
