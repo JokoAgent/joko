@@ -1,7 +1,10 @@
 import { create, fromBinary } from "@bufbuild/protobuf";
+import { execFile } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import { Code, ConnectError } from "@connectrpc/connect";
 import { isExtensionUiRequest, PiAdapterError, PiRpcTransport } from "@joko/adapter-pi";
 import {
@@ -553,6 +556,61 @@ describe("mounted Partner collaboration product chain", () => {
       expect(await reply.locator("button.message-user__participant").count()).toBe(0);
       await timeline.getByText("Received the group reply.", { exact: true }).waitFor();
     } finally { await guest.close({ removeRoot: true }); }
+  });
+
+  it("resumes a joined Home group reply follow in fresh Pi service processes after offline replies", { timeout: 150_000 }, async () => {
+    const host = fixture = await RealPiSystemFixture.start({ taskSharing: true });
+    const api = (await host.pair("Room owner")).clients.partnerNetwork;
+    const room = required((await api.createPartnerNetwork({ operationId: crypto.randomUUID(), name: "Remote review", displayName: "Host" })).room, "group");
+    const { invitation } = await api.invitePartnerNetwork({ operationId: crypto.randomUUID(), roomId: room.id, expectedRevision: room.revision });
+    const text = "What did the group decide?";
+    let joinId = "";
+    const results: unknown[] = [];
+    const home = await RealPiSystemFixture.start({
+      enableInternalServer: true, taskSharing: true, workspaceTrusted: true,
+      providerResponder: async ({ request }) => {
+        if (JSON.stringify(request.body).includes("You are a permission reviewer for one tool call"))
+          return { kind: "text", text: JSON.stringify({ verdict: "allow", reason: "The owner asked this group once." }) };
+        if (lastMessageRole(request) === "tool") {
+          results.push(JSON.parse((request.body["messages"] as { content: string }[]).at(-1)!.content));
+          return { kind: "text", text: "Asked the group." };
+        }
+        return { kind: "tool", name: "mcp__joko_session_helper__call_tool", callId: "ask-once",
+          arguments: { name: "send_group_message", args: { group_id: room.id, join_id: joinId, text, follow_replies: true } } };
+      }
+    });
+    try {
+      const owner = await home.pair("Original Home");
+      const joined = required((await owner.clients.partnerNetwork.joinPartnerNetwork({
+        operationId: crypto.randomUUID(), invitation, displayName: "Guest"
+      })).room, "membership");
+      joinId = joined.joinId;
+      const sessionId = sessionIdFrom(await submit(owner.clients.operation, owner.connectionId, createSessionMutation({
+        backendId: "pi", targetId: "workspace-real-pi", displayName: "Question from Home", permissionMode: PermissionMode.AUTO,
+        providerId: REAL_PI_PROVIDER_ID, modelId: REAL_PI_MODEL_ID
+      })));
+      await sendPartnerPrompt(home, owner, sessionId, `Ask in Remote review once and follow replies. ${text}`);
+      expect(results).toMatchObject([{ ok: true, data: { author_actor_id: joined.selfId, follow_replies: { status: "following" } } }]);
+      const questions = async () => (await api.getPartnerNetwork({ roomId: room.id })).snapshot!.messages.filter(m => m.text === text);
+      const sent = await questions();
+      expect(sent).toMatchObject([{ authorId: joined.selfId }]);
+      const native = home.application.store.getSession(sessionId).descriptor.binding.nativeSessionId;
+      expect(native).toBeTruthy();
+      const ports = [new URL(home.baseUrl).port, String(home.application.config.internalPort), String(home.providerPort)];
+      await home.close({ removeRoot: false });
+      for (const [index, target] of [{ threadRootId: sent[0]!.id }, { quoteId: sent[0]!.id }].entries()) {
+        const answer = "Offline decision " + crypto.randomUUID();
+        await api.sendPartnerNetwork({ operationId: crypto.randomUUID(), roomId: room.id, text: answer, ...target });
+        const { stdout } = await promisify(execFile)(process.execPath, ["--import", import.meta.resolve("tsx"),
+          fileURLToPath(new URL("./group-follow-cold-process.ts", import.meta.url)), home.rootDirectory, ...ports,
+          sessionId, native!, answer, String(index + 1)], { windowsHide: true, timeout: 50_000 });
+        expect(stdout).toContain("Original Pi conversation consumed one new reply.");
+        expect(await questions()).toHaveLength(1);
+      }
+    } finally {
+      await home.close({ removeRoot: false });
+      await rm(home.rootDirectory, { recursive: true, force: true, maxRetries: 3 });
+    }
   });
 
   mountedIt("restores a hidden group from the mounted directory only after reviewing a concurrent rename", { timeout: 90_000 }, async () => {
