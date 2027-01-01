@@ -1974,6 +1974,29 @@ describe("actual Home navigation hosts", () => {
     expect(select).not.toHaveBeenCalled();
   });
 
+  it("locks Back and quick switching during a draft write and unlocks the original task after a failed save", async () => {
+    dimensions = { ...dimensions, width: 650 };
+    await renderTask();
+    const original = button("Task back");
+    let fail!: (error: Error) => void;
+    draftFlush.mockImplementationOnce(() => new Promise<void>((_, reject) => { fail = reject; }));
+    await press("Task back");
+    expect(headerProps.navigationBusy).toBe(true);
+    await act(async () => { headerProps.onNavigate(); headerProps.quickSwitch!.onOpen(); });
+    expect(draftFlush).toHaveBeenCalledExactlyOnceWith({ profileId: "profile", sessionId: "current" });
+    expect(host.querySelector('[data-testid="drawer-fixture"]')).toBeNull();
+    await act(async () => fail(new Error("Draft storage failed")));
+    expect(host.textContent).toContain("Draft storage failed");
+    expect(onBack).not.toHaveBeenCalled();
+    expect(headerProps.navigationBusy).toBe(false);
+    expect(button("Task back")).toBe(original);
+    await act(async () => original.click());
+    expect(draftFlush).toHaveBeenCalledTimes(2);
+    expect(draftFlush).toHaveBeenLastCalledWith({ profileId: "profile", sessionId: "current" });
+    expect(onBack).toHaveBeenCalledOnce();
+    expect(select).not.toHaveBeenCalled();
+  });
+
   it.each(["refresh", "new task", "other profile", "other target", "membership", "revoked"] as const)(
     "revalidates task Back during draft flush after a reply (%s)", async change => {
       await renderTask();

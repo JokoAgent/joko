@@ -25,7 +25,7 @@ readonly id: "rename" | "pin" | "archive" | "delete" | "task-sharing" | "search"
 }
 
 export function MobileTaskHeader({ title, subtitle, navigationLabel, navigationRef, quickSwitch, persistentNavigation,
-  onNavigate, actions, shortcutScope, commandOwner = shortcutScope, titleAccessory, menuHeader, identity, disabled, colors, locale, onMenuVisibilityChange,
+  onNavigate, navigationBusy = false, actions, shortcutScope, commandOwner = shortcutScope, titleAccessory, menuHeader, identity, disabled, colors, locale, onMenuVisibilityChange,
   pinned = false, syncing = false, notice, detailsOnly = false, primaryActionsReady = true, drawerMounted = false, selection }: {
   readonly title: string;
   readonly subtitle: string;
@@ -34,6 +34,7 @@ export function MobileTaskHeader({ title, subtitle, navigationLabel, navigationR
   readonly quickSwitch?: { readonly label: string; readonly ref?: RefObject<View | null>; readonly onOpen: () => void };
   readonly persistentNavigation?: boolean;
   readonly onNavigate: () => void;
+  readonly navigationBusy?: boolean;
   readonly actions: readonly MobileTaskHeaderAction[];
   readonly shortcutScope?: string;
   readonly commandOwner?: string;
@@ -70,8 +71,8 @@ export function MobileTaskHeader({ title, subtitle, navigationLabel, navigationR
   const layout = mobileTaskHeaderLayout({ platform: Platform.OS, barEdge: window.barEdge, persistent: persistentNavigation === true,
     selection: selection !== undefined, partner: identity !== undefined, drawerMounted });
   const mounted = useRef(true);
-  const current = useRef({ actions, commands, shortcutScope, disabled, detailsOnly, primaryActionsReady, layout, onNavigate, quickSwitch, persistentNavigation, identity, selection });
-  current.current = { actions, commands, shortcutScope, disabled, detailsOnly, primaryActionsReady, layout, onNavigate, quickSwitch, persistentNavigation, identity, selection };
+  const current = useRef({ actions, commands, shortcutScope, disabled, detailsOnly, primaryActionsReady, layout, onNavigate, navigationBusy, quickSwitch, persistentNavigation, identity, selection });
+  current.current = { actions, commands, shortcutScope, disabled, detailsOnly, primaryActionsReady, layout, onNavigate, navigationBusy, quickSwitch, persistentNavigation, identity, selection };
   useLayoutEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   const available = (): boolean => mounted.current && AppState.currentState === "active"
     && current.current.layout !== "selection" && current.current.layout !== "hidden";
@@ -89,11 +90,11 @@ export function MobileTaskHeader({ title, subtitle, navigationLabel, navigationR
     action.onPress();
   };
   const openMenu = (): void => { if (available() && current.current.commands === commands && !current.current.disabled) setMenuVisible(true); };
-  const back: MobileNavigationButton = { id: "back", label: navigationLabel, symbol: "chevron.backward", disabled: false,
-    onPress: () => { if (available()) current.current.onNavigate(); } };
+  const back: MobileNavigationButton = { id: "back", label: navigationLabel, symbol: "chevron.backward", disabled: navigationBusy,
+    onPress: () => { if (available() && !current.current.navigationBusy) current.current.onNavigate(); } };
   const list: MobileNavigationButton | undefined = quickSwitch && !persistentNavigation
-    ? { id: "list", label: quickSwitch.label, symbol: "line.3.horizontal", disabled: false,
-      onPress: () => { if (available() && !current.current.persistentNavigation) current.current.quickSwitch?.onOpen(); } } : undefined;
+    ? { id: "list", label: quickSwitch.label, symbol: "line.3.horizontal", disabled: navigationBusy,
+      onPress: () => { if (available() && !current.current.navigationBusy && !current.current.persistentNavigation) current.current.quickSwitch?.onOpen(); } } : undefined;
   const more: MobileNavigationButton = { id: "more", label: mobileMessage(locale, "task.openActions"), symbol: "ellipsis", disabled, expanded: menuVisible, onPress: openMenu };
   const primary = (id: "files" | "remote-desktop", symbol: string, label: string): MobileNavigationButton => ({ id, label, symbol,
     disabled: disabled || !primaryActionsReady || actions.find(action => action.id === id)?.disabled !== false, onPress: () => activate(id) });
@@ -112,7 +113,7 @@ export function MobileTaskHeader({ title, subtitle, navigationLabel, navigationR
   const leading = useMemo(() => <View style={styles.leading}>
     {list && <MobileTaskHeaderButtons key="list" buttons={[list]} colors={colors} focusRef={quickSwitch?.ref} />}
     <MobileTaskHeaderButtons key="back" buttons={[back]} colors={colors} focusRef={navigationRef} />
-  </View>, [list?.label, quickSwitch?.ref, navigationLabel, navigationRef, colors.ink, colors.surface, colors.dark]);
+  </View>, [list?.label, quickSwitch?.ref, navigationLabel, navigationRef, navigationBusy, colors.ink, colors.surface, colors.dark]);
   const readingSurface = colors.canvas ? { backgroundColor: colors.surface } : undefined;
   const heading = <View style={[styles.heading, readingSurface]}>
     <View style={[styles.titleRow, Platform.OS === "ios" && styles.centered]}>

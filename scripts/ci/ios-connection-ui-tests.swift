@@ -1972,7 +1972,8 @@ final class JokoConnectionUITests: XCTestCase {
             let sameTitle = header.exists && header.label == title
             let loading = header.exists && header.label == "Loading…"
             let stillHittable = stillActive?.button.isHittable == true
-            XCTFail("Back from \(title) must close the original task and restore the paired Home. headerExists=\(header.exists), backCount=\(back.count), sameTitle=\(sameTitle), loading=\(loading), sameFrame=\(stillActive?.frame == previous), backHittable=\(stillHittable), menuExists=\(menuExists), menuEnabled=\(menuExists && menu.isEnabled), menuHittable=\(menuExists && menu.isHittable).")
+            let backEnabled = back.count == 1 && back.firstMatch.isEnabled
+            XCTFail("Back from \(title) must close the original task and restore the paired Home. headerExists=\(header.exists), backCount=\(back.count), sameTitle=\(sameTitle), loading=\(loading), sameFrame=\(stillActive?.frame == previous), backEnabled=\(backEnabled), backHittable=\(stillHittable), menuExists=\(menuExists), menuEnabled=\(menuExists && menu.isEnabled), menuHittable=\(menuExists && menu.isHittable).")
         }
     }
 

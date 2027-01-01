@@ -228,10 +228,10 @@ it("keeps Back independent from quick switching and removes quick switching in t
   const root = createRoot(container);
   const navigate = vi.fn();
   const openList = vi.fn();
-  const render = (persistentNavigation: boolean, quick = true) => act(() => root.render(createElement(MobileTaskHeader, {
+  const render = (persistentNavigation: boolean, quick = true, navigationBusy = false) => act(() => root.render(createElement(MobileTaskHeader, {
     title: "Current task", subtitle: "Idle", navigationLabel: "Back to Home", onNavigate: navigate,
     quickSwitch: quick ? { label: "Switch task", onOpen: openList } : undefined,
-    persistentNavigation, actions: [], disabled: true, locale: "en", onMenuVisibilityChange: vi.fn(),
+    persistentNavigation, navigationBusy, actions: [], disabled: true, locale: "en", onMenuVisibilityChange: vi.fn(),
     colors: { background: "#fff", surface: "#fff", ink: "#111", muted: "#666", border: "#ddd", negative: "#b00" }
   })));
   const back = () => container.querySelector<HTMLButtonElement>('button[aria-label="Back to Home"]')!;
@@ -243,6 +243,18 @@ it("keeps Back independent from quick switching and removes quick switching in t
     act(() => container.querySelector<HTMLButtonElement>('button[aria-label="Switch task"]')!.click());
     expect(navigate).toHaveBeenCalledOnce();
     expect(openList).toHaveBeenCalledOnce();
+    const original = back();
+    render(false, true, true);
+    expect(back()).toBe(original);
+    const list = container.querySelector<HTMLButtonElement>('button[aria-label="Switch task"]')!;
+    expect(original.disabled).toBe(true);
+    expect(list.disabled).toBe(true);
+    act(() => { original.click(); list.click(); });
+    expect(navigate).toHaveBeenCalledOnce();
+    expect(openList).toHaveBeenCalledOnce();
+    render(false);
+    expect(original.disabled).toBe(false);
+    expect(list.disabled).toBe(false);
     render(true);
     expect(container.querySelector('button[aria-label="Switch task"]')).toBeNull();
     act(() => back().click());

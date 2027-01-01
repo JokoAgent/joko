@@ -9361,6 +9361,7 @@ export function TaskScreen({ colors, state, locale, onBack, onTaskLinkBack, onHo
       subtitle={session ? sessionState(session.state, locale) : mobileMessage(locale, "task.loading")}
       navigationLabel={onTaskLinkBack ? mobileMessage(locale, "task.backToPreviousTask")
         : mobileMessage(locale, "common.backTo", { label: mobileMessage(locale, "common.tasks") })}
+      navigationBusy={navigationBusy}
       onNavigate={onTaskLinkBack ?? (() => { requestTaskHomeNavigation({ kind: "home" }, drawerMounted); })}
       persistentNavigation={homeLayout.mode === "persistent"}
       drawerMounted={drawerMounted}
