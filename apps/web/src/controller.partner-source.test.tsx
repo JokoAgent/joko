@@ -100,12 +100,14 @@ it("drops a revoked or superseded room link without handing a delayed result to 
   await act(async () => {
     const opening = view.app()!.openConversationLink!(replyLink, false);
     await started.promise;
-    view.app()!.navigate({ kind: "partners", groupId: "elsewhere" });
-    await settle();
+    const navigation = Promise.withResolvers<void>();
+    view.app()!.navigate({ kind: "partners", groupId: "elsewhere" }, { onSettled: navigation.resolve });
+    // Let the obsolete lookup race the actual hash change, then require both receipts.
     finish.resolve();
     await expect(opening).rejects.toThrow();
-    await settle();
+    await navigation.promise;
   });
+  expect(window.location.hash).toBe("#/partners/groups/elsewhere");
   expect(view.app()!.state.route).toMatchObject({ kind: "partners", groupId: "elsewhere" });
   expect(view.app()!.state.machineRouteHandoffPending).toBeFalsy();
 });
