@@ -25,6 +25,24 @@ it("shows same-ID cards grouped by their original node even when the session mac
   await act(async () => { button(groups[1]!, "Retry").click(); await settle(); });
   expect(refreshPartnerSource).toHaveBeenCalledExactlyOnceWith("node-b");
 });
+it("orders pins within their original source, disables offline writes and restores the action after rejection", async () => {
+  const online = source("node-a"), offline = source("node-b", "offline");
+  const row = online.rows[0]!;
+  const pinned = { ...row, id: "pinned", pinnedAt: 700 };
+  const write = Promise.withResolvers<void>();
+  const pinSourcePartner = vi.fn(() => write.promise);
+  const host = await mount(app([{ ...online, rows: [row, pinned] }, offline], { pinSourcePartner }));
+  const actions = [...host.querySelectorAll<HTMLButtonElement>(".partner-card button[aria-pressed]")];
+  expect(actions.map(action => [action.closest("article")?.dataset.partnerId, action.getAttribute("aria-pressed"), action.disabled]))
+    .toEqual([["pinned", "true", false], ["same-partner", "false", false], ["same-partner", "false", true]]);
+  await act(async () => { actions[2]!.click(); actions[1]!.click(); });
+  expect(pinSourcePartner).toHaveBeenCalledExactlyOnceWith(online.key, online.epoch, row);
+  expect(actions[0]!.disabled).toBe(true);
+  await act(async () => { write.reject(new Error("revoked")); await settle(); });
+  expect(actions[1]!.disabled).toBe(false);
+  expect(actions[1]!.getAttribute("aria-pressed")).toBe("false");
+  expect(host.querySelector("[role='alert']")?.closest("section")?.dataset.partnerSource).toBe(online.key);
+});
 it("keeps remote archived records out of the live cards and the local archive surface", async () => {
   const live = source("node-a"), controller = app([{ ...live, rows: [...live.rows, { ...live.rows[0]!, id: "archived", lifecycle: "archived" }] }], {});
   const host = await mount(controller);

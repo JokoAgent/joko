@@ -173,7 +173,7 @@ jobs:
           pnpm --filter @joko/desktop exec vitest run --reporter=verbose test/preload-deep-link.test.ts -t 'appearance migration'
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/gateway.auth-context.test.ts -t 'maps one Backend task catalog|reconciles an original task view'
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/controller.event-connection.test.tsx
-          pnpm --filter @joko/web exec vitest run --reporter=verbose src/controller.partner-source.test.tsx src/partner-sources.test.ts src/gateway.partner.test.ts src/input-handoff-gateway.test.ts src/components/InputHandoffCard.test.tsx src/partner-network-entry-journal.test.ts src/builtin-skill-intent.test.ts
+          pnpm --filter @joko/web exec vitest run --reporter=verbose src/controller.partner-source.test.tsx src/partner-sources.test.ts src/components/PartnerSources.test.tsx src/gateway.partner.test.ts src/input-handoff-gateway.test.ts src/components/InputHandoffCard.test.tsx src/partner-network-entry-journal.test.ts src/builtin-skill-intent.test.ts
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/Inspector.git-push.test.tsx src/components/QueueStrip.test.tsx
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/InspectorWorkspace.test.tsx -t 'main window width'
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/Inspector.menu.test.tsx src/terminal-gateway.test.ts
