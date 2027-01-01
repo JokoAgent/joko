@@ -1,3 +1,6 @@
+import { create } from "@bufbuild/protobuf";
+import { EventSchema, MessageRole } from "@joko/contracts";
+import type { MobileState } from "./mobile-client";
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -17,6 +20,7 @@ import {
   mobileNativeIntentHistoryPageMaximum,
   mobileNativeIntentMessageMatches,
   parseMobileNativeIntent,
+  projectMobileNativeIntentSnapshot,
   type MobileNativeIntentClaim,
   type MobileNativeIntentMessageFocus,
   type MobileNativeIntentRecovery,
@@ -499,7 +503,38 @@ describe("mobile native-intent execution", () => {
     });
   });
 
-  it("accepts a grounded message when the around anchor and rendered completion event differ", async () => {
+  it("focuses a message already in the current owner task without replacing its selection, history or draft", async () => {
+    const current = projectMobileNativeIntentSnapshot({
+      status: "connected", activeProfileId: "p", saved: [{ profileId: "p", serverId: "node" }],
+      owner: { sessions: [{ sessionId: "current" }] }, selectedId: "current", detail: { sessions: [{ sessionId: "current" }] },
+      taskSource: { kind: "own" }, window: [create(EventSchema, { eventId: "sent", identity: { sessionId: "current" },
+        cursor: { sequence: 3n }, payload: { kind: { case: "messageCompleted", value: { messageId: "answer", role: MessageRole.ASSISTANT,
+          blocks: [{ content: { case: "text", value: "Hello" } }] } } } })], historyEnd: false
+    } as unknown as MobileState);
+    for (const message of [true, false]) {
+      const test = harness("joko://task/current?server=node" + (message ? "&message=answer&event=sent" : ""), current);
+      await expect(executeMobileNativeIntent(test.claim, test.delivery, test.runtime)).resolves.toBe(message ? "message" : "session");
+      expect(test.fake.selectSession).not.toHaveBeenCalled();
+      expect(test.fake.loadAround).not.toHaveBeenCalled();
+      expect(test.fake.returnLatest).not.toHaveBeenCalled();
+      expect(test.fake.messageFocus?.messageId).toBe(message ? "answer" : undefined);
+    }
+  });
+
+  it("rejects a neighbouring message event even when the named message is visible in the same window", async () => {
+    const test = harness("joko://task/current?message=answer&event=neighbour", snapshot({ status: "connected",
+      activeProfileId: "p", savedProfileIds: ["p"], sessionIds: ["current"] }));
+    test.fake.onAround = () => {
+      test.fake.state = snapshot({ ...test.fake.state, messages: [
+        { messageId: "different", eventId: "neighbour" }, { messageId: "answer", eventId: "correct" }
+      ] });
+    };
+    await expect(executeMobileNativeIntent(test.claim, test.delivery, test.runtime)).resolves.toBe("message-unavailable");
+    expect(test.fake.returnLatest).toHaveBeenCalledOnce();
+    expect(test.fake.messageFocus).toBeUndefined();
+  });
+
+  it.each([true, false])("accepts differing start and completion events only from the same attempt, matching=%s", async matching => {
     const test = harness("joko://task/session-1?message=message-1&event=event-started", snapshot({
       status: "connected",
       activeProfileId: "profile-1",
@@ -509,12 +544,26 @@ describe("mobile native-intent execution", () => {
     test.fake.onAround = () => {
       test.fake.state = snapshot({
         ...test.fake.state,
-        messages: [{ messageId: "message-1", eventId: "event-completed" }],
+        messages: projectMobileNativeIntentSnapshot({ selectedId: "session-1", saved: [],
+          window: ["messageStarted", "messageCompleted"].map((kind, index) => create(EventSchema, {
+            eventId: index ? "event-completed" : "event-started", identity: { sessionId: "session-1", generation: 1n, runId: "run", attemptId: index || matching ? "attempt" : "old" },
+            cursor: { generation: 1n, sequence: BigInt(index + 1) },
+            payload: { kind: kind === "messageStarted"
+              ? { case: "messageStarted", value: { messageId: "message-1", role: MessageRole.ASSISTANT } }
+              : { case: "messageCompleted", value: { messageId: "message-1", role: MessageRole.ASSISTANT,
+                blocks: [{ content: { case: "text", value: "Done" } }] } } }
+          }))
+        } as unknown as MobileState).messages,
         historyKey: "around"
       });
     };
-    await expect(executeMobileNativeIntent(test.claim, test.delivery, test.runtime)).resolves.toBe("message");
-    expect(test.fake.messageFocus?.messageEventId).toBe("event-completed");
+    if (matching) {
+      await expect(executeMobileNativeIntent(test.claim, test.delivery, test.runtime)).resolves.toBe("message");
+      expect(test.fake.messageFocus?.messageEventId).toBe("event-completed");
+    } else {
+      await expect(executeMobileNativeIntent(test.claim, test.delivery, test.runtime)).resolves.toBe("message-unavailable");
+      expect(test.fake.messageFocus).toBeUndefined();
+    }
   });
 
   it("returns to latest and exposes recovery when an event does not ground the named message", async () => {

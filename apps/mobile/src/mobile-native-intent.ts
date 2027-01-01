@@ -50,9 +50,11 @@ export interface MobileNativeIntentSnapshot {
   readonly savedSources?: readonly { readonly profileId: string; readonly serverId: string }[];
   readonly sessionIds: readonly string[];
   readonly selectedSessionId?: string;
+  readonly selectedOwnerReady?: boolean;
   readonly messages: readonly {
     readonly messageId: string;
     readonly eventId: string;
+    readonly startedEventId?: string;
   }[];
   readonly historyEnd: boolean;
   readonly historyKey: string;
@@ -254,9 +256,28 @@ export class MobileExternalIntentFence {
 
 export function projectMobileNativeIntentSnapshot(state: MobileState): MobileNativeIntentSnapshot {
   const events = state.window ?? [...state.older, ...(state.detail?.timeline ?? []), ...state.live];
-  const messages = timelineRows(events).flatMap((row) => !row.internalInput && (row.kind === "user" || row.kind === "assistant")
-    ? [{ messageId: row.id, eventId: row.eventId }]
-    : []);
+  const starts = new Map<string, typeof events[number]>();
+  const startedByCompletion = new Map<string, string>();
+  for (const event of events) {
+    const identity = event.identity, kind = event.payload?.kind;
+    if (!identity || identity.sessionId !== state.selectedId) continue;
+    if (kind?.case === "messageStarted") {
+      starts.set(kind.value.messageId, event);
+    } else if (kind?.case === "messageCompleted") {
+      const start = starts.get(kind.value.messageId);
+      starts.delete(kind.value.messageId);
+      const source = start?.identity, payload = start?.payload?.kind;
+      if (start && source && payload?.case === "messageStarted" && payload.value.role === kind.value.role
+        && source.backendId === identity.backendId && source.targetId === identity.targetId
+        && source.generation === identity.generation && source.runId === identity.runId && source.attemptId === identity.attemptId
+        && start.cursor?.generation === event.cursor?.generation) startedByCompletion.set(event.eventId, start.eventId);
+    }
+  }
+  const messages = timelineRows(events).flatMap(row => {
+    if (row.internalInput || (row.kind !== "user" && row.kind !== "assistant")) return [];
+    const startedEventId = startedByCompletion.get(row.eventId);
+    return [{ messageId: row.id, eventId: row.eventId, ...(startedEventId ? { startedEventId } : {}) }];
+  });
   const first = events[0];
   const last = events.at(-1);
   return Object.freeze({
@@ -266,6 +287,8 @@ export function projectMobileNativeIntentSnapshot(state: MobileState): MobileNat
     savedSources: Object.freeze(state.saved.map(({ profileId, serverId }) => Object.freeze({ profileId, serverId }))),
     sessionIds: Object.freeze((state.owner?.sessions ?? []).map((session) => session.sessionId)),
     ...(state.selectedId === undefined ? {} : { selectedSessionId: state.selectedId }),
+    ...(state.status === "connected" && state.taskSource?.kind !== "joined" && state.selectedId
+      && state.detail?.sessions.some(row => row.sessionId === state.selectedId) ? { selectedOwnerReady: true } : {}),
     messages: Object.freeze(messages),
     historyEnd: state.historyEnd,
     historyKey: [
@@ -314,6 +337,8 @@ export async function executeMobileNativeIntent(
   }
   const profileMatches = (value: MobileNativeIntentSnapshot): boolean => value.activeProfileId === profileId
     && (serverId === undefined || resolveProfileId(value, profileId, serverId) === profileId);
+  const alreadyOpen = intent.kind === "session" && profileMatches(snapshot) && snapshot.selectedOwnerReady
+    && snapshot.selectedSessionId === intent.sessionId;
   if (!profileMatches(snapshot) || (snapshot.status !== "connected" && snapshot.status !== "offline")) {
     runtime.showSavedConnections();
     try { await runtime.connectProfile(profileId); }
@@ -341,7 +366,7 @@ export async function executeMobileNativeIntent(
   if (snapshot.sessionIds.filter((sessionId) => sessionId === intent.sessionId).length !== 1) {
     return recoverSession(runtime, "session-unavailable");
   }
-  try { await runtime.selectSession(intent.sessionId); }
+  try { if (!alreadyOpen) await runtime.selectSession(intent.sessionId); }
   catch {
     if (!current()) return "retired";
     return recoverSession(runtime, "session-unavailable");
@@ -366,10 +391,9 @@ export async function executeMobileNativeIntent(
     }
     if (!current()) return "retired";
     snapshot = runtime.snapshot();
-    if (serverId !== undefined && (!profileMatches(snapshot) || snapshot.selectedSessionId !== intent.sessionId)) return "retired";
-    // loadAround already proves the requested anchor event belongs to this Session. The
-    // rendered message row may use its started or completed event as its own identity.
-    message = exactMessage(snapshot, intent.messageId, undefined);
+    if (!profileMatches(snapshot) || snapshot.selectedSessionId !== intent.sessionId) return "retired";
+    // Being in the same history window is not proof of a shared message lifecycle.
+    message = exactMessage(snapshot, intent.messageId, intent.messageEventId);
   } else if (message === undefined && snapshot.status === "connected") {
     for (let page = 0; page < mobileNativeIntentHistoryPageMaximum && !snapshot.historyEnd; page += 1) {
       const previousHistoryKey = snapshot.historyKey;
@@ -381,14 +405,14 @@ export async function executeMobileNativeIntent(
       }
       if (!current()) return "retired";
       snapshot = runtime.snapshot();
-      if (serverId !== undefined && (!profileMatches(snapshot) || snapshot.selectedSessionId !== intent.sessionId)) return "retired";
+      if (!profileMatches(snapshot) || snapshot.selectedSessionId !== intent.sessionId) return "retired";
       message = exactMessage(snapshot, intent.messageId, undefined);
       if (message !== undefined || snapshot.historyEnd || snapshot.historyKey === previousHistoryKey) break;
     }
   }
   if (!current()) return "retired";
   snapshot = runtime.snapshot();
-  if (serverId !== undefined && (!profileMatches(snapshot) || snapshot.selectedSessionId !== intent.sessionId)) return "retired";
+  if (!profileMatches(snapshot) || snapshot.selectedSessionId !== intent.sessionId) return "retired";
   if (message === undefined) {
     runtime.returnLatest();
     return recoverMessage(runtime);
@@ -504,7 +528,7 @@ function exactMessage(
   messageEventId: string | undefined
 ): { readonly messageId: string; readonly eventId: string } | undefined {
   const matches = snapshot.messages.filter((message) => message.messageId === messageId
-    && (messageEventId === undefined || message.eventId === messageEventId));
+    && (messageEventId === undefined || message.eventId === messageEventId || message.startedEventId === messageEventId));
   return matches.length === 1 ? matches[0] : undefined;
 }
 
