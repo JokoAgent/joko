@@ -794,6 +794,7 @@ interface JokoDesktopApi {
     previewSound(sound: JokoDesktopNativeTaskStatusSoundChoice): Promise<void>;
     selectSoundFile(): Promise<{ readonly path: string | null; readonly name: string | null }>;
     publish(snapshot: JokoDesktopNativeTaskStatusSnapshot): Promise<void>;
+    focusTask(sessionId: string, partnerId?: string, token?: string): Promise<boolean>;
     focusGroup(target: JokoDesktopPartnerWindowOwner): Promise<boolean>;
     publishGroups(groups: readonly import("@joko/contracts").NativeTaskStatusGroup[]): Promise<boolean>;
     setVisibleSessions(sessionIds: readonly string[]): Promise<void>;

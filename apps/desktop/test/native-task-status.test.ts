@@ -148,9 +148,9 @@ describe("native task-status contract", () => {
     })).toBe(true);
   });
 
-  it("lets the current main document verify a group alert before revealing any window", () => {
+  it.each(["chat-group:" + "1".repeat(64), "task"])("verifies the selected %s before revealing any window", sessionId => {
     const revealMainWindow = vi.fn(() => true), dispatch = vi.fn(), window = { id: 1 };
-    const action = { kind: "focus", sessionId: "chat-group:" + "1".repeat(64), entryToken: "selected" } as const;
+    const action = { kind: "focus", sessionId, entryToken: "selected" } as const;
     expect(deliverDesktopNativeTaskStatusAction(action, {
       revealMainWindow, currentMainWindow: () => window, isWindowAvailable: () => true, dispatch
     })).toBe(true);
@@ -158,13 +158,13 @@ describe("native task-status contract", () => {
     expect(dispatch).toHaveBeenCalledExactlyOnceWith(window, action);
   });
 
-  it("reveals and reacquires the main window before dispatching a task focus action", () => {
+  it("reveals and reacquires the main window before dispatching an archive confirmation", () => {
     const calls: string[] = [];
     const hidden = { id: "hidden" };
     const revealed = { id: "revealed" };
     let current = hidden;
 
-    expect(deliverDesktopNativeTaskStatusAction({ kind: "focus", sessionId: "task" }, {
+    expect(deliverDesktopNativeTaskStatusAction({ kind: "completion", action: "archive", sessionId: "task", entryToken: "entry" }, {
       revealMainWindow: () => {
         calls.push("reveal");
         current = revealed;

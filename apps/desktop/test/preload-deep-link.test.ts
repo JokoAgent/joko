@@ -50,6 +50,24 @@ describe("native task-status contract across the actual preload and Main parser"
   const session = { sessionId: "task-one", title: "Task", detail: "", phase: "running", activityLines: [], updatedAt: 1 };
   const snapshot = (sessions: readonly unknown[]) => ({ ownerId: "owner", revision: "1", locale: "en", sessions });
 
+  it("sends a bounded task and partner to the current document projection only", async () => {
+    const main = loadPreload("main-document"), secondary = loadPreload("");
+    type Status = { focusTask(session: string, partner?: string, token?: string): Promise<boolean> };
+    const focus = (main.exposed["nativeTaskStatus"] as Status).focusTask;
+    main.invoke.mockResolvedValue(true);
+    await expect(focus("session", "partner", "token")).resolves.toBe(true);
+    expect(main.invoke).toHaveBeenCalledExactlyOnceWith(DESKTOP_CHANNELS.nativeTaskStatusFocusTask, "main-document",
+      NATIVE_TASK_PROJECTION_REVISION, "session", "partner", "token");
+    await expect((secondary.exposed["nativeTaskStatus"] as Status).focusTask("session")).rejects.toThrow();
+    expect(secondary.invoke).not.toHaveBeenCalled();
+    await expect(focus("", "partner")).rejects.toThrow();
+    await expect(focus("session", "x".repeat(257))).rejects.toThrow();
+    await expect(focus("session", "partner", "x".repeat(2049))).rejects.toThrow();
+    expect(main.invoke).toHaveBeenCalledTimes(1);
+    main.invoke.mockResolvedValue(1);
+    await expect(focus("session")).rejects.toThrow();
+  });
+
   it("binds group focus to the current projection and sends a payload-free wake to the secondary document", async () => {
     const f = loadPreload("main-document");
     const api = f.exposed["nativeTaskStatus"] as { focusGroup(value: unknown): Promise<boolean> };

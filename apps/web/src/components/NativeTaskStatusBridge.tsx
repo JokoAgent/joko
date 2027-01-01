@@ -46,6 +46,7 @@ export function NativeTaskStatusBridge({ controller, ownsProjection, visibleSess
   const notificationTracker = useRef(new NativeRemoteTaskTracker());
   const pendingNotifications = useRef(new Map<string, string>());
   const [nativeEnabled, setNativeEnabled] = useState<boolean>();
+  const focusRevision = useRef(0);
   const pendingFocus = useRef<{ readonly sessionId: string; readonly token: string; readonly route: NativeTaskStatusRoute; readonly initialRoute: string } | undefined>(undefined);
   const [focusReceiptRevision, setFocusReceiptRevision] = useState(0);
   const [projectionRequest, setProjectionRequest] = useState(0);
@@ -87,6 +88,7 @@ export function NativeTaskStatusBridge({ controller, ownsProjection, visibleSess
     if (!supported || !desktop) return;
     const unsubscribe = desktop.nativeTaskStatus.onProjectionRequested?.(refresh => {
       pendingFocus.current = undefined;
+      focusRevision.current++;
       completionEpoch.current++;
       archivePromptRef.current?.resolve("cancel");
       archivePromptRef.current = undefined;
@@ -107,15 +109,18 @@ export function NativeTaskStatusBridge({ controller, ownsProjection, visibleSess
 
   useEffect(() => {
     if (!supported || !desktop) return;
-    const profile = state.activeProfile;
+    const profile = state.connectionState === "connected" ? state.activeProfile : undefined;
     const keys = profile ? visibleSessionIds.flatMap(sessionId => {
-      const session = state.snapshot.sessions.find(value => value.id === sessionId);
+      if (state.partnerWindowOwner && (state.partnerWindowOwner.kind !== "private" || state.route.kind !== "session"
+        || state.route.partnerId !== state.partnerWindowOwner.conversationId || state.route.sessionId !== sessionId)) return [];
+      const session = state.snapshot.sessions.find(value => value.id === sessionId && !value.hidden && !value.archived);
       return session ? [nativeTaskStatusRouteKey({ profileId: profile.id, serverId: profile.serverId, sessionId,
         profileKey: nativeTaskStatusProfileKey(profile), connectionGeneration: state.connectionGeneration,
         generation: session.generation, sourceGeneration: state.snapshot.generation })] : [];
     }) : [];
     void desktop.nativeTaskStatus.setVisibleSessions(keys).catch(() => undefined);
-  }, [desktop, supported, projectionRequest, visibleSessionIds, state.activeProfile, state.snapshot.sessions, state.snapshot.generation, state.connectionGeneration]);
+  }, [desktop, supported, projectionRequest, visibleSessionIds, state.activeProfile, state.snapshot.sessions, state.snapshot.generation,
+    state.connectionGeneration, state.connectionState, state.partnerWindowOwner, state.route]);
   useEffect(() => () => { if (supported && desktop) void desktop.nativeTaskStatus.setVisibleSessions([]).catch(() => undefined); }, [desktop, supported]);
 
   useEffect(() => {
@@ -164,6 +169,7 @@ export function NativeTaskStatusBridge({ controller, ownsProjection, visibleSess
     };
     let listening = true;
     const unsubscribe = desktop.nativeTaskStatus.onAction(action => {
+      if (action.kind === "focus") { focusRevision.current++; pendingFocus.current = undefined; }
       const published = projectionRef.current;
       const route = published.routes.get(action.sessionId);
       if (action.kind === "completion") {
@@ -192,9 +198,14 @@ export function NativeTaskStatusBridge({ controller, ownsProjection, visibleSess
         if (route.epoch !== undefined && !action.entryToken) return;
         const entry = published.snapshot.sessions.find(session => session.sessionId === action.sessionId);
         if (action.entryToken && (!entry || action.entryToken !== remoteEntryToken(entry))) return;
+        const request = focusRevision.current, navigation = controllerRef.current.state.navigationRevision;
         const pending = action.entryToken ? { sessionId: action.sessionId, token: action.entryToken, route, initialRoute: JSON.stringify(controllerRef.current.state.route) } : undefined;
-        pendingFocus.current = pending;
         void (async () => {
+          if (await desktop.nativeTaskStatus.focusTask(action.sessionId, route.partnerId, action.entryToken)) return;
+          const current = projectionRef.current.snapshot.sessions.find(value => value.sessionId === action.sessionId);
+          if (!listening || request !== focusRevision.current || navigation !== controllerRef.current.state.navigationRevision
+            || !currentRoute(route) || !current || action.entryToken && action.entryToken !== remoteEntryToken(current)) return;
+          pendingFocus.current = pending;
           if (route.epoch === undefined) controllerRef.current.navigate({ kind: "session", sessionId: route.sessionId });
           else await controllerRef.current.openMachineSession(route.profileId, route.sessionId, { ...(route.partnerId ? { partnerId: route.partnerId } : {}) });
           if (pendingFocus.current === pending) setFocusReceiptRevision(value => value + 1);

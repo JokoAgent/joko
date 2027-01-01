@@ -2,12 +2,39 @@ import { describe, expect, it } from "vitest";
 
 import {
   groupAlertWindow,
+  taskAlertAddress,
+  taskAlertWindow,
   SessionWindowRegistry,
   partnerWindowOwnerMayRequest,
   sessionWindowOwnerMayRequest
 } from "../src/session-window-owner.js";
 
 describe("task application-window owner", () => {
+  it("matches the active task across renderer counters but never across node, owner, stream or task generations", () => {
+    const key = ["work", "node", "13", "3", "task", "original device", null];
+    const target = taskAlertAddress(JSON.stringify(key))!;
+    const windows = { isFocused: () => false, isMinimized: () => false, isDestroyed: () => false, webContents: { isDestroyed: () => false } };
+    const entry = { window: windows, owner: { profileId: "work", sessionId: "task" }, lastFocus: 0, booting: false,
+      sessions: [JSON.stringify([...key.slice(0, 6), 9])] };
+    expect(taskAlertWindow([entry], target)).toBe(windows);
+    for (const [i, other] of ["another", "other", "14", "4", "other-task", "replacement", -1].entries()) {
+      const sessions = [JSON.stringify(key.map((value, index) => i === index ? other : value))];
+      expect(taskAlertWindow([{ ...entry, sessions }], target)).toBeUndefined();
+    }
+    const empty = { ...entry, sessions: [] };
+    expect(taskAlertWindow([empty], target)).toBeUndefined();
+    expect(taskAlertWindow([{ ...empty, booting: true }], target)).toBe(windows);
+    const companion = { ...entry, owner: { kind: "private", profileId: "work", conversationId: "bot", serverId: "node" } } as const;
+    expect(taskAlertWindow([companion], target, "bot")).toBe(windows);
+    expect(taskAlertWindow([companion], target, "elsewhere")).toBeUndefined();
+    expect(taskAlertWindow([{ ...companion, owner: { ...companion.owner, kind: "group" } }], target, "bot")).toBeUndefined();
+    expect(taskAlertWindow([{ ...companion, sessions: [], booting: true }], target)).toBeUndefined();
+    expect(taskAlertWindow([{ ...companion, sessions: [], booting: true }], target, "bot")).toBe(windows);
+    for (const invalid of ["invalid", "[]", JSON.stringify([...key, "extra"]), JSON.stringify(key.slice(1))]) {
+      expect(taskAlertAddress(invalid)).toBeUndefined();
+    }
+  });
+
   it("ranks only live windows on the selected group and node by focus, visibility and last focus", () => {
     const target = { kind: "group", profileId: "work", serverId: "node", conversationId: "network:host:room",
       messageLink: "joko://partner-group/network%3Ahost%3Aroom?server=node&message=msg&sequence=3&thread=root" } as const;

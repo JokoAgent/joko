@@ -206,6 +206,7 @@ const DESKTOP_CHANNELS = {
   nativeTaskStatusPreviewSound: "joko:native-task-status:sound:preview",
   nativeTaskStatusSelectSoundFile: "joko:native-task-status:sound:select-file",
   nativeTaskStatusPublish: "joko:native-task-status:publish",
+  nativeTaskStatusFocusTask: "joko:native-task-status:focus-task",
   nativeTaskStatusFocusGroup: "joko:native-task-status:focus-group",
   nativeTaskStatusPublishGroups: "joko:native-task-status:publish-groups",
   nativeTaskStatusSetVisibleSessions: "joko:native-task-status:visible-sessions:set",
@@ -1132,6 +1133,14 @@ const desktopApi = Object.freeze({
         return Promise.reject(error);
       }
       return ipcRenderer.invoke(DESKTOP_CHANNELS.nativeTaskStatusPublish, mainDocumentOccurrence, nativeTaskStatusProjectionRevision, parsed);
+    },
+    focusTask: async (sessionId: string, partnerId?: string, token?: string): Promise<boolean> => {
+      if (!mainDocumentOccurrence || !nativeIdentity(sessionId, 1024) || partnerId !== undefined && !nativeIdentity(partnerId, 256)
+        || token !== undefined && !nativeIdentity(token, 2048)) throw new TypeError("Invalid native task focus request.");
+      const result: unknown = await ipcRenderer.invoke(DESKTOP_CHANNELS.nativeTaskStatusFocusTask,
+        mainDocumentOccurrence, nativeTaskStatusProjectionRevision, sessionId, partnerId, token);
+      if (typeof result !== "boolean") throw new TypeError("Invalid native task focus result.");
+      return result;
     },
     focusGroup: async (target: DesktopPartnerWindowOwner): Promise<boolean> => {
       if (!isDesktopPartnerWindowOwner(target) || target.kind !== "group" || !target.messageLink) {

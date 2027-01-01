@@ -151,6 +151,8 @@ import {
 import {
   SessionWindowRegistry,
   groupAlertWindow,
+  taskAlertAddress,
+  taskAlertWindow,
   partnerWindowOwnerMayRequest,
   sessionWindowOwnerMayRequest
 } from "./session-window-owner.js";
@@ -958,7 +960,8 @@ const inspectorGeometry = new WeakMap<BrowserWindow, MainInspectorGeometry>();
 let managedRuntimeProcessMonitorWindowState: windowStateKeeper.State | undefined;
 const sessionWindows = new SessionWindowRegistry<BrowserWindow, WebContents>();
 const sessionMetadataFrames = new WeakMap<WebContents, WebContents["mainFrame"]>();
-let partnerFocusOrder = 0;
+let conversationFocusOrder = 0;
+const taskWindowLastFocus = new WeakMap<BrowserWindow, number>();
 const partnerWindows = new Map<WebContents, { readonly window: BrowserWindow; owner: DesktopPartnerWindowOwner; lastFocus: number }>();
 const extensionWindows = new Map<string, BrowserWindow>();
 const extensionWindowIdsByContents = new Map<WebContents, DesktopExtensionWindowOwner>();
@@ -3363,6 +3366,23 @@ async function verifyPackagedSmokeSessionWindow(owner: BrowserWindow): Promise<v
   }
 
   const originalDocument = await readPackagedSmokeTaskDocumentIdentity(taskWindow);
+  if (nativeTaskStatusSupported && visibleTaskKey !== undefined) {
+    const parentUrl = owner.webContents.getURL();
+    const minimized = new Promise<void>(resolve => taskWindow.once("minimize", () => resolve()));
+    taskWindow.minimize();
+    await waitForPackagedSmokeDeadline(minimized, 5_000, "Task status window minimize");
+    const focused = new Promise<void>(resolve => taskWindow.once("focus", () => resolve()));
+    const reused = await owner.webContents.executeJavaScript(
+      `window.jokoDesktop.nativeTaskStatus.focusTask(${JSON.stringify(visibleTaskKey)})`, true);
+    if (reused !== true) throw new Error("Task status did not locate the original secondary window.");
+    await waitForPackagedSmokeDeadline(focused, 5_000, "Task status original window focus");
+    assertPackagedSmokeTaskWindowOwner(taskWindow, taskOwner);
+    if (taskWindow.isMinimized() || !taskWindow.isFocused() || owner.webContents.getURL() !== parentUrl
+      || await readPackagedSmokeTaskDocumentIdentity(taskWindow) !== originalDocument) {
+      throw new Error("Task status changed the main route or replaced the original task document.");
+    }
+    recordPackagedSmokeProgress("task_status_reused_original_task_window");
+  }
   taskContents.reload();
   await waitForPackagedSmokeTaskPresentation(taskWindow, task, taskOwner, originalDocument);
   assertPackagedSmokeTaskWindowOwner(taskWindow, taskOwner);
@@ -6418,9 +6438,10 @@ async function openConversationApplicationWindow(
     if ("partnerWindow" in target) {
       const binding = { window, owner: Object.freeze({ ...target.partnerWindow }), lastFocus: 0 };
       partnerWindows.set(windowContents, binding);
-      window.on("focus", () => { binding.lastFocus = ++partnerFocusOrder; });
+      window.on("focus", () => { binding.lastFocus = ++conversationFocusOrder; });
     } else {
       sessionWindows.register(window, { profileId: target.profileId, sessionId: target.sessionId });
+      window.on("focus", () => { taskWindowLastFocus.set(window, ++conversationFocusOrder); });
       windowContents.on("did-navigate", (_event, url) => {
         if (isAllowedSessionWindowNavigation(url, target.sessionId, navigationPolicy)) sessionMetadataFrames.set(windowContents, windowContents.mainFrame);
       });
@@ -8373,10 +8394,51 @@ function desktopNativeTaskStatusDisplays(): readonly DesktopNativeTaskStatusDisp
   }));
 }
 
+let pendingTaskWindowFocus: { contents: WebContents; sessionId: string; identity: string; token: string } | undefined;
+
+function acknowledgeTaskWindowFocus(contents: WebContents): void {
+  const request = pendingTaskWindowFocus;
+  if (!request || request.contents !== contents || contents.isDestroyed()) return;
+  const window = BrowserWindow.fromWebContents(contents);
+  if (!window?.isFocused() || window.isMinimized() || !window.isVisible()) return;
+  const sessions = nativeTaskStatusVisibleSessionsByContents.get(contents);
+  if (!sessions?.length) return;
+  pendingTaskWindowFocus = undefined;
+  if (sessions.some(key => taskAlertAddress(key)?.identity === request.identity)) {
+    macNativeTaskStatusHost?.acknowledgeFocus(request.sessionId, request.token);
+  }
+}
+
+function focusNativeTaskWindow(sender: WebContents, sessionId: string, partnerId: string | undefined, token: string | undefined): boolean {
+  const target = taskAlertAddress(sessionId);
+  if (!target) throw new TypeError("Invalid native task window identity.");
+  const entries = [...sessionWindows.values()].filter(window => !window.isDestroyed()).map(window => ({
+    window, owner: sessionWindows.ownerForContents(window.webContents)!, lastFocus: taskWindowLastFocus.get(window) ?? 0
+  }));
+  const candidates = [...entries, ...partnerWindows.values()].filter(({ window }) => !window.isDestroyed()
+    && !window.webContents.isDestroyed()).map(entry => ({ ...entry,
+    booting: entry.window.webContents.isLoadingMainFrame(),
+    sessions: nativeTaskStatusVisibleSessionsByContents.get(entry.window.webContents) ?? []
+  }));
+  const window = taskAlertWindow(candidates, target, partnerId);
+  if (!window) {
+    if (!showCurrentMainWindowOwner(sender)) throw new Error("The main window is unavailable.");
+    return false;
+  }
+  if (!canRevealApplicationWindow()) throw new Error("The task window is unavailable.");
+  const contents = window.webContents;
+  if (token) pendingTaskWindowFocus = { contents, sessionId, token, identity: target.identity };
+  showWindowFromTray(window);
+  promoteExternalWindowActivation(process.platform, app, window);
+  acknowledgeTaskWindowFocus(contents);
+  return true;
+}
+
 function desktopNativeTaskStatusVisibleSessionIds(): readonly string[] {
   const sessionIds = new Set<string>();
   for (const [contents, visibleSessionIds] of nativeTaskStatusVisibleSessionsByContents) {
-    if (contents.isDestroyed()) continue;
+    // A private Partner window can confirm its own destination, never suppress another window's status.
+    if (contents.isDestroyed() || partnerWindows.has(contents)) continue;
     const window = BrowserWindow.fromWebContents(contents);
     if (window === null || window.isDestroyed() || !window.isVisible() || window.isMinimized()) continue;
     for (const sessionId of visibleSessionIds) sessionIds.add(sessionId);
@@ -8389,15 +8451,18 @@ function setDesktopNativeTaskStatusVisibility(
   visibleSessionIds: readonly string[]
 ): void {
   nativeTaskStatusVisibleSessionsByContents.set(contents, visibleSessionIds);
+  acknowledgeTaskWindowFocus(contents);
   macNativeTaskStatusHost?.refreshVisibility();
 }
 
 function clearDesktopNativeTaskStatusVisibility(contents: WebContents): void {
+  if (pendingTaskWindowFocus?.contents === contents) pendingTaskWindowFocus = undefined;
   if (!nativeTaskStatusVisibleSessionsByContents.delete(contents)) return;
   macNativeTaskStatusHost?.refreshVisibility();
 }
 
 function installDesktopNativeTaskStatusVisibilityLifecycle(window: BrowserWindow): void {
+  window.on("focus", () => acknowledgeTaskWindowFocus(window.webContents));
   const refresh = (): void => macNativeTaskStatusHost?.refreshVisibility();
   window.on("show", refresh);
   window.on("hide", refresh);
@@ -8439,6 +8504,7 @@ async function playDesktopNativeTaskStatusSound(sound: DesktopNativeTaskStatusSo
 
 function dispatchNativeTaskStatusAction(action: DesktopNativeTaskStatusAction): boolean {
   if (!nativeTaskStatusSupported) return false;
+  if (action.kind === "focus") pendingTaskWindowFocus = undefined;
   return deliverDesktopNativeTaskStatusAction(action, {
     revealMainWindow: showMainWindow,
     currentMainWindow: () => mainWindow,
@@ -8461,6 +8527,7 @@ function clearNativeTaskStatusProjection(): void {
 
 function retireNativeTaskStatusProjection(): void {
   if (!nativeTaskStatusSupported) return;
+  pendingTaskWindowFocus = undefined;
   nativeTaskStatusProjectionRevision += 1;
   nativeTaskStatusVisibleSessionsByContents.clear();
   macNativeTaskStatusHost?.clearProjection();
@@ -8471,8 +8538,8 @@ function requestNativeTaskStatusProjection(refresh: boolean): void {
   for (const window of BrowserWindow.getAllWindows()) {
     if (window.isDestroyed()) continue;
     const contents = window.webContents;
-    if (contents.isDestroyed() || contents.isLoadingMainFrame() || (window !== mainWindow && !sessionWindows.hasContents(contents))
-      || !isTrustedApplicationContents(contents)) continue;
+    if (contents.isDestroyed() || contents.isLoadingMainFrame() || (window !== mainWindow && !sessionWindows.hasContents(contents)
+      && partnerWindows.get(contents)?.owner.kind !== "private") || !isTrustedApplicationContents(contents)) continue;
     if (!refresh && nativeTaskStatusRequestedRevision.get(contents) === nativeTaskStatusProjectionRevision) continue;
     try {
       contents.send(DESKTOP_CHANNELS.nativeTaskStatusProjectionRequested, nativeTaskStatusProjectionRevision, refresh);
@@ -10886,6 +10953,17 @@ function registerIpc(): void {
     assertNativeTaskStatusProjectionRevision(parameters[1]);
     macNativeTaskStatusHost?.publish(parseDesktopNativeTaskStatusSnapshot(parameters[2]));
   });
+  ipcMain.handle(DESKTOP_CHANNELS.nativeTaskStatusFocusTask, (event, ...parameters: unknown[]) => {
+    assertCurrentMainApplicationDocumentSender(event, parameters[0]);
+    assertNativeTaskStatusProjectionRevision(parameters[1]);
+    const [, , sessionId, partnerId, token] = parameters;
+    if (parameters.length !== 5 || typeof sessionId !== "string"
+      || partnerId !== undefined && (typeof partnerId !== "string" || !partnerId || partnerId.length > 256)
+      || token !== undefined && (typeof token !== "string" || !token || token.length > 2048)) {
+      throw new TypeError("Invalid native task focus request.");
+    }
+    return focusNativeTaskWindow(event.sender, sessionId, partnerId, token);
+  });
   ipcMain.handle(DESKTOP_CHANNELS.nativeTaskStatusFocusGroup, (event, ...parameters: unknown[]) => {
     assertCurrentMainApplicationDocumentSender(event, parameters[0]);
     assertNativeTaskStatusProjectionRevision(parameters[1]);
@@ -10932,15 +11010,19 @@ function registerIpc(): void {
     assertTrustedIpcSender(event);
     if (event.sender === mainWindow?.webContents) {
       assertCurrentMainApplicationDocumentSender(event, parameters[0]);
-    } else if (parameters[0] !== undefined || !sessionWindows.hasContents(event.sender)) {
+    } else if (parameters[0] !== undefined || !sessionWindows.hasContents(event.sender)
+      && partnerWindows.get(event.sender)?.owner.kind !== "private") {
       throw new Error("Native task-status visibility is restricted to application task windows.");
     }
     if (parameters.length !== 3) throw new TypeError("Native task-status visibility requires the current projection and task list.");
     assertNativeTaskStatusProjectionRevision(parameters[1]);
-    setDesktopNativeTaskStatusVisibility(
-      event.sender,
-      parseDesktopNativeTaskStatusVisibleSessionIds(parameters[2])
-    );
+    const ids = parseDesktopNativeTaskStatusVisibleSessionIds(parameters[2]);
+    const owner = partnerWindows.get(event.sender)?.owner;
+    if (owner && (ids.length > 1 || ids.some(key => {
+      const address = taskAlertAddress(key);
+      return !address || address.profileId !== owner.profileId || address.serverId !== owner.serverId;
+    }))) throw new Error("A private window can report only its own active node.");
+    setDesktopNativeTaskStatusVisibility(event.sender, ids);
   });
   ipcMain.handle(DESKTOP_CHANNELS.keepAwakeGet, async (event, ...parameters: unknown[]) => {
     assertTrustedIpcSender(event);

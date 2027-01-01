@@ -21,24 +21,49 @@ const partner = { id: "original-partner", displayName: "Companion", avatar: "nig
 async function mount(enabled = true, companion = true) {
   let action!: (action: JokoDesktopNativeTaskStatusAction) => void;
   const publish = vi.fn(async (_value: JokoDesktopNativeTaskStatusSnapshot) => undefined), acknowledge = vi.fn(async () => undefined), notify = vi.fn(async () => undefined);
+  const focusTask = vi.fn(async () => false);
   const open = vi.fn(async () => undefined), resolveInteraction = vi.fn(async () => undefined);
   let state = { ready: true, connectionState: "disconnected", profiles: [profile], machineCaches: [], snapshot: emptySnapshot(), route: { kind: "session" } as AppRoute,
     effectiveLocale: "en", preferences: DEFAULT_UI_PREFERENCES,
     nativeTaskStatusLiveSources: [{ profile, epoch: 1, snapshot: { ...emptySnapshot(), generation: 3n, sessions: [session("running")] }, partners: companion ? [partner] : [] }] };
   const controller = { get state() { return state; }, openMachineSession: open, resolveInteraction, navigate: vi.fn() } as unknown as AppController;
   Object.defineProperty(window, "jokoDesktop", { configurable: true, value: { capabilities: ["native.taskStatus", "notifications.session"], notify,
-    nativeTaskStatus: { publish, acknowledgeFocus: acknowledge, getSettings: async () => ({ enabled }), onSettingsChanged: () => () => undefined,
+    nativeTaskStatus: { publish, focusTask, acknowledgeFocus: acknowledge, getSettings: async () => ({ enabled }), onSettingsChanged: () => () => undefined,
       setVisibleSessions: async () => undefined, onAction: (listener: typeof action) => { action = listener; return () => undefined; } } } });
   root = createRoot(document.body.appendChild(document.createElement("div")));
   const render = async () => act(async () => { root!.render(<NativeTaskStatusBridge controller={controller} ownsProjection visibleSessionIds={[]} />); });
   await render();
-  return { publish, acknowledge, notify, open, resolveInteraction, action: (value: JokoDesktopNativeTaskStatusAction) => action(value),
+  return { publish, acknowledge, notify, open, focusTask, resolveInteraction, action: (value: JokoDesktopNativeTaskStatusAction) => action(value),
     entry: () => publish.mock.calls.at(-1)![0].sessions[0]!,
     update: async (phase: SessionView["state"], epoch = 1, route = state.route) => {
       state = { ...state, route, nativeTaskStatusLiveSources: [{ ...state.nativeTaskStatusLiveSources[0]!, epoch,
         snapshot: { ...state.nativeTaskStatusLiveSources[0]!.snapshot, sessions: [session(phase)] } }] }; await render();
     } };
 }
+
+it.each([true, false])("preserves the main page when a live secondary window takes the selected alert (companion %s)", async companion => {
+  const view = await mount(true, companion);
+  await view.update("error");
+  const entry = view.entry(), token = remoteEntryToken(entry);
+  view.focusTask.mockResolvedValue(true);
+  await act(async () => view.action({ kind: "focus", sessionId: entry.sessionId, entryToken: token }));
+  expect(view.focusTask).toHaveBeenCalledExactlyOnceWith(entry.sessionId, companion ? partner.id : undefined, token);
+  expect(view.open).not.toHaveBeenCalled();
+  expect(view.acknowledge).not.toHaveBeenCalled();
+});
+
+it("does not adopt a replaced source while checking for its original task window", async () => {
+  const view = await mount();
+  await view.update("error");
+  const entry = view.entry();
+  let resolve!: (value: boolean) => void;
+  view.focusTask.mockImplementationOnce(() => new Promise(done => { resolve = done; }));
+  await act(async () => view.action({ kind: "focus", sessionId: entry.sessionId, entryToken: remoteEntryToken(entry) }));
+  await view.update("error", 2);
+  await act(async () => resolve(false));
+  expect(view.open).not.toHaveBeenCalled();
+  expect(view.acknowledge).not.toHaveBeenCalled();
+});
 
 it("routes an unchanged companion click through its original profile and canonical task, acknowledging only after route commit", async () => {
   const view = await mount(); await view.update("error");

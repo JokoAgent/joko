@@ -56,14 +56,21 @@ export class SessionWindowRegistry<W extends { readonly id: number; readonly web
   clear(): void { for (const record of this.#windows.values()) this.#instances.delete(record.window); this.#windows.clear(); this.#contents.clear(); }
 }
 
-interface GroupWindow {
+interface ConversationWindow {
   isDestroyed(): boolean;
   isFocused(): boolean;
   isMinimized(): boolean;
   readonly webContents: { isDestroyed(): boolean };
 }
 
-export function groupAlertWindow<W extends GroupWindow>(
+function compareWindows<W extends ConversationWindow>(
+  a: { window: W; lastFocus: number }, b: { window: W; lastFocus: number }
+): number {
+  return Number(b.window.isFocused()) - Number(a.window.isFocused())
+    || Number(a.window.isMinimized()) - Number(b.window.isMinimized()) || b.lastFocus - a.lastFocus;
+}
+
+export function groupAlertWindow<W extends ConversationWindow>(
   entries: Iterable<{ readonly window: W; readonly owner: DesktopPartnerWindowOwner; readonly lastFocus: number }>,
   target: DesktopPartnerWindowOwner
 ): W | undefined {
@@ -71,9 +78,43 @@ export function groupAlertWindow<W extends GroupWindow>(
   const matches = [...entries].filter(({ window, owner }) => owner.kind === "group" && owner.profileId === target.profileId
     && owner.serverId === target.serverId && owner.conversationId === target.conversationId
     && !window.isDestroyed() && !window.webContents.isDestroyed());
-  matches.sort((a, b) => Number(b.window.isFocused()) - Number(a.window.isFocused())
-    || Number(a.window.isMinimized()) - Number(b.window.isMinimized()) || b.lastFocus - a.lastFocus);
+  matches.sort(compareWindows);
   return matches[0]?.window;
+}
+
+/** The final counter belongs to one renderer. The node, device, endpoint,
+ * source and task generations must still agree across application windows. */
+export function taskAlertAddress(key: unknown) {
+  if (typeof key !== "string" || key.length > 1024) return;
+  let fields: unknown;
+  try { fields = JSON.parse(key); } catch { return; }
+  if (!Array.isArray(fields) || fields.length !== 7 || JSON.stringify(fields) !== key) return;
+  const [profileId, serverId, source, generation, sessionId, profileKey, connection] = fields as unknown[];
+  if (typeof profileId !== "string" || typeof serverId !== "string" || typeof sessionId !== "string"
+    || !isDesktopSessionWindowOwner({ profileId, sessionId }) || !serverId || serverId.length > 256
+    || typeof source !== "string" || !/^\d+$/u.test(source) || typeof generation !== "string" || !/^\d+$/u.test(generation)
+    || typeof profileKey !== "string" || !profileKey || !(connection === null || typeof connection === "number"
+      && Number.isSafeInteger(connection) && connection > 0)) return;
+  return { profileId, serverId, sessionId, identity: JSON.stringify(fields.slice(0, 6)) };
+}
+
+type TaskAlertAddress = NonNullable<ReturnType<typeof taskAlertAddress>>;
+
+export function taskAlertWindow<W extends ConversationWindow>(
+  entries: Iterable<{ readonly window: W; readonly owner: DesktopSessionWindowOwner | DesktopPartnerWindowOwner;
+    readonly lastFocus: number; readonly booting: boolean; readonly sessions: readonly string[] }>,
+  target: TaskAlertAddress, partnerId?: string
+): W | undefined {
+  const matches = [...entries].filter(({ window, owner, sessions, booting }) => {
+    if (window.isDestroyed() || window.webContents.isDestroyed() || owner.profileId !== target.profileId) return false;
+    const visible = sessions.some(key => taskAlertAddress(key)?.identity === target.identity);
+    if ("conversationId" in owner) {
+      return owner.kind === "private" && owner.serverId === target.serverId && (partnerId === undefined || owner.conversationId === partnerId)
+        && (visible || booting && owner.conversationId === partnerId);
+    }
+    return owner.sessionId === target.sessionId && (visible || booting);
+  });
+  return matches.sort(compareWindows)[0]?.window;
 }
 
 /** A Partner window is bound to the exact node as well as the profile. */
