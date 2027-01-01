@@ -53,7 +53,7 @@ it.each(["pending", "error"] as const)("opens a %s source row through its origin
   expect(openSourcePartner).toHaveBeenCalledExactlyOnceWith("node-b", "same-partner", "preparation");
 });
 function source(key: string, status: PartnerSourceView["status"] = "online"): PartnerSourceView { return { key, profileId: key, name: key, status, epoch: 1,
-  rows: [{ id: "same-partner", revision: 1n, displayName: "Aster", description: "Source Partner", avatar: "mint-crane", lifecycle: "active", initializationState: "ready", unreadReplyCount: 1 }] }; }
+  rows: [{ id: "same-partner", revision: 1n, displayName: "Aster", description: "Source Partner", avatar: "mint-crane", lifecycle: "active", initializationState: "ready", activityAt: 123, unreadReplyCount: 1 }] }; }
 function app(sources: readonly PartnerSourceView[], methods: Record<string, unknown>): AppController { return { state: { ready: true, connectionState: "connected", snapshot: emptySnapshot(), preferences: { ...DEFAULT_UI_PREFERENCES, machineSelection: [] }, partnerSources: sources }, ...methods } as unknown as AppController; }
 async function mount(controller: AppController) { const host = document.body.appendChild(document.createElement("div")); root = createRoot(host);
   await act(async () => { root!.render(<PartnerSources controller={controller} archived={false} t={(key, values) => translate("en", key, values)} />); await settle(); }); return host; }
