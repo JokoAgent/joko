@@ -43,6 +43,19 @@ export async function followGroupLink(page: Page, fixture: Awaited<ReturnType<ty
   const taskLink = original.getByRole("button", { name: "Open the report task", exact: true });
   await taskLink.waitFor();
   expect(await taskLink.getAttribute("title")).toBe(fixture.address);
+  const menu = page.getByRole("menu", { name: "Open link", exact: true });
+  await taskLink.click({ button: "right" });
+  await menu.waitFor({ timeout: 5_000 });
+  expect(await menu.getByRole("menuitem").allTextContents()).toEqual(["Open in current window", "Open in new window", "Copy link"]);
+  if (!application) {
+    await page.context().grantPermissions(["clipboard-read", "clipboard-write"], { origin: new URL(page.url()).origin });
+    await menu.getByRole("menuitem", { name: "Copy link", exact: true }).click();
+    await menu.getByRole("status").waitFor();
+    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(fixture.address);
+  }
+  await page.keyboard.press("Escape");
+  await menu.waitFor({ state: "detached" });
+  expect(await taskLink.evaluate(button => button === button.ownerDocument.activeElement)).toBe(true);
   const verifyTask = async (view: Page) => {
     await view.locator('.timeline[data-timeline-session-id="' + fixture.task + '"]').waitFor();
     expect(new URL(view.url()).hash).toContain("/tasks/" + encodeURIComponent(fixture.task));

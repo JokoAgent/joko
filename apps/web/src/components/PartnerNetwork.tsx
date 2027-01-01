@@ -20,7 +20,7 @@ import { showPartnerNetworkHtml } from "../partner-network-html-preview.js";
 import { PartnerNetworkEntryJournal } from "../partner-network-entry-journal.js";
 import type { PartnerProfileView, TimelineItemView, AttachmentDraft } from "../model.js";
 import type { Translator } from "./types.js";
-import { ConversationLinkContext } from "./ConversationLink.js";
+import { ConversationLinks } from "./ConversationLink.js";
 import { GroupAttachmentContext } from "./TimelineReferenceContent.js";
 import { CopyGroupMessage, GroupDraftQuotes, GroupQuotes, NetworkMessageText } from "./GroupQuotes.js";
 import { Button, IconButton, Modal, Spinner } from "./ui.js";
@@ -1067,7 +1067,7 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
       if (following.current && reading.current?.next !== undefined && !activeRead.current && list.current.scrollTop > 0) {
         void read(false, lifetime.current.signal, "next");
       }
-    }}><ConversationLinkContext.Provider value={allowed && !shareMode ? controller.openConversationLink : undefined}>
+    }}><ConversationLinks controller={allowed && !shareMode ? controller : undefined} sourceKey={JSON.stringify([journal.scope, timelineId, room?.selfId])}>
     <div className="partner-group-timeline-content">
       {snapshot?.hasMore && <Button onClick={() => { void read(true); }}>{m.older}</Button>}
       {messages.map((message, index) => message.deleted ? <div key={message.id} className="partner-group-divider">
@@ -1167,7 +1167,7 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
       {snapshot?.executions.filter(job => ["queued", "running"].includes(job.status)).map(job => <p role="status" key={job.id}>{room?.assistantId === job.actorId ? "Joko" : room?.members.find(actor => actor.id === job.actorId)?.name} · {job.status === "queued" ? m.waiting : m.replying}</p>)}
       {room && snapshot?.plans.filter(plan => plan.status === "waiting").map(plan => <NetworkPlanFollowUp key={plan.id} plan={plan} room={room} locale={controller.state.effectiveLocale} busy={busy || !allowed} action={(...args) => { void actPlan(...args); }} />)}
       {allowed && <NetworkOwnerControls api={api} target={{ ...target, threadRootId: thread }} controller={controller} t={t} />}
-    </div></ConversationLinkContext.Provider></div>
+    </div></ConversationLinks></div>
     {hint && <div className="partner-mention-anchor">
       <div className="partner-mention-hint" onMouseDown={event => event.preventDefault()}>
         <Button tone="ghost" onClick={() => setThread(hint.target.threadRootId, undefined, hint.target)}>

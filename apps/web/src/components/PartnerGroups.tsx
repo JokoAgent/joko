@@ -15,7 +15,7 @@ import type { Translator } from "./types.js";
 import { PartnerAvatar, PartnerAvatarProvider } from "./PartnerAvatar.js";
 import { PartnerGroupAvatar, PartnerGroupAvatarSettings } from "./PartnerGroupAvatar.js";
 import { CopyGroupMessage, GroupDraftQuotes, GroupQuotes } from "./GroupQuotes.js";
-import { ConversationLinkButton, ConversationLinkContext } from "./ConversationLink.js";
+import { ConversationLinkButton, ConversationLinks } from "./ConversationLink.js";
 import { parseSentMessageReferences } from "./timeline-references.js";
 import { StreamingMarkdown, TimelineImageLightbox } from "./Timeline.js";
 import { useTimelineArtifactUrlCache } from "./timeline-artifact-url-cache.js";
@@ -272,18 +272,18 @@ function GroupMessage({ message, plans, group, partners, view, controller, m, t 
     {message.attachments.length > 0 && <GroupAttachments key={view.api.ownerKey} message={message} view={view} controller={controller} m={m} t={t} />}
     <GroupQuotes quotes={quotes} />
     {body && <div className="partner-group-user-bubble" data-group-quote-author={message.authorName || groupWire.groupQuoteCopy(controller.state.effectiveLocale).me}>
-      <ConversationLinkContext.Provider value={controller.openConversationLink}>
+      <ConversationLinks controller={controller} sourceKey={JSON.stringify([view.api.ownerKey, group.id, message.id])}>
         {parseSentMessageReferences(body, undefined).map((segment, index) => segment.kind === "reference"
           ? <ConversationLinkButton key={index} href={segment.target.href} t={t}>{segment.text}</ConversationLinkButton>
           : groupWire.splitPartnerGroupMentionSegments(segment.text, ["all", "所有人", ...group.members.map(member => member.name)])
             .map((part, offset) => part.mention ? <span key={offset} className="partner-group-mention">{part.text}</span> : part.text))}
-      </ConversationLinkContext.Provider>
+      </ConversationLinks>
     </div>}
     <CopyGroupMessage text={groupWire.groupMessageCopyText(message.content, true)} locale={controller.state.effectiveLocale} />
   </div></article>;
   return <article className="partner-group-message is-partner">
     <PartnerAvatar closeUp preset={partner?.avatar} fallbackName={isPlan ? plan!.organizerName : message.authorName} partner={partner} /><div className="partner-group-message-body"><header><strong>{isPlan ? plan!.organizerName : message.authorName}</strong>{isPlan && <span className="partner-group-organizer">{m.organizer}</span>}</header>
-      {isPlan ? <GroupPlan plan={plan!} group={group} partners={partners} view={view} m={m} /> : <div data-group-quote-author={message.authorName}><ConversationLinkContext.Provider value={controller.openConversationLink}><StreamingMarkdown text={message.content} streaming={false} t={t} /></ConversationLinkContext.Provider></div>}
+      {isPlan ? <GroupPlan plan={plan!} group={group} partners={partners} view={view} m={m} /> : <div data-group-quote-author={message.authorName}><ConversationLinks controller={controller} sourceKey={JSON.stringify([view.api.ownerKey, group.id, message.id])}><StreamingMarkdown text={message.content} streaming={false} t={t} /></ConversationLinks></div>}
       {message.attachments.length > 0 && <GroupAttachments key={view.api.ownerKey} message={message} view={view} controller={controller} m={m} t={t} />}
       {!isPlan && <CopyGroupMessage text={message.content} locale={controller.state.effectiveLocale} />}
       {message.files.length > 0 && <div className="partner-group-handoffs" aria-label={m.handoff}>{message.files.map(path => <ArtifactDownloadButton key={path} ownerKey={`${view.api.ownerKey}:${message.id}:${path}`} connectionOwner={controller.state.activeProfile} label={path} errorLabel={m.unavailable}

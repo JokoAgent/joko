@@ -44,6 +44,53 @@ it.each([
   expect(buttons().every(button => button.disabled)).toBe(true);
 });
 
+it("offers the exact task message in the current window, a separate window and the source clipboard", async () => {
+  const href = "joko://task/other?server=source&message=a%2Fb&event=sent";
+  const open = vi.fn(async () => {}), writeText = vi.fn(async () => {});
+  const session = { id: "original", generation: 1n };
+  const state = { ready: true, connectionState: "connected", connectionGeneration: 3, activeProfile: {
+    id: "profile", serverId: "source", deviceId: "device"
+  }, route: { kind: "session", sessionId: session.id }, snapshot: { sessions: [session] } };
+  const controller = { state, openConversationLink: open } as unknown as AppController;
+  const t: Translator = key => translate("en", key);
+  const render = async (blocked = false) => act(async () => root.render(
+    <TaskSettingsLinkProvider controller={controller} session={session} blocked={blocked}>
+      <StreamingMarkdown streaming={false} text={"[A reply](" + href + ")"} t={t} />
+    </TaskSettingsLinkProvider>));
+  const button = () => host.querySelector<HTMLButtonElement>(".timeline-reference-chip")!;
+  const menu = () => [...document.querySelectorAll<HTMLButtonElement>(".timeline-link-menu [role=menuitem]")];
+  const show = async () => act(async () => {
+    button().dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 34, clientY: 72 }));
+  });
+  Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+  try {
+    await render();
+    await show();
+    expect(menu().map(item => item.textContent)).toEqual(["Open in current window", "Open in new window", "Copy link"]);
+    expect(document.activeElement).toBe(menu()[0]);
+    await act(async () => menu()[0]!.click());
+    await show();
+    await act(async () => menu()[1]!.click());
+    expect(open.mock.calls).toEqual([[href, false], [href, true]]);
+    await act(async () => { button().dispatchEvent(new KeyboardEvent("keydown", { key: "F10", shiftKey: true, bubbles: true })); });
+    await act(async () => menu()[2]!.click());
+    expect(writeText).toHaveBeenCalledExactlyOnceWith(href);
+    await act(async () => { menu()[0]!.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })); });
+    expect(document.activeElement).toBe(button());
+    await show();
+    state.connectionGeneration++;
+    await render();
+    expect(menu()).toHaveLength(0);
+    Object.assign(state, { partnerWindowOwner: { kind: "private" } });
+    await render();
+    await show();
+    expect(menu().map(item => item.textContent)).toEqual(["Open in new window", "Copy link"]);
+    await render(true);
+    expect(menu()).toHaveLength(0);
+    expect(button().disabled).toBe(true);
+  } finally { Reflect.deleteProperty(navigator, "clipboard"); }
+});
+
 let root: Root;
 let host: HTMLDivElement;
 beforeEach(() => {
@@ -54,6 +101,7 @@ beforeEach(() => {
 afterEach(async () => {
   await act(async () => root.unmount());
   host.remove();
+  window.getSelection()?.removeAllRanges();
   vi.useRealTimers();
   vi.restoreAllMocks();
   Reflect.deleteProperty(globalThis, "IS_REACT_ACT_ENVIRONMENT");

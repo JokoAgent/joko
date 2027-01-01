@@ -7,7 +7,7 @@ import { desktopRemoteDesktopViewerOwner, openDesktopRemoteDesktopViewer } from 
 import type { SessionView } from "../model.js";
 import type { Translator } from "./types.js";
 import { Button, Modal } from "./ui.js";
-import { ConversationLinkContext } from "./ConversationLink.js";
+import { ConversationLinks } from "./ConversationLink.js";
 import { buildSettingsSearchDocuments, searchSettings, settingsSearchHash } from "./settings-search.js";
 
 /** Only our own anchor renderer may consume this scheme. All other URL
@@ -119,7 +119,7 @@ export function TaskSettingsLinkProvider({ controller, session, blocked, childre
   };
   const conversationLinks = ready && !blocked && connectionState === "connected" && taskSource?.kind !== "joined" && !sessionAccess
     && activeProfile && controller.state.snapshot.sessions.some(item => item.id === id && item.generation === generation)
-    ? controller.openConversationLink : undefined;
+    ? controller : undefined;
   const openAppLink = useMemo<OpenTaskAppLink | undefined>(() => {
     if (!activeProfile || !eligible) return;
     return async (sessionId, value, t) => {
@@ -155,7 +155,7 @@ export function TaskSettingsLinkProvider({ controller, session, blocked, childre
   }, [activeProfile, connectionGeneration, eligible, generation, id, navigationRevision, resolve]);
   return <TaskSettingsContext.Provider value={resolve}>
     <TaskAppNavigation.Provider value={openAppLink}>
-      <ConversationLinkContext.Provider value={conversationLinks}>{children}</ConversationLinkContext.Provider>
+      <ConversationLinks controller={conversationLinks} sourceKey={JSON.stringify([id, String(generation)])}>{children}</ConversationLinks>
     </TaskAppNavigation.Provider>
     {picker && <Modal open size="small" title={picker.t("settings.remoteDesktop.open")} showClose onClose={dismiss}
       closeLabel={picker.t("common.close")} description={picker.t("settings.deviceControl.pairedDevices") + " · " + picker.target.page}>
