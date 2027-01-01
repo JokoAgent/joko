@@ -1,4 +1,4 @@
-import { createContext, useContext, useLayoutEffect, useMemo, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useLayoutEffect, useMemo, useState, type ReactNode } from "react";
 import { AppState, Text } from "react-native";
 import { parseConversationLink, taskLinkSourceProfileId, taskMessageReferenceHref } from "@joko/contracts";
 import type { MobileClient, MobileState } from "./mobile-client";
@@ -6,11 +6,12 @@ import type { MobileSupportedLocale } from "./mobile-locale-preference";
 import { mobileMessage } from "./mobile-messages";
 import { visitMobileMarkdownInlines } from "./mobile-markdown";
 import { parseMobileComposerRouteHref } from "./mobile-composer-route-links";
-import { buildMobileMessageDeepLink, mobileLinkedMessages } from "./mobile-native-intent";
+import { buildMobileMessageDeepLink, mobileLinkedMessage, mobileLinkedMessages, mobileLinkedSessionKey } from "./mobile-native-intent";
 import { mobileMessageLinkLabel } from "./mobile-message-link-label";
 
 type LinkTarget = NonNullable<ReturnType<typeof parseConversationLink>>;
-type ResolveLink = (href: string, label: string) => { title: string; open(): void } | undefined;
+type ResolveLink = (href: string, label: string) => { title: ReactNode; open(): void } | undefined;
+type LinkClient = Pick<MobileClient, "state" | "taskHeaderSourceKey" | "readCachedMessageLinkLabel">;
 
 export const MobileConversationLinks = createContext<ResolveLink | undefined>(undefined);
 
@@ -34,9 +35,23 @@ function currentOwner(state: MobileState) {
     && state.node?.serverId && state.selectedId && state.owner?.sessions.some(row => row.sessionId === state.selectedId);
 }
 
+function CachedMessageLabel({ client, address, sourceKey, placeholder }: {
+  client: LinkClient; address: string; sourceKey: string; placeholder: string;
+}) {
+  const [label, setLabel] = useState<string>();
+  useEffect(() => {
+    const request = new AbortController();
+    void client.readCachedMessageLinkLabel(address, sourceKey, request.signal).then(result => {
+      if (!request.signal.aborted && client.taskHeaderSourceKey() === sourceKey) setLabel(result);
+    }).catch(() => { /* An unreadable cache leaves the original link available. */ });
+    return () => request.abort();
+  }, [client, address, sourceKey]);
+  return label || placeholder;
+}
+
 export function MobileConversationLinksProvider({ children, client, state, sourceKey, locale, navigate }: {
   readonly children: ReactNode;
-  readonly client: Pick<MobileClient, "state" | "taskHeaderSourceKey">;
+  readonly client: LinkClient;
   readonly state: MobileState;
   readonly sourceKey: string | undefined;
   readonly locale: MobileSupportedLocale;
@@ -59,14 +74,19 @@ export function MobileConversationLinksProvider({ children, client, state, sourc
       if (!profile) return;
       const local = profile === state.activeProfileId;
       const explicit = label.trim() && label.trim() !== href ? label.trim() : "";
-      let title = explicit;
+      let title: ReactNode = explicit;
       if (target.kind === "session" && target.messageId) {
         title = "";
         if (local && target.sessionId === state.selectedId) {
           rows ??= mobileLinkedMessages(state.window ?? [...state.older, ...(state.detail?.timeline ?? []), ...state.live], state.selectedId);
-          const matches = rows.filter(({ row, startedEventId }) => row.id === target.messageId
-            && (!target.messageEventId || row.eventId === target.messageEventId || startedEventId === target.messageEventId));
-          if (matches.length === 1) title = mobileMessageLinkLabel(matches[0]!.row);
+          const row = mobileLinkedMessage(rows, target.messageId, target.messageEventId);
+          if (row) title = mobileMessageLinkLabel(row);
+        } else if (local) {
+          const revision = mobileLinkedSessionKey(state.owner!.sessions, target.sessionId);
+          if (revision) {
+            title = <CachedMessageLabel key={JSON.stringify([sourceKey, address, revision])} client={client} address={address} sourceKey={sourceKey}
+              placeholder={mobileMessage(locale, "markdown.messageLink")} />;
+          }
         }
       } else if (target.kind === "session" && !explicit && local) {
         const sessions = state.owner!.sessions.filter(row => row.sessionId === target.sessionId);

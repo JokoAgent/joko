@@ -15,6 +15,8 @@ import type { NodeIdentity } from "./network";
 import { mobilePiHistoryRetired, retainMobileHistoryPrefix } from "./mobile-history-continuity";
 import type { MobileHomeStatusFilter } from "./home-navigation";
 import { timelineRows } from "./timeline";
+import { mobileLinkedMessage, mobileLinkedMessages, mobileLinkedSessionKey } from "./mobile-native-intent";
+import { mobileMessageLinkLabel } from "./mobile-message-link-label";
 
 export interface MobileOfflineCacheStorage {
   getItem(key: string): Promise<string | null>;
@@ -192,8 +194,6 @@ export class MobileOfflineCache {
   searchPreviews(profile: MobileConnectionProfile, owner: Snapshot, query: string, filter: MobileHomeStatusFilter,
     signal: AbortSignal): Promise<string[]> {
     assertIdentity(profile);
-    const profileId = profile.profileId;
-    const epoch = this.#epoch(profileId);
     const normalize = (text: string) => text.trim().replace(/\s+/gu, " ").toLocaleLowerCase();
     const parsed = parseConversationSearchQuery(query);
     if (parsed.explicit && parsed.terms.length === 0) return Promise.resolve([]);
@@ -201,6 +201,37 @@ export class MobileOfflineCache {
     if (!needle) return Promise.resolve([]);
     const visible = new Map(owner.sessions.filter(session => !session.hidden && !session.derivationOrigin?.sideChat && !session.automationOrigin
       && (filter === "all" || session.archived === (filter === "archived"))).map(session => [session.sessionId, session] as const));
+    return this.#readPreviews(profile, owner, visible, signal, (detail, id) => {
+      const preview = timelineRows(detail.timeline).findLast(row => row.completed && !row.internalInput && !row.partnerPrivateOrigin
+        && (row.kind === "user" || row.kind === "assistant") && !!row.text.trim())?.text;
+      if (!preview) return;
+      const normalizedPreview = normalize(preview);
+      const matched = parsed.explicit
+        ? matchExplicitConversationSearchText(normalizedPreview, parsed) !== null
+        : normalizedPreview.includes(needle);
+      return matched ? id : undefined;
+    });
+  }
+
+  /** A link is not a visit. Leave the offline list, recency and active timeline untouched. */
+  async readLinkedMessage(profile: MobileConnectionProfile, owner: Snapshot, sessionId: string,
+    messageId: string, eventId: string | undefined, signal: AbortSignal): Promise<string | undefined> {
+    assertIdentity(profile);
+    const key = mobileLinkedSessionKey(owner.sessions, sessionId);
+    if (!key) return;
+    const session = owner.sessions.find(row => row.sessionId === sessionId)!;
+    const labels = await this.#readPreviews(profile, owner, new Map([[sessionId, session]]), signal, detail => {
+      if (mobileLinkedSessionKey(detail.sessions, sessionId) !== key) return;
+      const row = mobileLinkedMessage(mobileLinkedMessages(detail.timeline, sessionId), messageId, eventId);
+      return row?.completed && !row.partnerPrivateOrigin ? mobileMessageLinkLabel(row) || undefined : undefined;
+    });
+    return labels.length === 1 ? labels[0] : undefined;
+  }
+
+  #readPreviews<T>(profile: MobileConnectionProfile, owner: Snapshot, visible: ReadonlyMap<string, Snapshot["sessions"][number]>,
+    signal: AbortSignal, project: (detail: Snapshot, id: string) => T | undefined): Promise<T[]> {
+    const profileId = profile.profileId;
+    const epoch = this.#epoch(profileId);
     const taskEpochs = new Map([...visible.keys()].map(id => [id, this.#timelineEpoch(profileId, id)] as const));
     const current = (id: string) => !signal.aborted && this.#epoch(profileId) === epoch
       && taskEpochs.get(id) === this.#timelineEpoch(profileId, id) && !this.#unavailableTimelines.get(profileId)?.has(id);
@@ -216,7 +247,7 @@ export class MobileOfflineCache {
       const cachedOwner = readSnapshot(manifest.owner, "owner snapshot");
       assertOwnerSnapshot(profile, manifest.node, cachedOwner);
       assertOwnerSnapshot(profile, manifest.node, owner);
-      const matches: string[] = [];
+      const matches: { id: string; value: T }[] = [];
       for (const entry of manifest.details) {
         const session = visible.get(entry.sessionId);
         if (!session || !current(entry.sessionId)) continue;
@@ -231,18 +262,11 @@ export class MobileOfflineCache {
           if (detail.generation !== owner.generation || source.nativeBinding!.runtimeGeneration.toString(10) !== record.sessionGeneration
             || source.nativeBinding!.opaqueReference !== session.nativeBinding?.opaqueReference
             || source.activeNativeEntryId !== session.activeNativeEntryId) continue;
-          const preview = timelineRows(detail.timeline).findLast(row => row.completed && !row.internalInput && !row.partnerPrivateOrigin
-            && (row.kind === "user" || row.kind === "assistant") && !!row.text.trim())?.text;
-          if (preview) {
-            const normalizedPreview = normalize(preview);
-            const matched = parsed.explicit
-              ? matchExplicitConversationSearchText(normalizedPreview, parsed) !== null
-              : normalizedPreview.includes(needle);
-            if (matched) matches.push(entry.sessionId);
-          }
+          const value = project(detail, entry.sessionId);
+          if (value !== undefined) matches.push({ id: entry.sessionId, value });
         } catch { signal.throwIfAborted(); }
       }
-      return matches.filter(current);
+      return matches.filter(item => current(item.id)).map(item => item.value);
     });
     return waitForCacheRead(search, signal);
   }

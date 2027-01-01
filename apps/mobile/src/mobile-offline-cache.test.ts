@@ -464,6 +464,39 @@ describe("current-v1 mobile offline content cache", () => {
     expect(mobileOfflineAgeLabel(10_000, 130_000, "zh-CN")).toBe("2 分钟前保存离线副本");
   });
 
+  it("reads a message link only from the same visible task revision and never changes the offline order", async () => {
+    const { cache, memory, tick } = cacheFixture();
+    const original = session("original"), other = session("other");
+    const catalog = owner([original, other]);
+    const saved = detail("original");
+    saved.timeline = [create(EventSchema, {
+      eventId: "completed", identity: { sessionId: "original" },
+      payload: { kind: { case: "messageCompleted", value: { messageId: "m", role: MessageRole.ASSISTANT,
+        blocks: [{ content: { case: "text", value: "**Previously** visited" } }] } } }
+    })];
+    await cache.save(profile, node, catalog, saved);
+    tick();
+    await cache.save(profile, node, catalog, detail("other"));
+    tick();
+    const contents = [...memory.values];
+    const read = (owner: Snapshot, signal = new AbortController().signal) =>
+      cache.readLinkedMessage(profile, owner, "original", "m", "completed", signal);
+    await expect(read(catalog)).resolves.toBe("Previously visited");
+    const hidden = session("original");
+    hidden.hidden = true;
+    const changed = create(SessionSchema, { ...original, activeNativeEntryId: "replacement" });
+    const newer = session("original");
+    newer.version = create(SessionSchema, { version: { generation: 1n, revision: { value: 3n } } }).version;
+    for (const candidate of [owner([changed]), owner([hidden]), owner([original, original]), owner([newer]),
+      owner([session("original", false, 8n)]), owner([original], 43n)]) {
+      await expect(read(candidate)).resolves.toBeUndefined();
+    }
+    const aborted = new AbortController();
+    aborted.abort();
+    await expect(read(catalog, aborted.signal)).rejects.toMatchObject({ name: "AbortError" });
+    expect([...memory.values]).toEqual(contents);
+  });
+
   it("matches explicit phrases and single-preview conjunctions in offline searchPreviews", async () => {
     const fixture = cacheFixture();
     const sessions = [

@@ -125,7 +125,8 @@ import {
   mobileSessionOriginKey, mobileSessionOriginSessionKey, mobileSessionOriginSourceAvailable,
   projectMobileSessionOrigin, type MobileSessionOriginControls
 } from "./mobile-session-origin";
-import { buildMobileMessageDeepLink, buildMobileTaskDeepLink, parseMobileNativeIntent } from "./mobile-native-intent";
+import { parseConversationLink, taskLinkSourceProfileId } from "@joko/contracts";
+import { buildMobileMessageDeepLink, buildMobileTaskDeepLink, mobileLinkedSessionKey, parseMobileNativeIntent } from "./mobile-native-intent";
 import { awaitMobileMarkdownResourceRead, MobileMarkdownResourceReader, type MobileMarkdownResourceContext, type MobileMarkdownResourceDescriptor } from "./mobile-markdown-resources";
 import { normalizeMobileFileText } from "./mobile-file-text-source";
 import { mobileTextDocument, mobileTextInlineLimit } from "./mobile-text-pages";
@@ -1346,7 +1347,7 @@ export class MobileClient {
     private readonly pdfPreviewFiles?: MobilePdfPreviewFiles,
     private readonly modelPreviewFiles?: MobileModelPreviewFiles,
     private readonly fileShare?: Pick<MobileFileShare, "perform">,
-    private readonly offlineCache?: Pick<MobileOfflineCache, "load" | "save" | "clear" | "retireTask" | "retireTaskTimeline" | "searchPreviews">,
+    private readonly offlineCache?: Pick<MobileOfflineCache, "load" | "save" | "clear" | "retireTask" | "retireTaskTimeline" | "searchPreviews" | "readLinkedMessage">,
     private readonly readOnlyDictionaryCache?: Pick<MobileVoiceDictionaryReadOnlyCache, "clear">,
     filesThumbnailDisk?: Pick<MobileFilesThumbnailCache, "get" | "put" | "remove">,
     private readonly deviceNameSource: MobileDeviceNameSourceProvider = () => mobileDeviceNameSource(undefined, platform),
@@ -12298,6 +12299,25 @@ export class MobileClient {
       current: () => !signal?.aborted && this.#historyOwner === owner,
       finish: () => { caller?.removeEventListener("abort", release); release(); }
     };
+  }
+
+  async readCachedMessageLinkLabel(address: string, sourceKey: string, signal: AbortSignal): Promise<string | undefined> {
+    const target = parseConversationLink(address);
+    const credential = this.#credential, owner = this.#state.owner;
+    if (target?.kind !== "session" || !target.messageId || !this.offlineCache || !credential || !owner
+      || owner.scope?.kind.case !== "owner" || owner.server?.serverId !== credential.serverId
+      || this.#state.selectedId === target.sessionId) return;
+    const profile = this.#profiles.find(row => row.profileId === credential.profileId
+      && row.serverId === credential.serverId && row.connectionId === credential.connectionId && row.deviceId === credential.deviceId);
+    const key = mobileLinkedSessionKey(owner.sessions, target.sessionId);
+    if (!profile || !key) return;
+    const current = () => !signal.aborted && this.#foreground && !this.#joinedTask && this.#credential === credential
+      && this.#state.status === "connected" && this.taskHeaderSourceKey() === sourceKey && this.#state.owner
+      && taskLinkSourceProfileId(this.#state.saved, this.#state.activeProfileId, target.profileId, target.serverId) === profile.profileId
+      && mobileLinkedSessionKey(this.#state.owner.sessions, target.sessionId) === key;
+    if (!current()) return;
+    const label = await this.offlineCache.readLinkedMessage(profile, owner, target.sessionId, target.messageId, target.messageEventId, signal);
+    return current() ? label : undefined;
   }
 
   async resolveComposerRouteReference(target: MobileComposerRouteResolutionTarget): Promise<string | undefined> {

@@ -2,7 +2,7 @@ import type { MobileConversationNavigation } from "./mobile-task-link-navigation
 import type { MobileState } from "./mobile-client";
 import type { MobileHomeSearchMatch } from "./home-navigation";
 import { timelineRows } from "./timeline";
-import { parseNetworkMessageLink, parseTaskLinkTarget, taskLinkSourceProfileId, type ExtensionCardSessionTarget, type NetworkMessagePosition } from "@joko/contracts";
+import { parseNetworkMessageLink, parseTaskLinkTarget, taskLinkSourceProfileId, type ExtensionCardSessionTarget, type NetworkMessagePosition, type Session } from "@joko/contracts";
 
 export const mobileNativeIntentMaximumCharacters = 4_096;
 export const mobileNativeIntentIdentityMaximumCharacters = 256;
@@ -295,6 +295,22 @@ export function mobileLinkedMessages(events: MobileState["older"], sessionId: st
     const startedEventId = startedByCompletion.get(row.eventId);
     return [{ row, startedEventId }];
   });
+}
+
+export function mobileLinkedMessage(rows: ReturnType<typeof mobileLinkedMessages>, messageId: string, eventId?: string) {
+  const matches = rows.filter(({ row, startedEventId }) => row.id === messageId
+    && (!eventId || row.eventId === eventId || startedEventId === eventId));
+  return matches.length === 1 ? matches[0]!.row : undefined;
+}
+
+/** A stored caption belongs to one visible revision of one native task. */
+export function mobileLinkedSessionKey(sessions: readonly Session[], sessionId: string): string | undefined {
+  const matches = sessions.filter(row => row.sessionId === sessionId);
+  const session = matches.length === 1 ? matches[0] : undefined;
+  if (!session || session.hidden || session.derivationOrigin?.sideChat || session.automationOrigin) return;
+  return JSON.stringify([sessionId, session.backendId, session.targetId, session.activeNativeEntryId,
+    session.nativeBinding?.opaqueReference, String(session.nativeBinding?.runtimeGeneration),
+    String(session.version?.generation), String(session.version?.revision?.value), session.version?.revision?.etag]);
 }
 
 export function projectMobileNativeIntentSnapshot(state: MobileState): MobileNativeIntentSnapshot {

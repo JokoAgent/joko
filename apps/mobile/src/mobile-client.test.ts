@@ -2927,7 +2927,7 @@ function client(
   pdfPreviewFiles?: MobilePdfPreviewFiles,
   modelPreviewFiles?: MobileModelPreviewFiles,
   fileShare?: Pick<MobileFileShare, "perform">,
-  offlineCache?: Pick<MobileOfflineCache, "load" | "save" | "clear" | "retireTask" | "retireTaskTimeline" | "searchPreviews">,
+  offlineCache?: Pick<MobileOfflineCache, "load" | "save" | "clear" | "retireTask" | "retireTaskTimeline" | "searchPreviews" | "readLinkedMessage">,
   readOnlyDictionaryCache?: { clear(profileId: string): Promise<void> },
   deviceNameSource: MobileDeviceNameSourceProvider = () => mobileDeviceNameSource(undefined, "android"),
   creationReceipts?: MobilePartnerCreationReceipts,
@@ -2946,7 +2946,7 @@ function client(
 function clientWithOfflineCache(
   network: MobileNetwork,
   storage: MobileStorage,
-  offlineCache: Pick<MobileOfflineCache, "load" | "save" | "clear" | "retireTask" | "retireTaskTimeline" | "searchPreviews">,
+  offlineCache: Pick<MobileOfflineCache, "load" | "save" | "clear" | "retireTask" | "retireTaskTimeline" | "searchPreviews" | "readLinkedMessage">,
   now: () => number = () => 2_000,
   newId?: () => string
 ) {
@@ -9079,7 +9079,7 @@ describe("native mobile connection and operation ownership", () => {
         .mockResolvedValueOnce(undefined)
         .mockRejectedValueOnce(new Error("offline storage full")),
       clear: vi.fn(async () => undefined), retireTask: vi.fn(async () => undefined),
-      retireTaskTimeline: vi.fn(async () => undefined), searchPreviews: vi.fn(async () => [])
+      retireTaskTimeline: vi.fn(async () => undefined), searchPreviews: vi.fn(async () => []), readLinkedMessage: vi.fn(async () => undefined)
     };
     const network = fakeNetwork();
     network.readOwner = vi.fn(async (current) => current.profileId === otherCredential.profileId
@@ -9107,7 +9107,7 @@ describe("native mobile connection and operation ownership", () => {
       load: vi.fn(async () => undefined),
       save: vi.fn(async () => undefined),
       clear: vi.fn(() => new Promise<void>((resolve) => { releaseClear = resolve; })), retireTask: vi.fn(async () => undefined),
-      retireTaskTimeline: vi.fn(async () => undefined), searchPreviews: vi.fn(async () => [])
+      retireTaskTimeline: vi.fn(async () => undefined), searchPreviews: vi.fn(async () => []), readLinkedMessage: vi.fn(async () => undefined)
     };
     const network = fakeNetwork();
     const saved = memoryStorage(credential);
@@ -9137,7 +9137,7 @@ describe("native mobile connection and operation ownership", () => {
       save: vi.fn(async () => undefined),
       clear: vi.fn(async () => undefined),
       retireTask: vi.fn(async () => undefined),
-      retireTaskTimeline: vi.fn(async () => undefined), searchPreviews: vi.fn(async () => [])
+      retireTaskTimeline: vi.fn(async () => undefined), searchPreviews: vi.fn(async () => []), readLinkedMessage: vi.fn(async () => undefined)
     };
     const firstNetwork = fakeNetwork();
     const firstSaved = memoryStorage(credential);
@@ -9586,7 +9586,7 @@ describe("native mobile connection and operation ownership", () => {
     const saved = memoryStorage(credential);
     const offlineCache = {
       load: vi.fn(async () => undefined), save: vi.fn(async () => undefined), clear: vi.fn(async () => undefined),
-      retireTask: vi.fn(async () => undefined), retireTaskTimeline: vi.fn(async () => undefined), searchPreviews: vi.fn(async () => [])
+      retireTask: vi.fn(async () => undefined), retireTaskTimeline: vi.fn(async () => undefined), searchPreviews: vi.fn(async () => []), readLinkedMessage: vi.fn(async () => undefined)
     };
     const app = clientWithOfflineCache(network, saved.storage, offlineCache);
     await app.start();
@@ -9609,7 +9609,7 @@ describe("native mobile connection and operation ownership", () => {
     const saved = memoryStorage(credential);
     const offlineCache = {
       load: vi.fn(async () => undefined), save: vi.fn(async () => undefined), clear: vi.fn(async () => undefined),
-      retireTask: vi.fn(async () => undefined), retireTaskTimeline: vi.fn(async () => undefined), searchPreviews: vi.fn(async () => [])
+      retireTask: vi.fn(async () => undefined), retireTaskTimeline: vi.fn(async () => undefined), searchPreviews: vi.fn(async () => []), readLinkedMessage: vi.fn(async () => undefined)
     };
     const app = clientWithOfflineCache(network, saved.storage, offlineCache);
     await app.start();
@@ -9639,7 +9639,7 @@ describe("native mobile connection and operation ownership", () => {
     const saved = memoryStorage([credential, otherCredential], credential.profileId);
     const offlineCache = {
       load: vi.fn(async () => undefined), save: vi.fn(async () => undefined), clear: vi.fn(async () => undefined),
-      retireTask: vi.fn(async () => undefined), retireTaskTimeline: vi.fn(async () => undefined), searchPreviews: vi.fn(async () => [])
+      retireTask: vi.fn(async () => undefined), retireTaskTimeline: vi.fn(async () => undefined), searchPreviews: vi.fn(async () => []), readLinkedMessage: vi.fn(async () => undefined)
     };
     const app = clientWithOfflineCache(network, saved.storage, offlineCache);
     await app.start();
@@ -17495,6 +17495,38 @@ describe("native composer task-link resolution", () => {
     }));
     return network;
   }
+
+  it("labels a linked task from the original cached message without changing its recency, selection or history", async () => {
+    const target = create(SessionSchema, { ...runtimeSession, sessionId: "other", displayName: "Elsewhere" });
+    const catalog = offlineOwnerProjection([runtimeSession, target]), detail = offlineDetailProjection(target);
+    detail.timeline = [create(EventSchema, { ...messageEvent, identity: create(EventIdentitySchema, { ...messageEvent.identity!, sessionId: target.sessionId }) })];
+    const network = routeNetwork();
+    vi.mocked(network.readOwner).mockResolvedValue({ connection, device, snapshot: catalog });
+    const offline = memoryOfflineCache();
+    const profile = profileFromCredential(credential);
+    await offline.cache.save(profile, node, catalog, detail);
+    const app = clientWithOfflineCache(network, memoryStorage(credential).storage, offline.cache);
+    await app.start();
+    const source = app.taskHeaderSourceKey()!;
+    expect(source).toBeTruthy();
+    expect(app.state.selectedId).toBe("session");
+    const address = "joko://task/other?message=message-1&event=event-completed&server=node-1";
+    const read = (href = address) => app.readCachedMessageLinkLabel(href, source, new AbortController().signal);
+    const writes = vi.spyOn(offline.driver, "setItem");
+    await expect(read()).resolves.toBe("Durable answer");
+    writes.mockClear();
+    for (const invalid of [address.replace("event-completed", "unrelated"), address.replace("node-1", "other"),
+      address + "&profile=foreign", address.replace("message-1", "unrelated")]) {
+      await expect(read(invalid)).resolves.toBeUndefined();
+    }
+    await expect(read()).resolves.toBe("Durable answer");
+    expect(writes).not.toHaveBeenCalled();
+    expect(app.state.selectedId).toBe("session");
+    expect(network.readAround).not.toHaveBeenCalled();
+    expect(network.readNativeSessionTree).not.toHaveBeenCalled();
+    await offline.cache.retireTask(profile, target.sessionId);
+    await expect(read()).resolves.toBeUndefined();
+  });
 
   it("resolves exact visible task/project titles and a cached message without a history read", async () => {
     const network = routeNetwork([messageEvent]);

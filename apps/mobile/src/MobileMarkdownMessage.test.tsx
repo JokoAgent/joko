@@ -3,7 +3,7 @@ import { act, createElement, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { create } from "@bufbuild/protobuf";
 import { EventSchema, MessageRole } from "@joko/contracts";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MobileMarkdownMessage } from "./MobileMarkdownMessage";
 import { MobileConversationLinksProvider } from "./MobileConversationLinks";
 import { MobileUserMessageContent } from "./MobileUserMessageContent";
@@ -99,6 +99,8 @@ vi.mock("react-native", () => {
 });
 
 describe("native message Markdown", () => {
+  beforeEach(() => { vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true); });
+  afterEach(() => { vi.unstubAllGlobals(); });
   it("opens exact task, message and group addresses in the owner app and preserves selectable source offsets", async () => {
     const container = document.createElement("div"), root = createRoot(container);
     const colors = { surface: "#fff", background: "#fafafa", ink: "#111", muted: "#666", border: "#ccc", accent: "#f90", negative: "#c33" };
@@ -116,7 +118,8 @@ describe("native message Markdown", () => {
       saved: [{ profileId: "local", serverId: "node" }, { profileId: "remote", serverId: "other" }],
       owner: { sessions: [{ sessionId: "current" }, { sessionId: "target", displayName: "Original task" }] }, window: [start, event]
     } as unknown as MobileState;
-    const client = { state, taskHeaderSourceKey: vi.fn(() => "lease") };
+    const stored = vi.fn(async (_address: string, _key: string, _signal: AbortSignal): Promise<string | undefined> => "Original cached answer");
+    const client = { state, taskHeaderSourceKey: vi.fn(() => "lease"), readCachedMessageLinkLabel: stored };
     const navigate = vi.fn((_href: string) => true), retry = vi.fn();
     const text = task + "， [custom](" + task + ") " + message + "。 " + remote + " [reply](" + group + ")"
       + " `joko://task/code` [bad](" + message + "&event=dup) " + task + "?server=unknown";
@@ -158,6 +161,21 @@ describe("native message Markdown", () => {
       await show(<MobileMarkdownMessage colors={colors} locale="en" ownerKey="task"
         text={message.replace("event=e", "event=start") + " " + message.replace("event=e", "event=other")} />);
       expect(links().map(link => link.textContent)).toEqual(["Cached reply", "Message"]);
+      expect(stored).not.toHaveBeenCalled();
+      const other = message.replace("current", "target");
+      await show(<MobileMarkdownMessage colors={colors} locale="en" ownerKey="task" text={"[custom](" + other + ")"} />);
+      expect(links().map(item => item.textContent)).toEqual(["Original cached answer"]);
+      expect(stored).toHaveBeenCalledExactlyOnceWith(other, "lease", expect.any(AbortSignal));
+      const late = Promise.withResolvers<string>();
+      stored.mockReturnValueOnce(late.promise);
+      const delayed = <MobileMarkdownMessage colors={colors} locale="en" ownerKey="task" text={other.replace("event=e", "event=e2")} />;
+      await show(delayed);
+      expect(links().map(item => item.textContent)).toEqual(["Message"]);
+      client.state = { ...state, owner: { ...state.owner!, sessions: state.owner!.sessions.slice(0, 1) } };
+      await show(delayed);
+      expect(stored.mock.calls[1]![2].aborted).toBe(true);
+      await act(async () => late.resolve("Retired"));
+      expect(links().map(item => item.textContent)).toEqual(["Message"]);
       client.state = { ...state, taskSource: { kind: "joined" } } as MobileState;
       await show(body);
       expect(links()).toHaveLength(0);
