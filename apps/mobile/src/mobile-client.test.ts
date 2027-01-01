@@ -19335,6 +19335,74 @@ describe("native current-task Files ownership", () => {
     expect(app.state.files.preview).toBeUndefined(); expect(read).toHaveBeenCalledTimes(2);
   });
 
+  it("reopens the same directory and a freshly authorized PDF page after a Mobile network-path reconnect", async () => {
+    const network = fakeNetwork(); configureFiles(network, handoffSnapshot);
+    const file = (version: number) => {
+      const bytes = previewPdfBytes(); bytes[7] = 48 + version;
+      const sha = sha256Hex(bytes), byteSize = BigInt(bytes.length);
+      const entry = create(WorkspaceEntrySchema, { workspaceId: "workspace", relativePath: "docs/manual.pdf", displayName: "manual.pdf",
+        kind: FileKind.REGULAR, mediaType: "application/pdf", revision: { opaqueRevision: "manual-" + version, byteSize, sha256Hex: sha } });
+      const blob = create(BlobRefSchema, { blobId: "manual-" + version, fileName: "manual.pdf", mediaType: "application/pdf",
+        byteSize, sha256Hex: sha, disposition: BlobDisposition.INLINE });
+      return { bytes, sha, entry, blob };
+    };
+    const first = file(7), revised = file(6);
+    let active = first;
+    vi.mocked(network.listWorkspaceDirectory).mockImplementation(async (_credential, _workspace, path) => ({
+      entries: path === "docs" ? [active.entry] : [], revision: "dir-" + active.sha
+    }));
+    const read = vi.mocked(network.readWorkspaceFile).mockImplementation(async () => create(FilePreviewSchema, {
+      entry: active.entry, content: { case: "blob", value: active.blob }
+    }));
+    vi.mocked(network.downloadBlob).mockImplementation(async () => ({ bytes: active.bytes, mediaType: "application/pdf" }));
+    const pdf = pdfPreviewFixture();
+    let id = 0;
+    const app = client(network, memoryStorage(credential).storage, undefined, undefined, () => "mobile-file-" + ++id,
+      undefined, undefined, undefined, undefined, new MobilePdfPreviewFiles(pdf.driver, async bytes => sha256Hex(bytes)));
+    await app.start(); await app.openFiles(); await app.openFilesDirectory("docs");
+    await app.previewWorkspaceEntry(first.entry);
+    await app.openFilesPreviewPager({ kind: "workspace-entry", entry: first.entry }, "mtime");
+    const previous = app.state.files.previewPager!;
+    expect(app.state.files.preview).toMatchObject({ kind: "pdf", sha256Hex: first.sha });
+    const reconnect = async () => {
+      const probe = Promise.withResolvers<NodeIdentity>();
+      vi.mocked(network.inspect).mockImplementationOnce(() => probe.promise);
+      app.notifyNetworkChanged();
+      await vi.waitFor(() => expect(app.state.status).toBe("connecting"));
+      expect(app.state.files.preview).toBeUndefined();
+      await vi.waitFor(() => expect(pdf.stored.size).toBe(0));
+      return async () => {
+        probe.resolve(node);
+        await vi.waitFor(() => expect(app.state.status).toBe("connected"));
+        await app.openFiles();
+      };
+    };
+    const finish = await reconnect();
+    active = revised;
+    await finish();
+    expect(app.state.files.location).toEqual({ kind: "workspace", path: "docs" });
+    expect(app.state.files.preview).toMatchObject({ kind: "pdf", sha256Hex: revised.sha, workspacePath: "docs/manual.pdf" });
+    expect(app.state.files.previewPager).toMatchObject({ sort: "mtime", index: 0 });
+    expect(app.state.files.previewPager?.id).not.toBe(previous.id);
+    expect(read).toHaveBeenLastCalledWith(credential, "workspace", "docs/manual.pdf", revised.entry.revision, expect.any(AbortSignal));
+    expect(network.downloadBlob).toHaveBeenCalledTimes(2);
+    expect(network.downloadBlob).toHaveBeenLastCalledWith(credential, revised.blob, expect.any(AbortSignal));
+    const dismissed = await reconnect();
+    app.closeFilesPreview();
+    await dismissed();
+    expect(app.state.files.location).toEqual({ kind: "workspace", path: "docs" });
+    expect(app.state.files.preview).toBeUndefined();
+    expect(network.downloadBlob).toHaveBeenCalledTimes(2);
+    await app.openFilesPreviewPager({ kind: "workspace-entry", entry: revised.entry });
+    expect(app.state.files.preview).toMatchObject({ kind: "pdf", sha256Hex: revised.sha });
+    const replaced = await reconnect();
+    active = { ...revised, entry: { ...revised.entry, mediaType: "text/plain" } };
+    await replaced();
+    expect(app.state.files.preview).toBeUndefined();
+    expect(network.downloadBlob).toHaveBeenCalledTimes(3);
+    app.closeFiles();
+  });
+
   it("reopens the same directory and fresh text page after a Mobile network-path reconnect", async () => {
     const network = fakeNetwork(); configureFiles(network, handoffSnapshot);
     const file = (suffix: string, text: string) => create(WorkspaceEntrySchema, { workspaceId: "workspace",

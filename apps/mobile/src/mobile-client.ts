@@ -704,7 +704,7 @@ interface MobileFilesContext {
 interface MobileFilesReconnectLocation {
   readonly authorityKey: string;
   readonly directory: string;
-  readonly textPage?: { readonly path: string; readonly sort: MobileFilesSortMode };
+  readonly page?: { readonly kind: "text" | "pdf"; readonly path: string; readonly sort: MobileFilesSortMode };
 }
 interface MobileFilesPreviewPagerLease {
   readonly context: MobileFilesContext; readonly epoch: number; readonly controller: AbortController;
@@ -7859,9 +7859,14 @@ export class MobileClient {
     const files = this.#state.files;
     const authorityKey = this.filesAuthorityKey();
     if (files.open && files.status === "ready" && authorityKey && files.authorityKey === authorityKey && files.location.kind === "workspace") {
-      const path = files.preview?.kind === "text" ? files.preview.workspaceEntry?.relativePath : undefined;
+      // Only remember the selection. The old reader, bytes and any password
+      // belong to the retiring connection, even if the new path is identical.
+      const preview = files.preview;
+      const path = preview?.kind === "text" ? preview.workspaceEntry?.relativePath
+        : preview?.kind === "pdf" && this.#filesPdfPreview === preview ? preview.workspacePath : undefined;
       this.#filesReconnectLocation = { authorityKey, directory: files.location.path,
-        ...(path && workspaceParentPath(path) === files.location.path ? { textPage: { path, sort: files.previewPager?.sort ?? "name" } } : {}) };
+        ...(path && workspaceParentPath(path) === files.location.path && (preview?.kind === "text" || preview?.kind === "pdf")
+          ? { page: { kind: preview.kind, path, sort: files.previewPager?.sort ?? "name" } } : {}) };
     }
     const epoch = this.#retire();
     const signal = this.#abort!.signal;
@@ -9581,11 +9586,13 @@ export class MobileClient {
     const opening = this.#openFilesAt(resume?.directory ?? "");
     const epoch = this.#filesEpoch;
     await opening;
-    const page = resume?.textPage;
+    const page = resume?.page;
     const current = this.#state.files;
     if (!page || !authorityKey || !this.#currentFiles(epoch, authorityKey) || current.status !== "ready" || current.preview) return;
     const entry = current.entries.find((item) => item.relativePath === page.path);
-    if (entry?.revision && entry.kind === FileKind.REGULAR && isTextFilePreviewMetadata(entry.mediaType, workspaceBasename(page.path))) {
+    if (entry?.revision && entry.kind === FileKind.REGULAR && (page.kind === "pdf"
+      ? isMobilePdfPreviewMediaType(normalizeMediaType(entry.mediaType))
+      : isTextFilePreviewMetadata(entry.mediaType, workspaceBasename(page.path)))) {
       await this.openFilesPreviewPager({ kind: "workspace-entry", entry }, page.sort);
     }
   }
@@ -10146,6 +10153,10 @@ export class MobileClient {
   }
 
   closeFilesPreview(): void {
+    if (this.#filesReconnectLocation?.page) {
+      const { authorityKey, directory } = this.#filesReconnectLocation;
+      this.#filesReconnectLocation = { authorityKey, directory };
+    }
     this.#retireFilesPreviewPager();
     this.#filesPreviewAbort?.abort();
     this.#filesPreviewAbort = undefined;
