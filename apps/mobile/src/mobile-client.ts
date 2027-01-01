@@ -1,5 +1,5 @@
 import { allowsUnpinnedEndpoint, EndpointTrustError, isEndpointTrustError, observeEndpointTrustFailure, rememberEndpointTrust,
-  createTaskShortcutAccess, replaceEndpointTrust, trustedEndpointPublicKey, trustedEndpointTransport, trustedEndpointTransportKind } from "@joko/connection-transport";
+  createTaskShortcutAccess, readWhileConnecting, replaceEndpointTrust, trustedEndpointPublicKey, trustedEndpointTransport, trustedEndpointTransportKind } from "@joko/connection-transport";
 import type { MobilePushRetirementRoute, MobilePushStoredRegistration } from "./mobile-push-device-store";
 import { projectAutomationDecisionInput, type ProjectAutomationPreview, type ProjectAutomationDecision } from "@joko/contracts";
 import { editableProject, matchesProjectReceipt, mobileProjectMutation, projectDirectoryLocation, requireProjectDirectoryLocation,
@@ -901,19 +901,6 @@ export interface MobileNewTaskOutboxItem {
   readonly cancellable?: boolean;
 }
 const newTaskAwaitingSession = "The task was created. Its first message is retained until the new task appears in the authoritative snapshot.";
-
-/** Read-only connection probes may ignore cancellation in native transports.
- * Release the serialized connection attempt without detaching any storage write. */
-async function readWhileConnecting<T>(signal: AbortSignal, read: () => Promise<T>): Promise<T> {
-  signal.throwIfAborted();
-  let stop!: () => void;
-  const cancelled = new Promise<never>((_, reject) => {
-    stop = () => reject(signal.reason);
-    signal.addEventListener("abort", stop, { once: true });
-  });
-  try { return await Promise.race([read(), cancelled]); }
-  finally { signal.removeEventListener("abort", stop); }
-}
 
 // Startup recovery marks an interrupted external effect FAILED without
 // establishing whether the original task or its workspace was created.

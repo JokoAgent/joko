@@ -3,6 +3,7 @@ import { endpointConnector, type EndpointClientBindings } from './channel.js';
 export type { EndpointClientBindings } from './channel.js';
 import { endpointOrigin, normalizeEndpointPublicKey, requireEndpointTrust, type EndpointTrust } from './trust.js';
 export * from './trust.js';
+export * from './connection-read.js';
 export * from './provider-account-resets.js';
 export * from './failed-voice-audio.js';
 export * from './task-shortcuts.js';

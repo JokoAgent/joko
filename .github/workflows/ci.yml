@@ -1472,7 +1472,7 @@ jobs:
           pnpm --filter @joko/adapter-claude-code exec vitest run --reporter=verbose src/adapter.test.ts -t 'on-demand Claude|releases the native quota auth hold|starts hosted subscription discovery|settles a completed workflow|globally stops an awaiting workflow|unconfirmed working context Query exit|retires the exact working context replacement|original text inference directory|accounts for explicit compaction|keeps the explicit compact command|returns a Worker policy denial|passes an explicitly skipped Claude question'
           pnpm --filter @joko/adapter-pi exec vitest run --reporter=verbose src/transport.test.ts src/runtime-process.test.ts src/jsonl.test.ts src/interactions.test.ts src/managed-subagent-observer.test.ts src/managed-subagent-source.test.ts src/bridge.test.ts
           pnpm --filter @joko/adapter-pi exec vitest run --reporter=verbose src/adapter.test.ts -t 'on-demand Pi|enforces explicit model eligibility'
-          pnpm --filter @joko/connection-transport exec vitest run --reporter=verbose src/trust.test.ts src/channel.test.ts src/webrtc.test.ts
+          pnpm --filter @joko/connection-transport exec vitest run --reporter=verbose src/trust.test.ts src/entries.test.ts src/channel.test.ts src/webrtc.test.ts
           pnpm --filter @joko/outbound-network test
           pnpm --filter @joko/code-host exec vitest run --reporter=verbose src/authenticated-provider.test.ts src/gh-cli-token-source.test.ts src/coordinator.test.ts
           pnpm --filter @joko/contracts exec vitest run --reporter=verbose src/provider-sharing-insights.test.ts

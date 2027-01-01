@@ -3,7 +3,7 @@ import type { ListConnectionEntriesResponse } from '@joko/contracts';
 import { connectionEntryCandidates, connectionEntryOwnerKey, entryReadiness, initialConnectionEntries, mergeConnectionEntryDirectory,
   parseSavedConnectionEntries, resolvePreparedConnection, acceptInvitedConnectionEntry, activeConnectionEntry, prepareEntryAndSave, type SavedConnectionEntries } from './entries.js';
 
-const probes = vi.hoisted(() => ({ calls: [] as { origin: string; auth: string | null; method: string }[], bad: new Set<string>(), failures: new Map<string, Error>() }));
+const probes = vi.hoisted(() => ({ hold: undefined as ((name: string) => Promise<void>) | undefined, calls: [] as { origin: string; auth: string | null; method: string }[], bad: new Set<string>(), failures: new Map<string, Error>() }));
 vi.mock('./index.js', async () => {
   const { createRouterTransport, ConnectError, Code } = await import('@connectrpc/connect');
   const { ConnectionService } = await import('@joko/contracts');
@@ -27,7 +27,7 @@ vi.mock('./index.js', async () => {
       probes.calls.push({ origin: options.baseUrl, auth: request.header.get('authorization'), method: 'device' });
       throw probes.failures.get(options.baseUrl)!;
     }
-    return next(request);
+    return probes.hold ? next(request).then(async response => { await probes.hold?.(request.method.name); return response; }) : next(request);
   }] } }) };
 });
 const owner = { profileId: 'profile', deviceId: 'device', serverId: 'home', endpointPublicKey: `ed25519:${'a'.repeat(64)}` };
@@ -35,6 +35,48 @@ const initial = () => initialConnectionEntries(owner, { origin: 'https://home.ex
 const two = (): SavedConnectionEntries => ({ ...initial(), backupIds: ['relay'], entries: [...initial().entries,
   { id: 'relay', name: 'Relay', provider: 'cloudflare', kind: 'https', origin: 'https://relay.example', published: true, prepared: true }] });
 describe('saved node entrances', () => {
+  it.each(['GetServerInfo', 'GetDevice'])('releases a retired %s before the carrier returns without switching routes or saving a late result', async method => {
+    probes.bad.clear(); probes.failures.clear(); probes.calls.length = 0;
+    const controller = new AbortController();
+    const readKey = vi.fn(async () => 'same-device-secret'), save = vi.fn(async () => {});
+    let release: (() => void) | undefined;
+    probes.hold = async name => {
+      if (name === method) await new Promise<void>(resolve => { release = resolve; });
+    };
+    const interrupted = new Error('left the original connection');
+    const result = vi.fn();
+    const original = resolvePreparedConnection(owner, two(), readKey, () => true, controller.signal, undefined, save)
+      .then(result, result);
+    try {
+      await vi.waitFor(() => expect(release).toBeTypeOf('function'));
+      expect(result).not.toHaveBeenCalled();
+      controller.abort(interrupted);
+      await vi.waitFor(() => expect(result).toHaveBeenCalledExactlyOnceWith(interrupted));
+    } finally { probes.hold = undefined; release?.(); await original; }
+    expect(readKey).toHaveBeenCalledTimes(method === 'GetDevice' ? 1 : 0);
+    expect(save).not.toHaveBeenCalled();
+    expect(probes.calls.map(call => call.method)).toEqual(method === 'GetDevice' ? ['identity', 'device'] : ['identity']);
+  });
+
+  it('keeps an ongoing entry write serialized and never adopts it after cancellation', async () => {
+    probes.bad.clear(); probes.failures.clear(); probes.calls.length = 0;
+    const controller = new AbortController();
+    let finish!: () => void;
+    const save = vi.fn(async () => { await new Promise<void>(resolve => { finish = resolve; }); });
+    const result = vi.fn();
+    const original = resolvePreparedConnection(owner, two(), async () => 'same-device-secret', () => true, controller.signal, undefined, save)
+      .then(result, result);
+    await vi.waitFor(() => expect(save).toHaveBeenCalledTimes(1));
+    controller.abort();
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(result).not.toHaveBeenCalled();
+    finish();
+    await original;
+    expect(result).toHaveBeenCalledExactlyOnceWith(controller.signal.reason);
+    expect(save).toHaveBeenCalledTimes(1);
+    expect(probes.calls.map(call => call.method)).toEqual(['identity', 'device']);
+  });
+
   it('retains each entrance’s iroh mode when renewal receives the opposite build default', async () => {
     probes.bad.clear(); probes.failures.clear();
     for (const mode of ['native', 'relay'] as const) {

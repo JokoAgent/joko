@@ -1,6 +1,7 @@
 import { createClient, Code, ConnectError } from '@connectrpc/connect';
 import { ConnectionService, type NodeConnectionEntry, type ListConnectionEntriesResponse, type PrepareConnectionEntryResponse } from '@joko/contracts';
 import { createConnectTransport } from './index.js';
+import { readWhileConnecting } from './connection-read.js';
 import { EndpointTrustError, isEndpointTrustError, endpointIdentityTimeoutMs, endpointOrigin, normalizeEndpointPublicKey, normalizeEndpointTransport,
   trustedEndpointTransport, rememberEndpointTrust, prepareEndpointTransportRuntime,
   localIrohClientBinding, localTailcatClientBinding, type EndpointTransport, type EndpointTransportKind } from './trust.js';
@@ -154,11 +155,12 @@ function assertNode(owner: ConnectionEntryOwner, serverId: string, key?: string)
   if (serverId !== owner.serverId || key !== undefined && key !== owner.endpointPublicKey) throw new EndpointTrustError('This entrance did not prove the saved server identity. Its credentials were not sent.');
 }
 export async function verifyConnectionEntry(owner: ConnectionEntryOwner, entry: SavedConnectionEntry, signal: AbortSignal): Promise<void> {
-  const response = await clientFor(owner, entry).getServerInfo({}, { signal });
+  const response = await readWhileConnecting(signal, () => clientFor(owner, entry).getServerInfo({}, { signal }));
   assertNode(owner, response.server?.serverId ?? '');
 }
 export async function verifyEntryAuthorization(owner: ConnectionEntryOwner, entry: SavedConnectionEntry, authKey: string, signal: AbortSignal): Promise<void> {
-  const response = await clientFor(owner, entry).getDevice({ deviceId: owner.deviceId }, { signal, headers: { authorization: `Bearer ${authKey}` } });
+  const response = await readWhileConnecting(signal, () => clientFor(owner, entry).getDevice(
+    { deviceId: owner.deviceId }, { signal, headers: { authorization: `Bearer ${authKey}` } }));
   if (response.device?.deviceId !== owner.deviceId) throw new ConnectError('The saved device authorization changed.', Code.PermissionDenied);
 }
 export function activateConnectionEntry(owner: ConnectionEntryOwner, entry: SavedConnectionEntry): void {
@@ -232,6 +234,7 @@ export async function resolvePreparedConnection(owner: ConnectionEntryOwner, sav
         verification: isEndpointTrustError(error) ? 'identity-conflict' as const : 'unreachable' as const } : item) };
       await save?.(next); continue;
     }
+    signal.throwIfAborted();
     const authKey = await readAuthKey();
     signal.throwIfAborted();
     if (!authKey) throw new Error('The saved device credential is unavailable.');
@@ -256,6 +259,7 @@ export async function resolvePreparedConnection(owner: ConnectionEntryOwner, sav
     signal.throwIfAborted();
     next = { ...next, entries: next.entries.map(item => item.id === entry.id ? { ...item, verification: 'verified' as const } : item) };
     await save?.(next);
+    signal.throwIfAborted();
     return { entry, authKey, failures, saved: next };
   }
   if (failures.length) throw failures.find(isEndpointTrustError) ?? failures.find(error => !entryTransportUnavailable(error)) ?? failures[0];
