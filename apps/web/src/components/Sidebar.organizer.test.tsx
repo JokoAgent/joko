@@ -292,7 +292,10 @@ describe("Sidebar organizer display controls", () => {
         button.dispatchEvent(new MouseEvent("auxclick", { bubbles: true, button: 2 }));
       });
       expect(openPartner.mock.calls).toEqual([[owner], [owner], [owner]]);
-      await act(async () => { button.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true })); });
+      await act(async () => {
+        expect(button.dispatchEvent(new KeyboardEvent("keydown", { key: "ContextMenu", bubbles: true, cancelable: true }))).toBe(false);
+      });
+      expect(document.activeElement?.textContent).toContain("session.openNewWindow");
     }
     const unpin = required(Array.from(document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'))
       .find(item => item.textContent?.includes("partnerGroup.unpin")) ?? null);

@@ -189,11 +189,48 @@ it("opens a group by Command-click on macOS and leaves plain activation in the c
   await act(async () => { row.dispatchEvent(new MouseEvent("click", { bubbles: true, metaKey: true })); });
   expect(openPartner).toHaveBeenCalledExactlyOnceWith({ kind: "group", profileId: "profile-one",
     serverId: "node-one", conversationId: f.group.id });
+  await act(async () => {
+    expect(row.dispatchEvent(new KeyboardEvent("keydown", { key: "F10", shiftKey: true, bubbles: true, cancelable: true }))).toBe(false);
+  });
+  const open = document.querySelector<HTMLButtonElement>('[role="menuitem"]')!;
+  expect(open).toBe(document.activeElement);
+  expect(open.querySelector("kbd")?.textContent).toBeTruthy();
+  await act(async () => open.click());
+  expect(openPartner).toHaveBeenCalledTimes(2);
+  expect(openPartner.mock.calls[1]).toEqual(openPartner.mock.calls[0]);
+  expect(document.activeElement).toBe(row);
+  expect(document.querySelector('[role="menu"]')).toBeNull();
   expect(f.controller.navigate).not.toHaveBeenCalled();
   expect(onClose).not.toHaveBeenCalled();
   await act(async () => row.click());
   expect(f.controller.navigate).toHaveBeenCalledExactlyOnceWith({ kind: "partners", groupId: f.group.id });
   expect(onClose).toHaveBeenCalledOnce();
+});
+
+it("pins a group from the browser menu and retires the menu on a connection change", async () => {
+  vi.stubGlobal("navigator", Object.create(navigator, { locks: { value: locks } }));
+  const f = fixture();
+  const render = () => act(async () => {
+    root.render(<PartnerGroupsNavigation controller={f.controller} t={t} onClose={vi.fn()}>
+      <SidebarConversationList t={t} />
+    </PartnerGroupsNavigation>);
+    await settle();
+  });
+  await render();
+  const row = host.querySelector<HTMLButtonElement>(".partner-group-directory-row")!;
+  await act(async () => { row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true })); });
+  const pin = document.querySelector<HTMLButtonElement>('[role="menuitem"]')!;
+  expect(pin.textContent).toBe("Pin Shared project");
+  await act(async () => {
+    pin.click();
+    await vi.waitFor(() => expect(host.querySelector('[aria-label="Unpin Shared project"]')).not.toBeNull());
+  });
+  await act(async () => { row.dispatchEvent(new KeyboardEvent("keydown", { key: "ContextMenu", bubbles: true })); });
+  expect(document.querySelector('[role="menuitem"]')?.textContent).toBe("Unpin Shared project");
+  Object.assign(f.controller.state, { connectionState: "offline" });
+  await render();
+  expect(document.querySelector('[role="menu"]')).toBeNull();
+  expect(f.controller.navigate).not.toHaveBeenCalled();
 });
 
 it("enables collapsed avatars once for a current group pin and respects an explicit opt-out", async () => {

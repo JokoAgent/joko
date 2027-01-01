@@ -155,6 +155,15 @@ describe("Shared conversation UI receipts", () => {
         serverId: "authority", conversationId: wire.networkGroupRoute(room) };
       expect(openPartner.mock.calls).toEqual([[owner], [owner]]);
       expect(failed).toHaveBeenCalledOnce();
+      await act(async () => {
+        expect(row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 56, clientY: 72 }))).toBe(false);
+      });
+      const menu = document.querySelector<HTMLButtonElement>('[role="menuitem"]')!;
+      expect(menu.querySelector("kbd")?.textContent).toBeTruthy();
+      await act(async () => menu.click());
+      expect(openPartner.mock.calls).toEqual([[owner], [owner], [owner]]);
+      expect(document.activeElement).toBe(row);
+      expect(document.querySelector('[role="menu"]')).toBeNull();
       expect(f.controller.navigate).not.toHaveBeenCalled();
       expect(onClose).not.toHaveBeenCalled();
     } finally { window.removeEventListener("joko:partner-window-open-failed", failed); }
@@ -1804,6 +1813,7 @@ describe("Shared conversation UI receipts", () => {
   });
   it("orders and toggles pinned rooms in PartnerNetworkSection directory", async () => {
     const f = setup();
+    Object.assign(f.controller.state, { connectionState: "connected" });
     const alpha = create(wire.PartnerNetworkRoomSchema, { ...room, id: "alpha", name: "Alpha Room" });
     const beta = create(wire.PartnerNetworkRoomSchema, { ...room, id: "beta", name: "Beta Room" });
     f.api.listPartnerNetwork.mockResolvedValue(create(wire.ListPartnerNetworkResponseSchema, { rooms: [alpha, beta] }));

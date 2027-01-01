@@ -1,9 +1,12 @@
-import { useMemo, useState, useSyncExternalStore } from "react";
+import { useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
 import { Pin, PinOff } from "lucide-react";
 import { translate } from "../i18n.js";
 import { withLocalReceiptLock } from "../local-state.js";
-import type { ConnectionProfile, PartnerProfileView } from "../model.js";
+import type { ConnectionProfile, Locale, PartnerProfileView } from "../model.js";
 import type { PartnerSourceView } from "../partner-sources.js";
+import { partnerConversationButton } from "../partner-window-navigation.js";
+import { PartnerConversationButton } from "./PartnerConversationButton.js";
+import type { Translator } from "./types.js";
 import { IconButton } from "./ui.js";
 
 const changed = "joko-partner-group-pins";
@@ -65,14 +68,24 @@ export function orderedGroups<T>(groups: readonly T[], pins: ReadonlyMap<string,
   if (!pins.size) return groups;
   return [...groups].sort((a, b) => (pins.get(key(b)) ?? 0) - (pins.get(key(a)) ?? 0));
 }
-export function GroupPinButton({ profile, id, name, pinned, locale, partnerPin }: {
-  profile?: Owner; id: string; name: string; pinned: boolean; locale: string; partnerPin: number;
+export function GroupConversationRow({ profile, scope, id, route, name, pinnedAt, locale, partnerPin, active = false,
+  icons, activate, canPin = true, children }: {
+  profile?: Owner; scope: string; id: string; route: string; name: string; pinnedAt?: number; locale: Locale;
+  partnerPin: number; active?: boolean; icons?: boolean; activate: () => void; canPin?: boolean; children: ReactNode;
 }) {
-  const [failed, setFailed] = useState(false);
-  const language = locale === "zh-CN" || locale === "en-XA" ? locale : "en";
-  const action = translate(language, pinned ? "partnerGroup.unpin" : "partnerGroup.pin", { name });
-  return <><IconButton label={action} aria-pressed={pinned} disabled={!profile} onClick={() => {
-    setFailed(false); void setGroupPinned(profile, id, !pinned, { partnerPin }).catch(() => setFailed(true));
-  }}>{pinned ? <PinOff /> : <Pin />}</IconButton>
-    {failed && <small role="alert">{translate(language, "partnerGroup.pinFailed")}</small>}</>;
+  const t: Translator = (key, values) => translate(locale, key, values);
+  const owner = JSON.stringify([profile && storageKey(profile), scope, id, pinnedAt]);
+  const [failed, setFailed] = useState<string>();
+  const pin = () => {
+    setFailed(undefined);
+    void setGroupPinned(profile, id, !pinnedAt, { partnerPin }).catch(() => setFailed(owner));
+  };
+  return <div className="partner-group-pin-row">
+    <PartnerConversationButton owner={owner} name={name} title={icons ? name : undefined} active={active} t={t}
+      activation={partnerConversationButton(profile, "group", route, name, t("session.openNewWindow"), activate)}
+      pinned={!!pinnedAt} onPin={profile && canPin ? pin : undefined}>{children}</PartnerConversationButton>
+    {canPin && <IconButton label={t(pinnedAt ? "partnerGroup.unpin" : "partnerGroup.pin", { name })}
+      aria-pressed={!!pinnedAt} disabled={!profile} onClick={pin}>{pinnedAt ? <PinOff /> : <Pin />}</IconButton>}
+    {failed === owner && <small role="alert">{t("partnerGroup.pinFailed")}</small>}
+  </div>;
 }
