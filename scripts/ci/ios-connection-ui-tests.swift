@@ -2430,21 +2430,40 @@ final class JokoConnectionUITests: XCTestCase {
         let owner = windows.firstMatch
         let actions = owner.buttons.matching(NSPredicate(format: "label == %@", "Share zoom.mmd"))
         let share = actions.firstMatch
+        // A window can relayout between separate XCTest queries. Read its bounds and the
+        // complete set of matching buttons from one accessibility snapshot per observation.
+        func shareButtons(_ element: XCUIElementSnapshot) -> [XCUIElementSnapshot] {
+            var result: [XCUIElementSnapshot] = []
+            if element.elementType == .button && element.label == "Share zoom.mmd" { result.append(element) }
+            for child in element.children { result.append(contentsOf: shareButtons(child)) }
+            return result
+        }
         var previous: CGRect?
+        var observations = 0
+        var last = "no observation"
         let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-            guard windows.count == 1, actions.count == 1, let bounds = try? owner.snapshot().frame,
-                  let frame = try? share.snapshot().frame, !frame.isEmpty, !frame.isInfinite,
-                  bounds.contains(frame), share.isEnabled, share.isHittable else {
-                previous = nil
-                return false
-            }
-            defer { previous = frame }
-            return previous == frame
+            observations += 1
+            let prior = previous
+            previous = nil
+            let count = windows.count
+            last = "windows=\(count)"
+            guard count == 1, let window = try? owner.snapshot() else { return false }
+            let buttons = shareButtons(window)
+            last += " buttons=\(buttons.count)"
+            guard buttons.count == 1, let button = buttons.first else { return false }
+            let frame = button.frame
+            last += " bounds=\(window.frame) frame=\(frame) enabled=\(button.isEnabled)"
+            guard !frame.isEmpty, !frame.isInfinite, window.frame.contains(frame), button.isEnabled else { return false }
+            let hittable = share.isHittable
+            last += " hittable=\(hittable) prior=\(String(describing: prior))"
+            guard hittable else { return false }
+            previous = frame
+            return prior == frame
         }, object: nil)
         guard XCTWaiter.wait(for: [ready], timeout: 10) == .completed else {
             let bounds = windows.allElementsBoundByIndex.compactMap { try? $0.snapshot().frame }
             let buttons = app.buttons.matching(identifier: "Share zoom.mmd").allElementsBoundByIndex.compactMap { try? $0.snapshot().frame }
-            XCTFail("No stable zoom.mmd share action in its Files window. windows=\(bounds), actions=\(buttons).")
+            XCTFail("No stable zoom.mmd share action in its Files window. observations=\(observations), last=\(last), windows=\(bounds), actions=\(buttons).")
             return
         }
         reportCheckpoint("diagram-preview-ready")
