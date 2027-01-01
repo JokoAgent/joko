@@ -2804,15 +2804,31 @@ async function openAndroidLocalGroup(connectionProfileId: string, group: { id: s
   // The offline creation exercise can leave a cached, disabled roster
   // visible during reconnection. Its nested Text is still enabled on Android.
   const original = `home.partners.group.${connectionProfileId}.${group.id}`;
-  let previousBounds: string | undefined, previousState: string | undefined;
+  let previousBounds: string | undefined, previousState: string | undefined, moreBounds: string | undefined;
+  let expanded = false;
   const row = await waitFor(async () => {
     const items = await nodes();
     const matches = items.filter(entry => entry.resourceId === original);
+    // Activity can move the group outside the three-item preview as the paired
+    // directories arrive. Expand that exact control once, never a similarly named task.
+    const more = items.filter(entry => entry.resourceId === "home.partners.showAll" && entry.enabled && entry.clickable);
+    const button = !matches.length && !expanded && more.length === 1 ? more[0] : undefined;
+    if (button && button.bounds.x2 > button.bounds.x1 && button.bounds.y2 > button.bounds.y1) {
+      previousBounds = undefined;
+      const bounds = JSON.stringify(button.bounds);
+      if (bounds === moreBounds) {
+        expanded = true;
+        await interaction("tap", () => tapNode(button));
+      }
+      moreBounds = bounds;
+      return undefined;
+    }
+    moreBounds = undefined;
     const found = matches.length === 1 ? matches[0] : undefined;
     const hasTitle = found && items.some(item => shows(item, group.name)
       && item.bounds.x1 >= found.bounds.x1 && item.bounds.y1 >= found.bounds.y1
       && item.bounds.x2 <= found.bounds.x2 && item.bounds.y2 <= found.bounds.y2);
-    const state = JSON.stringify({ phase: "android-home-group", rows: matches.length,
+    const state = JSON.stringify({ phase: "android-home-group", rows: matches.length, expanded,
       enabled: found?.enabled, clickable: found?.clickable, hasTitle, bounds: found?.bounds });
     if (state !== previousState) { console.info(state); previousState = state; }
     if (!found?.enabled || !found.clickable || !hasTitle || found.bounds.x1 >= found.bounds.x2 || found.bounds.y1 >= found.bounds.y2) {

@@ -387,7 +387,8 @@ export function MobileHomePartners({ roster, groups, storage, active, visible, q
         </Pressable>
         {room === item && tasks && taskList}
       </View>)}
-      {!search && entries.length > 3 && <Pressable accessibilityRole="button" accessibilityState={{ expanded: showAll }}
+      {!search && entries.length > 3 && <Pressable testID={showAll ? "home.partners.showLess" : "home.partners.showAll"}
+        accessibilityRole="button" accessibilityState={{ expanded: showAll }}
         accessibilityLabel={mobileMessage(locale, showAll ? "home.partners.showLess" : "home.partners.showAll")} accessibilityHint={[mentioned && partnerNetworkMessages(locale).mentionedYou, countLabel].filter(Boolean).join(" · ")} onPress={() => setShowAll(value => !value)} style={[styles.more, styles.rowTitle]}>
         <Text style={{ color: colors.muted }}>{mobileMessage(locale, showAll ? "home.partners.showLess" : "home.partners.showAll")}</Text>
         {mentioned && <View testID="home.partners.mentioned" style={[styles.unread, { backgroundColor: colors.accent }]} />}{count}

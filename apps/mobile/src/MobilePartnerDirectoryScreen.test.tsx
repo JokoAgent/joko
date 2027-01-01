@@ -509,7 +509,14 @@ it("mixes all saved-source Partners and groups in home activity order, retains c
   expect(f.apis[1]!.readAvatar).toHaveBeenCalledWith("shared-group", f.second.group.avatarSha256, expect.any(AbortSignal));
   expect(container.textContent!.indexOf("Second group")).toBeLessThan(container.textContent!.indexOf("First group"));
   expect(container.querySelectorAll('[data-testid="partnerDirectory.item.ada"]')).toHaveLength(1);
-  await press("Show all"); expect(container.querySelectorAll('[data-testid="partnerDirectory.item.ada"]')).toHaveLength(2);
+  const expand = container.querySelectorAll<HTMLButtonElement>('[data-testid="home.partners.showAll"]');
+  expect(expand).toHaveLength(1);
+  expect(expand[0]?.getAttribute("aria-label")).toBe("Show all");
+  await press("Show all");
+  expect(container.querySelector('[data-testid="home.partners.showAll"]')).toBeNull();
+  expect(container.querySelector('[data-testid="home.partners.showLess"]')?.getAttribute("aria-label")).toBe("Show less");
+  expect(container.querySelectorAll('[data-testid="partnerDirectory.item.ada"]')).toHaveLength(2);
+  checkGroupButtons();
   expect(container.textContent).not.toContain("Archived");
   await press(mobileMessage("en", "home.partners.create")); await press(groupWire.partnerGroupMessages("en").create);
   expect(open).toHaveBeenLastCalledWith({ kind: "create-group" });

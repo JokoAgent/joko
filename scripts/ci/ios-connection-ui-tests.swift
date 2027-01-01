@@ -2914,14 +2914,27 @@ final class JokoConnectionUITests: XCTestCase {
         close("Aster")
     }
 
-    private func localGroupRows(id: String, name: String) -> XCUIElementQuery {
-        app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND identifier ENDSWITH %@ AND label == %@",
+    private func localGroupRows(id: String, name: String, timeout: TimeInterval) -> XCUIElementQuery {
+        let rows = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@ AND identifier ENDSWITH %@ AND label == %@",
             "home.partners.group.", "." + id, name))
+        let more = app.buttons.matching(identifier: "home.partners.showAll")
+        let deadline = Date().addingTimeInterval(timeout)
+        var expanded = false
+        repeat {
+            let row = rows.firstMatch
+            if row.exists && row.isEnabled && row.isHittable { return rows }
+            if !expanded && more.count == 1 && more.firstMatch.isHittable {
+                expanded = true
+                tapPresentedButton(more.firstMatch)
+            }
+            Thread.sleep(forTimeInterval: 0.2)
+        } while Date() < deadline
+        XCTFail("The original paired group was unavailable in the Home directory.")
+        return rows
     }
 
     private func checkGroupHtml(id: String, name: String) throws {
-        let rows = localGroupRows(id: id, name: name)
-        wait(rows.firstMatch, "exists == true AND enabled == true AND hittable == true")
+        let rows = localGroupRows(id: id, name: name, timeout: 10)
         let files = try XCTUnwrap(pdfFixtureInput("ci-group/html-prepare", method: "POST", timeout: 45))
         XCTAssertEqual(files["verified"], "true")
         XCTAssertEqual(files["groupId"], id)
@@ -3027,10 +3040,12 @@ final class JokoConnectionUITests: XCTestCase {
             // The network row also speaks its members and unread state. Select
             // the hosted room by identity and verify its exact title on entry.
             let rows = kind == "local"
-                ? localGroupRows(id: id, name: name)
+                ? localGroupRows(id: id, name: name, timeout: 35)
                 : app.buttons.matching(identifier: "partnerNetwork.hosted." + id)
             let row = rows.firstMatch
-            wait(row, "exists == true AND enabled == true AND hittable == true", timeout: 35)
+            if kind == "network" {
+                wait(row, "exists == true AND enabled == true AND hittable == true", timeout: 35)
+            }
             XCTAssertEqual(rows.count, 1, "The original \(kind) group must have a unique row.")
             tapModelControl(row, "the original \(kind) group")
             // A native heading can be exposed with a different XCUIElementType.
