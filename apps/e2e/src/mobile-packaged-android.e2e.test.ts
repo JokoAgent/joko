@@ -2474,8 +2474,24 @@ async function verifyAndroidDirectDelivery(current: OrchestratorE2eFixture, mana
   await waitFor(() => manager.clients.run.getRun({ runId: run }), value => value.run?.state === RunState.SUCCEEDED,
     "the original background delivery task");
   const receipts = () => store.listMobilePushDeliveries().filter(item => item.sessionId === sessionId && item.registrationId === registered!.id);
-  const received = await waitFor(async () => receipts(), rows => rows.some(row => row.status === "delivered"),
-    "the Android acknowledgment of this task", 40_000);
+  const receive = async () => {
+    const claims = vi.spyOn(store, "claimAndroidNotification");
+    try {
+      await waitFor(async () => receipts().map(row => row.status), statuses => statuses.includes("delivered"),
+        "the Android acknowledgment of this task", 40_000);
+      return receipts();
+    } finally {
+      const deliveries = store.listMobilePushDeliveries().filter(item => item.registrationId === registered!.id);
+      const reads = claims.mock.calls.filter(([id]) => id === registered!.id);
+      claims.mockRestore();
+      console.info(JSON.stringify({ phase: "android-direct-delivery", reads: reads.length,
+        acknowledged: reads.filter(([, receipt]) => !!receipt).length, registrationCurrent: registration()?.id === registered!.id,
+        service: service(await keys()), pending: deliveries.filter(row => row.status === "pending").length,
+        dispatching: deliveries.filter(row => row.status === "dispatching").length,
+        original: receipts().map(({ status, attempts }) => ({ status, attempts })) }));
+    }
+  };
+  const received = await receive();
   expect(received).toMatchObject([{ kind: "done", outcomeCode: "ANDROID_ACKNOWLEDGED", attempts: 1 }]);
   const list = await keys();
   expect(service(list)).toBe(true);

@@ -16,7 +16,8 @@ internal class NotificationConnection(
   val title: String,
   val stop: String,
   private var start: Promise?,
-  val emit: (String) -> Unit
+  val read: () -> Unit,
+  val paused: () -> Unit
 ) {
   @Synchronized fun ready() { start?.resolve(null); start = null }
   @Synchronized fun fail() {
@@ -37,6 +38,7 @@ class NotificationConnectionService : Service() {
       active?.fail()
       active = connection
     }
+    internal fun owns(id: String): Boolean = active?.id == id
     @Synchronized internal fun release(id: String): Boolean {
       val connection = active ?: return false
       if (connection.id != id) return false
@@ -56,7 +58,12 @@ class NotificationConnectionService : Service() {
         pause(connection, false)
         return
       }
-      connection.emit("onTick")
+      try {
+        connection.read()
+      } catch (_: Exception) {
+        pause(connection, false)
+        return
+      }
       handler.postDelayed(this, 10_000L)
     }
   }
@@ -66,7 +73,7 @@ class NotificationConnectionService : Service() {
   private fun pause(connection: NotificationConnection, persist: Boolean) {
     if (!release(connection.id)) return
     if (persist) preferences(this).edit().putString("mode", "off").apply()
-    connection.emit("onPaused")
+    connection.paused()
     stopForeground(STOP_FOREGROUND_REMOVE)
     stopSelf()
   }
@@ -110,7 +117,7 @@ class NotificationConnectionService : Service() {
   override fun onDestroy() {
     handler.removeCallbacks(tick)
     val current = active
-    if (current != null && current.id == session && release(current.id)) current.emit("onPaused")
+    if (current != null && current.id == session && release(current.id)) current.paused()
     super.onDestroy()
   }
 }

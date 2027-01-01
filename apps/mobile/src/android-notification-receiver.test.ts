@@ -7,7 +7,7 @@ const group = { deliveryId: "group-event", title: "New group message", body: "",
   intent: "joko://partner-group/network%3Ahost%3Aroom?server=owner&message=one&sequence=3" };
 
 function fixture(queue: AndroidNotification[]) {
-  let tick = () => {}, pause = () => {}, live = true;
+  let tick = async () => {}, pause = () => {}, live = true;
   const paused = vi.fn(), stop = vi.fn(), dismiss = vi.fn(async (_id: string) => {});
   const show = vi.fn(async (_item: AndroidNotification) => {});
   const permitted = vi.fn(async () => true);
@@ -41,6 +41,33 @@ it("only advances a presented Android notification and retries the original id a
   expect(view.stop).toHaveBeenCalledExactlyOnceWith("session");
   expect(view.paused).toHaveBeenCalledOnce();
   expect(view.read).toHaveBeenCalledTimes(4);
+});
+
+it("keeps a native tick pending through the original in-flight read, presentation and acknowledgment", async () => {
+  const view = fixture([task]);
+  const pending = Promise.withResolvers<AndroidNotification>();
+  view.read.mockImplementationOnce(() => pending.promise);
+  await view.start();
+  await vi.waitFor(() => expect(view.read).toHaveBeenCalledOnce());
+  const finished = vi.fn();
+  const work = view.tick().then(finished);
+  await Promise.resolve();
+  expect(finished).not.toHaveBeenCalled();
+  pending.resolve(task);
+  await work;
+  expect(view.show).toHaveBeenCalledExactlyOnceWith(task);
+  expect(view.read.mock.calls.map(([id]) => id)).toEqual(["", task.deliveryId]);
+  expect(view.permitted).toHaveBeenLastCalledWith("session");
+});
+
+it("does not display or acknowledge an item after the service lost permission during its read", async () => {
+  const view = fixture([task]);
+  view.permitted.mockResolvedValueOnce(true).mockResolvedValue(false);
+  await view.start();
+  await view.tick();
+  expect(view.read).toHaveBeenCalledOnce();
+  expect(view.show).not.toHaveBeenCalled();
+  expect(view.paused).toHaveBeenCalledExactlyOnceWith("stopped");
 });
 
 it.each([Code.Unauthenticated, Code.PermissionDenied])("stops a revoked listener without requesting fresh access on %s", async code => {

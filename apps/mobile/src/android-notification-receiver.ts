@@ -17,9 +17,9 @@ export interface AndroidNotificationInbox {
 export interface AndroidNotificationService {
   settings(): Promise<{ mode: AndroidBackgroundMode; automatic: boolean; fcm: boolean }>;
   setMode(mode: AndroidBackgroundMode): Promise<void>;
-  start(session: string, locale: string, tick: () => void, paused: () => void): Promise<void>;
+  start(session: string, locale: string, tick: () => Promise<void>, paused: () => void): Promise<void>;
   stop(session: string): void;
-  permitted(): Promise<boolean>;
+  permitted(session: string): Promise<boolean>;
   show(notification: AndroidNotification): Promise<void>;
   dismiss(id: string): Promise<void>;
 }
@@ -55,12 +55,11 @@ export class AndroidNotificationReceiver {
     const abort = new AbortController();
     const current = () => !abort.signal.aborted && inbox.current();
     this.#active = { session, abort, current };
-    let reading = false, acknowledged = "";
-    const poll = async () => {
-      if (reading || !current()) return;
-      reading = true;
+    let reading: Promise<void> | undefined, acknowledged = "";
+    const read = async () => {
+      if (!current()) return;
       try {
-        if (!await this.service.permitted()) {
+        if (!await this.service.permitted(session)) {
           if (current()) { this.stop(); paused("stopped"); }
           return;
         }
@@ -72,6 +71,11 @@ export class AndroidNotificationReceiver {
           if (!item) { acknowledged = ""; return; }
           if (!valid(item, inbox.serverId)) return;
           if (item.deliveryId === acknowledged) return;
+          if (!await this.service.permitted(session)) {
+            if (current()) { this.stop(); paused("stopped"); }
+            return;
+          }
+          if (!current()) return;
           await this.service.show(item);
           if (!current()) {
             await this.service.dismiss(item.deliveryId);
@@ -85,10 +89,13 @@ export class AndroidNotificationReceiver {
           paused("revoked");
         }
         // Keep the last confirmed id. No failed presentation advances the queue.
-      } finally { reading = false; }
+      }
     };
+    // A native background task must stay alive until any in-flight read
+    // and its delivery receipt have settled. Never start overlapping reads.
+    const poll = () => reading ??= read().finally(() => { reading = undefined; });
     try {
-      await this.service.start(session, locale, () => { void poll(); }, () => {
+      await this.service.start(session, locale, poll, () => {
         if (abort.signal.aborted) return;
         this.stop();
         paused("stopped");

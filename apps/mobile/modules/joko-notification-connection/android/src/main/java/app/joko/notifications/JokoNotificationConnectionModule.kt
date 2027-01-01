@@ -4,6 +4,9 @@ import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
 import android.os.Build
+import com.facebook.react.bridge.Arguments
+import com.facebook.react.jstasks.HeadlessJsTaskConfig
+import com.facebook.react.jstasks.HeadlessJsTaskContext
 import expo.modules.kotlin.Promise
 import expo.modules.kotlin.modules.Module
 import expo.modules.kotlin.modules.ModuleDefinition
@@ -19,7 +22,11 @@ class JokoNotificationConnectionModule : Module() {
 
   override fun definition() = ModuleDefinition {
     Name("JokoNotificationConnection")
-    Events("onTick", "onPaused")
+    Events("onPaused")
+    Function("permitted") { session: String ->
+      NotificationConnectionService.owns(session) &&
+        context.getSystemService(NotificationManager::class.java)?.areNotificationsEnabled() == true
+    }
 
     AsyncFunction("settings") {
       val app = context
@@ -40,9 +47,18 @@ class JokoNotificationConnectionModule : Module() {
         promise.reject("NOTIFICATIONS_DISABLED", "Notifications are disabled.", null)
         return@AsyncFunction
       }
-      val connection = NotificationConnection(session, title, stop, promise) { event ->
-        sendEvent(event, mapOf("session" to session))
-      }
+      val connection = NotificationConnection(session, title, stop, promise, read = {
+        val react = requireNotNull(appContext.reactContext)
+        check(react.hasActiveReactInstance())
+        // Keep React Native's timers live for the paired read even when the
+        // Activity has paused. Only the ephemeral listener id crosses the bridge.
+        val data = Arguments.createMap().apply { putString("session", session) }
+        HeadlessJsTaskContext.getInstance(react).startTask(
+          HeadlessJsTaskConfig("JokoReadNotification", data, 30_000L, true)
+        )
+      }, paused = {
+        sendEvent("onPaused", mapOf("session" to session))
+      })
       owner = session
       NotificationConnectionService.install(connection)
       try {
