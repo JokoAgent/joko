@@ -204,6 +204,26 @@ packagedIt("suggests a distinct initial portrait and reopens the configured bund
     expect(roomQuery.get("server")).toBe(host.application.serverId);
     expect(page.url()).toBe(originalRoute);
     await groupWindow.close();
+    await conversation.click();
+    const privatePane = page.locator(`[data-session-split-pane="${row.canonicalSessionId}"]`);
+    const editor = privatePane.locator(".composer[aria-busy=false] .composer-rich-editor__content[contenteditable=true]");
+    await editor.fill("Unsent private desktop draft");
+    const privateRoute = page.url();
+    expect(new URL(privateRoute).hash).toBe(`#/tasks/${task}?profile=${encodeURIComponent(profiles[0]!.id)}`);
+    await group.dragTo(privatePane);
+    const split = page.locator("[data-session-split-pane]").filter({
+      has: page.locator(".partner-network-main").getByRole("heading", { name: room!.name, exact: true })
+    });
+    const input = split.locator(".partner-network-main textarea:enabled");
+    await input.waitFor();
+    expect(await input.inputValue()).toBe("");
+    expect(page.url()).toBe(privateRoute);
+    await split.locator(".session-split-pane__header .icon-button").click();
+    await split.waitFor({ state: "detached" });
+    await privatePane.locator(".timeline").waitFor();
+    expect(await editor.innerText()).toContain("Unsent private desktop draft");
+    expect(page.url()).toBe(privateRoute);
+    expect(await page.locator("[data-session-split-pane]").count()).toBe(1);
     expect((await manager.clients.partnerNetwork.getPartnerNetwork({ roomId: room!.id })).snapshot?.messages).toHaveLength(0);
     expect((await manager.clients.partner.getPartner({ partnerId: row.partnerId })).partner!.canonicalSessionId).toBe(row.canonicalSessionId);
     expect(host.providerRequests).toHaveLength(0);
