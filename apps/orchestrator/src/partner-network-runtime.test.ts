@@ -2296,6 +2296,56 @@ describe("Built-in conversation authority and execution", () => {
     await expect(focus()).rejects.toMatchObject({ code: Code.PermissionDenied });
   });
 
+  it("counts group history attention only for followed replies and unacknowledged mentions, without moving either cursor", async () => {
+    const f = await fixture(), { host, foreign, joined, room } = f;
+    await f.network.tick(); await finished(f);
+    const target = { roomId: room.id, joinId: joined.joinId };
+    const read = () => foreign.snapshot(create(contract.GetPartnerNetworkRequestSchema, target), authority());
+    const send = (text: string, threadRootId = "", mentions: string[] = [], mentionAll = false) => host.send(
+      create(contract.SendPartnerNetworkRequestSchema, { roomId: room.id, operationId: crypto.randomUUID(),
+        text, mentions, threadRootId, mentionAll }), host.selfId);
+    const root = send("Review");
+    const follow = (following: boolean) => foreign.manage(create(contract.ManagePartnerNetworkRequestSchema, {
+      ...target, operationId: crypto.randomUUID(), action: "follow-thread", threadRootId: root.id, throughSequence: 0n, following
+    }), authority());
+    const seen = (messageId: string) => foreign.manage(create(contract.ManagePartnerNetworkRequestSchema, {
+      ...target, operationId: crypto.randomUUID(), action: "mark-mentions-read", seenMentions: [{ messageId, revision: 1 }]
+    }), authority());
+    await foreign.manage(create(contract.ManagePartnerNetworkRequestSchema, {
+      ...target, operationId: crypto.randomUUID(), action: "mark-read", throughSequence: root.sequence
+    }), authority());
+    const ordinary = send("Discussion", root.id);
+    const quiet = await read();
+    expect(quiet.threads.find(item => item.rootId === root.id)).toMatchObject({ unreadCount: 1n, following: false });
+    expect(quiet.room!.unread).toBe(false);
+    expect(contract.partnerNetworkAttention(quiet.room!)).toBe(false);
+    const followed = await follow(true);
+    expect(followed.unread).toBe(true);
+    expect(followed.notifications?.alerts.map(row => row.messageId)).toEqual([ordinary.id]);
+    expect((await follow(false)).unread).toBe(false);
+    const named = send("Look here", root.id, [joined.selfId]);
+    const addressed = await read();
+    expect(addressed.room!.notifications).toMatchObject({ mentioned: true, alerts: [{ messageId: named.id }] });
+    expect(addressed.threads.find(item => item.rootId === root.id)?.mentioned).toBe(true);
+    expect((await seen(named.id)).unread).toBe(false);
+    const after = await read();
+    expect(after.room!.notifications).toMatchObject({ mentioned: false, alerts: [] });
+    expect(after.threads.find(item => item.rootId === root.id)).toMatchObject({ readSequence: 0n, unreadCount: 2n, mentioned: false });
+    expect(after.room!.readSequence).toBe(root.sequence);
+    const main = send("Check the main post", "", [joined.selfId]);
+    expect(await seen(main.id)).toMatchObject({ unread: true, notifications: { mentioned: false } });
+    const mentions = await foreign.manage(create(contract.ManagePartnerNetworkRequestSchema, {
+      ...target, operationId: crypto.randomUUID(), action: "notifications", notificationPreference: { mode: "mentions", expectedRevision: 0n }
+    }), authority());
+    expect(contract.partnerNetworkAttention(mentions)).toBe(false);
+    expect(mentions.notifications?.alerts).toEqual([]);
+    const broadcast = send("All members", root.id, [], true);
+    const current = await read();
+    expect(current.room!.notifications).toMatchObject({ mentioned: true, alerts: [{ messageId: broadcast.id }] });
+    expect(current.personalMentions?.unreadCount).toBe(0);
+    expect(contract.partnerNetworkAttention(current.room!)).toBe(true);
+  }, 30_000);
+
   it("keeps group history notification preferences personal, preserving unread, read positions and other members on replay", async () => {
     const f = await fixture(), { owner, foreign, joined, host, room } = f;
     await f.network.tick(); await finished(f);

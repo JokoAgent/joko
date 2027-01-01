@@ -905,18 +905,22 @@ export class PartnerNetworkStore {
     const mode = actor.notifications?.mode ?? "all";
     const alerts: { messageId: string; threadRootId: string; sequence: number; messageRevision: number }[] = [];
     let unread = false, mentioned = false;
+    if (room.state !== "active") return { unread, mentioned, alerts };
+    const personal = this.personalMentions(roomId, actorId);
     for (const message of this.messages(roomId).reverse()) {
       if (message.deleted || message.authorId === actorId || message.kind === "member-joined" || message.sequence <= actor.joinedAfter) continue;
       const root = message.threadRootId;
       let reader = readers.get(root);
       if (!reader) { reader = this.#reader(roomId, actor, root); readers.set(root, reader); }
       if (message.sequence <= reader.readSequence) continue;
+      // A broadcast has no personal receipt. Acknowledging a named mention
+      // clears its attention without advancing either conversation cursor.
+      const addressed = message.mentions.includes(actorId) && personal.get(message.id) !== false;
+      if (root && !reader.following && !addressed) continue;
       unread = true;
-      const addressed = message.mentions.includes(actorId);
       mentioned ||= addressed;
-      if (room.state !== "active" || actor.removedFromList || mode === "none" || alerts.length >= 100
-        || !addressed && (mode === "mentions" || root && !reader.following)
-        || message.kind === "capability-notice") continue;
+      if (actor.removedFromList || mode === "none" || alerts.length >= 100
+        || mode === "mentions" && !addressed || message.kind === "capability-notice") continue;
       if (message.assistantReplyTo && this.message(room.id, message.assistantReplyTo).authorId !== actorId) continue;
       alerts.push({ messageId: message.id, threadRootId: root, sequence: message.sequence, messageRevision: message.revision });
     }

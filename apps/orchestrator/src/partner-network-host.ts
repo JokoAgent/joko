@@ -249,19 +249,20 @@ export class PartnerNetworkHost {
       readingAfterSequence: after === undefined ? undefined : BigInt(after),
       nextAfterSequence,
       canContinue: this.storage.canContinue(room.id, request.threadRootId),
-      readerStateSupported: true, threadReadSequence: BigInt(reader.readSequence), threadFollowing: reader.following, threads: this.#threads(room.id, actorId),
+      readerStateSupported: true, threadReadSequence: BigInt(reader.readSequence), threadFollowing: reader.following, threads: this.#threads(room.id, actorId, available, personal),
       executions: this.storage.executions(room.id).filter(job => ["queued", "running", "failed", "unknown"].includes(job.status) && networkReplyThread(this.storage.message(room.id, job.sourceMessageId)) === request.threadRootId).slice(-100).map(networkExecution),
       plans: request.threadRootId ? [] : this.storage.plans.list(room.id).filter(plan => page.some(message => message.planId === plan.id) || ["proposed", "running", "waiting"].includes(plan.status)).map(networkPlan) });
   }
-  #threads(roomId: string, actorId: string): contract.PartnerNetworkThread[] {
-    const messages = this.storage.messages(roomId), newest = messages.slice(-100);
+  #threads(roomId: string, actorId: string, messages: readonly NetworkMessage[], personal?: ReadonlyMap<string, boolean>): contract.PartnerNetworkThread[] {
+    const newest = messages.slice(-100);
     return messages.filter(root => !root.threadRootId).flatMap(root => {
       const replies = messages.filter(message => message.threadRootId === root.id && !message.deleted && message.kind !== "member-joined"), last = replies.at(-1);
       if (!last) return [];
       const reader = this.storage.reader(roomId, actorId, root.id), unread = newest.filter(message => message.threadRootId === root.id && !message.deleted && message.kind !== "member-joined" && message.authorId !== actorId && message.sequence > reader.readSequence);
       return [create(contract.PartnerNetworkThreadSchema, { rootId: root.id, rootText: root.deleted ? "" : root.topicTitle || contract.groupOwnWords(root.text).slice(0, 160) || root.attachments.map(file => file.name).join(", ").slice(0, 160),
         replyCount: BigInt(replies.length), readSequence: BigInt(reader.readSequence), unreadCount: BigInt(unread.length), latestUnreadSequence: BigInt(unread.at(-1)?.sequence ?? 0),
-        mentioned: unread.some(message => message.mentions.includes(actorId)), following: reader.following, authorName: last.authorName,
+        mentioned: unread.some(message => message.mentions.includes(actorId) && personal?.get(message.id) !== false),
+        following: reader.following, authorName: last.authorName,
         text: contract.groupOwnWords(last.text).slice(0, 160) || last.attachments.map(file => file.name).join(", ").slice(0, 160), updatedAtMs: BigInt(last.createdAt) })];
     }).sort((a, b) => Number(b.unreadCount > 0n) - Number(a.unreadCount > 0n) || Number(b.updatedAtMs - a.updatedAtMs)).slice(0, 50);
   }
