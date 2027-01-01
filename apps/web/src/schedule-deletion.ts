@@ -1,4 +1,5 @@
 import type {
+  AppSnapshot,
   ScheduleDeletionResultView,
   ScheduleGeneratedSessionDispositionView,
   ScheduleHistoryPageView,
@@ -17,6 +18,63 @@ export interface ScheduleDeletionAccess {
 }
 
 export type ScheduleDeletionResult = ScheduleDeletionResultView;
+
+export interface ScheduleDeletionReview {
+  preview(): Promise<ScheduleDeletionPreview>;
+  remove(disposition: GeneratedSessionDisposition): Promise<ScheduleDeletionResult>;
+}
+
+/** Keep one deletion dialog on its original connection, schedule and generated tasks. */
+export function beginScheduleDeletionReview(
+  schedule: ScheduleView,
+  access: ScheduleDeletionAccess,
+  current: () => AppSnapshot | undefined,
+  prepare: SessionRemovalPreparer
+): ScheduleDeletionReview {
+  const generation = current()?.generation;
+  const taskGenerations = new Map<string, bigint>();
+  const read = () => {
+    const snapshot = current();
+    const live = snapshot?.schedules.find(item => item.id === schedule.id);
+    if (!snapshot || snapshot.generation !== generation || !live || live.revision !== schedule.revision
+      || live.targetId !== schedule.targetId || live.backendId !== schedule.backendId || live.source !== schedule.source) {
+      throw new Error("The original schedule or computer changed. Review it again.");
+    }
+    const sessions = snapshot.sessions.filter(task => task.automationOrigin?.scheduleId === schedule.id);
+    for (const task of sessions) {
+      const expected = taskGenerations.get(task.id);
+      if (expected !== undefined && expected !== task.generation) throw new Error("The generated task changed. Review the schedule again.");
+      taskGenerations.set(task.id, task.generation);
+    }
+    const identities = sessions.map(task => JSON.stringify([task.id, !!task.activeCollaborationLead]));
+    return { sessions, key: JSON.stringify(identities.sort()) };
+  };
+  let reviewed: string | undefined;
+  let request = 0;
+  return {
+    async preview() {
+      const sequence = ++request;
+      reviewed = undefined;
+      const before = read();
+      const check = () => {
+        if (sequence !== request || read().key !== before.key) throw new Error("The generated tasks changed. Review them again.");
+      };
+      const result = await prepareScheduleDeletion(access, schedule, before.sessions, sessions => {
+        check();
+        return prepare(sessions);
+      });
+      check();
+      reviewed = before.key;
+      return result;
+    },
+    async remove(disposition) {
+      const latest = read();
+      if (latest.key !== reviewed) throw new Error("The generated tasks changed. Review them again.");
+      reviewed = undefined;
+      return deleteScheduleWithGeneratedSessions(access, schedule, disposition, latest.sessions);
+    }
+  };
+}
 
 export interface ScheduleDeletionPreview {
   readonly generatedSessionIds: readonly string[];

@@ -200,7 +200,7 @@ describe("multi-device scheduler logic", () => {
 });
 
 describe("MultiDeviceSchedulesPage & deep links", () => {
-  it("renders all-devices view with offline read-only banner, search, sparkbar, skipped folding, and partial mark-all-read warning", async () => {
+  it("renders all-devices view with offline controls, run history, partial mark-all-read and refreshed remote deletion warnings", async () => {
     window.localStorage.setItem(SCHEDULE_SCOPE_KEY, SCHEDULE_SCOPE_ALL);
     const localSched = schedule("s-local", "Local Digest", {
       unreadRunCount: 1,
@@ -216,6 +216,14 @@ describe("MultiDeviceSchedulesPage & deep links", () => {
         overlapPolicy: "queue", misfirePolicy: "runOnce", unreadRunCount: 0
       }]
     };
+    let merging = false;
+    const remoteReview = {
+      preview: vi.fn(async () => ({ generatedSessionIds: ["original"], inflightCount: 0,
+        worktreeRemoval: { clean: 0, dirty: 1, gitOperationCount: merging ? 1 : 0, unknown: 0 } })),
+      remove: vi.fn(async () => ({ scheduleId: remoteSched.id, disposition: "delete", generatedSessionIds: ["original"],
+        completedSessionIds: ["original"], failures: [], inflightCount: 0 }))
+    };
+    const prepareLocal = vi.fn(async () => ({ clean: 0, dirty: 0, unknown: 0 }));
     const markAllLocal = vi.fn(async () => 1);
     const markAllRemote = vi.fn(async () => { throw new Error("remote failed"); });
     const refreshMachines = vi.fn(async () => undefined);
@@ -264,7 +272,7 @@ describe("MultiDeviceSchedulesPage & deep links", () => {
         runSchedule: vi.fn(async () => undefined),
         setScheduleEnabled: vi.fn(async () => undefined),
         saveSchedule: vi.fn(async () => undefined),
-        deleteSchedule: vi.fn(async () => ({ scheduleId: "", disposition: "keep" as const, generatedSessionIds: [], completedSessionIds: [], failures: [], inflightCount: 0 })),
+        beginRemoteDeletion: vi.fn(() => remoteReview),
         markScheduleRunRead: vi.fn(async () => undefined),
         markScheduleRunsRead: vi.fn(async () => 0),
         markAllScheduleRunsRead: markAllRemote,
@@ -301,7 +309,7 @@ describe("MultiDeviceSchedulesPage & deep links", () => {
         t={t}
         runAction={(_key, action) => { pendingActions.push(Promise.resolve(action())); }}
         onOpenNavigation={vi.fn()}
-        prepareSessionRemoval={async () => ({ clean: 0, dirty: 0, unknown: 0 })}
+        prepareSessionRemoval={prepareLocal}
       />
     ));
 
@@ -330,6 +338,27 @@ describe("MultiDeviceSchedulesPage & deep links", () => {
     expect(markAllLocal).toHaveBeenCalledTimes(1);
     expect(markAllRemote).toHaveBeenCalledWith("remote-a");
     expect(container.querySelector(".schedule-project-notice.is-warning")?.textContent).toContain("scheduler.markAllDevicesReadPartial");
+
+    const row = container.querySelector<HTMLElement>("#schedule-row-remote-a-s-remote")!;
+    await act(async () => row.querySelector("summary")!.click());
+    await act(async () => [...row.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')]
+      .find(button => button.textContent === "common.delete")!.click());
+    expect(controller.multiDeviceSchedules!.beginRemoteDeletion).toHaveBeenCalledExactlyOnceWith(
+      controller.state.remoteMachineSnapshots![remoteOnline.id], remoteSched);
+    const dialog = container.querySelector<HTMLElement>('[role="alertdialog"]')!;
+    await act(async () => [...dialog.querySelectorAll<HTMLButtonElement>('[role="radio"]')]
+      .find(button => button.textContent?.includes("scheduler.deleteOptionDelete"))!.click());
+    expect(dialog.textContent).toContain("session.deleteDirtyWorktreeWarning");
+    const confirm = () => act(async () => [...dialog.querySelectorAll<HTMLButtonElement>("button")]
+      .find(button => button.textContent === "scheduler.deleteConfirmWithTasks")!.click());
+    merging = true;
+    await confirm();
+    expect(dialog.textContent).toContain("session.deleteGitOperationWarning");
+    expect(remoteReview.remove).not.toHaveBeenCalled();
+    await confirm();
+    expect(remoteReview.remove).toHaveBeenCalledExactlyOnceWith("delete");
+    expect(remoteReview.preview).toHaveBeenCalledTimes(3);
+    expect(prepareLocal).not.toHaveBeenCalled();
 
     // Selecting offline cached schedule shows read-only banner, disables Run/Edit, keeps Duplicate enabled.
     const offlineRowButton = container.querySelector<HTMLButtonElement>("#schedule-row-remote-b-s-offline .schedule-master__row-main")!;

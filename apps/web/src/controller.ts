@@ -127,9 +127,8 @@ import type {
   PendingHistoryRewind,
   PendingMessageEdit,
   PendingMessageFork,
-  ScheduleDeletionResultView,
   ScheduleDraft,
-  ScheduleGeneratedSessionDispositionView,
+  ScheduleView,
   ScheduleHistoryPageView,
   SchedulerRuntimeView,
   SessionMessageSearchCollectionOptions,
@@ -140,6 +139,8 @@ import type {
   TimelineHistoryCursorView,
   WorktreeSourceView
 } from "./model.js";
+import { beginScheduleDeletionReview, type ScheduleDeletionReview } from "./schedule-deletion.js";
+import { summarizeWorktreeRemovalPreflights, withActiveLeadWarnings } from "./worktree-removal-preflight.js";
 import { readHostSystemLocale, resolveLocalePreference } from "./system-locale.js";
 import { appendTextToComposerDocument, composerDocumentKeepingQuotes } from "./composer-quote-document.js";
 import { restoreRejectedComposerDraft } from "./composer-draft-recovery.js";
@@ -332,7 +333,7 @@ export interface MultiDeviceScheduleApi {
   runSchedule(profileId: string, scheduleId: string, operationId?: string): Promise<void>;
   setScheduleEnabled(profileId: string, scheduleId: string, enabled: boolean): Promise<void>;
   saveSchedule(profileId: string, scheduleId: string | undefined, draft: ScheduleDraft): Promise<void>;
-  deleteSchedule(profileId: string, scheduleId: string, disposition: ScheduleGeneratedSessionDispositionView): Promise<ScheduleDeletionResultView>;
+  beginRemoteDeletion(original: RemoteMachineLiveSnapshot, schedule: ScheduleView): ScheduleDeletionReview;
   markScheduleRunRead(profileId: string, scheduleId: string, triggerId: string, intent?: "viewed" | "explicit"): Promise<void>;
   markScheduleRunsRead(profileId: string, scheduleId: string): Promise<number>;
   markAllScheduleRunsRead(profileId: string): Promise<number>;
@@ -5794,7 +5795,22 @@ export function useAppController(pane?: RemotePartnerPaneInput): AppController {
       runSchedule: async (profileId, scheduleId, operationId) => resolveGateway(profileId).runSchedule(scheduleId, operationId),
       setScheduleEnabled: async (profileId, scheduleId, enabled) => resolveGateway(profileId).setScheduleEnabled(scheduleId, enabled),
       saveSchedule: async (profileId, scheduleId, draft) => resolveGateway(profileId).saveSchedule(scheduleId, draft),
-      deleteSchedule: async (profileId, scheduleId, disposition) => resolveGateway(profileId).deleteSchedule(scheduleId, disposition),
+      beginRemoteDeletion: (original, schedule) => {
+        const { profile, binding, remoteGateway, liveEpoch, isCurrent } = requireRemoteMachineGateway(original.profile.id);
+        if (remoteMachineProfileKey(profile) !== remoteMachineProfileKey(original.profile)
+          || profile.deviceId !== original.profile.deviceId || liveEpoch !== original.epoch
+          || !original.snapshot.schedules.includes(schedule) || binding.snapshot?.generation !== original.snapshot.generation) {
+          throw new Error("The original schedule connection changed. Review it again.");
+        }
+        const current = () => isCurrent() ? binding.snapshot : undefined;
+        const owner = JSON.stringify([profile.id, profile.serverId, liveEpoch]);
+        return beginScheduleDeletionReview(schedule, remoteGateway, current, async sessions => {
+          const preview = await summarizeWorktreeRemovalPreflights(owner, sessions.map(task => task.id),
+            id => remoteGateway.getSessionWorktreeRemovalPreview(id));
+          const latest = current();
+          return latest && withActiveLeadWarnings(preview, sessions, latest.sessions);
+        });
+      },
       markScheduleRunRead: async (profileId, scheduleId, triggerId, intent) => resolveGateway(profileId).markScheduleRunRead(scheduleId, triggerId, intent),
       markScheduleRunsRead: async (profileId, scheduleId) => resolveGateway(profileId).markScheduleRunsRead(scheduleId),
       markAllScheduleRunsRead: async (profileId) => resolveGateway(profileId).markAllScheduleRunsRead(),
@@ -5827,7 +5843,7 @@ export function useAppController(pane?: RemotePartnerPaneInput): AppController {
         await refreshMachines();
       }
     };
-  }, [machineCacheRevoked, refreshMachines, taskGateway]);
+  }, [machineCacheRevoked, refreshMachines, requireRemoteMachineGateway, taskGateway]);
 
   const transferChecks = useCallback((selection: PartnerTransferSelection, signal: AbortSignal) => {
     const check = () => {

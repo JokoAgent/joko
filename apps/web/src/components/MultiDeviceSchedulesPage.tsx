@@ -4,7 +4,8 @@ import { CalendarClock, Check, CheckCircle2, ChevronDown, ChevronRight, CirclePl
 import type { AppController } from "../controller.js";
 import type { SchedulerRuntimeView, ScheduleDraft, ScheduleView } from "../model.js";
 import { CLIENT_LAYOUT_RESET_EVENT } from "../client-layout-reset.js";
-import { deleteScheduleWithGeneratedSessions, prepareScheduleDeletion, type GeneratedSessionDisposition, type ScheduleDeletionPreview, type SessionRemovalPreparer } from "../schedule-deletion.js";
+import { remoteMachineProfileKey } from "../machine-federation.js";
+import { beginScheduleDeletionReview, type ScheduleDeletionReview, type GeneratedSessionDisposition, type ScheduleDeletionPreview, type SessionRemovalPreparer } from "../schedule-deletion.js";
 import { createScheduleRunNowDispatchTracker } from "../schedule-run-now-dispatch.js";
 import { clampScheduleListWidth, countActiveSchedules, filterSchedules, groupSchedulesByProject, normalizeScheduleStatusFilter, scheduleDisplayStatus, scheduleRuntimeStatus, type ScheduleStatusFilter } from "./scheduler-list.js";
 import {
@@ -79,7 +80,7 @@ export function MultiDeviceSchedulesPage({ controller, buckets, locale, t, runAc
   const [pendingRunNowKeys, setPendingRunNowKeys] = useState<ReadonlySet<string>>(() => new Set());
   const [runNowTracker] = useState(() => createScheduleRunNowDispatchTracker(setPendingRunNowKeys));
   const [editorState, setEditorState] = useState<EditorModalState>();
-  const [deleteState, setDeleteState] = useState<DeleteModalState>();
+  const [deleteState, setDeleteState] = useState<DeleteModalState & { readonly review: ScheduleDeletionReview }>();
   const [deleteDisposition, setDeleteDisposition] = useState<GeneratedSessionDisposition>("keep");
   const [deletePreview, setDeletePreview] = useState<ScheduleDeletionPreview>();
   const [deletePreviewError, setDeletePreviewError] = useState<string>();
@@ -368,61 +369,67 @@ export function MultiDeviceSchedulesPage({ controller, buckets, locale, t, runAc
     });
   }, [onlineBuckets, t]);
 
-  const scopedDeleteController = useCallback((bucket: DeviceScheduleBucket): Pick<AppController, "deleteSchedule" | "listScheduleRunHistory" | "getSchedulerRuntime"> => {
-    if (bucket.isActive) return controller;
-    const api = controller.multiDeviceSchedules!;
-    return {
-      listScheduleRunHistory: (scheduleId, pageToken, pageSize) => api.listScheduleRunHistory(bucket.profile.id, scheduleId, pageToken, pageSize),
-      getSchedulerRuntime: (signal) => api.getSchedulerRuntime(bucket.profile.id, signal),
-      deleteSchedule: (scheduleId, disposition) => api.deleteSchedule(bucket.profile.id, scheduleId, disposition)
-    };
-  }, [controller]);
-
-  const loadDeletePreview = useCallback((bucket: DeviceScheduleBucket, schedule: ScheduleView): void => {
+  useLayoutEffect(() => () => { deletePreviewSeqRef.current += 1; }, []);
+  const loadDeletePreview = useCallback((review: ScheduleDeletionReview): void => {
     const requestId = ++deletePreviewSeqRef.current;
     setDeletePreview(undefined);
     setDeletePreviewError(undefined);
-    void prepareScheduleDeletion(
-      scopedDeleteController(bucket),
-      schedule,
-      bucket.sessions,
-      bucket.isActive ? prepareSessionRemoval : async () => ({ clean: 0, dirty: 0, unknown: 0 })
-    ).then((preview) => {
+    void review.preview().then((preview) => {
       if (deletePreviewSeqRef.current === requestId) setDeletePreview(preview);
     }).catch((error: unknown) => {
       if (deletePreviewSeqRef.current === requestId) {
         setDeletePreviewError(error instanceof Error ? error.message : t("scheduler.deletePreviewFailed"));
       }
     });
-  }, [prepareSessionRemoval, scopedDeleteController, t]);
+  }, [t]);
 
   const requestDeletion = useCallback((bucket: DeviceScheduleBucket, schedule: ScheduleView): void => {
     if (bucket.status !== "online") return;
+    const { state } = controller;
+    let review: ScheduleDeletionReview;
+    if (bucket.isActive) {
+      const current = () => {
+        const live = controllerRef.current.state;
+        return live.connectionState === "connected" && live.connectionGeneration === state.connectionGeneration
+          && live.activeProfile && remoteMachineProfileKey(live.activeProfile) === remoteMachineProfileKey(bucket.profile)
+          && live.activeProfile.deviceId === bucket.profile.deviceId ? live.snapshot : undefined;
+      };
+      review = beginScheduleDeletionReview(schedule, controller, current, prepareSessionRemoval);
+    } else {
+      const source = state.remoteMachineSnapshots?.[bucket.profile.id];
+      if (!source || !controller.multiDeviceSchedules || remoteMachineProfileKey(source.profile) !== remoteMachineProfileKey(bucket.profile)
+        || source.profile.deviceId !== bucket.profile.deviceId) {
+        showNotice(t("scheduler.deletePreviewFailed"), "warning");
+        return;
+      }
+      try {
+        review = controller.multiDeviceSchedules.beginRemoteDeletion(source, schedule);
+      } catch (error) {
+        showNotice(error instanceof Error ? error.message : t("scheduler.deletePreviewFailed"), "warning");
+        return;
+      }
+    }
     setDeleteDisposition("keep");
     setDeleteOperationError(undefined);
-    setDeleteState({ bucket, schedule });
-    loadDeletePreview(bucket, schedule);
-  }, [loadDeletePreview]);
+    setDeleteState({ bucket, schedule, review });
+    loadDeletePreview(review);
+  }, [controller, loadDeletePreview, prepareSessionRemoval, showNotice, t]);
 
   const confirmDeletion = useCallback(async (): Promise<void> => {
     if (deleteState === undefined || deletePending || deletePreview === undefined) return;
-    const { bucket, schedule } = deleteState;
+    const { bucket, review } = deleteState;
+    const requestId = ++deletePreviewSeqRef.current;
     setDeletePending(true);
     setDeleteOperationError(undefined);
     try {
-      if (deleteDisposition !== "keep") {
-        const refreshed = await prepareScheduleDeletion(
-          scopedDeleteController(bucket),
-          schedule,
-          bucket.sessions,
-          bucket.isActive ? prepareSessionRemoval : async () => ({ clean: 0, dirty: 0, unknown: 0 })
-        );
-        if (!sameScheduleDeletionPreview(deletePreview, refreshed)) {
-          setDeletePreview(refreshed);
-          return;
-        }
+      const refreshed = await review.preview();
+      if (requestId !== deletePreviewSeqRef.current) return;
+      if (deleteDisposition !== "keep" && !sameScheduleDeletionPreview(deletePreview, refreshed)) {
+        setDeletePreview(refreshed);
+        return;
       }
-      const result = await deleteScheduleWithGeneratedSessions(scopedDeleteController(bucket), schedule, deleteDisposition, bucket.sessions);
+      const result = await review.remove(deleteDisposition);
+      if (requestId !== deletePreviewSeqRef.current) return;
       deletePreviewSeqRef.current += 1;
       setDeleteState(undefined);
       await refreshProfile(bucket.profile.id);
@@ -439,7 +446,7 @@ export function MultiDeviceSchedulesPage({ controller, buckets, locale, t, runAc
     } finally {
       setDeletePending(false);
     }
-  }, [deleteDisposition, deletePending, deletePreview, deleteState, prepareSessionRemoval, refreshProfile, scopedDeleteController, showNotice, t]);
+  }, [deleteDisposition, deletePending, deletePreview, deleteState, refreshProfile, showNotice, t]);
 
   const markAllDevicesRead = useCallback((): void => {
     runAction("schedule-history-mark-all-devices-read", async () => {
@@ -786,7 +793,7 @@ export function MultiDeviceSchedulesPage({ controller, buckets, locale, t, runAc
         pending={deletePending}
         t={t}
         onDispositionChange={setDeleteDisposition}
-        onRetryPreview={() => { if (deleteState !== undefined) loadDeletePreview(deleteState.bucket, deleteState.schedule); }}
+        onRetryPreview={() => { if (deleteState !== undefined) loadDeletePreview(deleteState.review); }}
         onClose={() => { if (!deletePending) { deletePreviewSeqRef.current += 1; setDeleteState(undefined); } }}
         onConfirm={() => void confirmDeletion()}
       />
