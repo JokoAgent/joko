@@ -1275,7 +1275,7 @@ export function toProtoQueueItem(
     dispatchOutcome,
     recoverableFailedInput: routing.recoverableFailedInput ?? false,
     taskMessageOrigin: routing.source === "system" && routing.parentRunId === undefined && !routing.sharedTaskAuthor && routing.taskMessageOrigin
-      ? message<contract.TaskMessageOrigin>("joko.v1.TaskMessageOrigin", fromProtoTaskMessageOrigin(routing.taskMessageOrigin)) : undefined,
+      ? toProtoTaskMessageOrigin(routing.taskMessageOrigin) : undefined,
     sharedTaskAuthor: routing.sharedTaskAuthor === undefined ? undefined : toProtoSharedTaskAuthor(routing.sharedTaskAuthor)
   });
 }
@@ -3389,7 +3389,7 @@ function toProtoEventPayload(event: PersistedEvent, context: EventMappingContext
           collaborationReportOrigin: payload.collaborationReportOrigin === undefined ? undefined
             : message<contract.CollaborationReportOrigin>("joko.v1.CollaborationReportOrigin", fromProtoCollaborationReportOrigin(payload.collaborationReportOrigin)),
           taskMessageOrigin: payload.taskMessageOrigin === undefined ? undefined
-            : message<contract.TaskMessageOrigin>("joko.v1.TaskMessageOrigin", fromProtoTaskMessageOrigin(payload.taskMessageOrigin)),
+            : toProtoTaskMessageOrigin(payload.taskMessageOrigin),
           objectiveContinuation: payload.objectiveContinuation === undefined
             ? undefined
             : message<contract.ObjectiveContinuation>("joko.v1.ObjectiveContinuation", {
@@ -4985,6 +4985,13 @@ function safeNumber(value: bigint, fieldPath: string): number {
     throw new ProtoMappingError("out_of_range", fieldPath, `${fieldPath} is outside the supported integer range.`);
   }
   return Number(value);
+}
+
+function toProtoTaskMessageOrigin(value: unknown): contract.TaskMessageOrigin {
+  const { groupReply, ...source } = fromProtoTaskMessageOrigin(value);
+  return message<contract.TaskMessageOrigin>("joko.v1.TaskMessageOrigin", {
+    ...source, ...(groupReply && { groupReply: message<contract.TaskGroupReplyOrigin>("joko.v1.TaskGroupReplyOrigin", groupReply) })
+  });
 }
 
 function fromProtoTaskMessageOrigin(value: unknown): NonNullable<Extract<EventPayload, { type: "message_complete" }>["taskMessageOrigin"]> {

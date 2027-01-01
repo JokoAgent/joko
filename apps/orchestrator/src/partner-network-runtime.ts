@@ -75,12 +75,14 @@ export class PartnerNetworkRuntime {
   readonly #sessions = new Map<string, Work>();
   readonly #laneWorks = new Map<string, Work>();
   readonly #flights = new Set<Promise<unknown>>();
+  #following?: Promise<void>;
   readonly #lifetime = new AbortController();
   #timer: ReturnType<typeof setTimeout> | undefined;
   #ticking = false;
   #tickFlight: Promise<void> | undefined;
   constructor(readonly options: { readonly host: PartnerNetworkHost; readonly home: PartnerNetworkHome;
     readonly profiles: PartnerStore; readonly store: OperationalStore; readonly laneStore: PartnerGroupStore;
+    readonly taskConversations?: Pick<import("./task-group-conversations.js").TaskGroupConversations, "refresh">;
     readonly lanes: PartnerGroupSessionRuntime; readonly routes: ModelRouteCatalog; readonly adapters: () => readonly BackendAdapter[];
     readonly memory?: Pick<MakerMemoryController, "groupGuestMemorySnapshot">;
     readonly firstLinkedProject?: (partnerId: string) => string | undefined;
@@ -247,6 +249,15 @@ export class PartnerNetworkRuntime {
     try {
       await this.#drainCompletions();
       const rooms = [...this.options.host.list(), ...await this.options.home.refresh({ signal: this.#lifetime.signal, assertCurrent: () => this.#lifetime.signal.throwIfAborted() })];
+      if (this.options.taskConversations && !this.#following) {
+        const flight = this.options.taskConversations.refresh(rooms, this.#lifetime.signal).finally(() => {
+          this.#following = undefined;
+          this.#flights.delete(flight);
+        });
+        this.#following = flight;
+        this.#flights.add(flight);
+        void flight.catch(() => {});
+      }
       for (const room of rooms) {
         this.#lifetime.signal.throwIfAborted();
         if (room.state !== "active" || room.availability !== "available") continue;

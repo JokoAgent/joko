@@ -461,7 +461,7 @@ export function QueueStrip({ sessionId, partnerOwnerKey, items, control, support
         const zh = controller.state.effectiveLocale === "zh-CN";
         const sender = !guest && item.source === "backend" && !item.sharedTaskAuthor ? item.taskMessageSource : undefined;
         const senderLabel = sender && taskMessageSourceLabel(sender, controller.state.effectiveLocale === "zh-CN");
-        const letter = partnerOwnerKey && senderLabel && !sender?.groupReplyUnavailable && item.state === "accepted" && editingId !== item.id;
+        const letter = partnerOwnerKey && senderLabel && !sender?.groupReply && !sender?.groupReplyUnavailable && item.state === "accepted" && editingId !== item.id;
         const failed = item.state === "failed";
         const canDiscard = failed && item.recoverableFailedInput === true && !guest;
         const retryRunId = guest || !failed ? undefined : item.retryRunId;

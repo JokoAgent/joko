@@ -164,6 +164,10 @@ export interface TaskMessageOrigin {
   readonly senderDeviceId?: string;
   readonly replyUnavailable?: boolean;
   readonly groupReplyUnavailable?: true;
+  readonly groupReply?: {
+    readonly hostServerId: string; readonly roomId: string; readonly joinId: string; readonly groupName: string;
+    readonly speakerId: string; readonly speakerName: string; readonly messageId: string; readonly threadRootId: string;
+  };
   readonly dispatchReceipt?: "received" | "done" | "failed" | "blocked";
 }
 

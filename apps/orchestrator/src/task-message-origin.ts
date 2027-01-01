@@ -16,7 +16,8 @@ export function taskServiceInputOrigin(store: OperationalStore, sessionId: strin
   const body = operation.body as Record<string, unknown>;
   if (body["source"] !== "system" || body["sessionId"] !== sessionId) return undefined;
   const origin = readTaskMessageOrigin(body["taskMessageOrigin"]);
-  if (origin && (origin.senderDeviceId ? body["originSessionId"] !== undefined || !/^peer-message-[a-f0-9]{64}$/u.test(operationId)
+  if (origin && (origin.groupReply ? body["originSessionId"] !== undefined || !/^group-reply-[a-f0-9]{64}$/u.test(operationId)
+    : origin.senderDeviceId ? body["originSessionId"] !== undefined || !/^peer-message-[a-f0-9]{64}$/u.test(operationId)
     : origin.senderSessionId !== body["originSessionId"])) throw new StoreError("The task message source changed.");
   return origin;
 }

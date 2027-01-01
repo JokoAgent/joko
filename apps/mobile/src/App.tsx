@@ -8985,7 +8985,7 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
         const taskSource = state.taskSource?.kind !== "joined" && !item.collaboration && !item.partnerPrivateOrigin
           && !item.automationOrigin && !item.internalInput ? item.taskMessageOrigin : undefined;
         const pairedSource = taskSource?.senderDeviceId ? readTaskMessageSource(taskSource) : undefined;
-        const receipt = taskSource?.dispatchReceipt ? readTaskMessageSource(taskSource) : undefined;
+        const receipt = taskSource?.dispatchReceipt || taskSource?.groupReply ? readTaskMessageSource(taskSource) : undefined;
         const sourceName = taskSource?.senderPartnerName?.trim() || taskSource?.senderSessionTitle?.trim();
         const sourceLabel = receipt ? taskMessageSourceLabel(receipt, locale === "zh-CN")
           : taskSource && (sourceName ? mobileMessage(locale, taskSource.senderPartnerName?.trim()
@@ -9005,10 +9005,10 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
           openMessageImageGallery(signal => client.openMarkdownDiagramGallery({ messageId: item.id, eventId: item.eventId,
             attachmentOwnerKey: diagramAttachmentOwner, sourceLabel: mobileMessage(locale, "markdown.diagram") }, image, signal));
         };
-        const letterLabel = partnerIdentity.partner && item.kind === "user" && taskSource && !pairedSource?.groupReplyUnavailable
+        const letterLabel = partnerIdentity.partner && item.kind === "user" && taskSource && !taskSource.groupReply && !pairedSource?.groupReplyUnavailable
           ? (pairedSource ? pairedTaskMessageLabel(pairedSource, locale === "zh-CN") : sourceLabel) : undefined;
         const openLabel = letterLabel ? mobileMessage(locale, "partnerOutputs.openSource") : sourceLabel;
-        const localSender = taskSource && !taskSource.senderDeviceId && taskSource.senderSessionId !== state.selectedId
+        const localSender = taskSource && !taskSource.groupReply && !taskSource.senderDeviceId && taskSource.senderSessionId !== state.selectedId
           && state.owner?.sessions.find(candidate => candidate.sessionId === taskSource.senderSessionId);
         const sourceLink = localSender && openLabel ? <Pressable accessibilityRole="button" accessibilityLabel={openLabel}
           disabled={state.status !== "connected" || state.busy || attachmentBusy || voice.busy || navigationBusy}
@@ -9654,7 +9654,7 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
         const sender = state.taskSource?.kind !== "joined" && item.sourceKind === QueueSourceKind.BACKEND && !item.sharedTaskAuthor
           ? readTaskMessageSource(item.taskMessageOrigin) : undefined;
         const senderLabel = sender && taskMessageSourceLabel(sender, locale === "zh-CN");
-        const letterOwner = partnerIdentity.partner && !editing && !sender?.groupReplyUnavailable ? partnerConversationTransport?.ownerKey : undefined;
+        const letterOwner = partnerIdentity.partner && !editing && !sender?.groupReplyUnavailable && !sender?.groupReply ? partnerConversationTransport?.ownerKey : undefined;
         return <View key={item.queueItemId} style={[styles.queueCard, { backgroundColor: colors.surface, borderColor: editing ? colors.accent : colors.border }]}>
           <Text style={[styles.caption, { color: colors.muted }]}>{mobileMessage(locale, "task.queued")} {index + 1} · {item.held
             ? locale === "zh-CN" ? "已暂挂" : "Held" : queueState(item.state, locale)}{item.editLocked && !editing ? mobileMessage(locale, "task.editingElsewhere") : ""}</Text>

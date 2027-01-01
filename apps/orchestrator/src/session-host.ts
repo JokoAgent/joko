@@ -4,6 +4,7 @@ import { readTaskMessageOrigin, taskServiceInputOrigin } from "./task-message-or
 import { observeTaskTurn, observeToolQuestion, retireTaskStops } from "./task-turn-stop.js";
 import { imageAnnotationNote } from "./image-annotation-note.js";
 import { consumePeerMessage } from "./session-helper-peer-message.js";
+import { consumeGroupReply } from "./task-group-conversations.js";
 import { taskReplyAddress } from "./task-reply.js";
 import { partnerPackageOpeningFromEvent, partnerPackageOpeningText } from "./partner-package-opening.js";
 import { assertPairedReportBinding, pairedReportStillAuthorized } from "./paired-worker-controller.js";
@@ -5856,9 +5857,14 @@ export class SessionHost {
     let pairedQueueOwner: string | undefined;
     if (input.taskMessageOrigin !== undefined) {
       const origin = readTaskMessageOrigin(input.taskMessageOrigin)!;
-      if (input.source !== "system" || (origin.senderDeviceId ? input.originSessionId !== undefined : origin.senderSessionId !== input.originSessionId)
+      if (input.source !== "system" || (origin.senderDeviceId || origin.groupReply ? input.originSessionId !== undefined : origin.senderSessionId !== input.originSessionId)
         || input.collaborationReportOrigin !== undefined || input.partnerPrivateOrigin !== undefined) {
         throw new StoreError("Task message provenance requires its original system handoff.");
+      }
+      if (origin.groupReply) {
+        if (input.parentRunId || input.overrides || input.prompt.disposition !== "prompt" || input.prompt.files.length
+          || input.prompt.images.length || input.prompt.mentions.length) throw new StoreError("A group reply is a separate text input.");
+        consumeGroupReply(input.taskMessageOrigin, input.sessionId, input.operationId, input.prompt.text);
       }
       if (origin.senderDeviceId) pairedQueueOwner = consumePeerMessage(input.taskMessageOrigin, input.sessionId, input.operationId, input.prompt.text);
     }
@@ -21218,7 +21224,7 @@ export class SessionHost {
           : zh ? "消息来自另一台电脑上的任务。该消息未授予回复权限，请将结果留在当前任务中，供对方读取。"
             : "This message came from a task on another computer. It does not grant reply access. Leave the result in this task for the sender to read.";
         dispatchBody = { ...dispatchBody, text: dispatchBody.text + "\n\n[Joko] " + note };
-      } else if (source) {
+      } else if (source && !source.groupReply) {
         const zh = persistedLocale(this.#store) === "zh-CN";
         const sender = this.#store.findSession(source.senderSessionId);
         const note = this.#taskGroupReplies?.hint(sessionId, item.id, source.senderSessionId, zh)

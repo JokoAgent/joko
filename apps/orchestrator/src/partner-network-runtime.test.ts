@@ -3,7 +3,7 @@ import { mkdir, mkdtemp, readFile, realpath, rename, rm, symlink, writeFile } fr
 import { createHash } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { create, toJsonString } from "@bufbuild/protobuf";
+import { create, fromBinary, toBinary, toJsonString } from "@bufbuild/protobuf";
 import { Code, ConnectError, createClient } from "@connectrpc/connect";
 import { createConnectTransport } from "@connectrpc/connect-node";
 import sharp from "sharp";
@@ -41,6 +41,8 @@ import type { ModelRouteCatalog } from "./personalization-inference.js";
 import { createIdentity } from "@jokoagent/linkspan-noise";
 import { attachTestLinkspanTransport } from "./test-linkspan-transport.js";
 import { TaskGroupReplies } from "./task-group-reply.js";
+import { TaskGroupConversations } from "./task-group-conversations.js";
+import { taskServiceInputOrigin } from "./task-message-origin.js";
 
 const cleanups: (() => Promise<void>)[] = [];
 afterEach(async () => { for (const cleanup of cleanups.splice(0).reverse()) await cleanup(); vi.restoreAllMocks(); });
@@ -2087,6 +2089,115 @@ describe("Built-in conversation authority and execution", () => {
       { ...guest, sourceMessageIds: [source.id] }), authority());
     expect(inline.executions.map(row => row.id)).toEqual([job.id]);
   });
+  it("binds a group reply follow to the ordinary owner's original question, room, task and durable service admission", async () => {
+    const f = await fixture(), { store, sessions, host, home, room, paired, adapter } = f;
+    const targetId = "ordinary", connection = paired.connection;
+    await sessions.registerTarget({ id: targetId, backendId: adapter.id, displayName: "Project", workspaceRoot: f.root, managed: true, trusted: true });
+    const { providerId, modelId } = profile.models[0]!;
+    const { sessionId } = (await sessions.createSession({ operationId: "ordinary-owner", targetId, title: "Owner",
+      connection, providerId, modelId, permissionMode: "ask", planMode: false, fastMode: false })).value;
+    const make = () => new TaskGroupConversations(store, () => ({ host, home }), () => sessions);
+    const provider = new SessionHelperToolBridgeProvider({ store, host: () => sessions, taskConversations: make() });
+    const send = adapter.send.bind(adapter);
+    let active!: AdapterContext, finish!: () => void;
+    vi.spyOn(adapter, "send").mockImplementationOnce(async (input, context) => {
+      active = context;
+      await new Promise<void>(resolve => { finish = resolve; context.signal.addEventListener("abort", () => resolve(), { once: true }); });
+      return send(input, context);
+    });
+    const started = sessions.enqueueInput({ operationId: "ask-the-group", sessionId, connection,
+      prompt: { text: "Ask the group and follow its replies", disposition: "prompt", files: [], images: [], mentions: [] } });
+    await vi.waitFor(() => expect(active).toBeDefined());
+    const item = store.getQueueItem(started.value.queueItemId);
+    const context = { sessionId, targetId, generation: active.generation, localProductScope: true as const, assertCurrent() {},
+      inputQueueItem: { id: item.id, runId: item.runId, attemptId: item.attemptId! }, assertNativeRoot() {}, requestIdentity: "1".repeat(64) };
+    const call = (name: string, args: Record<string, unknown> = {}) => provider.callTool("call_tool", { name, args }, undefined, context);
+    const question = { group_id: room.id, text: "Can we meet?", mention_actor_ids: [f.joined.selfId], follow_replies: true };
+    expect((await call("list_groups")).structuredContent).toMatchObject({ data: { groups: [{ group_id: room.id, self_actor_id: host.selfId }] } });
+    expect((await provider.callTool("call_tool", { name: "send_group_message", args: question }, undefined,
+      { ...context, assertNativeRoot: undefined })).isError).toBe(true);
+    expect((await call("send_group_message", { ...question, as_teammate: true })).isError).toBe(true);
+    expect((await call("send_group_message", { ...question, mention_actor_ids: ["unknown"] })).isError).toBe(true);
+    const sent = await call("send_group_message", question);
+    expect(sent.structuredContent).toMatchObject({ data: { author_actor_id: host.selfId, follow_replies: { status: "following", max_deliveries: 5 } } });
+    expect((await call("send_group_message", question)).structuredContent).toEqual(sent.structuredContent);
+    const questions = host.storage.messages(room.id).filter(row => row.text === question.text);
+    expect(questions).toHaveLength(1);
+    const root = questions[0]!.id;
+    expect(questions[0]!.mentions).toContain(f.joined.selfId);
+    expect((await call("read_group_messages", { group_id: room.id })).structuredContent)
+      .toMatchObject({ data: { messages: expect.arrayContaining([expect.objectContaining({ id: root, text: question.text })]) } });
+    finish();
+    await vi.waitFor(() => expect(store.getQueueItem(item.id).state).toBe("completed"));
+    expect((await call("send_group_message", question)).isError).toBe(true);
+    const reply = (text: string, threadRootId = "", quoteId = "") => f.foreign.send(create(contract.SendPartnerNetworkRequestSchema,
+      { operationId: crypto.randomUUID(), roomId: room.id, joinId: f.joined.joinId, text, threadRootId, quoteId }), authority());
+    const refresh = () => make().refresh(host.list(), new AbortController().signal);
+    const delivered = () => store.listQueueItems({ sessionId }).filter(row => row.operationId.startsWith("group-reply-"));
+    await reply("Unrelated");
+    host.send(create(contract.SendPartnerNetworkRequestSchema, { operationId: "self", roomId: room.id, threadRootId: root, text: "My own" }), host.selfId);
+    await refresh();
+    expect(delivered()).toHaveLength(0);
+    await reply("In thread", root);
+    const quoted = await reply("By quote", "", root);
+    const fail = vi.spyOn(sessions, "enqueueServiceInput").mockImplementationOnce(() => { throw new Error("failed admission"); });
+    await refresh();
+    expect(fail).toHaveBeenCalledOnce();
+    expect(delivered()).toHaveLength(0);
+    expect(store.listSettings("service", "task-group-replies")[0]?.value).toMatchObject({
+      deliveries: 0, pending: { operation: fail.mock.calls[0]![0].operationId }
+    });
+    expect(() => sessions.enqueueServiceInput(fail.mock.calls[0]![0])).toThrow();
+    await reply("Later answer", root);
+    await refresh();
+    await refresh();
+    expect(delivered()).toHaveLength(2);
+    const received = delivered().find(row => row.operationId === fail.mock.calls[0]![0].operationId)!;
+    expect(received.body.text).toContain("In thread");
+    expect(received.body.text).toContain("By quote");
+    expect(received.body.text).not.toMatch(/Unrelated|My own|Later answer/);
+    expect(delivered().filter(row => row.body.text.includes("Later answer"))).toHaveLength(1);
+    const source = taskServiceInputOrigin(store, sessionId, received.operationId)!;
+    expect(source).toMatchObject({ senderSessionId: "", groupReply: { roomId: room.id, threadRootId: root, speakerId: f.joined.selfId, messageId: quoted.id } });
+    const schema = contract.TaskMessageOriginSchema;
+    const wire = fromBinary(schema, toBinary(schema, create(schema, source)));
+    expect(contract.readTaskMessageSource(wire)).toEqual(source);
+    expect(contract.taskMessageSourceLabel(source, true)).toContain(room.name);
+    expect(contract.readTaskMessageSource({ ...wire, senderSessionId: sessionId })).toBeUndefined();
+    expect(contract.readTaskMessageSource({ ...wire, senderDeviceId: "another" })).toBeUndefined();
+    expect(() => sessions.enqueueServiceInput(fail.mock.calls[2]![0])).toThrow();
+    for (let index = 0; index < 5; index++) { await reply("Answer " + index, root); await refresh(); }
+    expect(delivered()).toHaveLength(5);
+    expect(delivered().every(row => !/Answer [34]/u.test(row.body.text))).toBe(true);
+  }, 30_000);
+
+  it("resolves a joined Home group reply follow without borrowing the host identity and stops on original device revocation", async () => {
+    const f = await fixture(), { store, sessions, host, foreign, joined, room, adapter } = f;
+    const targetId = "joined-task", connection = f.paired.connection;
+    await sessions.registerTarget({ id: targetId, backendId: adapter.id, displayName: "Project", workspaceRoot: f.root, managed: true, trusted: true });
+    const { providerId, modelId } = profile.models[0]!;
+    const { sessionId } = (await sessions.createSession({ operationId: "joined-owner", targetId, title: "Owner",
+      connection, providerId, modelId, permissionMode: "ask", planMode: false, fastMode: false })).value;
+    const groups = new TaskGroupConversations(store, () => ({ host, home: foreign }), () => sessions);
+    const owner = { sessionId, connection, requestIdentity: "2".repeat(64), assertCurrent() {}, signal: new AbortController().signal };
+    const args = { group_id: room.id, text: "Remote question", follow_replies: true };
+    await expect(groups.run("send_group_message", args, owner)).rejects.toThrow();
+    const receipt = await groups.run("send_group_message", { ...args, join_id: joined.joinId }, owner);
+    expect(receipt).toMatchObject({ author_actor_id: joined.selfId, follow_replies: { status: "following" } });
+    if (!("message_id" in receipt)) throw new Error("Missing send receipt");
+    const answer = async (text: string) => {
+      host.send(create(contract.SendPartnerNetworkRequestSchema, { operationId: crypto.randomUUID(), roomId: room.id,
+        threadRootId: receipt.message_id, text }), host.selfId);
+      await groups.refresh(await foreign.refresh(), owner.signal);
+    };
+    await answer("A reply");
+    expect(store.listQueueItems({ sessionId })).toHaveLength(1);
+    store.revokeConnection(connection.id);
+    await answer("After revocation");
+    expect(store.listQueueItems({ sessionId })).toHaveLength(1);
+    expect(store.listSettings("service", "task-group-replies")[0]?.value).toMatchObject({ deliveries: 5 });
+  }, 30_000);
+
   it("continues a group reply follow beyond five thread pages through the original Home without moving either reader", async () => {
     const f = await fixture();
     const send = (operationId: string, threadRootId = "") => f.host.send(create(contract.SendPartnerNetworkRequestSchema,

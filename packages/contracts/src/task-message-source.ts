@@ -8,6 +8,10 @@ export interface TaskMessageSource {
   readonly senderDeviceId?: string;
   readonly replyUnavailable?: boolean;
   readonly groupReplyUnavailable?: true;
+  readonly groupReply?: {
+    readonly hostServerId: string; readonly roomId: string; readonly joinId: string; readonly groupName: string;
+    readonly speakerId: string; readonly speakerName: string; readonly messageId: string; readonly threadRootId: string;
+  };
   readonly dispatchReceipt?: "received" | "done" | "failed" | "blocked";
 }
 
@@ -17,9 +21,23 @@ const label = (value: unknown): value is string => typeof value === "string" && 
 export function readTaskMessageSource(input: unknown): TaskMessageSource | undefined {
   if (!input || typeof input !== "object" || Array.isArray(input)) return;
   const { senderSessionId, senderSessionTitle, senderPartnerId, senderPartnerName, senderDeviceId, replyUnavailable,
-    groupReplyUnavailable, dispatchReceipt, $typeName, $unknown, ...extra } = input as Record<string, unknown>;
-  if (!id(senderSessionId) || Object.keys(extra).length || $typeName !== undefined && $typeName !== "joko.v1.TaskMessageOrigin"
+    groupReplyUnavailable, dispatchReceipt, groupReply, $typeName, $unknown, ...extra } = input as Record<string, unknown>;
+  if (Object.keys(extra).length || $typeName !== undefined && $typeName !== "joko.v1.TaskMessageOrigin"
     || $unknown !== undefined && (!Array.isArray($unknown) || $unknown.length)) return;
+  if (groupReply !== undefined) {
+    if (senderSessionId !== "" || !groupReply || typeof groupReply !== "object" || Array.isArray(groupReply)
+      || [senderSessionTitle, senderPartnerId, senderPartnerName, senderDeviceId, replyUnavailable, groupReplyUnavailable, dispatchReceipt]
+        .some(value => value !== undefined)) return;
+    const { hostServerId, roomId, joinId, groupName, speakerId, speakerName, messageId, threadRootId,
+      $typeName: type, $unknown: unknown, ...other } = groupReply as Record<string, unknown>;
+    if (Object.keys(other).length || type !== undefined && type !== "joko.v1.TaskGroupReplyOrigin"
+      || unknown !== undefined && (!Array.isArray(unknown) || unknown.length)
+      || !id(hostServerId) || !id(roomId) || joinId !== "" && !id(joinId) || !id(speakerId) || !id(messageId)
+      || !id(threadRootId) || threadRootId === messageId || !label(groupName) || !groupName.trim()
+      || !label(speakerName) || !speakerName.trim()) return;
+    return { senderSessionId, groupReply: { hostServerId, roomId, joinId, groupName, speakerId, speakerName, messageId, threadRootId } };
+  }
+  if (!id(senderSessionId)) return;
   if (senderDeviceId !== undefined || replyUnavailable !== undefined || groupReplyUnavailable !== undefined) {
     if (!id(senderDeviceId) || senderDeviceId === "local" || senderDeviceId.includes("::") || senderSessionId.includes("::")
       || senderPartnerId !== undefined || senderPartnerName !== undefined || senderSessionTitle !== undefined || dispatchReceipt !== undefined
@@ -43,6 +61,10 @@ export function pairedTaskMessageLabel(source: TaskMessageSource, zh: boolean): 
 }
 
 export function taskMessageSourceLabel(source: TaskMessageSource, zh: boolean): string {
+  if (source.groupReply) {
+    const { groupName, speakerName } = source.groupReply;
+    return zh ? `来自群聊「${groupName}」 · ${speakerName}` : `From group ${groupName} · ${speakerName}`;
+  }
   const paired = pairedTaskMessageLabel(source, zh);
   if (paired) return paired;
   const partner = source.senderPartnerName?.trim();

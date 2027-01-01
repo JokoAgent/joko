@@ -797,6 +797,19 @@ enum QueueInputDispatchOutcome {
   QUEUE_INPUT_DISPATCH_OUTCOME_BACKEND_ACCEPTED = 2;
 }
 
+// A reply to a question posted by this task. No local sender session or
+// ability to impersonate the speaker is conveyed by this display snapshot.
+message TaskGroupReplyOrigin {
+  string host_server_id = 1;
+  string room_id = 2;
+  string join_id = 3;
+  string group_name = 4;
+  string speaker_id = 5;
+  string speaker_name = 6;
+  string message_id = 7;
+  string thread_root_id = 8;
+}
+
 message TaskMessageOrigin {
   string sender_session_id = 1;
   optional string sender_session_title = 2;
@@ -810,6 +823,8 @@ message TaskMessageOrigin {
   // Only for a locally verified return to this input's original dispatcher.
   // "received" identifies a return without an explicit done/failed/blocked result.
   optional string dispatch_receipt = 8;
+  // Mutually exclusive with every sender field. sender_session_id is empty.
+  TaskGroupReplyOrigin group_reply = 9;
 }
 
 message QueueItem {

@@ -337,6 +337,7 @@ import { PartnerHomeWorkbench } from "./partner-home-workbench.js";
 import { PartnerSessionTaskManager } from "./partner-session-tasks.js";
 import { PartnerSessionTaskGroupPublisher } from "./partner-session-task-group-publisher.js";
 import { TaskGroupReplies } from "./task-group-reply.js";
+import { TaskGroupConversations } from "./task-group-conversations.js";
 import { PartnerSessionTaskTools } from "./partner-session-task-tools.js";
 import { PartnerRoutineStore } from "@joko/store";
 import { PartnerRoutineManager } from "./partner-routine-manager.js";
@@ -1609,6 +1610,7 @@ export async function createOrchestratorApplication(
     store, providers, localModelCatalogSettings, hostedAgentSources, ...(providerGroups ? { providerGroups } : {})
   }, sessionHostForHelperTools, { hosted: hostedAgentSources, peers: devicePeers }, controller, device);
   const taskGroupReplies = new TaskGroupReplies(store, partnerStore, () => partnerNetwork, id => partnerSessionTasks?.groupOrigin(id));
+  const taskConversations = new TaskGroupConversations(store, () => partnerNetwork?.options, () => sessionHostForHelperTools);
   const sessionHelperProvider = new SessionHelperToolBridgeProvider({
     providerAccess: () => providerGroups && providerSharing && new SessionHelperProviderAccess({
       store, groups: providerGroups, sharing: providerSharing, locale: persistedLocale(store) ?? "en",
@@ -1624,6 +1626,7 @@ export async function createOrchestratorApplication(
     }),
     maxDelegationDepth: () => runtimeGovernance.agentResource().maxDelegationDepth,
     taskGroupReplies,
+    taskConversations,
     scheduleNotifications: () => scheduleRunNotifications,
     taskArchive: () => startupTaskArchive,
     appSettings: new SessionHelperSettings({
@@ -4127,6 +4130,7 @@ export async function createOrchestratorApplication(
   const networkHome = new PartnerNetworkHome({ store, directory: join(config.dataDirectory, "credentials", "partner-network"), serverId,
     vault: credentialVault, partner: networkPartner, allowInsecureLan: config.allowInsecureLan });
   partnerNetwork = new PartnerNetworkRuntime({ host: networkHost, home: networkHome, profiles: partnerStore, store,
+    taskConversations,
     laneStore: networkLaneStore, lanes: partnerNetworkLanes, routes: modelRoutes, adapters: () => backendInstances.availableAdapters(), artifacts,
     assistantRoot: join(config.dataDirectory, "group-assistant"), defaultModel: () => appDefaultModels?.current(),
     firstLinkedProject: id => partnerWorkbenches.firstLocalGroupProject(id),

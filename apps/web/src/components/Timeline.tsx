@@ -1992,9 +1992,9 @@ function MessageBlock({ sessionId, sessionName, item, role, locale, reducedMotio
     : taskSource ? taskMessageSourceLabel(taskSource, locale === "zh-CN") : undefined;
   const roleLabel = role === "user" ? participant ?? t("timeline.you") : partner?.displayName ?? t("timeline.agent");
   const selectionActive = shareSelection !== undefined;
-  const openSender = !searchOnly && !selectionActive && taskSource && !taskSource.senderDeviceId && taskSource.senderSessionId !== sessionId
+  const openSender = !searchOnly && !selectionActive && taskSource && !taskSource.groupReply && !taskSource.senderDeviceId && taskSource.senderSessionId !== sessionId
     ? personalization.resolveTaskSender?.(taskSource.senderSessionId) : undefined;
-  const letterKey = !searchOnly && !selectionActive && taskSource && !taskSource.groupReplyUnavailable
+  const letterKey = !searchOnly && !selectionActive && taskSource && !taskSource.groupReply && !taskSource.groupReplyUnavailable
     && partnerConversation?.kind === "partner" && partnerConversation.confirmed
     ? JSON.stringify([partnerConversation.ownerKey, sessionId, item.id, item.sourceEventId]) : undefined;
   const [expandedLetter, setExpandedLetter] = useState<string>();
