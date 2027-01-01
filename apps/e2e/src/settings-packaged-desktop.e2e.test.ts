@@ -1641,6 +1641,11 @@ packagedIt("keeps the native window controls clickable and restores project regi
     await animate.uncheck();
     await none.click();
     await preset.waitFor({ state: "detached" });
+    // The renderer previews both edits immediately. Wait for the native revision
+    // before starting a separate, revision-checked write through the preload.
+    await waitFor(() => wallpaper.getAttribute("aria-busy"), value => value === "false", "the static wallpaper and removal receipts");
+    expect(await wallpaper.getByRole("alert").count()).toBe(0);
+    expect(await none.getAttribute("aria-checked")).toBe("true");
   } finally {
     await videoPicker.evaluate(restore => restore());
     await videoPicker.dispose();
@@ -1649,7 +1654,7 @@ packagedIt("keeps the native window controls clickable and restores project regi
 
   // Send the recorded clip and screenshot through the isolated preload, not a file picker.
   const media = await main.evaluate(async ({ movie, png }) => {
-    type Settings = { revision: number; mode: string; customImage: { video?: boolean } | null;
+    type Settings = { revision: number; mode: string; motion?: string; customImage: { video?: boolean } | null;
       plugin?: { source: string; posterId?: string } };
     const api = (window as unknown as { jokoDesktop: { wallpaper: {
       get(): Promise<Settings>;
@@ -1658,6 +1663,9 @@ packagedIt("keeps the native window controls clickable and restores project regi
     } } }).jokoDesktop.wallpaper;
     const source = "e".repeat(64);
     const before = await api.get();
+    if (before.mode !== "none" || before.motion === "dynamic" || before.plugin || before.customImage !== null) {
+      throw new Error("The native desktop did not confirm wallpaper removal before the plugin request.");
+    }
     const saved = await api.set({ expectedRevision: before.revision, mode: "custom",
       pluginMedia: { source, bytes: Uint8Array.from(movie), poster: Uint8Array.from(png) } });
     const still = new Image();
