@@ -16,7 +16,8 @@ vi.mock("react-native", async () => {
   return { StyleSheet: { create: (value: unknown) => value },
     TextInput: ({ accessibilityLabel, value, onChangeText }: { accessibilityLabel: string; value: string; onChangeText(text: string): void }) =>
       React.createElement("input", { "aria-label": accessibilityLabel, value, onInput: (event: React.FormEvent<HTMLInputElement>) => onChangeText(event.currentTarget.value) }),
-    View: ({ children, testID }: { children: React.ReactNode; testID?: string }) => React.createElement("div", { "data-testid": testID }, children),
+    View: ({ children, testID, style }: { children: React.ReactNode; testID?: string; style?: React.CSSProperties | React.CSSProperties[] }) =>
+      React.createElement("div", { "data-testid": testID, style: Array.isArray(style) ? Object.assign({}, ...style) : style }, children),
     Text: ({ children, accessibilityRole }: { children: React.ReactNode; accessibilityRole?: string }) => React.createElement("span", { role: accessibilityRole }, children),
     Pressable: ({ children, accessibilityLabel, accessibilityRole, accessibilityState, disabled, onPress }: {
       children: React.ReactNode; accessibilityLabel: string; accessibilityRole: string;
@@ -123,13 +124,17 @@ it("searches branches and checks the original pending sync without changing the 
     expect(host.querySelector('[aria-label="main"]')).toBeNull();
     await press("review");
     expect(host.textContent).toContain("review → origin/review");
-    expect(host.textContent).toContain("Behind 3");
+    const summary = () => host.querySelector<HTMLElement>('[data-testid="newTask.branchSync"]')!;
+    expect(summary().textContent).toContain("Ahead 0 · Behind 3 · Changed files 0");
+    expect(summary().style.backgroundColor).toBe("rgb(255, 255, 255)");
     const button = host.querySelector<HTMLButtonElement>('[aria-label="Sync branch"]')!;
     await act(async () => { button.click(); button.click(); });
     expect(sync).toHaveBeenCalledOnce();
     expect(sync).toHaveBeenCalledWith(status, expect.any(AbortSignal));
     await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
-    expect(host.textContent).toContain("Commits synced · 3");
+    expect(summary().textContent).toContain("Commits synced · 3");
+    expect(summary().textContent).toContain("Ahead 0 · Behind 0 · Changed files 0");
+    expect(summary().style.backgroundColor).toBe("rgb(255, 255, 255)");
     expect(load).toHaveBeenCalledTimes(2);
     expect(read).toHaveBeenCalledTimes(2);
     expect(changed).toHaveBeenLastCalledWith({ refreshRemote: false, sourceRef: "refs/heads/review" });

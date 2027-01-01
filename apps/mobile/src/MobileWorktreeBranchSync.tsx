@@ -80,7 +80,7 @@ export function MobileWorktreeBranchSync({ api, disabled, colors, locale, onUpda
   const reason = status?.blocked && reasons[status.blocked]?.[zh ? 1 : 0];
   const problem = observation?.unknown ? (zh ? "上次同步结果未确认。刷新只查询原操作。" : "Sync is unconfirmed. Refresh to check the original operation.")
     : error || observation?.failed ? (zh ? "无法确认分支状态，请刷新后再试。" : "Could not confirm branch status. Refresh before trying again.") : reason;
-  return <View style={[styles.panel, { borderColor: colors.border }]} testID="newTask.branchSync">
+  return <View style={[styles.panel, { backgroundColor: colors.surface, borderColor: colors.border }]} testID="newTask.branchSync">
     {status && <>
       <Text style={[styles.mono, { color: colors.ink }]}>{status.branch}
         {!status.remoteOnly && status.remote && status.remoteBranch ? ` → ${status.remote}/${status.remoteBranch}` : ""}</Text>
