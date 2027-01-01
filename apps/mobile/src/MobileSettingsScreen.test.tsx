@@ -1035,6 +1035,10 @@ describe("MobileSettingsScreen", () => {
   it("keeps group notification previews available while selecting the Android connection and reading back stop", async () => {
     const view = mount({ push: { status: "registered", enabled: true, backgroundMode: "auto", saving: false } });
     const byName = (label: string) => view.container.querySelector<HTMLElement>('[aria-label="' + label + '"]');
+    const list = view.container.querySelector('[data-testid="settings.main"]')!;
+    expect(list.querySelector('[data-testid="settings.notifications.on"]')).toBe(byName("Always on"));
+    expect(list.querySelector('[data-testid="settings.notifications.off"]')).not.toBeNull();
+    expect(list.contains(byName("Notify me about tasks and groups"))).toBe(true);
     expect(byName("Show group message previews")).not.toBeNull();
     expect(byName("Show reply previews")).toBeNull();
     await act(async () => byName("Always on")!.click());

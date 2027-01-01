@@ -2445,15 +2445,21 @@ async function verifyAndroidDirectDelivery(current: OrchestratorE2eFixture, mana
     await tap("Settings", true);
   };
   const toggle = "Notify me about tasks and groups";
-  const choose = async (label: string) => {
-    const mode = await scrollToNode(item => item.enabled && item.clickable && item.resourceId?.endsWith("settings.notifications." + label) === true,
-      "the Android background mode " + label, "later", undefined, true);
+  // Follow the settings list through the gutter, outside the wallpaper sliders.
+  // Two overlapping short gestures cover approximately one viewport.
+  const reveal = (match: (node: AndroidUiNode) => boolean, description: string, direction: "earlier" | "later") =>
+    scrollToNode(match, description, direction, "settings.main", true, true, 14);
+  const choose = async (label: "on" | "off") => {
+    const option = (item: AndroidUiNode) => item.enabled && item.clickable && item.resourceId?.endsWith("settings.notifications." + label) === true;
+    const mode = await reveal(option, "the Android background mode " + label, "later");
     await interaction("tap", () => tapNode(mode));
+    await waitNode(item => option(item) && item.selected === true, "the selected Android background mode " + label);
+    console.info(JSON.stringify({ phase: "android-background-mode", mode: label, selected: true }));
   };
   await settings();
   await choose("on");
-  const input = await scrollToNode(item => item.enabled && shows(item, toggle) && item.clickable,
-    "explicit opt-in to notifications", "earlier", undefined, true);
+  const input = await reveal(item => item.enabled && shows(item, toggle) && item.clickable,
+    "explicit opt-in to notifications", "earlier");
   await interaction("tap", () => tapNode(input));
   const allow = await waitFor(async () => (await nativeHierarchy()).find(item =>
     (item.packageName === "com.android.permissioncontroller" || item.packageName === "com.google.android.permissioncontroller")
@@ -2512,8 +2518,8 @@ async function verifyAndroidDirectDelivery(current: OrchestratorE2eFixture, mana
   await settings();
   await choose("off");
   await waitFor(keys, ids => !service(ids), "the stopped Android foreground service", 15_000);
-  const disable = await scrollToNode(item => item.enabled && shows(item, toggle) && item.clickable,
-    "the current notification opt-in after stopping the connection", "earlier", undefined, true);
+  const disable = await reveal(item => item.enabled && shows(item, toggle) && item.clickable,
+    "the current notification opt-in after stopping the connection", "earlier");
   await interaction("tap", () => tapNode(disable));
   await waitFor(async () => registration(), row => row === undefined, "the original connection without notification authority", 15_000);
   await completeStep();
@@ -3830,6 +3836,7 @@ class AndroidScreen {
     scrollContainerId?: string,
     searchBothDirections = false,
     swipeGutter = false,
+    swipesPerDirection = 7,
   ): Promise<AndroidUiNode> {
     const hasBounds = ({ bounds }: AndroidUiNode) => bounds.x2 > bounds.x1 && bounds.y2 > bounds.y1;
     const visibleTarget = (node: AndroidUiNode) => hasBounds(node) && predicate(node);
@@ -3840,7 +3847,7 @@ class AndroidScreen {
       items = await waitFor(() => this.refresh(), visible => visible.some(visibleTarget) || visible.some(scrollViewport), label, 25_000);
     }
     const directions = searchBothDirections ? [direction, direction === "earlier" ? "later" : "earlier"] : [direction];
-    for (const seek of directions) for (let attempt = 0; attempt < 7; attempt += 1) {
+    for (const seek of directions) for (let attempt = 0; attempt < swipesPerDirection; attempt += 1) {
       const node = items.find(visibleTarget);
       if (node) return node;
       const viewport = items.filter(scrollViewport)

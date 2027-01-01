@@ -464,7 +464,7 @@ export function MobileSettingsScreen(props: MobileSettingsScreenProps) {
     </ScrollView>;
   }
 
-  return <ScrollView key={developerOpen ? "developer" : "settings"}
+  return <ScrollView key={developerOpen ? "developer" : "settings"} testID={developerOpen ? undefined : "settings.main"}
     contentContainerStyle={[styles.screen, { backgroundColor: colors.canvas ?? colors.background }]}>
     <BackButton label={developerOpen ? t("settings.title") : "Joko"} language={locale.effectiveLocale}
       onPress={developerOpen ? () => setDeveloperOpen(false) : onBack} colors={colors} />
