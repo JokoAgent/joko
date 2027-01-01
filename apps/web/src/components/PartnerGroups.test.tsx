@@ -175,7 +175,8 @@ it("identifies a node without group support and rechecks on explicit refresh", a
 
 it("keeps Partner reply previews in the compact group list, includes unread groups when collapsed and opens the original avatar", async () => {
   const f = fixture();
-  f.setGroups([create(wire.PartnerGroupSummarySchema, { ...f.group, lastMessage: { content: "Reply in the group" } }),
+  f.setGroups([create(wire.PartnerGroupSummarySchema, { ...f.group,
+    lastMessage: create(wire.PartnerGroupPreviewSchema, { content: "Reply in the group" }) }),
     create(wire.PartnerGroupSummarySchema, { ...f.group, id: "quiet", name: "Quiet group", unread: false })]);
   const render = async (collapsedAvatars: boolean) => act(async () => {
     root.render(<SidebarPartnerView.Provider value={{ ...DEFAULT_SIDEBAR_PARTNER_LIST, compact: true, collapsed: true, collapsedAvatars }}>
