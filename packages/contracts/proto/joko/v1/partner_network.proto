@@ -209,6 +209,59 @@ message PartnerNetworkSnapshot {
   // Execution snapshot only. Maps the requesting Home's assistant replies to
   // their original public message IDs, never to a private task or credential.
   map<string, string> assistant_reply_sources = 16;
+  PartnerNetworkHistoryPage history = 17;
+}
+
+// History queries are evaluated by the room authority without changing the
+// caller's read position. They are separate from the live timeline window.
+message PartnerNetworkHistoryQuery {
+  oneof selection {
+    PartnerNetworkHistoryWindow window = 1;
+    PartnerNetworkHistoryThreads threads = 2;
+    PartnerNetworkHistorySearch search = 3;
+  }
+}
+message PartnerNetworkHistoryWindow {
+  repeated string message_ids = 1;
+  string thread_root_id = 2;
+  string around_message_id = 3;
+  optional uint64 around_sequence = 4;
+  optional uint64 before_sequence = 5;
+  optional uint64 after_sequence = 6;
+  bool include_threads = 7;
+  uint32 limit = 8;
+}
+message PartnerNetworkHistoryThreads {
+  optional uint64 before_sequence = 1;
+  uint32 limit = 2;
+}
+message PartnerNetworkHistorySearch {
+  string query = 1;
+  string author_id = 2;
+  string mentioned_actor_id = 3;
+  string thread_root_id = 4;
+  string scope = 5;
+  optional bool has_media = 6;
+  optional uint64 from_ms = 7;
+  optional uint64 to_ms = 8;
+  uint32 context_radius = 9;
+  uint32 limit = 10;
+  // Exclusive boundary in descending (creation time, sequence) order.
+  optional uint64 before_ms = 11;
+  optional uint64 before_sequence_at_ms = 12;
+}
+message PartnerNetworkHistoryEntry {
+  PartnerNetworkMessage message = 1;
+  PartnerNetworkMessage quote = 2;
+  repeated PartnerNetworkMessage context = 3;
+  PartnerNetworkMessage latest_reply = 4;
+  uint64 reply_count = 5;
+}
+message PartnerNetworkHistoryPage {
+  repeated PartnerNetworkHistoryEntry entries = 1;
+  bool has_more = 2;
+  PartnerNetworkMessage thread_root = 3;
+  optional uint64 anchor_sequence = 4;
 }
 message PartnerNetworkExecution {
   string id = 1;
@@ -284,6 +337,7 @@ message GetPartnerNetworkRequest {
   string thread_root_id = 4;
   bool from_unread = 5;
   optional uint64 after_sequence = 6;
+  PartnerNetworkHistoryQuery history = 7;
 }
 // Resolved by the requesting Home only. Never part of a shared room snapshot.
 message PartnerNetworkLocalTask {
@@ -426,6 +480,7 @@ message PartnerNetworkGuestServiceGetPartnerNetworkRequest {
   string thread_root_id = 4;
   bool from_unread = 5;
   optional uint64 after_sequence = 6;
+  PartnerNetworkHistoryQuery history = 7;
 }
 message PartnerNetworkGuestServiceGetPartnerNetworkResponse { PartnerNetworkSnapshot snapshot = 1; }
 message PartnerNetworkGuestServiceReadPartnerNetworkFailuresRequest { string room_id = 1; string join_id = 2; repeated string source_message_ids = 3; }

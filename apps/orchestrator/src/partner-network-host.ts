@@ -10,6 +10,7 @@ import { NETWORK_ASSISTANT_ID, PartnerNetworkStore, PartnerNetworkStoreError, ne
 import type { ArtifactStore } from "./artifact-store.js";
 import { networkFailureReadKey, pendingNetworkFailures, readCurrentPartnerNetworkFailures } from "./partner-network-failure-reader.js";
 import { preparePartnerGroupAvatar } from "./partner-group-avatar.js";
+import { partnerNetworkHistory } from "./partner-network-history.js";
 
 export interface PartnerNetworkAuthority { readonly signal: AbortSignal; readonly deviceId: string; assertCurrent(): void; }
 export const networkInteger = (value: bigint): number => { const result = Number(value); if (!Number.isSafeInteger(result) || result < 0) throw new PartnerNetworkStoreError("invalid"); return result; };
@@ -172,6 +173,14 @@ export class PartnerNetworkHost {
   }
   snapshot(request: contract.GetPartnerNetworkRequest, actorId: string): contract.PartnerNetworkSnapshot {
     const { room, actor } = this.storage.assertJoined(request.roomId, actorId), before = networkInteger(request.beforeSequence);
+    if (request.history) {
+      if (before || request.afterSequence !== undefined || request.fromUnread || request.threadRootId) {
+        throw new PartnerNetworkStoreError("invalid");
+      }
+      if (room.state === "dissolved") throw new PartnerNetworkStoreError("denied");
+      const history = partnerNetworkHistory(request.history, this.storage.messages(room.id), row => networkMessage(row, actor.id));
+      return create(contract.PartnerNetworkSnapshotSchema, { room: this.#room(room, actorId), history });
+    }
     let messages = this.storage.messages(room.id).filter(message => !before || message.sequence < before);
     if (request.threadRootId) {
       const root = this.storage.message(room.id, request.threadRootId); if (root.deleted || root.threadRootId) throw new PartnerNetworkStoreError("not_found");

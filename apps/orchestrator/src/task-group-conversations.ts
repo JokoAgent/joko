@@ -1,11 +1,12 @@
 import { create } from "@bufbuild/protobuf";
-import { GetPartnerNetworkRequestSchema, SendPartnerNetworkRequestSchema, type PartnerNetworkMessage,
+import { GetPartnerNetworkRequestSchema, SendPartnerNetworkRequestSchema, type PartnerNetworkHistoryQuery, type PartnerNetworkMessage,
   type PartnerNetworkRoom, type PartnerNetworkSnapshot } from "@joko/contracts";
 import type { SessionDescriptor, TaskMessageOrigin } from "@joko/core";
 import { networkHash, NETWORK_ASSISTANT_ID, type ConnectionRecord, type OperationalStore } from "@joko/store";
 import type { PartnerNetworkHost } from "./partner-network-host.js";
 import type { PartnerNetworkHome } from "./partner-network-home.js";
 import type { SessionHost } from "./session-host.js";
+import { readTaskGroupHistory, type GroupHistoryTool } from "./task-group-history.js";
 import { SessionHelperError } from "./session-helper-error.js";
 
 type Directory = { host: Pick<PartnerNetworkHost, "list" | "send" | "snapshot">;
@@ -25,8 +26,9 @@ const unavailable = () => new SessionHelperError("PERMISSION_DENIED", "The origi
 const invalid = () => new SessionHelperError("INVALID_ARGS", "Choose an exact visible group and valid message fields.");
 const matches = (room: PartnerNetworkRoom, target: Room) => room.id === target.id && room.hostServerId === target.hostServerId
   && room.joinId === target.joinId && room.selfId === target.selfId;
-const available = (room: PartnerNetworkRoom) => room.state === "active" && !room.removedFromList && room.availability === "available"
+const joined = (room: PartnerNetworkRoom) => (room.state === "active" || room.state === "archived") && room.availability === "available"
   && room.members.some(member => member.id === room.selfId && member.kind === "human" && member.state === "joined");
+const available = (room: PartnerNetworkRoom) => joined(room) && room.state === "active" && !room.removedFromList;
 const identity = (value: unknown): string => {
   if (typeof value !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$/u.test(value)) throw invalid();
   return value;
@@ -48,9 +50,9 @@ export class TaskGroupConversations {
   constructor(private readonly store: OperationalStore, private readonly network: () => Directory | undefined,
     private readonly queue: () => Queue | undefined) {}
 
-  #rooms(): PartnerNetworkRoom[] {
+  #rooms(includeArchived = false): PartnerNetworkRoom[] {
     const network = this.network();
-    return network ? [...network.host.list(), ...network.home.directory()].filter(available) : [];
+    return network ? [...network.host.list(), ...network.home.directory()].filter(includeArchived ? joined : available) : [];
   }
 
   #current(target: Room) {
@@ -74,29 +76,50 @@ export class TaskGroupConversations {
     return room.joinId ? network.home.snapshot(request, { signal, assertCurrent }) : network.host.snapshot(request, room.selfId);
   }
 
-  async run(name: "list_groups" | "send_group_message" | "read_group_messages", args: Readonly<Record<string, unknown>>, owner: Access) {
+  async #history(room: PartnerNetworkRoom, history: PartnerNetworkHistoryQuery, owner: Access) {
+    const network = this.network();
+    if (!network) throw unavailable();
+    const assertCurrent = () => {
+      owner.signal.throwIfAborted(); owner.assertCurrent();
+      const current = this.network();
+      if (current?.host !== network.host || current.home !== network.home) throw unavailable();
+    };
+    assertCurrent();
+    const request = create(GetPartnerNetworkRequestSchema, { roomId: room.id, joinId: room.joinId, history });
+    const snapshot = room.joinId ? await network.home.snapshot(request, { signal: owner.signal, assertCurrent })
+      : network.host.snapshot(request, room.selfId);
+    assertCurrent();
+    if (!snapshot.room || !matches(snapshot.room, room) || !snapshot.history || !joined(snapshot.room)
+      || snapshot.history.threadRoot?.deleted || snapshot.history.entries.some(row => !row.message || row.message.deleted
+        || row.quote && (row.quote.deleted || row.quote.id !== row.message.quoteId)
+        || row.context.some(context => context.deleted || context.threadRootId !== row.message!.threadRootId)
+        || history.selection.case === "threads" && (!row.latestReply || row.latestReply.deleted
+          || row.latestReply.threadRootId !== row.message.id))) throw unavailable();
+    return { room: snapshot.room, history: snapshot.history };
+  }
+
+  async run(name: GroupHistoryTool | "send_group_message", args: Readonly<Record<string, unknown>>, owner: Access) {
     owner.signal.throwIfAborted(); owner.assertCurrent();
+    if (name !== "send_group_message") {
+      const queried = new Set<PartnerNetworkRoom>();
+      const result = await readTaskGroupHistory(name, args, this.#rooms(true), (room, history) => {
+        queried.add(room);
+        return this.#history(room, history, owner);
+      });
+      // An earlier room may have been withdrawn while a different Home was answering.
+      owner.signal.throwIfAborted(); owner.assertCurrent();
+      const current = this.#rooms(true);
+      for (const original of queried) {
+        if (!current.some(row => matches(row, original) && row.state === original.state
+          && row.removedFromList === original.removedFromList)) throw unavailable();
+      }
+      return result;
+    }
     const rooms = this.#rooms();
-    if (name === "list_groups") return { groups: rooms.map(room => ({
-      group_id: room.id, join_id: room.joinId, name: room.name, self_actor_id: room.selfId,
-      members: room.members.filter(actor => actor.state === "joined").map(actor => ({ id: actor.id, name: actor.name, kind: actor.kind }))
-    })) };
     const [room, duplicate] = rooms.filter(row => row.id === args["group_id"]
       && (args["join_id"] === undefined || row.joinId === args["join_id"]));
     if (!room || duplicate) throw unavailable();
     const guard = () => { owner.signal.throwIfAborted(); owner.assertCurrent(); this.#current(room); };
-    if (name === "read_group_messages") {
-      const seq = args["after_seq"];
-      if (seq !== undefined && (typeof seq !== "string" || !/^\d{1,19}$/u.test(seq) || BigInt(seq) > room.latestSequence)) throw invalid();
-      const thread = args["thread_root_id"] === undefined ? "" : identity(args["thread_root_id"]);
-      const result = await this.#read(room, seq === undefined ? undefined : BigInt(seq), thread, owner.signal, guard);
-      guard();
-      if (!result.room || !matches(result.room, room)) throw unavailable();
-      return { group_id: room.id, next_after_seq: result.nextAfterSequence?.toString(), messages: result.messages
-        .filter(row => !row.deleted).map(row => ({ id: row.id, seq: String(row.sequence), speaker_id: row.authorId,
-          speaker: row.authorName, text: row.text, quote_message_id: row.quoteId, thread_root_id: row.threadRootId,
-          attachments: row.attachments.map(item => item.name) })) };
-    }
     const text = args["text"], mentions = args["mention_actor_ids"] === undefined ? [] : args["mention_actor_ids"], follow = args["follow_replies"];
     if (typeof text !== "string" || !text.trim() || text.length > 8_000 || !Array.isArray(mentions)
       || mentions.length > 100 || new Set(mentions).size !== mentions.length || mentions.some(id => !room.members.some(actor =>

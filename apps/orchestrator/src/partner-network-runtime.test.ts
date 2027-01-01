@@ -2089,6 +2089,101 @@ describe("Built-in conversation authority and execution", () => {
       { ...guest, sourceMessageIds: [source.id] }), authority());
     expect(inline.executions.map(row => row.id)).toEqual([job.id]);
   });
+  it("reads authoritative group history by original message, floor and thread activity without consuming either reader", async () => {
+    const f = await fixture(), { host, room, joined, foreign, store } = f;
+    const groups = new TaskGroupConversations(store, () => ({ host, home: foreign }), () => f.sessions);
+    const owner = { sessionId: "reader", connection: f.paired.connection, assertCurrent() {}, signal: new AbortController().signal };
+    const address = { group_id: room.id, join_id: joined.joinId };
+    const read = (args: Record<string, unknown>) => groups.run("read_group_messages", { ...address, ...args }, owner);
+    const send = (text: string, threadRootId = "", quoteId = "") => host.send(create(contract.SendPartnerNetworkRequestSchema,
+      { operationId: crypto.randomUUID(), roomId: room.id, text, threadRootId, quoteId }), host.selfId);
+    const root = send("Original subject"), other = send("Other subject");
+    const first = send("Old branch", root.id);
+    const another = send("Unrelated", other.id);
+    const second = send("Exact answer", root.id, first.id);
+    send("Recent", root.id);
+    const reader = () => ["", root.id].map(thread => host.storage.reader(room.id, joined.selfId, thread));
+    const before = reader();
+    await expect(groups.run("get_group", { group_id: room.id }, owner)).rejects.toThrow();
+    expect(await groups.run("get_group", { ...address, group_id: "shared ROOM" }, owner)).toMatchObject({
+      group_id: room.id, self_actor_id: joined.selfId, members: expect.arrayContaining([expect.objectContaining({ name: "Guest", role: "member" })])
+    });
+    expect(await read({ message_ids: [second.id, root.id, second.id, "absent"] })).toMatchObject({
+      mode: "ids", messages: [{ id: root.id }, { id: second.id, quote: { text: "Old branch" } }]
+    });
+    for (const anchor of [{ around_message_id: second.id }, { around_seq: String(second.sequence) }]) {
+      expect(await read({ ...anchor, limit: 3 })).toMatchObject({ mode: "around", thread_root: { id: root.id },
+        anchor_seq: String(second.sequence), messages: [{ text: "Old branch" }, { text: "Exact answer" }, { text: "Recent" }] });
+    }
+    expect(await read({ thread_root_id: first.id, before_seq: String(second.sequence) })).toMatchObject({
+      thread_root_id: root.id, messages: [{ id: first.id }] });
+    expect(await read({ after_seq: String(first.sequence), include_threads: true, limit: 1 })).toMatchObject({
+      messages: [{ id: another.id }], next_after_seq: String(another.sequence), has_more: true });
+    const threads = await groups.run("list_group_threads", { ...address, limit: 1 }, owner);
+    expect(threads).toMatchObject({ threads: [{ thread_root_id: root.id, reply_count: 3, latest_reply: { text: "Recent" } }] });
+    if (!("next_before_seq" in threads) || !threads.next_before_seq) throw new Error("Missing thread cursor");
+    expect(await groups.run("list_group_threads", { ...address, before_seq: threads.next_before_seq }, owner))
+      .toMatchObject({ threads: [{ thread_root_id: other.id, last_reply_seq: String(another.sequence) }] });
+    for (const args of [{ limit: 101 }, { around_seq: "1", before_seq: "3" }, { around_message_id: first.id, thread_root_id: other.id },
+      { message_ids: [first.id], after_seq: "0" }, { after_seq: "-1" }, { message_ids: [] }, { around_seq: "1", around_message_id: root.id }]) {
+      await expect(read(args)).rejects.toThrow();
+    }
+    const query = create(contract.PartnerNetworkHistoryQuerySchema, { selection: { case: "window", value: { limit: 101 } } });
+    await expect(foreign.snapshot(create(contract.GetPartnerNetworkRequestSchema, { roomId: room.id, joinId: joined.joinId, history: query }), authority()))
+      .rejects.toMatchObject({ code: Code.InvalidArgument });
+    expect(reader()).toEqual(before);
+  });
+
+  it("merges group history search pages by membership and returns only same-lane neighbors with the original permissions", async () => {
+    const f = await fixture(), { host, home, room, joined, foreign, store } = f;
+    const groups = new TaskGroupConversations(store, () => ({ host, home }), () => f.sessions);
+    const owner = { sessionId: "reader", connection: f.paired.connection, assertCurrent() {}, signal: new AbortController().signal };
+    const search = (args: Record<string, unknown>) => groups.run("search_group_messages", args, owner);
+    const send = (roomId: string, text: string, threadRootId = "") => host.send(create(contract.SendPartnerNetworkRequestSchema,
+      { operationId: crypto.randomUUID(), roomId, text, threadRootId }), host.selfId);
+    const other = (await f.owner.createPartnerNetwork({ operationId: "other-room", name: "Another room", displayName: "Owner" })).room!;
+    const root = send(room.id, "First topic");
+    const earlier = send(room.id, "Prior reply", root.id);
+    const hit = await foreign.send(create(contract.SendPartnerNetworkRequestSchema, {
+      operationId: "search-guest", roomId: room.id, joinId: joined.joinId, threadRootId: root.id,
+      mentions: [host.selfId], text: "Blue launch notes"
+    }), authority());
+    send(room.id, "Keep out of the thread");
+    const later = send(room.id, "Following reply", root.id);
+    const otherHit = send(other.id, "Launch blue balloons");
+    const filters = { group_id: room.id, query: "LAUNCH blue", mentions_me: true, author: "Guest",
+      scope: "threads", has_media: false, thread_root_id: root.id, from: new Date(Number(hit.createdAtMs)).toISOString(), context_radius: 1 };
+    expect(await search(filters)).toMatchObject({ hits: [{ message: { id: hit.id, speaker_id: joined.selfId },
+      before: [{ id: earlier.id }], after: [{ id: later.id }] }] });
+    for (const mismatch of [{ scope: "main" }, { has_media: true }, { mentions_actor_id: joined.selfId },
+      { from: new Date(Number(hit.createdAtMs) + 1).toISOString() }, { author: "Owner" }]) {
+      expect(await search({ ...filters, ...mismatch })).toMatchObject({ hits: [] });
+    }
+    const request = { query: "blue launch", context_radius: 0, limit: 1 };
+    const page = await search(request);
+    if (!("next_cursor" in page) || !page.next_cursor) throw new Error("Missing search cursor");
+    const next = await search({ ...request, cursor: page.next_cursor });
+    if (!("hits" in next)) throw new Error("Missing next page");
+    expect([...page.hits, ...next.hits].map(row => row.message.id).sort()).toEqual([hit.id, otherHit.id].sort());
+    expect(next.next_cursor).toBeUndefined();
+    await expect(search({ ...request, scope: "main", cursor: page.next_cursor })).rejects.toThrow();
+    await f.manage("remove-list");
+    expect(await groups.run("list_groups", { query: "shared" }, owner)).toMatchObject({ groups: [] });
+    expect(await groups.run("list_groups", { query: "shared", include_archived: true }, owner)).toMatchObject({ groups: [{ hidden: true }] });
+    expect(await search(request)).toMatchObject({ hits: [{ message: { id: otherHit.id } }] });
+    await expect(search({ ...request, cursor: page.next_cursor })).rejects.toThrow();
+    const remote = new TaskGroupConversations(store, () => ({ host, home: foreign }), () => f.sessions);
+    const snapshot = foreign.snapshot.bind(foreign);
+    let active = true;
+    vi.spyOn(foreign, "snapshot").mockImplementationOnce(async (...args) => {
+      const result = await snapshot(...args);
+      active = false;
+      return result;
+    });
+    await expect(remote.run("search_group_messages", { group_id: room.id, join_id: joined.joinId, query: "Blue" },
+      { ...owner, assertCurrent() { if (!active) throw new Error("Retired original task"); } })).rejects.toThrow("Retired original task");
+  });
+
   it("binds a group reply follow to the ordinary owner's original question, room, task and durable service admission", async () => {
     const f = await fixture(), { store, sessions, host, home, room, paired, adapter } = f;
     const targetId = "ordinary", connection = paired.connection;
@@ -2125,6 +2220,14 @@ describe("Built-in conversation authority and execution", () => {
     expect(questions).toHaveLength(1);
     const root = questions[0]!.id;
     expect(questions[0]!.mentions).toContain(f.joined.selfId);
+    for (const name of ["get_group", "list_group_threads", "search_group_messages"]) {
+      expect((await provider.callTool("list_tools", { name }, undefined, context)).structuredContent)
+        .toMatchObject({ data: { tool: { name, read_only: true } } });
+    }
+    expect((await call("search_group_messages", { query: "meet", group_id: room.id })).structuredContent)
+      .toMatchObject({ data: { hits: [{ message: { id: root } }] } });
+    expect((await call("read_group_messages", { group_id: room.id, message_ids: [root] })).structuredContent)
+      .toMatchObject({ data: { messages: [{ id: root }] } });
     expect((await call("read_group_messages", { group_id: room.id })).structuredContent)
       .toMatchObject({ data: { messages: expect.arrayContaining([expect.objectContaining({ id: root, text: question.text })]) } });
     finish();

@@ -1906,6 +1906,25 @@ test("local model migration distinguishes absent, explicitly empty and localized
   assert.deepEqual(roundTrip({ values }).descriptions.values, values);
 });
 
+test("owner and guest history queries preserve zero cursors, media absence and same-time boundaries on the wire", () => {
+  const owner = contract.GetPartnerNetworkRequestSchema;
+  const guest = contract.PartnerNetworkGuestServiceGetPartnerNetworkRequestSchema;
+  for (const selection of [
+    { case: "window", value: { afterSequence: 0n, includeThreads: true, limit: 30 } },
+    { case: "threads", value: { beforeSequence: 5n, limit: 1 } },
+    { case: "search", value: { scope: "threads", beforeMs: 42n, beforeSequenceAtMs: 0n, hasMedia: false, limit: 10 } }
+  ]) {
+    const request = create(owner, { roomId: "room", history: { selection } });
+    const read = fromBinary(guest, toBinary(owner, request));
+    assert.deepEqual(read.history, request.history);
+    assert.equal(read.afterSequence, undefined);
+  }
+  const snapshot = contract.PartnerNetworkSnapshotSchema;
+  const original = create(snapshot, { history: { entries: [{ message: { id: "reply" },
+    quote: { id: "source" }, context: [{ id: "neighbor" }] }], hasMore: true } });
+  assert.deepEqual(fromBinary(snapshot, toBinary(snapshot, original)), original);
+});
+
 test("group assistant reply sources preserve the exact reply and question IDs on the wire", () => {
   const schema = contract.PartnerNetworkSnapshotSchema;
   assert.equal(schema.fields.find(field => field.name === "assistant_reply_sources")?.number, 16);
