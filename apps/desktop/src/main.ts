@@ -150,6 +150,7 @@ import {
 } from "./session-window-drop.js";
 import {
   SessionWindowRegistry,
+  groupAlertWindow,
   partnerWindowOwnerMayRequest,
   sessionWindowOwnerMayRequest
 } from "./session-window-owner.js";
@@ -957,7 +958,8 @@ const inspectorGeometry = new WeakMap<BrowserWindow, MainInspectorGeometry>();
 let managedRuntimeProcessMonitorWindowState: windowStateKeeper.State | undefined;
 const sessionWindows = new SessionWindowRegistry<BrowserWindow, WebContents>();
 const sessionMetadataFrames = new WeakMap<WebContents, WebContents["mainFrame"]>();
-const partnerWindows = new Map<WebContents, { readonly window: BrowserWindow; readonly owner: DesktopPartnerWindowOwner }>();
+let partnerFocusOrder = 0;
+const partnerWindows = new Map<WebContents, { readonly window: BrowserWindow; owner: DesktopPartnerWindowOwner; lastFocus: number }>();
 const extensionWindows = new Map<string, BrowserWindow>();
 const extensionWindowIdsByContents = new Map<WebContents, DesktopExtensionWindowOwner>();
 interface DedicatedHardwareCatalogOwner {
@@ -6413,8 +6415,11 @@ async function openConversationApplicationWindow(
     };
     containDroppedWindow();
     if (dropWorkArea !== undefined) window.on("resize", containDroppedWindow);
-    if ("partnerWindow" in target) partnerWindows.set(windowContents, { window, owner: Object.freeze({ ...target.partnerWindow }) });
-    else {
+    if ("partnerWindow" in target) {
+      const binding = { window, owner: Object.freeze({ ...target.partnerWindow }), lastFocus: 0 };
+      partnerWindows.set(windowContents, binding);
+      window.on("focus", () => { binding.lastFocus = ++partnerFocusOrder; });
+    } else {
       sessionWindows.register(window, { profileId: target.profileId, sessionId: target.sessionId });
       windowContents.on("did-navigate", (_event, url) => {
         if (isAllowedSessionWindowNavigation(url, target.sessionId, navigationPolicy)) sessionMetadataFrames.set(windowContents, windowContents.mainFrame);
@@ -7549,14 +7554,17 @@ function sendDesktopDeepLinkNavigation(claim: DesktopDeepLinkDelivery): boolean 
   }
 }
 
-function showMainWindow(): boolean {
-  if (startupUpdatePresentation !== undefined || updatePresentationAllowsShow?.() === false) return false;
-  if (!canShowDesktopWindow({
+function canRevealApplicationWindow(): boolean {
+  return startupUpdatePresentation === undefined && updatePresentationAllowsShow?.() !== false && canShowDesktopWindow({
     quitting,
     channelQuitHandoffPending: desktopUpdateChannelQuitHandoffPending,
     nativeInstallQuitHandoffPending: desktopUpdateNativeInstallQuitHandoffPending,
     completeExitQuitHandoffPending: desktopCompleteExitQuitHandoffPending
-  })) return false;
+  });
+}
+
+function showMainWindow(): boolean {
+  if (!canRevealApplicationWindow()) return false;
   mainWindowCloseController?.cancelPending();
   if (mainWindow === undefined || mainWindow.isDestroyed()) createWindow();
   if (mainWindow === undefined || mainWindow.isDestroyed()) return false;
@@ -10877,6 +10885,28 @@ function registerIpc(): void {
     if (parameters.length !== 3) throw new TypeError("Native task-status publication requires the current occurrence, projection and snapshot.");
     assertNativeTaskStatusProjectionRevision(parameters[1]);
     macNativeTaskStatusHost?.publish(parseDesktopNativeTaskStatusSnapshot(parameters[2]));
+  });
+  ipcMain.handle(DESKTOP_CHANNELS.nativeTaskStatusFocusGroup, (event, ...parameters: unknown[]) => {
+    assertCurrentMainApplicationDocumentSender(event, parameters[0]);
+    assertNativeTaskStatusProjectionRevision(parameters[1]);
+    const target = parameters[2];
+    if (parameters.length !== 3 || !isDesktopPartnerWindowOwner(target) || target.kind !== "group" || !target.messageLink) {
+      throw new TypeError("Native group focus requires an exact message on its bound node.");
+    }
+    if (!requireDesktopNativeTaskStatusSettings().get().enabled) throw new Error("Native task status is disabled.");
+    const window = groupAlertWindow(partnerWindows.values(), target);
+    if (!window) {
+      if (!showCurrentMainWindowOwner(event.sender)) throw new Error("The main window is unavailable.");
+      return false;
+    }
+    if (!canRevealApplicationWindow()) throw new Error("The group window is unavailable.");
+    // Preserve the address for windows still booting. Only this window can read its own binding.
+    const binding = partnerWindows.get(window.webContents)!;
+    binding.owner = Object.freeze({ ...binding.owner, messageLink: target.messageLink });
+    window.webContents.send(DESKTOP_CHANNELS.partnerWindowMessage);
+    showWindowFromTray(window);
+    promoteExternalWindowActivation(process.platform, app, window);
+    return true;
   });
   ipcMain.handle(DESKTOP_CHANNELS.nativeTaskStatusPublishGroups, (event, ...parameters: unknown[]) => {
     assertCurrentMainApplicationDocumentSender(event, parameters[0]);

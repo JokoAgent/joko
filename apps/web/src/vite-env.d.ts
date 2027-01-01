@@ -675,7 +675,8 @@ interface JokoDesktopApi {
       readonly messageId?: string;
     }>;
     openPartner(owner: JokoDesktopPartnerWindowOwner): Promise<{ readonly opened: true }>;
-    getPartnerOwner?(): Promise<JokoDesktopPartnerWindowOwner>;
+    getPartnerOwner(): Promise<JokoDesktopPartnerWindowOwner>;
+    onPartnerMessage(listener: () => void): () => void;
     beginDragPreview(request: JokoDesktopSessionDragPreviewRequest): Promise<boolean>;
     endDragPreview(gestureId: string): Promise<boolean>;
     openIfDroppedOutside(gestureId: string): Promise<
@@ -793,6 +794,7 @@ interface JokoDesktopApi {
     previewSound(sound: JokoDesktopNativeTaskStatusSoundChoice): Promise<void>;
     selectSoundFile(): Promise<{ readonly path: string | null; readonly name: string | null }>;
     publish(snapshot: JokoDesktopNativeTaskStatusSnapshot): Promise<void>;
+    focusGroup(target: JokoDesktopPartnerWindowOwner): Promise<boolean>;
     publishGroups(groups: readonly import("@joko/contracts").NativeTaskStatusGroup[]): Promise<boolean>;
     setVisibleSessions(sessionIds: readonly string[]): Promise<void>;
     onProjectionRequested?(listener: (refresh: boolean) => void): () => void;

@@ -116,7 +116,7 @@ import { prepareScheduleDeletion } from "./schedule-deletion.js";
 import { ComputerDriverNotice, driverNoticeMatches } from "./components/ComputerDriverNotice.js";
 import { SessionNotificationTracker, shouldDispatchSessionNotifications } from "./session-notifications.js";
 import { hasUnrecoveredScheduleFailure, ScheduleNotificationTracker } from "./schedule-notifications.js";
-import { PartnerNetworkNotices, networkNoticeMatches } from "./partner-network-notifications.js";
+import { PartnerNetworkNotices, groupAlertTarget, networkNoticeMatches } from "./partner-network-notifications.js";
 import { projectDesktopNotificationTitle } from "./desktop-notification-projection.js";
 import {
   reconcileSessionAttentionBadgeProjection,
@@ -853,9 +853,10 @@ function ApplicationWorkspace({ controller, initialInspectorSubagentFocusRequest
       const request = ++focusRevision;
       const revision = controllerRef.current.state.navigationRevision;
       const isCurrent = () => current() && nativeEnabled && request === focusRevision && revision === controllerRef.current.state.navigationRevision;
-      void notices.focusGroup(networkApi, action.sessionId, action.entryToken, scope.signal).then(destination => {
+      void notices.focusGroup(networkApi, action.sessionId, action.entryToken, scope.signal).then(async destination => {
         if (!isCurrent()) return;
         if (!destination) { refresh(); return; }
+        if (await status.focusGroup(groupAlertTarget(destination)) || !isCurrent()) return;
         controllerRef.current.navigate(desktopDeepLinkAppRoute(destination), {
           signal: scope.signal, exactHash: desktopDeepLinkRouteHash(destination), isCurrent
         });

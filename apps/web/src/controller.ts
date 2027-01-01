@@ -153,7 +153,7 @@ import { sessionDraftSurface } from "./session-draft-surface.js";
 import { readReferencedMessage, type ReferencedMessage } from "./referenced-message.js";
 import { isSessionApplicationWindow, openSessionWindowFallback, validSessionWindowId } from "./session-window-navigation.js";
 import { networkLinkRoute } from "./network-message-link.js";
-import { partnerApplicationWindowIdentity, partnerWindowMatchesProfile } from "./partner-window-navigation.js";
+import { observeGroupWindowMessages, partnerApplicationWindowIdentity, partnerWindowMatchesProfile } from "./partner-window-navigation.js";
 import { emptySnapshot } from "./model.js";
 import { visionBridgeToastStore } from "./vision-bridge-toast-store.js";
 import {
@@ -977,7 +977,7 @@ export function useAppController(pane?: RemotePartnerPaneInput): AppController {
         readDesktopManagedOrchestratorStatus(),
         automaticConnectionPersistenceAvailable(),
         bootSessionId === null ? undefined : desktop?.sessionWindows?.getOwner?.().catch(() => undefined),
-        requestedPartner === undefined ? undefined : desktop?.sessionWindows?.getPartnerOwner?.().catch(() => undefined)
+        requestedPartner === undefined ? undefined : desktop?.sessionWindows?.getPartnerOwner().catch(() => undefined)
       ]);
       if (cancelled) return;
       let profiles = persistedProfiles;
@@ -2032,13 +2032,24 @@ export function useAppController(pane?: RemotePartnerPaneInput): AppController {
   }, [connect, state.ready, state.activeProfile]);
 
   useEffect(() => {
+    const owner = state.partnerWindowOwner, windows = window.jokoDesktop?.sessionWindows;
+    if (pane || !windows || owner?.kind !== "group") return;
+    return observeGroupWindowMessages(windows, owner, target => {
+      if (partnerWindowOwnerRef.current !== owner || window.jokoDesktop?.sessionWindows !== windows) return;
+      partnerWindowOwnerRef.current = target;
+      setState(previous => previous.partnerWindowOwner === owner ? { ...previous, partnerWindowOwner: target } : previous);
+    });
+  }, [state.partnerWindowOwner]);
+
+  useEffect(() => {
     if (pane) return;
     const owner = state.partnerWindowOwner, gateway = gatewayRef.current, profile = activeProfileRef.current;
     if (owner === undefined || gateway === undefined || profile === undefined
       || !partnerWindowMatchesProfile(owner, profile) || state.connectionState !== "connected") return;
     const abort = new AbortController(), generation = gatewayGenerationRef.current;
     const current = (): boolean => !abort.signal.aborted && gatewayRef.current === gateway
-      && gatewayGenerationRef.current === generation && partnerWindowMatchesProfile(owner, activeProfileRef.current);
+      && gatewayGenerationRef.current === generation && partnerWindowOwnerRef.current === owner
+      && partnerWindowMatchesProfile(owner, activeProfileRef.current);
     const activate = async (): Promise<void> => {
       const resolution = owner.kind === "private"
         ? await resolvePartnerSourceSession(gateway, owner.conversationId, () => snapshotRef.current, abort.signal)

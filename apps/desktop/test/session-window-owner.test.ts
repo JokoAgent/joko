@@ -1,12 +1,31 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  groupAlertWindow,
   SessionWindowRegistry,
   partnerWindowOwnerMayRequest,
   sessionWindowOwnerMayRequest
 } from "../src/session-window-owner.js";
 
 describe("task application-window owner", () => {
+  it("ranks only live windows on the selected group and node by focus, visibility and last focus", () => {
+    const target = { kind: "group", profileId: "work", serverId: "node", conversationId: "network:host:room",
+      messageLink: "joko://partner-group/network%3Ahost%3Aroom?server=node&message=msg&sequence=3&thread=root" } as const;
+    const candidate = (lastFocus: number, focused = false, minimized = false) => ({
+      lastFocus, owner: { ...target, messageLink: undefined },
+      window: { isFocused: () => focused, isMinimized: () => minimized, isDestroyed: () => false, webContents: { isDestroyed: () => false } }
+    });
+    const first = candidate(1), recent = candidate(2), focused = candidate(0, true), mini = candidate(3, false, true);
+    const invalid = [{ profileId: "personal" }, { serverId: "other" }, { conversationId: "network:join:room" },
+      { kind: "private" as const }].map(change => ({ ...focused, owner: { ...first.owner, ...change } }));
+    invalid.push({ ...focused, window: { ...focused.window, isDestroyed: () => true } },
+      { ...focused, window: { ...focused.window, webContents: { isDestroyed: () => true } } });
+    expect(groupAlertWindow(invalid, target)).toBeUndefined();
+    expect(groupAlertWindow([...invalid, first, recent, mini], target)).toBe(recent.window);
+    expect(groupAlertWindow([recent, focused, mini], target)).toBe(focused.window);
+    expect(groupAlertWindow([mini], target)).toBe(mini.window);
+  });
+
   it("restricts Partner opens and drops to the sender's profile and bound node", () => {
     const owner = { kind: "private", profileId: "work", serverId: "original", conversationId: "pat" } as const;
     const group = { ...owner, kind: "group", conversationId: "team" } as const;

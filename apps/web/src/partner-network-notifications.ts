@@ -1,5 +1,5 @@
 import {
-  NATIVE_TASK_STATUS_SESSION_LIMIT, olderPartnerRoom, remoteEntryToken, type NativeTaskStatusGroup, type PartnerNetworkAlert,
+  NATIVE_TASK_STATUS_SESSION_LIMIT, buildNetworkMessageLink, olderPartnerRoom, remoteEntryToken, type NativeTaskStatusGroup, type PartnerNetworkAlert,
   PartnerNetworkAlertTracker, groupOwnWords, networkGroupRoute, partnerNetworkAttention, partnerNetworkMentionPreview,
   partnerGroupAvatarPhoto, readPartnerMemberPhoto, resolveNetworkAlert, type PartnerNetworkAlertDestination, type PartnerNetworkRoom, type NetworkMessagePosition
 } from "@joko/contracts";
@@ -16,6 +16,12 @@ export function networkNoticeMatches(state: ControllerState, owner: Owner) {
   return state.connectionState === "connected" && !state.sessionAccess && state.taskSource?.kind !== "joined"
     && !state.machineRouteHandoffPending && profile?.id === owner.profileId && profile.deviceId === owner.deviceId
     && profile.serverId === owner.serverId && state.connectionGeneration === owner.connectionGeneration;
+}
+
+export function groupAlertTarget(destination: PartnerNetworkAlertDestination): JokoDesktopPartnerWindowOwner {
+  const { profileId, serverId, groupId, messageId, sequence, threadRootId } = destination;
+  return { kind: "group", profileId, serverId, conversationId: groupId,
+    messageLink: buildNetworkMessageLink({ serverId, groupId, position: { messageId, threadRootId, sequence: BigInt(sequence) } }) };
 }
 
 interface PendingNotice {

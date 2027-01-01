@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import type {
   DesktopNativeTaskStatusSettings,
@@ -146,6 +146,16 @@ describe("native task-status contract", () => {
       packaged: true,
       developmentPreviewRequested: false
     })).toBe(true);
+  });
+
+  it("lets the current main document verify a group alert before revealing any window", () => {
+    const revealMainWindow = vi.fn(() => true), dispatch = vi.fn(), window = { id: 1 };
+    const action = { kind: "focus", sessionId: "chat-group:" + "1".repeat(64), entryToken: "selected" } as const;
+    expect(deliverDesktopNativeTaskStatusAction(action, {
+      revealMainWindow, currentMainWindow: () => window, isWindowAvailable: () => true, dispatch
+    })).toBe(true);
+    expect(revealMainWindow).not.toHaveBeenCalled();
+    expect(dispatch).toHaveBeenCalledExactlyOnceWith(window, action);
   });
 
   it("reveals and reacquires the main window before dispatching a task focus action", () => {

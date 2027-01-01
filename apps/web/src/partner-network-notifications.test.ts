@@ -2,8 +2,9 @@ import { clone, create } from "@bufbuild/protobuf";
 import { Code, ConnectError } from "@connectrpc/connect";
 import * as wire from "@joko/contracts";
 import { expect, it, vi } from "vitest";
+import { observeGroupWindowMessages } from "./partner-window-navigation.js";
 import { sha256HexSync } from "./web-crypto.js";
-import { networkNoticeMatches, PartnerNetworkNotices } from "./partner-network-notifications.js";
+import { groupAlertTarget, networkNoticeMatches, PartnerNetworkNotices } from "./partner-network-notifications.js";
 import type { ControllerState } from "./controller.js";
 
 const owner = { profileId: "home", deviceId: "desktop", serverId: "server", connectionGeneration: 7 };
@@ -60,6 +61,24 @@ function nativeSetup() {
   return { ...f, native, selected, last, focus };
 }
 
+it("covers the gap between a group window's boot read and subscription without replay on remount", async () => {
+  const binding = { kind: "group", profileId: "home", serverId: "server", conversationId: "network:join:room" } as const;
+  const target = { ...binding, messageLink: "joko://partner-group/network%3Ajoin%3Aroom?server=server&message=one&sequence=1" };
+  const activate = vi.fn(), stop = vi.fn();
+  const windows = { getPartnerOwner: vi.fn(async () => target), onPartnerMessage: vi.fn(() => stop) };
+  const dispose = observeGroupWindowMessages(windows, binding, activate);
+  await Promise.resolve();
+  expect(activate).toHaveBeenCalledExactlyOnceWith(target);
+  dispose();
+  const remount = observeGroupWindowMessages(windows, target, activate);
+  await Promise.resolve();
+  remount();
+  observeGroupWindowMessages(windows, binding, activate)();
+  await Promise.resolve();
+  expect(activate).toHaveBeenCalledTimes(1);
+  expect(stop).toHaveBeenCalledTimes(3);
+});
+
 it("keeps an existing unread selection passive outside the delivery batch and picks up a new reply only once", async () => {
   const { selected, room, output, api, poll, last, focus, actor } = nativeSetup();
   actor.nickname = "Alice";
@@ -82,7 +101,10 @@ it("keeps an existing unread selection passive outside the delivery batch and pi
   expect(group.token).not.toBe(first.token);
   expect(api.getPartnerNetwork).toHaveBeenCalledTimes(3);
   await expect(focus(first)).resolves.toBeUndefined();
-  await expect(focus(group)).resolves.toEqual({ kind: "groupMessage", ...owner, groupId: "network:join:room",
+  const selectedReply = await focus(group);
+  expect(groupAlertTarget(selectedReply!)).toEqual({ kind: "group", profileId: "home", serverId: "server",
+    conversationId: "network:join:room", messageLink: "joko://partner-group/network%3Ajoin%3Aroom?server=server&message=message-3&sequence=3&thread=thread" });
+  expect(selectedReply).toEqual({ kind: "groupMessage", ...owner, groupId: "network:join:room",
     messageId: reply.id, threadRootId: "thread", sequence: String(reply.sequence) });
   await poll();
   expect(last()[0]!.reveal).toBe(false);

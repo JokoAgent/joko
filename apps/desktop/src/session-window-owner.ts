@@ -56,6 +56,26 @@ export class SessionWindowRegistry<W extends { readonly id: number; readonly web
   clear(): void { for (const record of this.#windows.values()) this.#instances.delete(record.window); this.#windows.clear(); this.#contents.clear(); }
 }
 
+interface GroupWindow {
+  isDestroyed(): boolean;
+  isFocused(): boolean;
+  isMinimized(): boolean;
+  readonly webContents: { isDestroyed(): boolean };
+}
+
+export function groupAlertWindow<W extends GroupWindow>(
+  entries: Iterable<{ readonly window: W; readonly owner: DesktopPartnerWindowOwner; readonly lastFocus: number }>,
+  target: DesktopPartnerWindowOwner
+): W | undefined {
+  if (target.kind !== "group") return;
+  const matches = [...entries].filter(({ window, owner }) => owner.kind === "group" && owner.profileId === target.profileId
+    && owner.serverId === target.serverId && owner.conversationId === target.conversationId
+    && !window.isDestroyed() && !window.webContents.isDestroyed());
+  matches.sort((a, b) => Number(b.window.isFocused()) - Number(a.window.isFocused())
+    || Number(a.window.isMinimized()) - Number(b.window.isMinimized()) || b.lastFocus - a.lastFocus);
+  return matches[0]?.window;
+}
+
 /** A Partner window is bound to the exact node as well as the profile. */
 export function partnerWindowOwnerMayRequest(
   task: DesktopSessionWindowOwner | undefined,

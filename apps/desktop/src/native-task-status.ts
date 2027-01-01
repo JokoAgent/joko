@@ -188,7 +188,10 @@ export function deliverDesktopNativeTaskStatusAction<TWindow>(
     readonly dispatch: (window: TWindow, action: DesktopNativeTaskStatusAction) => void;
   }
 ): boolean {
-  if ((action.kind === "focus" || action.kind === "completion" && action.action === "archive") && !target.revealMainWindow()) return false;
+  // The main document resolves a group pointer before deciding which window to reveal.
+  const groupFocus = action.kind === "focus" && action.entryToken && action.sessionId.startsWith("chat-group:");
+  if (!groupFocus && (action.kind === "focus" || action.kind === "completion" && action.action === "archive")
+    && !target.revealMainWindow()) return false;
   const window = target.currentMainWindow();
   if (window === undefined || !target.isWindowAvailable(window)) return false;
   target.dispatch(window, action);

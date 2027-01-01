@@ -17,7 +17,7 @@ import { partnerSourceKey } from "./partner-sources.js";
 vi.mock("./gateway.js", async importOriginal => ({ ...await importOriginal<typeof import("./gateway.js")>(), createOrchestratorGateway: vi.fn(), probeOrchestratorOrigin: vi.fn() }));
 let root: Root | undefined;
 beforeEach(() => { vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true); vi.stubGlobal("matchMedia", () => ({ matches: false, addEventListener: vi.fn(), removeEventListener: vi.fn() }));
-  localStorage.clear(); window.history.replaceState(null, "", "#/partners"); });
+  localStorage.clear(); window.history.replaceState(null, "", "/#/partners"); });
 afterEach(async () => { await act(async () => root?.unmount()); root = undefined; document.body.replaceChildren(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 const first: ConnectionProfile = { id: "connection-a", serverId: "node-a", deviceId: "device-a", origin: "https://a.example", name: "A" };
 const second: ConnectionProfile = { id: "connection-b", serverId: "node-b", deviceId: "device-b", origin: "https://b.example", name: "B" };
@@ -61,6 +61,41 @@ function roomApi(allowed: boolean) {
       entries: [{ message: { id: "reply", threadRootId: "root", sequence: 17n } }] } } })
   };
 }
+
+it("revalidates status replies in the original group window, ignores stale owners and keeps its boot address", async () => {
+  const owner = { kind: "group", profileId: first.id, serverId: first.serverId, conversationId: "network:join:room" } as const;
+  const target = { ...owner, messageLink: replyLink.replace("node-b", first.serverId) };
+  const getPartnerOwner = vi.fn<() => Promise<JokoDesktopPartnerWindowOwner>>().mockResolvedValue(owner);
+  let wake!: () => void;
+  const stop = vi.fn();
+  vi.stubGlobal("jokoDesktop", { window: {}, capabilities: ["session.windows"], sessionWindows: { getPartnerOwner,
+    onPartnerMessage: (listener: () => void) => { wake = listener; return stop; } } });
+  window.history.replaceState(null, "", "/?partnerWindow=group&bootPartner=network%3Ajoin%3Aroom&profile=connection-a&server=node-a");
+  const original = window.location.href;
+  const view = await mount();
+  const app = () => view.app()!.state;
+  expect(app().partnerWindowOwner).toEqual(owner);
+  const initial = app().navigationRevision;
+  view.network.mockReturnValue(roomApi(true));
+  let finish!: (value: JokoDesktopPartnerWindowOwner) => void;
+  getPartnerOwner.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }))
+    .mockResolvedValueOnce({ ...target, profileId: second.id });
+  await act(async () => { wake(); wake(); await settle(); finish(target); await settle(); });
+  expect(app().navigationRevision).toBe(initial);
+  getPartnerOwner.mockResolvedValue(target);
+  view.network.mockReturnValue(roomApi(false));
+  await act(async () => { wake(); await settle(); });
+  expect(app().navigationRevision).toBe(initial);
+  expect(app().error).toBeTruthy();
+  view.network.mockReturnValue(roomApi(true));
+  await act(async () => { wake(); await settle(); });
+  expect(app().route).toMatchObject({ kind: "partners", groupId: owner.conversationId, profileId: first.id,
+    groupMessage: { messageId: "reply", threadRootId: "root", serverId: first.serverId, sequence: "17",
+      connectionGeneration: app().connectionGeneration } });
+  expect(app().error).toBeUndefined();
+  expect(window.location.href).toBe(original);
+  expect(stop).toHaveBeenCalled();
+});
 
 it("proves a linked reply on its paired node before adoption and again on the active generation", async () => {
   const view = await mount();

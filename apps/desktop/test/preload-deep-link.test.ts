@@ -50,6 +50,28 @@ describe("native task-status contract across the actual preload and Main parser"
   const session = { sessionId: "task-one", title: "Task", detail: "", phase: "running", activityLines: [], updatedAt: 1 };
   const snapshot = (sessions: readonly unknown[]) => ({ ownerId: "owner", revision: "1", locale: "en", sessions });
 
+  it("binds group focus to the current projection and sends a payload-free wake to the secondary document", async () => {
+    const f = loadPreload("main-document");
+    const api = f.exposed["nativeTaskStatus"] as { focusGroup(value: unknown): Promise<boolean> };
+    const owner = { kind: "group", profileId: "me", serverId: "node", conversationId: "network:host:room" };
+    const target = { ...owner, messageLink: "joko://partner-group/network%3Ahost%3Aroom?server=node&message=msg&sequence=3&thread=root" };
+    f.invoke.mockResolvedValue(false);
+    await expect(api.focusGroup(target)).resolves.toBe(false);
+    expect(f.invoke).toHaveBeenCalledExactlyOnceWith(DESKTOP_CHANNELS.nativeTaskStatusFocusGroup, "main-document",
+      NATIVE_TASK_PROJECTION_REVISION, target);
+    for (const invalid of [owner, { ...target, kind: "private" }, { ...target, extra: true }]) await expect(api.focusGroup(invalid)).rejects.toThrow();
+    expect(f.invoke).toHaveBeenCalledTimes(1);
+    f.invoke.mockResolvedValue("false");
+    await expect(api.focusGroup(target)).rejects.toThrow();
+    const child = loadPreload(""), listener = vi.fn();
+    const windows = child.exposed["sessionWindows"] as { onPartnerMessage(wake: () => void): () => void };
+    const stop = windows.onPartnerMessage(listener);
+    child.listeners.get(DESKTOP_CHANNELS.partnerWindowMessage)!({}, target);
+    expect(listener).toHaveBeenCalledExactlyOnceWith();
+    stop();
+    expect(child.listeners.has(DESKTOP_CHANNELS.partnerWindowMessage)).toBe(false);
+  });
+
   it("binds group activity to this main document and rejects all task operations and foreign images", async () => {
     const f = loadPreload("main-document");
     const api = f.exposed["nativeTaskStatus"] as { publishGroups(value: unknown): Promise<boolean>; publish(value: unknown): Promise<void> };

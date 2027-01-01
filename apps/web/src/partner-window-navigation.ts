@@ -17,6 +17,28 @@ export function partnerWindowMatchesProfile(owner: JokoDesktopPartnerWindowOwner
   return profile?.id === owner.profileId && profile.serverId === owner.serverId;
 }
 
+export function observeGroupWindowMessages(
+  windows: Pick<JokoDesktopApi["sessionWindows"], "getPartnerOwner" | "onPartnerMessage">,
+  owner: JokoDesktopPartnerWindowOwner,
+  activate: (target: JokoDesktopPartnerWindowOwner) => void
+): () => void {
+  if (owner.kind !== "group") return () => {};
+  let revision = 0, stopped = false;
+  const read = (initial: boolean) => {
+    const request = ++revision;
+    void windows.getPartnerOwner().then(target => {
+      if (stopped || request !== revision || target.kind !== "group" || !target.messageLink
+        || target.profileId !== owner.profileId || target.serverId !== owner.serverId || target.conversationId !== owner.conversationId
+        || initial && target.messageLink === owner.messageLink) return;
+      activate({ ...target });
+    }).catch(() => undefined);
+  };
+  const stop = windows.onPartnerMessage(() => read(false));
+  // An alert may have arrived after startup read the binding, but before this subscription.
+  read(true);
+  return () => { stopped = true; stop(); };
+}
+
 export function partnerConversationButton(
   profile: Pick<ConnectionProfile, "id" | "serverId"> | undefined,
   kind: JokoDesktopPartnerWindowOwner["kind"],

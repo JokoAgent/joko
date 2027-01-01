@@ -134,6 +134,7 @@ const DESKTOP_CHANNELS = {
   sessionWindowOpen: "joko:session-window:open",
   sessionWindowGetOwner: "joko:session-window:owner:get",
   partnerWindowOpen: "joko:partner-window:open",
+  partnerWindowMessage: "joko:partner-window:message",
   partnerWindowGetOwner: "joko:partner-window:owner:get",
   extensionWindowOpen: "joko:extension-window:open",
   extensionLibraryPickLocation: "joko:extension-library:pick-location",
@@ -205,6 +206,7 @@ const DESKTOP_CHANNELS = {
   nativeTaskStatusPreviewSound: "joko:native-task-status:sound:preview",
   nativeTaskStatusSelectSoundFile: "joko:native-task-status:sound:select-file",
   nativeTaskStatusPublish: "joko:native-task-status:publish",
+  nativeTaskStatusFocusGroup: "joko:native-task-status:focus-group",
   nativeTaskStatusPublishGroups: "joko:native-task-status:publish-groups",
   nativeTaskStatusSetVisibleSessions: "joko:native-task-status:visible-sessions:set",
   nativeTaskStatusAction: "joko:native-task-status:action",
@@ -808,6 +810,12 @@ const desktopApi = Object.freeze({
         ...(owner.messageLink === undefined ? {} : { messageLink: owner.messageLink })
       }).then(parseDesktopSessionWindowOpenResult);
     },
+    onPartnerMessage: (listener: () => void): (() => void) => {
+      if (typeof listener !== "function") throw new TypeError("Partner window listener must be a function.");
+      const wake = () => listener();
+      ipcRenderer.on(DESKTOP_CHANNELS.partnerWindowMessage, wake);
+      return () => { ipcRenderer.removeListener(DESKTOP_CHANNELS.partnerWindowMessage, wake); };
+    },
     getPartnerOwner: (): Promise<DesktopPartnerWindowOwner> =>
       ipcRenderer.invoke(DESKTOP_CHANNELS.partnerWindowGetOwner).then((owner: unknown) => {
         if (!isDesktopPartnerWindowOwner(owner)) throw new TypeError("Partner window owner is invalid.");
@@ -1124,6 +1132,15 @@ const desktopApi = Object.freeze({
         return Promise.reject(error);
       }
       return ipcRenderer.invoke(DESKTOP_CHANNELS.nativeTaskStatusPublish, mainDocumentOccurrence, nativeTaskStatusProjectionRevision, parsed);
+    },
+    focusGroup: async (target: DesktopPartnerWindowOwner): Promise<boolean> => {
+      if (!isDesktopPartnerWindowOwner(target) || target.kind !== "group" || !target.messageLink) {
+        throw new TypeError("Group focus requires a message in its original window.");
+      }
+      const result: unknown = await ipcRenderer.invoke(DESKTOP_CHANNELS.nativeTaskStatusFocusGroup,
+        mainDocumentOccurrence, nativeTaskStatusProjectionRevision, target);
+      if (typeof result !== "boolean") throw new TypeError("Invalid group focus result.");
+      return result;
     },
     publishGroups: async (groups: readonly import("@joko/contracts").NativeTaskStatusGroup[]): Promise<boolean> => {
       const parsed = nativeTaskStatusContract.parseGroups(groups);

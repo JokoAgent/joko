@@ -1338,6 +1338,40 @@ macPackagedIt("opens the selected unread group reply from the packaged native st
     expect(new URL(page.url()).hash).toBe("#/partners/groups/" + encodeURIComponent("network:host:" + room.id));
     await expect.poll(async () => (await current()).notifications?.attention, { timeout: 20_000 }).toBeUndefined();
     await panel.locator(".compact-row--idle").waitFor({ timeout: 20_000 });
+
+    const [separate] = await Promise.all([
+      application.waitForEvent("window", { timeout: 30_000 }),
+      page.locator(".sidebar-partners .partner-group-directory-row").filter({ hasText: name }).click({ button: "middle", noWaitAfter: true })
+    ]);
+    const editor = separate.locator(".partner-network-main textarea:enabled");
+    await editor.fill("Unsent note for the whole room");
+    const address = separate.url();
+    expect(new URL(address).searchParams.get("bootPartner")).toBe("network:host:" + room.id);
+    const child = await application.browserWindow(separate);
+    await child.evaluate(window => { window.minimize(); });
+    await expect.poll(() => child.evaluate(window => window.isMinimized())).toBe(true);
+    await page.bringToFront();
+    await page.evaluate(() => { location.hash = "/settings/taskStatus"; });
+    await enabled.waitFor();
+    const settings = page.url(), count = application.windows().length;
+    const later = await send("Thursday is the last alternative.", root.id);
+    const laterRow = panel.locator(".task-row").filter({ hasText: later.text });
+    await laterRow.waitFor({ timeout: 20_000 });
+    expect((await current()).notifications?.attention).toMatchObject({
+      messageId: later.id, sequence: later.sequence, threadRootId: root.id, mentioned: true
+    });
+    await laterRow.getByRole("link", { name: "Open", exact: true }).click({ noWaitAfter: true });
+    const reopened = separate.locator(".partner-network-thread .partner-network-mention-target");
+    await reopened.waitFor();
+    expect(await reopened.getAttribute("data-rendered-share-message-id")).toBe(later.id);
+    expect(await reopened.innerText()).toContain(later.text);
+    await expect.poll(() => child.evaluate(window => window.isFocused() && !window.isMinimized())).toBe(true);
+    expect(await editor.inputValue()).toBe("Unsent note for the whole room");
+    expect(separate.url()).toBe(address);
+    expect(page.url()).toBe(settings);
+    expect(application.windows()).toHaveLength(count);
+    await expect.poll(async () => (await current()).notifications?.attention, { timeout: 20_000 }).toBeUndefined();
+    await panel.locator(".compact-row--idle").waitFor({ timeout: 20_000 });
     expect(host.providerRequests).toHaveLength(0);
     expect(guest.providerRequests).toHaveLength(0);
   } finally { await guest?.close(); await host.close(); }
