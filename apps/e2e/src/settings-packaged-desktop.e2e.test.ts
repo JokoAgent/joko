@@ -103,6 +103,10 @@ packagedIt("suggests a distinct initial portrait and reopens the configured bund
   const host = await RealPiSystemFixture.start({ enableInternalServer: true });
   try {
     const manager = await host.pair("Desktop partner owner");
+    const { room } = await manager.clients.partnerNetwork.createPartnerNetwork({
+      operationId: crypto.randomUUID(), name: "Desktop project room", displayName: "Project owner"
+    });
+    expect(room?.id).toBeTruthy();
     const { application } = await launchSettingsDesktop();
     const page = await application.firstWindow();
     const store = host.application.store;
@@ -185,6 +189,21 @@ packagedIt("suggests a distinct initial portrait and reopens the configured bund
     expect(query.get("server")).toBe(host.application.serverId);
     expect(page.url()).toBe(originalRoute);
     await separate.close();
+    const group = page.locator(".sidebar-partners .partner-group-directory-row").filter({ hasText: room!.name });
+    const [groupWindow] = await Promise.all([
+      application.waitForEvent("window", { timeout: 30_000 }),
+      group.click({ button: "middle", noWaitAfter: true })
+    ]);
+    await groupWindow.locator(".partner-network-main").getByRole("heading", { name: room!.name, exact: true }).waitFor();
+    await groupWindow.locator(".partner-network-main textarea:enabled").waitFor();
+    const roomQuery = new URL(groupWindow.url()).searchParams;
+    expect(roomQuery.get("partnerWindow")).toBe("group");
+    expect(roomQuery.get("bootPartner")).toBe("network:host:" + room!.id);
+    expect(roomQuery.get("profile")).toBe(profiles[0]!.id);
+    expect(roomQuery.get("server")).toBe(host.application.serverId);
+    expect(page.url()).toBe(originalRoute);
+    await groupWindow.close();
+    expect((await manager.clients.partnerNetwork.getPartnerNetwork({ roomId: room!.id })).snapshot?.messages).toHaveLength(0);
     expect((await manager.clients.partner.getPartner({ partnerId: row.partnerId })).partner!.canonicalSessionId).toBe(row.canonicalSessionId);
     expect(host.providerRequests).toHaveLength(0);
   } finally { await host.close(); }
