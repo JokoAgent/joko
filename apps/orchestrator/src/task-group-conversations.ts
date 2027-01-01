@@ -1,7 +1,7 @@
 import { create } from "@bufbuild/protobuf";
 import { GetPartnerNetworkRequestSchema, SendPartnerNetworkRequestSchema, type PartnerNetworkMessage,
   type PartnerNetworkRoom, type PartnerNetworkSnapshot } from "@joko/contracts";
-import type { TaskMessageOrigin } from "@joko/core";
+import type { SessionDescriptor, TaskMessageOrigin } from "@joko/core";
 import { networkHash, NETWORK_ASSISTANT_ID, type ConnectionRecord, type OperationalStore } from "@joko/store";
 import type { PartnerNetworkHost } from "./partner-network-host.js";
 import type { PartnerNetworkHome } from "./partner-network-home.js";
@@ -14,9 +14,9 @@ type Queue = Pick<SessionHost, "isOwnerInboxToolTask" | "enqueueServiceInput" | 
 type Room = Pick<PartnerNetworkRoom, "hostServerId" | "id" | "joinId" | "selfId">;
 type Pending = { operation: string; source: TaskMessageOrigin; text: string; main: string; thread: string; checked: string };
 type Follow = {
-  room: Room; question: string; sessionId: string; targetId: string; generation: number; createdAt: number;
+  room: Room; question: string; sessionId: string; targetId: string; bindingKey: string; createdAt: number;
   connectionId: string; deviceId: string; pairedAt: number; until: number; deliveries: number;
-  main: string; thread: string; checked: string; pending?: Pending; wake?: string;
+  main: string; thread: string; checked: string; pending?: Pending; wake?: string; ended?: true;
 };
 type Access = { sessionId: string; requestIdentity?: string; connection: ConnectionRecord; assertCurrent(): void; signal: AbortSignal };
 const scope = "task-group-replies";
@@ -57,6 +57,13 @@ export class TaskGroupConversations {
     const room = this.#rooms().find(candidate => matches(candidate, target));
     if (!room) throw unavailable();
     return room;
+  }
+
+  // SessionHost advances the execution generation on every cold attachment.
+  // A follow belongs to the original native conversation up to its reset boundary.
+  #bindingKey(task: SessionDescriptor): string {
+    return networkHash([task.backendId, task.binding.opaqueRef, task.binding.nativeSessionId ?? null,
+      this.store.findSessionResetBoundary(task.id)?.revision.toString() ?? null]);
   }
 
   #read(room: Room, afterSequence: bigint | undefined, threadRootId: string, signal: AbortSignal, assertCurrent: () => void) {
@@ -113,19 +120,20 @@ export class TaskGroupConversations {
       guard();
       const cursor = String(sent.sequence);
       const record: Follow = { room: roomKey(room), question: sent.id, sessionId: session.id, targetId: session.targetId,
-        generation: session.binding.generation, createdAt: session.createdAt, connectionId: owner.connection.id,
-        deviceId: owner.connection.deviceId, pairedAt: owner.connection.pairedAt, until: Number(sent.createdAtMs) + lifetime,
+        bindingKey: this.#bindingKey(session), createdAt: session.createdAt, connectionId: owner.connection.id,
+        deviceId: owner.connection.deviceId, pairedAt: owner.connection.pairedAt, until: Math.min(Date.now(), Number(sent.createdAtMs)) + lifetime,
         main: cursor, thread: cursor, checked: cursor, deliveries: 0 };
       const key = followKey(record);
       const existing = this.store.findSetting<Follow>("service", scope, key)?.value;
-      if (record.until <= Date.now() || existing && existing.deliveries >= deliveries) return { ...receipt, follow_replies: { status: "ended" } };
+      if (record.until <= Date.now() || existing && (existing.ended || existing.deliveries >= deliveries)) return { ...receipt, follow_replies: { status: "ended" } };
       if (existing && (existing.connectionId !== record.connectionId || existing.pairedAt !== record.pairedAt
-        || existing.generation !== record.generation || existing.createdAt !== record.createdAt || existing.targetId !== record.targetId)) throw unavailable();
+        || existing.deviceId !== record.deviceId || existing.bindingKey !== record.bindingKey
+        || existing.createdAt !== record.createdAt || existing.targetId !== record.targetId)) throw unavailable();
       if (!existing) {
         if (this.#live().length >= maxRecords) throw unavailable();
         this.store.setSetting("service", scope, key, record);
       }
-      return { ...receipt, follow_replies: { status: "following", until: new Date(record.until).toISOString(), max_deliveries: deliveries } };
+      return { ...receipt, follow_replies: { status: "following", until: new Date(existing?.until ?? record.until).toISOString(), max_deliveries: deliveries } };
     } catch {
       return { ...receipt, follow_replies: { status: "unavailable", message: "Already sent. Check the original group without resending." } };
     }
@@ -136,7 +144,7 @@ export class TaskGroupConversations {
     for (const row of this.store.listSettings("service", scope)) {
       const record = row.value as Follow;
       if (record.until <= Date.now()) this.store.deleteSetting("service", scope, row.key);
-      else if (record.deliveries < deliveries || record.wake) records.push(record);
+      else if (!record.ended && (record.deliveries < deliveries || record.wake)) records.push(record);
     }
     return records;
   }
@@ -146,7 +154,7 @@ export class TaskGroupConversations {
     const stored = this.store.findSession(record.sessionId), task = stored?.descriptor;
     const owner = this.store.getConnection(record.connectionId);
     if (!host || !stored || !task || task.archived || task.deletedAt !== undefined || task.createdAt !== record.createdAt
-      || task.targetId !== record.targetId || task.binding.generation !== record.generation || !host.isOwnerInboxToolTask(stored)
+      || task.targetId !== record.targetId || this.#bindingKey(task) !== record.bindingKey || !host.isOwnerInboxToolTask(stored)
       || task.worktree?.remote || this.store.getBackend(task.backendId).descriptor.capabilities.get("model.remote_execution")?.supported
       || owner.state !== "active" || owner.deviceId !== record.deviceId || owner.pairedAt !== record.pairedAt) throw unavailable();
     return host;
@@ -158,9 +166,11 @@ export class TaskGroupConversations {
       const room = rooms.find(row => row.id === record.room.id && row.hostServerId === record.room.hostServerId && row.joinId === record.room.joinId);
       const key = followKey(record);
       const finish = () => {
-        delete record.wake;
-        delete record.pending;
-        this.store.setSetting("service", scope, key, { ...record, deliveries });
+        const latest = this.store.findSetting<Follow>("service", scope, key)?.value;
+        if (!latest || latest.bindingKey !== record.bindingKey || latest.createdAt !== record.createdAt) return;
+        delete latest.wake;
+        delete latest.pending;
+        this.store.setSetting("service", scope, key, { ...latest, ended: true });
       };
       if (room && (!matches(room, record.room) || room.state !== "active" || room.availability === "denied" || room.removedFromList)) { finish(); continue; }
       try { this.#owner(record); } catch { finish(); continue; }

@@ -2195,7 +2195,74 @@ describe("Built-in conversation authority and execution", () => {
     store.revokeConnection(connection.id);
     await answer("After revocation");
     expect(store.listQueueItems({ sessionId })).toHaveLength(1);
-    expect(store.listSettings("service", "task-group-replies")[0]?.value).toMatchObject({ deliveries: 5 });
+    expect(store.listSettings("service", "task-group-replies")[0]?.value).toMatchObject({ deliveries: 1, ended: true });
+  }, 30_000);
+
+  it("keeps a group reply follow across a cold native resume and stops at a replacement binding", async () => {
+    const f = await fixture(), { host, home, room } = f;
+    const start = async () => {
+      const store = new OperationalStore(join(f.root, "question.db"));
+      const artifacts = new ArtifactStore({ rootDirectory: join(f.root, "question-files"), repository: new OperationalArtifactRepository(store), ingestRoots: [f.root] });
+      const adapter = new ConversationAdapter(f.profiles);
+      const sessions = new SessionHost(store, artifacts, [adapter]);
+      let closed = false;
+      const close = async () => {
+        if (closed) return;
+        await sessions.dispose();
+        store.close();
+        closed = true;
+      };
+      cleanups.push(close);
+      await artifacts.initialize();
+      await sessions.initialize();
+      return { store, sessions, adapter, close };
+    };
+    const { store, sessions, adapter, close } = await start();
+    const targetId = "cold-task", connection = store.createConnection({ id: "original", deviceId: "desktop", name: "Desktop",
+      authKeyDigest: "test", pairedAt: Date.now() });
+    await sessions.registerTarget({ id: targetId, backendId: adapter.id, displayName: "Project", workspaceRoot: f.root, managed: true, trusted: true });
+    const { providerId, modelId } = profile.models[0]!;
+    const { sessionId } = (await sessions.createSession({ operationId: "cold-owner", targetId, title: "Owner",
+      connection, providerId, modelId, permissionMode: "ask", planMode: false, fastMode: false })).value;
+    const original = store.getSession(sessionId).descriptor.binding;
+    const groups = new TaskGroupConversations(store, () => ({ host, home }), () => sessions);
+    const signal = new AbortController().signal;
+    const question = await groups.run("send_group_message", { group_id: room.id, text: "Question", follow_replies: true },
+      { sessionId, connection, requestIdentity: "3".repeat(64), assertCurrent() {}, signal });
+    if (!("message_id" in question)) throw new Error("Missing send receipt");
+    const answer = (text: string) => f.foreign.send(create(contract.SendPartnerNetworkRequestSchema,
+      { roomId: room.id, joinId: f.joined.joinId, threadRootId: question.message_id, text, operationId: crypto.randomUUID() }), authority());
+    await answer("Before restart");
+    vi.spyOn(sessions, "enqueueServiceInput").mockImplementationOnce(() => { throw new Error("interrupted"); });
+    await groups.refresh(host.list(), signal);
+    expect(store.listQueueItems({ sessionId })).toHaveLength(0);
+    expect(store.listSettings("service", "task-group-replies")[0]?.value).toHaveProperty("pending");
+    await close();
+
+    // The group server stays online. Reopen the task database with a fresh
+    // Host and no active runtime, then deliver only the saved question's replies.
+    const { store: cold, sessions: resumed } = await start();
+    expect(resumed.isSessionActive(sessionId)).toBe(false);
+    const restored = new TaskGroupConversations(cold, () => ({ host, home }), () => resumed);
+    const completed = () => cold.listQueueItems({ sessionId, states: ["completed"] });
+    await restored.refresh(host.list(), signal);
+    await vi.waitFor(() => expect(completed()).toHaveLength(1), { timeout: 5000 });
+    const binding = cold.getSession(sessionId).descriptor.binding;
+    expect(binding.opaqueRef).toBe(original.opaqueRef);
+    expect(binding.generation).toBeGreaterThan(original.generation);
+    expect(completed()[0]?.body.text).toContain("Before restart");
+    await answer("After resume");
+    await restored.refresh(host.list(), signal);
+    expect(cold.listQueueItems({ sessionId })).toHaveLength(2);
+    await vi.waitFor(() => expect(completed()).toHaveLength(2), { timeout: 5000 });
+    expect(completed().filter(item => item.body.text.includes("After resume"))).toHaveLength(1);
+    await resumed.detach(sessionId);
+    cold.updateSession(sessionId, { binding: { ...binding, generation: binding.generation + 1, nativeSessionId: "replacement" } });
+    await answer("Must not cross");
+    await restored.refresh(host.list(), signal);
+    expect(cold.listQueueItems({ sessionId })).toHaveLength(2);
+    expect(resumed.isSessionActive(sessionId)).toBe(false);
+    expect(cold.listSettings("service", "task-group-replies")[0]?.value).toMatchObject({ deliveries: 2, ended: true });
   }, 30_000);
 
   it("continues a group reply follow beyond five thread pages through the original Home without moving either reader", async () => {
