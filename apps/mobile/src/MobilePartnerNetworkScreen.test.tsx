@@ -130,7 +130,7 @@ function fixture() {
   return { room, rows, disk, storage, send, manage, media, api };
 }
 async function mount(f: ReturnType<typeof fixture>, api = f.api, theme: typeof colors & { canvas?: string } = colors,
-  share?: { notification?: import("./mobile-network-alerts").MobileNetworkNotice; onNotificationOpened?(): void; initialShareId?: string; incomingDraftStore?: MobileComposerDraftStore; onShareOpened?(): void; onOpenTask?(id: string, owner: string, signal: AbortSignal): Promise<void> }) { const container = document.createElement("div"); document.body.append(container); const root = createRoot(container); roots.push(root);
+  share?: { initialHomeGroup?: import("./mobile-partner-network").MobileHomeNetworkSelection; onHomeGroupOpened?(): void; notification?: import("./mobile-network-alerts").MobileNetworkNotice; onNotificationOpened?(): void; initialShareId?: string; incomingDraftStore?: MobileComposerDraftStore; onShareOpened?(): void; onOpenTask?(id: string, owner: string, signal: AbortSignal): Promise<void> }) { const container = document.createElement("div"); document.body.append(container); const root = createRoot(container); roots.push(root);
   const setForeground = (foreground: boolean) => act(async () => {
     root.render(<MobilePartnerNetworkScreen {...share} api={api} storage={f.storage} colors={theme} locale="en" foreground={foreground} onBack={() => {}} />);
     await pause();
@@ -1221,6 +1221,24 @@ it("acknowledges personal mentions only after the actual mobile cell stays 60 pe
   } finally { vi.useRealTimers(); }
 });
 
+it("opens a home selection only on its original connection and refuses a replaced member in the first page", async () => {
+  const f = fixture(), onHomeGroupOpened = vi.fn();
+  f.room.availability = "available"; f.room.joinId = "original";
+  const page = (selfId: string) => create(contract.GetPartnerNetworkResponseSchema, { snapshot: {
+    room: { ...f.room, selfId }, messages: [{ id: "message", sequence: 91n, text: "Original home conversation" }]
+  } });
+  const getPartnerNetwork = vi.fn(async () => page(f.room.selfId)), api = { ...f.api, getPartnerNetwork };
+  const initialHomeGroup = { room: f.room, ownerKey: api.ownerKey };
+  await mount(f, api, colors, { initialHomeGroup: { ...initialHomeGroup, ownerKey: "foreign" }, onHomeGroupOpened });
+  expect(getPartnerNetwork).not.toHaveBeenCalled();
+  const view = await mount(f, api, colors, { initialHomeGroup, onHomeGroupOpened });
+  expect(getPartnerNetwork).toHaveBeenCalledWith(expect.objectContaining({ roomId: "room", joinId: "original" }), expect.anything());
+  expect(view.container.textContent).toContain("Original home conversation");
+  const replaced = await mount(f, { ...api, getPartnerNetwork: async () => page("other") }, colors, { initialHomeGroup, onHomeGroupOpened });
+  expect(replaced.container.textContent).not.toContain("Original home conversation");
+  expect(onHomeGroupOpened).toHaveBeenCalledTimes(3);
+  expect(f.manage).not.toHaveBeenCalled();
+});
 it("opens a group notification on the original mobile page and refuses another connection owner", async () => {
   const f = fixture();
   f.room.availability = "available";
@@ -1966,6 +1984,28 @@ it("keeps a denied room address for manual recovery without exposing cached memb
   expect(container.textContent).not.toContain(m.unread);
   await click("Shared room"); await click("Group settings");
   expect(container.querySelector('[role="dialog"]')?.textContent).toContain("Nova");
+});
+
+it.each(["host", "group", "join", "next member"])("refuses a substituted %s during manual group recovery", async change => {
+  const f = fixture();
+  f.room.availability = "available";
+  f.room.joinId = "original";
+  const listPartnerNetwork = async () => create(contract.ListPartnerNetworkResponseSchema, {
+    rooms: [{ ...f.room, availability: "denied" }]
+  });
+  let calls = 0;
+  const getPartnerNetwork = async () => {
+    calls++;
+    const room = { ...f.room, ...(change === "host" ? { hostServerId: "other" } : change === "group" ? { id: "other" }
+      : change === "join" ? { joinId: "other" } : calls > 1 ? { selfId: "other" } : {}) };
+    return create(contract.GetPartnerNetworkResponseSchema, { snapshot: { room, messages: [{ id: "private", sequence: 20n, text: "Wrong member body" }] } });
+  };
+  const { container } = await mount(f, { ...f.api, listPartnerNetwork, getPartnerNetwork });
+  await click("Shared room");
+  expect(calls).toBe(change === "next member" ? 2 : 1);
+  expect(container.textContent).toContain(contract.partnerNetworkMessages("en").denied);
+  expect(container.textContent).not.toContain("Wrong member body");
+  expect(f.manage).not.toHaveBeenCalled();
 });
 
 it("keeps entry actions closed while the directory refreshes after leaving a denied room", async () => {

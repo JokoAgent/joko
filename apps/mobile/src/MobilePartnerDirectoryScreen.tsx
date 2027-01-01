@@ -84,6 +84,7 @@ export interface MobilePartnerDirectoryScreenProps {
   readonly onOpenGroupSource?: (source: MobilePartnerRosterSource, groupId: string | undefined, signal: AbortSignal) => Promise<MobilePartnerGroupSelection>;
   readonly onGroupOpened?: () => void;
   readonly onOpenConversations?: () => void;
+  readonly onOpenNetworkSource?: (source: MobilePartnerRosterSource, id: string, signal: AbortSignal) => Promise<void>;
   readonly onOpenIdentities?: () => void;
   readonly onBack: () => void;
   readonly onOpenTask: (sessionId: string) => void;
@@ -216,7 +217,7 @@ export function MobilePartnerDirectoryRow({ partner, colors, locale, opening, re
 const PartnerRow = MobilePartnerDirectoryRow;
 
 export function MobilePartnerDirectoryScreen({ colors, locale, transport, observation, workingTransport, initializationTransport, creationTransport, importFactory, deletionTransport, restartTransport, resumeFactory, memoryFactory,
-  groupApi, groupAttachments, incomingDraftStore, groupCreationStorage, groupReceiptScope, groupSourceKey, initialGroupSelection, groupRoster, groupSourceClaimCurrent, groupSourceClaimRetained, onOpenGroupSource, onGroupOpened, onOpenConversations, onOpenIdentities, onBack, onOpenTask,
+  groupApi, groupAttachments, incomingDraftStore, groupCreationStorage, groupReceiptScope, groupSourceKey, initialGroupSelection, groupRoster, groupSourceClaimCurrent, groupSourceClaimRetained, onOpenGroupSource, onGroupOpened, onOpenNetworkSource, onOpenConversations, onOpenIdentities, onBack, onOpenTask,
   roster, rosterActive = true, onOpenSource, onOpenSourceTask, onOpenSourceInitialization, readOfflineConversation, initialHomeEntry, onHomeEntryConsumed }:
   MobilePartnerDirectoryScreenProps) {
   const shards = useSyncExternalStore(roster?.subscribe ?? noSubscription, () => roster?.snapshot ?? NO_SHARDS);
@@ -452,6 +453,18 @@ export function MobilePartnerDirectoryScreen({ colors, locale, transport, observ
       return;
     }
     const shard = roster?.snapshot.find(item => item.source.key === entry.sourceKey);
+    if (entry.kind === "network") {
+      consumedHomeEntry.current = entry; onHomeEntryConsumed?.();
+      if (!shard || !onOpenNetworkSource) { setActionError(groupCopy.unavailable); return; }
+      const abort = new AbortController();
+      sourceOpenRef.current = abort;
+      setSourceOpening(entry.id);
+      setActionError(undefined);
+      void onOpenNetworkSource(shard.source, entry.id, abort.signal)
+        .catch(() => { if (!abort.signal.aborted) setActionError(groupCopy.unavailable); })
+        .finally(() => { if (!abort.signal.aborted) setSourceOpening(undefined); });
+      return;
+    }
     if (entry.kind === "group") {
       // Home dispatches only live groups. Leaving it retires the polling transports.
       // Revalidate the exact source, group and membership through MobileClient before

@@ -149,9 +149,10 @@ function MobileHiddenGroups({ api, colors, m, refresh, foreground }: {
 }
 
 export function MobilePartnerNetworkScreen({ api, directory, colors, locale, foreground, storage,
-  initialShareId, onShareOpened, incomingDraftStore, notification, onNotificationOpened, onBack, onOpenTask }: {
+  initialShareId, onShareOpened, incomingDraftStore, initialHomeGroup, onHomeGroupOpened, notification, onNotificationOpened, onBack, onOpenTask }: {
   onOpenTask?(sessionId: string, ownerKey: string, signal: AbortSignal): Promise<void>;
   initialShareId?: string; onShareOpened?(): void; incomingDraftStore?: GroupShareStore;
+  initialHomeGroup?: import("./mobile-partner-network").MobileHomeNetworkSelection; onHomeGroupOpened?(): void;
   notification?: import("./mobile-network-alerts").MobileNetworkNotice; onNotificationOpened?(): void;
   api?: MobilePartnerNetworkApi; colors: MobilePartnersColors; locale: MobileSupportedLocale; foreground: boolean;
   directory?: MobilePartnerDirectoryTransport; storage: contract.PartnerNetworkOutboxStorage; onBack(): void;
@@ -416,8 +417,15 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
       const startThread = thread && !older && !reading.current && move === "refresh" && !entryTarget.current;
       const isCurrent = () => !signal.aborted && !roomSignal.aborted && activeRead.current === flight;
       const readBefore = (beforeSequence: bigint) => current.getPartnerNetwork({ ...key, beforeSequence, threadRootId: thread }, { signal });
-      if ((thread || entryTarget.current?.offset !== undefined)
-        && roomPositionOwner("", selected) !== roomPositionOwner("", response.snapshot.room)) return denyAccess();
+      const received = response.snapshot.room;
+      if (selected.hostServerId !== received.hostServerId || selected.id !== received.id || selected.joinId !== received.joinId) return denyAccess();
+      if (!selected.selfId && selected.availability === "denied" && !thread && received.selfId) {
+        // A redacted directory row is only an address. Bind a new visit to
+        // the recovered member before accepting messages or read receipts.
+        selectRoom(received);
+        return;
+      }
+      if (selected.selfId !== received.selfId) return denyAccess();
       const entry = startThread ? await readThreadEntry(response.snapshot, thread, readBefore, isCurrent) : undefined;
       if (!isCurrent()) return;
       if (entry?.denied) return denyAccess();
@@ -562,6 +570,13 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
   const [sendDelay, setSendDelay] = useState(0);
   useEffect(() => contract.observePartnerNetworkCooldown(topic.until, setSendDelay), [topic.until]);
   const picker = api?.attachmentPicker;
+  useEffect(() => {
+    if (!initialHomeGroup || !foreground || roomSignal.aborted) return;
+    onHomeGroupOpened?.();
+    if (notification || initialShareId || selected) return;
+    if (initialHomeGroup.ownerKey !== api?.ownerKey) { setError(m.unavailable); return; }
+    selectRoom(initialHomeGroup.room);
+  }, [initialHomeGroup, foreground, api?.ownerKey]);
   useEffect(() => {
     if (!notification || !foreground || roomSignal.aborted) return;
     onNotificationOpened?.();

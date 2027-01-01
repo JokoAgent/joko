@@ -10,6 +10,7 @@ export interface MobilePartnerGroupSourceTransport {
   isCurrent(): boolean;
   list(signal: AbortSignal): Promise<ListPartnerGroupsResponse>;
   readonly readAvatar?: PartnerGroupApi["readAvatar"];
+  readonly networkGroups?: import("./mobile-partner-network").MobileHomeNetworkGroups;
 }
 export interface MobilePartnerGroupSelection {
   readonly sourceKey: string;
@@ -35,6 +36,9 @@ export interface MobilePartnerGroupRosterShard {
   readonly display: readonly MobilePartnerGroupDisplay[];
   readonly displayTotal: number;
   readonly catalog?: ListPartnerGroupsResponse;
+  /** Live membership rows are scoped to this source and never enter the display cache. */
+  readonly networkRooms?: readonly import("@joko/contracts").PartnerNetworkRoom[];
+  readonly networkFailed?: boolean;
   readonly savedAt?: number;
   readonly error?: string;
 }
@@ -165,7 +169,7 @@ export class MobilePartnerGroupRoster {
     for (const abort of this.#flights.values()) abort.abort(); this.#flights.clear(); this.#queue.clear();
     for (const { abort } of this.#transports.values()) abort.abort(); this.#transports.clear();
     for (const recovery of this.#recoveries.values()) recovery.dispose(); this.#recoveries.clear();
-    this.#publish(this.#snapshot.map(shard => ({ ...shard, status: "offline", refreshing: false, catalog: undefined })));
+    this.#publish(this.#snapshot.map(shard => ({ ...shard, status: "offline", refreshing: false, catalog: undefined, networkRooms: undefined, networkFailed: false })));
     if (active) this.refresh();
   }
   refresh(key?: string): void {
@@ -197,11 +201,11 @@ export class MobilePartnerGroupRoster {
         const previous = this.#transports.get(key)?.value;
         if (previous && (!previous.isCurrent() || previous.ownerKey !== transport.ownerKey)) {
           this.#retireTransport(key);
-          this.#publish(this.#snapshot.map(item => item.source.key === key ? { ...item, status: "loading", catalog: undefined } : item));
+          this.#publish(this.#snapshot.map(item => item.source.key === key ? { ...item, status: "loading", catalog: undefined, networkRooms: undefined, networkFailed: false } : item));
         }
         const catalog = await transport.list(abort.signal);
         return { transport, catalog };
-      }).then(({ transport, catalog }) => {
+      }).then(async ({ transport, catalog }) => {
         if (!current()) return;
         if (!transport.isCurrent()) throw new Error("The group directory owner changed.");
         const cursor = this.#cursors.get(key);
@@ -213,14 +217,24 @@ export class MobilePartnerGroupRoster {
         this.#retireTransport(key);
         this.#transports.set(key, { abort, value: transport });
         const rows = display(catalog), savedAt = this.now();
-        this.#publish(this.#snapshot.map(item => item.source.key === key ? { source: item.source, status: "online", refreshing: false, settled: true, display: rows, displayTotal: rows.length, catalog, savedAt } : item));
+        this.#publish(this.#snapshot.map(item => item.source.key === key ? { source: item.source, status: "online", refreshing: false, settled: true, display: rows, displayTotal: rows.length, catalog, savedAt,
+          networkRooms: transport.networkGroups ? item.networkRooms : undefined } : item));
         const raw = JSON.stringify({ schema: "joko.mobile.partner-group-roster.v1", sourceKey: key, savedAt, display: rows.slice(0, MAX_CACHE_ROWS), displayTotal: rows.length });
         if (raw.length <= MAX_CACHE_CHARS) this.#write(key, () => current() ? this.storage.setItem(cacheKey(key), raw) : Promise.resolve());
+        const network = transport.networkGroups;
+        if (network) {
+          // A slow remote Home must not hold back the already verified local group list.
+          const rooms = await readMobileDirectory(abort.signal, () => network.list(abort.signal)).catch(() => undefined);
+          if (!current()) return;
+          if (this.transport(key) !== transport) throw new Error("The group directory owner changed.");
+          this.#publish(this.#snapshot.map(item => item.source.key === key
+            ? { ...item, networkRooms: rooms, networkFailed: !rooms } : item));
+        }
       }).catch((error: unknown) => {
         if (!current()) return;
         this.#retireTransport(key);
         const status = isRecoverableMobileDirectoryRead(error) ? "offline" : "error";
-        this.#publish(this.#snapshot.map(item => item.source.key === key ? { ...item, status, refreshing: false, settled: true, catalog: undefined, error: error instanceof Error ? error.message : String(error) } : item));
+        this.#publish(this.#snapshot.map(item => item.source.key === key ? { ...item, status, refreshing: false, settled: true, catalog: undefined, networkRooms: undefined, networkFailed: false, error: error instanceof Error ? error.message : String(error) } : item));
         recovery.failed(error); abort.abort();
       }).finally(() => {
         if (this.#flights.get(key) === abort) this.#flights.delete(key); this.#pump();

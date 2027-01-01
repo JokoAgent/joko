@@ -303,7 +303,8 @@ function groupFixture(empty = false) {
 }
 function pairedGroupsFixture(taskTransport?: (profileId: string) => MobilePartnerRosterSourceTransport["tasks"],
   observe?: (profileId: string) => MobilePartnerDirectoryObservation | undefined,
-  directory: (profileId: string) => MobilePartnerCatalog = () => catalog) {
+  directory: (profileId: string) => MobilePartnerCatalog = () => catalog,
+  network?: (profileId: string) => import("./mobile-partner-network").MobileHomeNetworkGroups) {
   const profiles = ["first", "second"].map(id => ({ profileId: id, origin: `https://${id}.test`, serverId: `server-${id}`,
     connectionId: `connection-${id}`, deviceId: `device-${id}`, displayName: "Same node name" }));
   let sources = profiles.map((profile, index) => ({ key: mobilePartnerRosterSourceKey(profile), profile, current: index === 0 }));
@@ -323,7 +324,7 @@ function pairedGroupsFixture(taskTransport?: (profileId: string) => MobilePartne
   const groupRoster = new MobilePartnerGroupRoster(storage, async (id, signal) => {
     const index = id === "first" ? 0 : 1, source = sources[index]!;
     return { sourceKey: source.key, ownerKey: `readonly-${id}`, receiptScope: `receipt-${id}`, isCurrent: () => !signal.aborted,
-      readAvatar: apis[index]!.readAvatar,
+      readAvatar: apis[index]!.readAvatar, networkGroups: network?.(id),
       list: async caller => { if (id === "second" && secondOffline) throw new Error("Network offline"); return apis[index]!.list(caller); } };
   });
   roster.setSources(sources); groupRoster.setSources(sources);
@@ -346,6 +347,41 @@ function pairedGroupsFixture(taskTransport?: (profileId: string) => MobilePartne
   return { sources: () => sources, props, adopt, open, roster, groupRoster, first, second, apis,
     failSecond: () => { secondOffline = true; groupRoster.refresh(sources[1]!.key); } };
 }
+it("counts the live home groups once per source, separates personal mentions and opens the exact remote membership", async () => {
+  const { roomPositionOwner } = await import("./mobile-network-reading");
+  const remote = (name: string, count: bigint, mode: string, mentioned: boolean) => create(groupWire.PartnerNetworkRoomSchema, {
+    id: "shared-group", name, hostServerId: "host", joinId: "joined", selfId: "member", state: "active", availability: "available",
+    updatedAtMs: 50000n, unreadCount: count, notifications: { mode, mentioned }, members: [{ id: "member", state: "joined", kind: "human", name: "Chris" }]
+  });
+  const primary = remote("Normal group", 7n, "all", false), personal = remote("Peer mentions", 4n, "mentions", true);
+  const muted = remote("Muted room", 60n, "none", true); muted.id = "muted";
+  const f = pairedGroupsFixture(undefined, undefined, undefined, id => ({
+    list: async () => id === "first" ? [primary] : [personal, muted], readAvatar: vi.fn()
+  }));
+  const storage = { getItem: async () => null, setItem: async () => {}, removeItem: async () => {} }, onOpen = vi.fn();
+  container = document.body.appendChild(document.createElement("div")); root = createRoot(container);
+  await act(async () => root.render(createElement(MobileHomePartners, {
+    roster: f.roster, groups: f.groupRoster, storage, colors, locale: "en", query: "", active: true, visible: true, canCreate: true, onOpen
+  })));
+  await act(async () => { await vi.waitFor(() => expect(f.groupRoster.snapshot.every(item => !!item.networkRooms)).toBe(true)); });
+  await press("Show all");
+  expect(container.querySelector('[data-testid="group.count.mention"]')?.textContent).toBe("@4");
+  expect(Array.from(container.querySelectorAll('[data-testid="group.count.ordinary"]'), item => item.textContent).sort()).toEqual(["3", "3", "7"]);
+  expect(container.textContent).toContain("Muted room");
+  await press("Collapse Partners");
+  expect(container.querySelector('[data-testid="home.partners.groupTotal"]')?.textContent).toBe("13");
+  expect(container.querySelectorAll('[data-testid="home.partners.mentioned"]')).toHaveLength(1);
+  expect(container.querySelectorAll('[data-testid="home.partners.groupMention"]')).toHaveLength(1);
+  await press("Peer mentions");
+  const source = f.sources()[1]!, entry = { kind: "network" as const, sourceKey: source.key, id: roomPositionOwner(source.key, personal) };
+  expect(onOpen).toHaveBeenCalledWith(entry);
+  const onOpenNetworkSource = vi.fn(async () => {}), consumed = vi.fn();
+  await render(transport("directory-0"), undefined, undefined, undefined, undefined, undefined, undefined, undefined,
+    { ...f.props(), initialHomeEntry: entry, onHomeEntryConsumed: consumed, onOpenNetworkSource });
+  expect(consumed).toHaveBeenCalledOnce();
+  expect(onOpenNetworkSource).toHaveBeenCalledWith(source, entry.id, expect.any(AbortSignal));
+  expect(f.open).not.toHaveBeenCalled();
+});
 it("mixes all saved-source Partners and groups in home activity order, retains collapse, searches names and blocks stale group entry", async () => {
   const f = pairedGroupsFixture(), values = new Map<string, string>(), open = vi.fn();
   const firstJpeg = Uint8Array.of(255, 216, 255, 1, 255, 217), secondJpeg = Uint8Array.of(255, 216, 255, 2, 255, 217);

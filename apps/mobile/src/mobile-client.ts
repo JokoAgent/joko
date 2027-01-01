@@ -70,6 +70,8 @@ import { mobilePartnerRosterSourceKey, observedMobilePartnerTask, type MobilePar
   type MobilePartnerTaskOwner } from "./mobile-partner-roster";
 import { readMobilePartnerOfflineConversation } from "./mobile-partner-offline-conversation";
 import { readMobileWithDeadline } from "./mobile-read-deadline";
+import { listHomeNetworkGroups } from "./mobile-partner-network";
+import { roomPositionOwner } from "./mobile-network-reading";
 import type { MobilePartnerGroupSourceTransport, MobilePartnerGroupSelection } from "./mobile-partner-group-roster";
 import { sha256 } from "@noble/hashes/sha2.js";
 import { bytesToHex } from "@noble/hashes/utils.js";
@@ -1697,6 +1699,17 @@ export class MobileClient {
       catch (error) { await invalidate(error); throw error; }
     };
     const groupFactory = this.network.partnerGroupApi;
+    const networkFactory = this.network.partnerNetworkApi;
+    let conversations: import("./mobile-partner-network").MobilePartnerNetworkApi | undefined;
+    const readConversation = async <T>(caller: AbortSignal, read: (api: NonNullable<typeof conversations>, request: AbortSignal) => Promise<T>) => {
+      try { return await owned(caller, async request => {
+        await prove(request);
+        conversations ??= networkFactory?.call(this.network, credential, ownerKey, current => { current.throwIfAborted(); assertCurrent(); });
+        if (!conversations) throw new Error("Group conversations are unavailable on this source.");
+        return read(conversations, request);
+      }); }
+      catch (error) { await invalidate(error); throw error; }
+    };
     const taskFactory = this.network.partnerAutonomyApi;
     let groupApi: import("@joko/contracts").PartnerGroupApi | undefined;
     let taskApi: PartnerAutonomyApi | undefined;
@@ -1733,6 +1746,12 @@ export class MobileClient {
       catch (error) { await invalidate(error); throw error; }
     };
     return { sourceKey, ownerKey, profile, isCurrent, list,
+      networkGroups: networkFactory ? {
+        list: caller => readConversation(caller, listHomeNetworkGroups),
+        readAvatar: (room, caller) => readConversation(caller, async (api, request) => (await api.readPartnerNetworkAvatar({
+          roomId: room.id, joinId: room.joinId, sha256: room.avatarSha256
+        }, { signal: request })).jpeg)
+      } : undefined,
       groups: groupFactory ? { list: caller => readGroup(caller, (api, request) => api.list(request)),
         get: (groupId, before, caller) => readGroup(caller, (api, request) => api.get(groupId, before, request)),
         readAvatar: (groupId, digest, caller) => readGroup(caller, (api, request) => api.readAvatar(groupId, digest, request)) } : undefined,
@@ -1799,7 +1818,7 @@ export class MobileClient {
     if (!api) throw new Error("Partner groups are unavailable on this source.");
     return { sourceKey: source.sourceKey, ownerKey: `${source.ownerKey}\u001fgroup-roster`,
       receiptScope: JSON.stringify([source.profile.serverId, source.profile.profileId, source.profile.deviceId, new URL(source.profile.origin).href]),
-      isCurrent: source.isCurrent, readAvatar: api.readAvatar,
+      isCurrent: source.isCurrent, readAvatar: api.readAvatar, networkGroups: source.networkGroups,
       list: async caller => {
         const catalog = await api.list(caller), partners = await source.list(caller);
         caller.throwIfAborted();
@@ -1822,6 +1841,64 @@ export class MobileClient {
       && this.#activeProfileId === selection.profileId && mobilePartnerRosterSourceKey(credential) === selection.sourceKey
       && this.partnerGroupReceiptScope() === selection.receiptScope
       && this.partnerRosterSources().some(source => source.key === selection.sourceKey);
+  }
+
+  async #adoptGroupSource(source: MobilePartnerRosterSourceTransport, requireSource: () => void, signal: AbortSignal) {
+    const profileId = source.profile.profileId;
+    await this.composerDrafts?.flush(); await this.newTaskDrafts?.flush(); requireSource();
+    // The roster has just proved the saved connection and its group membership.
+    // Reconnecting that same live owner would retire its stream and read the
+    // unrelated selected task before the group can be opened.
+    const observed = source.observation()?.snapshot;
+    const matchesOwner = (credential: PairedCredential, snapshot: Snapshot | undefined) => {
+      if (!observed || !snapshot?.server || mobilePartnerRosterSourceKey(credential) !== source.sourceKey) return false;
+      const owner = this.#pairedPartnerAuthorityKey(credential, snapshot.server, snapshot);
+      return !!owner && owner === this.#pairedPartnerAuthorityKey(credential, snapshot.server, observed);
+    };
+    const active = this.#partnerPrivateContext();
+    if (this.#entryAttempt || !active || !matchesOwner(active.credential, this.#state.owner)) {
+      await this.#connectSavedWithAttempt(profileId, { caller: signal, beforeAdopt: (credential, snapshot) => {
+        requireSource();
+        if (!matchesOwner(credential, snapshot)) throw new Error("The Partner group source changed before node adoption.");
+      } });
+      requireSource();
+    }
+    const context = this.#partnerPrivateContext();
+    if (!context || !matchesOwner(context.credential, this.#state.owner)) {
+      throw new Error("The Partner group source was not adopted by this node.");
+    }
+    const requireCurrent = (): void => {
+      requireSource();
+      if (this.#credential !== context.credential || this.#partnerPrivateAuthorityKey(this.#state) !== context.authorityKey
+        || this.#activeProfileId !== profileId) throw new Error("The Partner group node changed during navigation.");
+    };
+    return { context, requireCurrent };
+  }
+
+  async openHomeNetworkGroup(selected: MobilePartnerRosterSource, id: string, signal: AbortSignal) {
+    if (!this.partnerRosterSources().some(row => row.key === selected.key && row.profile.profileId === selected.profile.profileId)) {
+      throw new Error("The original group source is unavailable.");
+    }
+    const source = await this.partnerRosterSourceTransport(selected.profile.profileId, signal);
+    const requireSource = () => {
+      signal.throwIfAborted();
+      if (source.sourceKey !== selected.key || !source.isCurrent()) throw new Error("The group source changed.");
+    };
+    const exact = (rooms: readonly import("@joko/contracts").PartnerNetworkRoom[]) => {
+      const matches = rooms.filter(room => roomPositionOwner(selected.key, room) === id);
+      if (matches.length !== 1) throw new Error("The original group membership changed.");
+      return matches[0]!;
+    };
+    requireSource();
+    if (!source.networkGroups) throw new Error("Group conversations are unavailable on this source.");
+    exact(await source.networkGroups.list(signal));
+    requireSource();
+    const { requireCurrent } = await this.#adoptGroupSource(source, requireSource, signal);
+    const api = this.partnerNetworkApi();
+    if (!api) throw new Error("The original group connection is unavailable.");
+    const room = exact(await listHomeNetworkGroups(api, signal));
+    requireCurrent();
+    return { ownerKey: api.ownerKey, room };
   }
 
   /** A source selection adopts the original node; its existing Group owner performs all writes. */
@@ -1854,33 +1931,9 @@ export class MobileClient {
       if (epoch !== this.#partnerRosterEpoch || !source.isCurrent()) throw new Error("The Partner group source changed before node adoption.");
     };
     await read(api, () => source.list(signal), requireSource);
-    await this.composerDrafts?.flush(); await this.newTaskDrafts?.flush(); requireSource();
-    // The roster has just proved the saved connection and its group membership.
-    // Reconnecting that same live owner would retire its stream and read the
-    // unrelated selected task before the group can be opened.
-    const observed = source.observation()?.snapshot;
-    const matchesOwner = (credential: PairedCredential, snapshot: Snapshot | undefined) => {
-      if (!observed || !snapshot?.server || mobilePartnerRosterSourceKey(credential) !== source.sourceKey) return false;
-      const owner = this.#pairedPartnerAuthorityKey(credential, snapshot.server, snapshot);
-      return !!owner && owner === this.#pairedPartnerAuthorityKey(credential, snapshot.server, observed);
-    };
-    const active = this.#partnerPrivateContext();
-    if (this.#entryAttempt || !active || !matchesOwner(active.credential, this.#state.owner)) {
-      await this.#connectSavedWithAttempt(profileId, { caller: signal, beforeAdopt: (credential, snapshot) => {
-        requireSource();
-        if (!matchesOwner(credential, snapshot)) throw new Error("The Partner group source changed before node adoption.");
-      } });
-      requireSource();
-    }
-    const context = this.#partnerPrivateContext(), currentApi = this.partnerGroupApi(), directory = this.partnerDirectoryTransport();
-    if (!context || !currentApi || !directory || !matchesOwner(context.credential, this.#state.owner)) {
-      throw new Error("The Partner group source was not adopted by this node.");
-    }
-    const requireCurrent = (): void => {
-      requireSource();
-      if (this.#credential !== context.credential || this.#partnerPrivateAuthorityKey(this.#state) !== context.authorityKey
-        || this.#activeProfileId !== profileId) throw new Error("The Partner group node changed during navigation.");
-    };
+    const { context, requireCurrent } = await this.#adoptGroupSource(source, requireSource, signal);
+    const currentApi = this.partnerGroupApi(), directory = this.partnerDirectoryTransport();
+    if (!currentApi || !directory) throw new Error("The Partner group source was not adopted by this node.");
     await read(currentApi, () => directory.list(signal), requireCurrent); requireCurrent();
     const receiptScope = this.partnerGroupReceiptScope();
     if (!receiptScope) throw new Error("The Partner group creation receipt owner is unavailable.");

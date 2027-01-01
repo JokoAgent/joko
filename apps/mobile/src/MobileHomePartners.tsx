@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { ActivityIndicator, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
-import { partnerAutonomyMessages, partnerGroupMessages, partnerNetworkMessages, type PartnerNetworkIndicator, partnerTaskGroups, readPartnerTaskRows, samePartnerGlanceTask, type PartnerGlanceRow,
+import { partnerAutonomyMessages, partnerGroupMessages, partnerNetworkActorName, partnerNetworkIndicator, partnerNetworkMessages, type PartnerNetworkIndicator, type PartnerNetworkRoom, partnerTaskGroups, readPartnerTaskRows, samePartnerGlanceTask, type PartnerGlanceRow,
   type PartnerTaskGroup, type Snapshot } from "@joko/contracts";
 import type { MobilePlainStorageDriver } from "./connection-storage";
 import type { MobileSupportedLocale } from "./mobile-locale-preference";
@@ -16,13 +16,14 @@ import type { MobilePartnerRoster, MobilePartnerRosterShard, MobilePartnerTaskOw
 import { mobilePartnerTasks, type MobileHomeContentFilters } from "./home-navigation";
 import type { MobilePartnerGroupRoster, MobilePartnerGroupDisplay } from "./mobile-partner-group-roster";
 import { mobileRadius } from "./mobile-surface-style";
+import { roomPositionOwner } from "./mobile-network-reading";
 import { groupCountLabel, MobileGroupCount, ordinaryGroupCount } from "./MobileGroupCount";
 
 export type MobileHomePartnerEntry = { readonly kind: "create" } | { readonly kind: "create-group" }
   | { readonly kind: "partner"; readonly sourceKey: string; readonly id: string }
   | { readonly kind: "partner-task"; readonly sourceKey: string; readonly id: string; readonly revision: bigint; readonly task: PartnerGlanceRow }
   | { readonly kind: "assistant-task"; readonly sourceKey: string; readonly group: PartnerTaskGroup; readonly task: PartnerGlanceRow }
-  | { readonly kind: "group"; readonly sourceKey: string; readonly id: string };
+  | { readonly kind: "group" | "network"; readonly sourceKey: string; readonly id: string };
 interface TaskMember {
   readonly partner: MobilePartnerTaskOwner;
   readonly partnerId: string;
@@ -31,11 +32,12 @@ interface TaskMember {
 }
 interface HomeEntry {
   readonly key: string; readonly source: MobilePartnerRosterShard; readonly id: string;
-  readonly kind: "partner" | "group"; readonly name: string; readonly at: number;
+  readonly kind: "partner" | "group" | "network"; readonly name: string; readonly at: number;
   readonly privateUnread?: boolean; readonly preview: string; readonly online: boolean;
   readonly indicator?: PartnerNetworkIndicator;
   readonly partner?: MobilePartnerDirectoryProfile; readonly group?: MobilePartnerGroupDisplay;
   readonly groupAvatarSha256?: string;
+  readonly room?: PartnerNetworkRoom;
 }
 const PREFERENCE_KEY = "joko.mobile.home-partners.v1";
 const NO_VISIBLE_TASKS: readonly PartnerGlanceRow[] = [];
@@ -101,6 +103,12 @@ export function MobileHomePartners({ roster, groups, storage, active, visible, q
           indicator: ordinaryGroupCount(group.unreadCount),
           preview: group.preview, online, group, groupAvatarSha256: current?.avatarSha256 });
       }
+      if (groups.transport(source.source.key)?.networkGroups) for (const room of groupShard?.networkRooms ?? []) {
+        const id = roomPositionOwner(source.source.key, room);
+        result.push({ key: id, id, kind: "network", source, name: room.name, at: Number(room.updatedAtMs),
+          preview: room.members.filter(actor => actor.state === "joined").map(actor => partnerNetworkActorName(actor, room)).join(" · "),
+          indicator: partnerNetworkIndicator(room), online: true, room });
+      }
     }
     return result.filter(entry => !search || entry.name.normalize("NFKC").toLocaleLowerCase(locale).includes(search))
       .sort((left, right) => right.at - left.at || left.key.localeCompare(right.key));
@@ -110,17 +118,23 @@ export function MobileHomePartners({ roster, groups, storage, active, visible, q
   const shown = search || showAll ? entries : entries.slice(0, 3);
   const summary = folded ? entries : entries.slice(shown.length);
   const ordinary = summary.reduce((sum, entry) => sum + (entry.indicator?.kind === "ordinary" ? entry.indicator.count : 0n), 0n);
+  const mentioned = summary.some(entry => entry.indicator?.kind === "mention");
   const countLabel = ordinary ? partnerNetworkMessages(locale).ordinaryGroupUnread.replace("{count}", String(ordinary)) : undefined;
   const count = ordinary > 0n && <Text style={{ color: colors.muted, fontWeight: "600" }}>{ordinary > 99n ? "99+" : String(ordinary)}</Text>;
   const canCreateGroup = groupShards.some(shard => !!groups.transport(shard.source.key));
   const showCreate = (canCreate || canCreateGroup) && !search;
   const failed = preferenceError || shards.some(shard => shard.status === "error" || shard.status === "offline")
-    || groupShards.some(shard => shard.status === "error" || shard.status === "offline");
+    || groupShards.some(shard => shard.status === "error" || shard.status === "offline" || shard.networkFailed);
   const refreshing = shards.some(shard => shard.refreshing) || groupShards.some(shard => shard.refreshing);
   const live = useRef(active); live.current = active;
   useEffect(() => () => { live.current = false; }, []);
   const open = (entry: MobileHomePartnerEntry) => {
     if (!live.current || !visible) return;
+    if (entry.kind === "network") {
+      const current = groups.snapshot.find(shard => shard.source.key === entry.sourceKey);
+      if (!groups.transport(entry.sourceKey)?.networkGroups
+        || current?.networkRooms?.filter(room => roomPositionOwner(entry.sourceKey, room) === entry.id).length !== 1) return;
+    }
     if (entry.kind === "group") {
       const current = groups.snapshot.find(shard => shard.source.key === entry.sourceKey);
       if (!groups.transport(entry.sourceKey)
@@ -128,7 +142,7 @@ export function MobileHomePartners({ roster, groups, storage, active, visible, q
     }
     onOpen(entry);
   };
-  const disabled = (entry: HomeEntry) => !active || (entry.kind === "group" ? !entry.online
+  const disabled = (entry: HomeEntry) => !active || (entry.kind !== "partner" ? !entry.online
     : !entry.online && !entry.source.display.some(row => row.partnerId === entry.id && row.conversation));
   const groupButtonId = (entry: HomeEntry) => entry.kind === "group"
     ? `home.partners.group.${entry.source.source.profile.profileId}.${entry.id}` : undefined;
@@ -252,6 +266,12 @@ export function MobileHomePartners({ roster, groups, storage, active, visible, q
   const avatar = (entry: HomeEntry, size: number) => {
     const sourceKey = entry.source.source.key;
     const partnerTransport = roster.transport(sourceKey)?.avatar;
+    if (entry.room) {
+      const room = entry.room, network = groups.transport(sourceKey)?.networkGroups;
+      const fallback = <MobilePartnerAvatar preset={undefined} closeUp fallbackName={room.name} colors={colors} size={size} />;
+      return network && room.avatarSha256 ? <MobilePartnerGroupAvatar owner={network} groupKey={entry.key} size={size}
+        digest={room.avatarSha256} fallback={fallback} read={signal => network.readAvatar(room, signal)} /> : fallback;
+    }
     if (!entry.group) return <MobilePartnerAvatarProvider transport={partnerTransport}>
       <MobilePartnerAvatar closeUp partner={entry.partner}
         preset={entry.partner?.avatar ?? entry.source.display.find(row => row.partnerId === entry.id)?.avatar} fallbackName={entry.name} colors={colors} size={size} />
@@ -273,8 +293,10 @@ export function MobileHomePartners({ roster, groups, storage, active, visible, q
   return <View testID="home.partners" style={{ backgroundColor: colors.surface, borderBottomColor: colors.border, borderBottomWidth: StyleSheet.hairlineWidth }}>
     <View style={styles.header}>
       <Pressable accessibilityRole="button" accessibilityLabel={mobileMessage(locale, folded ? "home.partners.expand" : "home.partners.collapse")}
+        accessibilityHint={folded && mentioned ? partnerNetworkMessages(locale).mentionedYou : undefined}
         accessibilityState={{ expanded: !folded, disabled: !!search }} disabled={!!search} onPress={toggle} style={styles.heading}>
         <Text style={{ color: colors.muted }}>{folded ? "▸" : "▾"}</Text><Text style={[styles.title, styles.grow, { color: colors.ink }]} numberOfLines={1}>{mobileMessage(locale, "partnerDirectory.title")}</Text>
+        {folded && mentioned && <View testID="home.partners.mentioned" style={[styles.unread, { backgroundColor: colors.accent }]} />}
         {!folded && entries.length > 0 && <Text style={{ color: colors.muted }}>{entries.length}</Text>}
       </Pressable>
       {folded && countLabel && <Pressable accessibilityRole="button" testID="home.partners.groupTotal"
@@ -288,7 +310,7 @@ export function MobileHomePartners({ roster, groups, storage, active, visible, q
       {entries.map(entry => <Pressable key={entry.key} accessibilityRole="button" accessibilityLabel={entry.name + (duplicateNames.has(entry.name) ? ` · ${entry.source.source.profile.displayName}` : "")}
         testID={groupButtonId(entry)} accessibilityHint={groupCountLabel(entry.indicator, locale)}
         disabled={disabled(entry)} onPress={() => open({ kind: entry.kind, sourceKey: entry.source.source.key, id: entry.id })} style={styles.cell}>
-        <View style={!entry.online && styles.offline}>{avatar(entry, 56)}{(entry.privateUnread || entry.indicator?.kind === "mention") && <View style={[styles.unread, styles.stripUnread, { backgroundColor: colors.accent }]} />}</View>
+        <View style={!entry.online && styles.offline}>{avatar(entry, 56)}{(entry.privateUnread || entry.indicator?.kind === "mention") && <View testID={entry.indicator?.kind === "mention" ? "home.partners.groupMention" : undefined} style={[styles.unread, styles.stripUnread, { backgroundColor: colors.accent }]} />}</View>
         <Text style={[styles.cellName, { color: colors.ink }]} numberOfLines={1}>{entry.name}</Text>
       </Pressable>)}
       {showCreate && <Pressable accessibilityRole="button" accessibilityLabel={mobileMessage(locale, "home.partners.create")} disabled={!active}
@@ -336,8 +358,9 @@ export function MobileHomePartners({ roster, groups, storage, active, visible, q
         {room === item && tasks && taskList}
       </View>)}
       {!search && entries.length > 3 && <Pressable accessibilityRole="button" accessibilityState={{ expanded: showAll }}
-        accessibilityLabel={mobileMessage(locale, showAll ? "home.partners.showLess" : "home.partners.showAll")} accessibilityHint={countLabel} onPress={() => setShowAll(value => !value)} style={[styles.more, styles.rowTitle]}>
-        <Text style={{ color: colors.muted }}>{mobileMessage(locale, showAll ? "home.partners.showLess" : "home.partners.showAll")}</Text>{count}
+        accessibilityLabel={mobileMessage(locale, showAll ? "home.partners.showLess" : "home.partners.showAll")} accessibilityHint={[mentioned && partnerNetworkMessages(locale).mentionedYou, countLabel].filter(Boolean).join(" · ")} onPress={() => setShowAll(value => !value)} style={[styles.more, styles.rowTitle]}>
+        <Text style={{ color: colors.muted }}>{mobileMessage(locale, showAll ? "home.partners.showLess" : "home.partners.showAll")}</Text>
+        {mentioned && <View testID="home.partners.mentioned" style={[styles.unread, { backgroundColor: colors.accent }]} />}{count}
       </Pressable>}
       {!entries.length && showCreate && <Pressable accessibilityRole="button" accessibilityLabel={mobileMessage(locale, "home.partners.create")}
         disabled={!active} onPress={() => setCreating(true)} style={styles.more}><Text style={{ color: colors.ink }}>＋ {mobileMessage(locale, "home.partners.create")}</Text></Pressable>}

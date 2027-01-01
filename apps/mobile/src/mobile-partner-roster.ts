@@ -30,6 +30,7 @@ export interface MobilePartnerRosterSourceTransport {
   readonly profile: MobileConnectionProfile;
   readonly avatar?: MobilePartnerAvatarTransport;
   readonly groups?: Pick<PartnerGroupApi, "list" | "get" | "readAvatar">;
+  readonly networkGroups?: import("./mobile-partner-network").MobileHomeNetworkGroups;
   readonly tasks?: {
     channel(partner: MobilePartnerDirectoryProfile): Pick<PartnerAutonomyApi, "pinChannel" | "readChannel">;
     list(partner: MobilePartnerTaskOwner, signal: AbortSignal): Promise<readonly PartnerGlanceRow[]>;

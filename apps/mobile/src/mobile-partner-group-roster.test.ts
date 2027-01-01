@@ -1,5 +1,5 @@
 import { create } from "@bufbuild/protobuf";
-import { ListPartnerGroupsResponseSchema, type ListPartnerGroupsResponse } from "@joko/contracts";
+import { PartnerNetworkRoomSchema, ListPartnerGroupsResponseSchema, type ListPartnerGroupsResponse } from "@joko/contracts";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { MobilePartnerGroupRoster, type MobilePartnerGroupSourceTransport } from "./mobile-partner-group-roster";
 import { mobilePartnerRosterSourceKey } from "./mobile-partner-roster";
@@ -28,6 +28,37 @@ function model(storage: ReturnType<typeof store>, resolve: ConstructorParameters
   const result = new MobilePartnerGroupRoster(storage, resolve, () => 1234); models.push(result); return result;
 }
 describe("paired group directory display ownership", () => {
+  it("publishes local rows while loading live rooms, never caches membership and retires a late or expired proof", async () => {
+    const storage = store(), node = source("a");
+    const room = create(PartnerNetworkRoomSchema, { id: "room", name: "Sensitive room", selfId: "private member" });
+    let release!: () => void, current = true;
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    const list = vi.fn(async () => [room]);
+    list.mockImplementationOnce(async () => { await pending; return [room]; });
+    const roster = model(storage, async (id, signal) => ({
+      ...transport(id, async () => catalog("Local"), signal), isCurrent: () => current && !signal.aborted,
+      networkGroups: { list, readAvatar: vi.fn() }
+    }));
+    roster.setSources([node]); roster.setActive(true);
+    await vi.waitFor(() => expect(list).toHaveBeenCalledOnce());
+    expect(roster.snapshot[0]?.catalog?.groups[0]?.name).toBe("Local");
+    roster.setActive(false); release(); await pending;
+    expect(roster.snapshot[0]?.networkRooms).toBeUndefined();
+    roster.setActive(true);
+    await vi.waitFor(() => expect(roster.snapshot[0]?.networkRooms).toEqual([room]));
+    expect([...storage.values.values()].join("")).toContain("Local");
+    expect([...storage.values.values()].join("")).not.toContain("Sensitive room");
+    list.mockRejectedValueOnce(new Error("Network offline")); roster.refresh();
+    await vi.waitFor(() => expect(roster.snapshot[0]?.networkFailed).toBe(true));
+    expect(roster.snapshot[0]?.networkRooms).toBeUndefined();
+    expect(roster.snapshot[0]?.catalog?.groups[0]?.name).toBe("Local");
+    roster.refresh();
+    await vi.waitFor(() => expect(roster.snapshot[0]?.networkRooms).toEqual([room]));
+    list.mockImplementationOnce(async () => { current = false; return [room]; }); roster.refresh();
+    await vi.waitFor(() => expect(roster.snapshot[0]?.status).toBe("error"));
+    expect(roster.snapshot[0]?.networkRooms).toBeUndefined();
+    expect(roster.transport(node.key)).toBeUndefined();
+  });
   it("keeps a verified row usable during polling and retires it on replacement, read failure or removal", async () => {
     vi.useFakeTimers();
     const key = source("a").key;

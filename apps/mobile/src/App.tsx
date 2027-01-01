@@ -777,6 +777,7 @@ export function App() {
   const [foreground, setForeground] = useState(AppState.currentState === "active");
   const [incomingNetworkId, setIncomingNetworkId] = useState<string>();
   const [networkNotice, setNetworkNotice] = useState<MobileNetworkNotice>();
+  const [homeNetwork, setHomeNetwork] = useState<import("./mobile-partner-network").MobileHomeNetworkSelection>();
   useEffect(() => {
     if (!foreground || push.status === "loading" || push.status === "unsupported-platform" || state.status === "starting") return;
     const scope = new AbortController();
@@ -1448,6 +1449,7 @@ export function App() {
                     await client.select(id, signal);
                     if (!signal.aborted && client.partnerNetworkApi()?.ownerKey === owner && client.state.selectedId === id) setPage("task");
                   }}
+                  initialHomeGroup={homeNetwork} onHomeGroupOpened={() => setHomeNetwork(undefined)}
                   notification={networkNotice} onNotificationOpened={() => setNetworkNotice(undefined)}
                   initialShareId={incomingNetworkId} incomingDraftStore={groupDraftStore} onShareOpened={() => setIncomingNetworkId(undefined)}
                   directory={client.partnerDirectoryTransport()} colors={colors} locale={locale.effectiveLocale} foreground={foreground}
@@ -1455,6 +1457,13 @@ export function App() {
                 page === "partner-identities" ? <MobilePartnerIdentityScreen key={client.partnerIdentityApi()?.ownerKey ?? "offline"} api={client.partnerIdentityApi()} directory={client.partnerDirectoryTransport()} colors={colors} locale={locale.effectiveLocale} onBack={() => setPage("partner-directory")} onOpen={async joined => { await client.openJoinedTask(joined); setPage("task"); }} /> :
                 page === "partner-directory" ? <MobilePartnerDirectoryScreen colors={colors}
                   onOpenConversations={() => setPage("partner-network")}
+                  onOpenNetworkSource={async (source, id, signal) => {
+                    const selection = await client.openHomeNetworkGroup(source, id, signal);
+                    signal.throwIfAborted();
+                    if (client.partnerNetworkApi()?.ownerKey !== selection.ownerKey) throw new Error("The group owner changed.");
+                    setHomeNetwork(selection);
+                    setPage("partner-network");
+                  }}
                   onOpenIdentities={() => setPage("partner-identities")}
                   roster={partnerRoster} rosterActive={foreground}
                   initialHomeEntry={homePartnerEntry} onHomeEntryConsumed={() => setHomePartnerEntry(undefined)}

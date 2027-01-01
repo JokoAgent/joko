@@ -3296,6 +3296,45 @@ describe("paired Partner group sources", () => {
     });
     return { network, saved, groups, calls, app: client(network, saved.storage, undefined, undefined, newId, undefined, undefined, files) };
   }
+  it("rechecks the original home group on both sides of node adoption and refuses replaced or ambiguous membership", async () => {
+    const { network, app } = fixture(), signal = new AbortController().signal;
+    const wire = await import("@joko/contracts"), { roomPositionOwner } = await import("./mobile-network-reading");
+    const room = create(wire.PartnerNetworkRoomSchema, { id: "shared", hostServerId: "host", selfId: "original",
+      joinId: "joined", state: "active", availability: "available", name: "Same name", unreadCount: 6n,
+      members: [{ id: "original", kind: "human", state: "joined" }] });
+    const replaced = create(wire.PartnerNetworkRoomSchema, { ...room, joinId: "rejoined" });
+    let second = [room], adopted = [room];
+    const reads: string[] = [];
+    network.partnerNetworkApi = (owner, ownerKey, guard) => ({ ownerKey,
+      listPartnerNetwork: async (_request: unknown, options: { signal: AbortSignal }) => {
+        guard(options.signal); reads.push(owner.profileId);
+        return create(wire.ListPartnerNetworkResponseSchema, { rooms: owner.profileId === credential.profileId ? [room]
+          : ownerKey.endsWith("partner-roster") ? second : adopted });
+      }
+    }) as unknown as import("./mobile-partner-network").MobilePartnerNetworkApi;
+    await app.start();
+    const source = app.partnerRosterSources().find(item => item.profile.profileId === otherCredential.profileId)!;
+    const id = roomPositionOwner(source.key, room);
+    const transport = await app.partnerGroupRosterSourceTransport(otherCredential.profileId, signal);
+    const variant = (patch: Partial<typeof room>) => create(wire.PartnerNetworkRoomSchema, { ...room, ...patch });
+    second = [room, variant({ removedFromList: true }), variant({ state: "archived" }), variant({ members: [] }),
+      variant({ availability: "offline" }), variant({ selfId: "other" })];
+    expect(await transport.networkGroups!.list(signal)).toEqual([room]);
+    expect(app.state.activeProfileId).toBe(credential.profileId);
+    second = [room, room];
+    await expect(app.openHomeNetworkGroup(source, id, signal)).rejects.toThrow(/ambiguous/iu);
+    second = [replaced];
+    await expect(app.openHomeNetworkGroup(source, id, signal)).rejects.toThrow(/membership/u);
+    expect(app.state.activeProfileId).toBe(credential.profileId);
+    second = [room]; adopted = [replaced];
+    await expect(app.openHomeNetworkGroup(source, id, signal)).rejects.toThrow(/membership/u);
+    expect(app.state.activeProfileId).toBe(otherCredential.profileId);
+    adopted = [room];
+    const opened = await app.openHomeNetworkGroup(source, id, signal);
+    expect(opened).toEqual({ ownerKey: app.partnerNetworkApi()!.ownerKey, room });
+    expect(reads).toEqual(Array(7).fill(otherCredential.profileId));
+    app.dispose();
+  });
   async function groupReadFixture() {
     const { network, app: unused } = fixture();
     unused.dispose();
