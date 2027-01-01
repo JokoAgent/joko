@@ -205,6 +205,7 @@ const DESKTOP_CHANNELS = {
   nativeTaskStatusPreviewSound: "joko:native-task-status:sound:preview",
   nativeTaskStatusSelectSoundFile: "joko:native-task-status:sound:select-file",
   nativeTaskStatusPublish: "joko:native-task-status:publish",
+  nativeTaskStatusPublishGroups: "joko:native-task-status:publish-groups",
   nativeTaskStatusSetVisibleSessions: "joko:native-task-status:visible-sessions:set",
   nativeTaskStatusAction: "joko:native-task-status:action",
   nativeTaskStatusAcknowledgeFocus: "joko:native-task-status:focus:acknowledge",
@@ -1123,6 +1124,11 @@ const desktopApi = Object.freeze({
         return Promise.reject(error);
       }
       return ipcRenderer.invoke(DESKTOP_CHANNELS.nativeTaskStatusPublish, mainDocumentOccurrence, nativeTaskStatusProjectionRevision, parsed);
+    },
+    publishGroups: async (groups: readonly import("@joko/contracts").NativeTaskStatusGroup[]): Promise<boolean> => {
+      const parsed = nativeTaskStatusContract.parseGroups(groups);
+      return await ipcRenderer.invoke(DESKTOP_CHANNELS.nativeTaskStatusPublishGroups,
+        mainDocumentOccurrence, nativeTaskStatusProjectionRevision, parsed) === true;
     },
     setVisibleSessions: (sessionIds: readonly string[]): Promise<void> => {
       let parsed: readonly string[];

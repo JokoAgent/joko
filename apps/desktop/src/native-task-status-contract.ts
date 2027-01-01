@@ -1,4 +1,4 @@
-import type { NativeTaskStatusSession, NativeTaskStatusSnapshot, MenubarSettings, MenubarSettingsPatch,
+import type { NativeTaskStatusGroup, NativeTaskStatusSession, NativeTaskStatusSnapshot, MenubarSettings, MenubarSettingsPatch,
   MenubarView, MenubarState, DesktopMenubarSnapshot, DesktopMenubarAction, MenubarHelperMessage } from "@joko/contracts";
 
 // Main uses this pure typed module directly. The preload build converts and
@@ -15,11 +15,37 @@ export function parseSnapshot(value: unknown): NativeTaskStatusSnapshot {
   const seen = new Set<string>();
   const sessions = value["sessions"].map((raw) => {
     const session = parseSession(raw);
+    if (session.sessionId.startsWith("chat-group:")) throw new TypeError("Group activity cannot own a task.");
     if (seen.has(session.sessionId)) throw new TypeError("Native task-status task identities must be unique.");
     seen.add(session.sessionId);
     return session;
   });
   return Object.freeze({ ownerId: value["ownerId"], revision: value["revision"], locale: value["locale"], sessions: Object.freeze(sessions) });
+}
+
+export function parseGroups(value: unknown): readonly NativeTaskStatusGroup[] {
+  if (!Array.isArray(value) || value.length > SESSION_LIMIT) throw new TypeError("Invalid group activity.");
+  const seen = new Set<string>();
+  let artworkBytes = 0;
+  return Object.freeze(value.map((row: unknown) => {
+    if (!record(row) || !keys(row, ["id", "token", "title", "detail", "updatedAt", "mentioned", "reveal", "members"])
+      || typeof row["id"] !== "string" || !/^chat-group:[a-f0-9]{64}$/u.test(row["id"]) || seen.has(row["id"])
+      || typeof row["token"] !== "string" || !/^[a-f0-9]{64}$/u.test(row["token"])
+      || !display(row["title"], 160) || !display(row["detail"], 600) || !timestamp(row["updatedAt"])
+      || typeof row["mentioned"] !== "boolean" || typeof row["reveal"] !== "boolean"
+      || !Array.isArray(row["members"]) || row["members"].length > 5) throw new TypeError("Invalid group activity.");
+    seen.add(row["id"]);
+    const members = row["members"].map((item: unknown) => {
+      if (!record(item) || !keys(item, ["name"], ["artwork"]) || !identity(item["name"], 160)) throw new TypeError("Invalid member.");
+      const artwork = item["artwork"];
+      if (artwork === undefined) return Object.freeze({ name: item["name"] });
+      if (typeof artwork !== "string" || artwork.length > 80_000 || (artworkBytes += artwork.length) > 2_000_000
+        || !/^data:image\/jpeg;base64,[A-Za-z0-9+/]+=*$/u.test(artwork)) throw new TypeError("Invalid member photo.");
+      return Object.freeze({ name: item["name"], artwork });
+    });
+    return Object.freeze({ id: row["id"], token: row["token"], title: row["title"], detail: row["detail"],
+      updatedAt: row["updatedAt"], mentioned: row["mentioned"], reveal: row["reveal"], members: Object.freeze(members) });
+  }));
 }
 
 function parseSession(value: unknown): NativeTaskStatusSession {

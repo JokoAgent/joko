@@ -39,6 +39,18 @@ export interface NativeTaskStatusSession {
   };
 }
 
+/** Renderer-local group handles carry no task authority or network address. */
+export interface NativeTaskStatusGroup {
+  readonly id: string;
+  readonly token: string;
+  readonly title: string;
+  readonly detail: string;
+  readonly updatedAt: number;
+  readonly mentioned: boolean;
+  readonly reveal: boolean;
+  readonly members: readonly { readonly name: string; readonly artwork?: string }[];
+}
+
 export interface NativeTaskStatusSnapshot {
   readonly ownerId: string;
   /** Decimal owner-snapshot revision. */

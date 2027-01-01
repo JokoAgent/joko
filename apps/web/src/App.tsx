@@ -801,19 +801,25 @@ function ApplicationWorkspace({ controller, initialInspectorSubagentFocusRequest
   const notificationProfileId = state.activeProfile?.id;
   const notificationDeviceId = state.activeProfile?.deviceId;
   const networkApi = controller.partnerNetwork;
+  const networkOwnerActive = !state.sessionAccess && state.taskSource?.kind !== "joined" && !state.machineRouteHandoffPending;
   const [groupAttention, setGroupAttention] = useState<{ api: typeof networkApi; groups: readonly string[] }>();
   useEffect(() => {
     const desktop = window.jokoDesktop;
     const connectionGeneration = state.connectionGeneration;
     const notifications = desktop?.capabilities.includes("notifications.session") && state.preferences.sessionNotificationsEnabled;
     setGroupAttention(undefined);
-    if (!desktop || auxiliaryApplicationWindow || !networkApi || !notificationProfileId || !notificationDeviceId
+    const status = desktop?.capabilities.includes("native.taskStatus") ? desktop.nativeTaskStatus : undefined;
+    if (!desktop || auxiliaryApplicationWindow || !networkOwnerActive || !networkApi || !notificationProfileId || !notificationDeviceId
       || !notificationOwnerId || connectionGeneration === undefined || state.connectionState !== "connected"
-      || !notifications && !desktop.capabilities.includes("attention.badge")) return;
+      || !notifications && !status && !desktop.capabilities.includes("attention.badge")) return;
     const owner = { profileId: notificationProfileId, serverId: notificationOwnerId, deviceId: notificationDeviceId, connectionGeneration };
     const scope = new AbortController(), notices = new PartnerNetworkNotices();
+    const current = () => !scope.signal.aborted && controllerRef.current.partnerNetwork === networkApi
+      && networkNoticeMatches(controllerRef.current.state, owner);
+    let nativeEnabled = false;
     const poll = () => notices.poll(networkApi, owner, scope.signal, {
-      current: () => controllerRef.current.partnerNetwork === networkApi && networkNoticeMatches(controllerRef.current.state, owner),
+      current,
+      ...(status ? { native: { enabled: () => nativeEnabled, publish: rows => status.publishGroups(rows) } } : {}),
       enabled: () => !!notifications && controllerRef.current.state.preferences.sessionNotificationsEnabled,
       focusedGroup: () => {
         const { route } = controllerRef.current.state;
@@ -824,12 +830,44 @@ function ApplicationWorkspace({ controller, initialInspectorSubagentFocusRequest
         && previous.groups.every((key, index) => groups[index] === key) ? previous : { api: networkApi, groups }),
       notify: value => desktop.notify(value)
     });
-    void poll();
     const refresh = () => { void poll(); };
+    let settingsReceived = false;
+    const settings = (value: JokoDesktopNativeTaskStatusSettings) => {
+      settingsReceived = true;
+      if (!current() || nativeEnabled === value.enabled) return;
+      nativeEnabled = value.enabled;
+      notices.resetGroups();
+      if (nativeEnabled) refresh();
+    };
+    const stopSettings = status?.onSettingsChanged(settings);
+    void status?.getSettings().then(value => { if (!settingsReceived) settings(value); }).catch(() => undefined);
+    const stopRefresh = status?.onProjectionRequested?.(() => {
+      notices.resetGroups();
+      if (nativeEnabled) refresh();
+    });
+    let focusRevision = 0;
+    const stopFocus = status?.onAction(action => {
+      if (!current() || !nativeEnabled || action.kind !== "focus" || !action.entryToken || !action.sessionId.startsWith("chat-group:")) return;
+      const request = ++focusRevision;
+      const revision = controllerRef.current.state.navigationRevision;
+      const isCurrent = () => current() && nativeEnabled && request === focusRevision && revision === controllerRef.current.state.navigationRevision;
+      void notices.focusGroup(networkApi, action.sessionId, action.entryToken, scope.signal).then(destination => {
+        if (!isCurrent()) return;
+        if (!destination) { refresh(); return; }
+        controllerRef.current.navigate(desktopDeepLinkAppRoute(destination), {
+          signal: scope.signal, exactHash: desktopDeepLinkRouteHash(destination), isCurrent
+        });
+      }).catch(() => { if (isCurrent()) refresh(); });
+    });
+    refresh();
     window.addEventListener("focus", refresh);
     const timer = window.setInterval(refresh, 5000);
-    return () => { scope.abort(); window.clearInterval(timer); window.removeEventListener("focus", refresh); };
-  }, [networkApi, auxiliaryApplicationWindow, notificationProfileId, notificationOwnerId, notificationDeviceId,
+    return () => {
+      scope.abort(); window.clearInterval(timer); window.removeEventListener("focus", refresh);
+      stopSettings?.(); stopRefresh?.(); stopFocus?.();
+      if (status && nativeEnabled) void status.publishGroups([]).catch(() => undefined);
+    };
+  }, [networkApi, networkOwnerActive, auxiliaryApplicationWindow, notificationProfileId, notificationOwnerId, notificationDeviceId,
     state.connectionGeneration, state.connectionState, state.preferences.sessionNotificationsEnabled]);
   const attentionBadgeProjectionRef = useRef<ReadonlyMap<string, SessionAttentionBadgeKey>>(new Map());
   const attentionBadgeSyncRef = useRef<Promise<void>>(Promise.resolve());

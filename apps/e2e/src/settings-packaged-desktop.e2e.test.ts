@@ -1289,6 +1289,60 @@ nativeSystemPackagedIt("opens and retires the original system preview from the p
   expect(providerRequests).toHaveLength(0);
 });
 
+macPackagedIt("opens the selected unread group reply from the packaged native status window", { timeout: 150_000 }, async () => {
+  const host = await RealPiSystemFixture.start({ taskSharing: true, enableInternalServer: true });
+  let guest: RealPiSystemFixture | undefined;
+  try {
+    guest = await RealPiSystemFixture.start({ taskSharing: true });
+    const owner = (await host.pair("Group status observer")).clients.partnerNetwork;
+    const visitor = (await guest.pair("Group status author")).clients.partnerNetwork;
+    const name = "Release decisions";
+    const room = (await owner.createPartnerNetwork({ operationId: crypto.randomUUID(), name, displayName: "Owner" })).room!;
+    const { invitation } = await owner.invitePartnerNetwork({ operationId: crypto.randomUUID(), roomId: room.id, expectedRevision: room.revision });
+    const joined = (await visitor.joinPartnerNetwork({ operationId: crypto.randomUUID(), invitation, displayName: "Visiting editor" })).room!;
+    const root = (await owner.sendPartnerNetwork({ operationId: crypto.randomUUID(), roomId: room.id, text: "Which date?" })).message!;
+    const send = async (text: string, threadRootId = "") => (await visitor.sendPartnerNetwork({
+      roomId: room.id, joinId: joined.joinId, operationId: crypto.randomUUID(), text, threadRootId, mentions: threadRootId ? [room.selfId] : []
+    })).message!;
+    await send("Reviewing the calendar.");
+    const { application } = await launchSettingsDesktop();
+    const page = await application.firstWindow();
+    await pairSettingsDesktop(page, host);
+    await selectEnglish(page);
+    await page.evaluate(() => { location.hash = "/settings/taskStatus"; });
+    const enabled = page.getByRole("switch", { name: "Show native task status", exact: true });
+    await enabled.waitFor();
+    expect(await enabled.getAttribute("aria-checked")).toBe("false");
+    const [panel] = await Promise.all([application.waitForEvent("window", { timeout: 30_000 }), enabled.click()]);
+    await expect.poll(() => enabled.getAttribute("aria-checked")).toBe("true");
+    const compact = panel.locator(".compact-row .task-main").filter({ hasText: name });
+    await compact.waitFor({ timeout: 30_000 });
+    expect(panel.url()).toMatch(/^joko-task-status-document:\/\/panel\//u);
+    expect(await compact.innerText()).toContain("Group chat");
+    const reply = await send("Confirm the second Friday.", root.id);
+    await send("Newer ordinary message.");
+    const current = async () => (await owner.getPartnerNetwork({ roomId: room.id })).snapshot!.room!;
+    expect((await current()).notifications?.attention).toMatchObject({
+      messageId: reply.id, sequence: reply.sequence, threadRootId: root.id, mentioned: true
+    });
+    const row = panel.locator(".task-row").filter({ hasText: reply.text });
+    await row.waitFor({ timeout: 20_000 });
+    expect(await row.innerText()).toContain("Mentioned you");
+    expect(await row.locator("a[href*='//completion']").count()).toBe(0);
+    await row.getByRole("link", { name: "Open", exact: true }).click({ noWaitAfter: true });
+    const target = page.locator(".partner-network-thread .partner-network-mention-target");
+    await target.waitFor();
+    expect(await target.getAttribute("data-rendered-share-message-id")).toBe(reply.id);
+    expect(await target.innerText()).toContain(reply.text);
+    await page.locator(".partner-network-main").getByRole("heading", { name, exact: true }).waitFor();
+    expect(new URL(page.url()).hash).toBe("#/partners/groups/" + encodeURIComponent("network:host:" + room.id));
+    await expect.poll(async () => (await current()).notifications?.attention, { timeout: 20_000 }).toBeUndefined();
+    await panel.locator(".compact-row--idle").waitFor({ timeout: 20_000 });
+    expect(host.providerRequests).toHaveLength(0);
+    expect(guest.providerRequests).toHaveLength(0);
+  } finally { await guest?.close(); await host.close(); }
+});
+
 macPackagedIt("navigates and sends from the packaged macOS main window at its narrow split size", { timeout: 120_000 }, async () => {
   fixture = await OrchestratorE2eFixture.start({ profiles: [PI_LIKE_PROFILE] });
   const active = fixture, owner = await active.pair("Narrow window task owner");

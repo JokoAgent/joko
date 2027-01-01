@@ -92,6 +92,7 @@ export const DESKTOP_CHANNELS = {
   nativeTaskStatusPreviewSound: "joko:native-task-status:sound:preview",
   nativeTaskStatusSelectSoundFile: "joko:native-task-status:sound:select-file",
   nativeTaskStatusPublish: "joko:native-task-status:publish",
+  nativeTaskStatusPublishGroups: "joko:native-task-status:publish-groups",
   nativeTaskStatusSetVisibleSessions: "joko:native-task-status:visible-sessions:set",
   nativeTaskStatusAction: "joko:native-task-status:action",
   nativeTaskStatusAcknowledgeFocus: "joko:native-task-status:focus:acknowledge",

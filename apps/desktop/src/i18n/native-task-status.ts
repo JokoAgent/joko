@@ -3,6 +3,8 @@ export interface NativeStrings {
   readonly running: string;
   readonly interaction: string;
   readonly completed: string;
+  readonly group: string;
+  readonly mention: string;
   readonly error: string;
   readonly focus: string;
   readonly allow: string;
@@ -36,6 +38,8 @@ export const EN_STRINGS: NativeStrings = Object.freeze({
   running: "Running",
   interaction: "Needs input",
   completed: "Completed",
+  group: "Group chat",
+  mention: "Mentioned you",
   error: "Needs attention",
   focus: "Open",
   allow: "Allow",
@@ -69,6 +73,8 @@ export const ZH_STRINGS: NativeStrings = Object.freeze({
   running: "正在运行",
   interaction: "需要输入",
   completed: "已完成",
+  group: "群聊",
+  mention: "提到了你",
   error: "需要关注",
   focus: "打开",
   allow: "允许",

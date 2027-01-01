@@ -23,11 +23,15 @@ export const DESKTOP_NATIVE_TASK_STATUS_SOUND_OPTIONS = Object.freeze([
   "victory-fanfare", "error-buzz", "secret-chime"
 ] as const satisfies readonly DesktopNativeTaskStatusSoundId[]);
 
+export type NativeStatusRow = DesktopNativeTaskStatusSession & {
+  readonly groupChat?: import("@joko/contracts").NativeTaskStatusGroup;
+};
+
 export interface DesktopNativeTaskStatusSurface {
   readonly mode: "closed" | "compact" | "expanded";
   readonly policy: "closed" | "peek" | "blocking" | "transient" | "manual";
-  readonly current?: DesktopNativeTaskStatusSession;
-  readonly sessions: readonly DesktopNativeTaskStatusSession[];
+  readonly current?: NativeStatusRow;
+  readonly sessions: readonly NativeStatusRow[];
   readonly counts: {
     readonly total: number;
     readonly running: number;
@@ -253,8 +257,9 @@ function parseDisplayBounds(value: unknown): DesktopNativeTaskStatusDisplay["bou
   });
 }
 
-function compareSessions(left: DesktopNativeTaskStatusSession, right: DesktopNativeTaskStatusSession): number {
-  const priority = phasePriority(left.phase) - phasePriority(right.phase);
+function compareSessions(left: NativeStatusRow, right: NativeStatusRow): number {
+  const rank = (row: NativeStatusRow) => row.groupChat?.mentioned ? 0.25 : phasePriority(row.phase);
+  const priority = rank(left) - rank(right);
   if (priority !== 0) return priority;
   if (left.updatedAt !== right.updatedAt) return right.updatedAt - left.updatedAt;
   return left.sessionId.localeCompare(right.sessionId);

@@ -13,6 +13,7 @@ import {
 import { buildTaskShareInvitation, LocalAgentAccessDecision, type DesktopRemoteDesktopApi } from "@joko/contracts";
 import { compiledPreloadSource } from "./support/preload-source.js";
 import { parseDesktopCodeHostLoginScope } from "../src/desktop-code-host-login.js";
+import { parseGroups } from "../src/native-task-status-contract.js";
 import { parseDesktopNativeTaskStatusSnapshot, parseDesktopNativeTaskStatusVisibleSessionIds } from "../src/native-task-status.js";
 
 it("keeps the form subscription inside the captured secondary application document", async () => {
@@ -48,6 +49,24 @@ it("exposes only the selected Linkspan backends and retains the original documen
 describe("native task-status contract across the actual preload and Main parser", () => {
   const session = { sessionId: "task-one", title: "Task", detail: "", phase: "running", activityLines: [], updatedAt: 1 };
   const snapshot = (sessions: readonly unknown[]) => ({ ownerId: "owner", revision: "1", locale: "en", sessions });
+
+  it("binds group activity to this main document and rejects all task operations and foreign images", async () => {
+    const f = loadPreload("main-document");
+    const api = f.exposed["nativeTaskStatus"] as { publishGroups(value: unknown): Promise<boolean>; publish(value: unknown): Promise<void> };
+    const group = { id: "chat-group:" + "1".repeat(64), token: "2".repeat(64), title: "Chat", detail: "Thread", updatedAt: 1,
+      mentioned: true, reveal: false, members: [{ name: "Alice", artwork: "data:image/jpeg;base64,/9j/" }] };
+    f.invoke.mockResolvedValue(true);
+    await expect(api.publishGroups([group])).resolves.toBe(true);
+    expect(f.invoke).toHaveBeenLastCalledWith(DESKTOP_CHANNELS.nativeTaskStatusPublishGroups, "main-document",
+      NATIVE_TASK_PROJECTION_REVISION, parseGroups([group]));
+    for (const invalid of [[group, group], [{ ...group, id: "task" }], [{ ...group, permission: {} }],
+      [{ ...group, members: Array(6).fill({ name: "six" }) }], [{ ...group, members: [{ name: "A", artwork: "https://example.com/a.jpg" }] }]]) {
+      await expect(api.publishGroups(invalid)).rejects.toThrow();
+      expect(() => parseGroups(invalid)).toThrow();
+    }
+    await expect(api.publish(snapshot([{ ...session, sessionId: group.id }]))).rejects.toThrow();
+    expect(f.invoke).toHaveBeenCalledTimes(1);
+  });
 
   it("publishes remote tasks, private handoffs and the full 500-task mirror through both boundaries", async () => {
     const f = loadPreload("main-document");

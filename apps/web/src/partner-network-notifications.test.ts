@@ -37,8 +37,98 @@ function setup() {
     current: vi.fn(() => true), enabled: vi.fn(() => true), locale: () => "en", badge: vi.fn(),
     focusedGroup: vi.fn((): string | undefined => undefined), notify: vi.fn(async (_value: { title: string; body: string; iconJpeg?: Uint8Array }) => {})
   };
-  return { room, api, output, send, response, scope, poll: () => notices.poll(api, owner, scope.signal, output) };
+  return { room, api, output, send, response, scope, notices, poll: () => notices.poll(api, owner, scope.signal, output) };
 }
+
+function nativeSetup() {
+  const f = setupPhoto();
+  const native = { enabled: vi.fn(() => true), publish: vi.fn(async (_rows: readonly wire.NativeTaskStatusGroup[]) => true) };
+  Object.assign(f.output, { native });
+  const selected = (thread = "", mentioned = false) => {
+    const message = f.send(thread);
+    message.createdAtMs = 321n;
+    if (mentioned) message.mentions.push("me");
+    f.room.notifications!.mentioned = mentioned;
+    const pointer = f.room.notifications!.alerts.at(-1)!;
+    pointer.mentioned = mentioned;
+    f.room.notifications!.attention = pointer;
+    return message;
+  };
+  const last = () => native.publish.mock.calls.at(-1)![0];
+  const focus = (group: wire.NativeTaskStatusGroup) => f.notices.focusGroup(f.api, group.id, wire.remoteEntryToken({
+    sessionId: group.id, updatedAt: group.updatedAt, phase: "completed", completionIdentity: group.token }), f.scope.signal);
+  return { ...f, native, selected, last, focus };
+}
+
+it("keeps an existing unread selection passive outside the delivery batch and picks up a new reply only once", async () => {
+  const { selected, room, output, api, poll, last, focus, actor } = nativeSetup();
+  actor.nickname = "Alice";
+  api.readPartnerNetworkAvatar.mockResolvedValue(create(wire.ReadPartnerNetworkAvatarResponseSchema, { jpeg }));
+  selected("", true);
+  room.notifications!.alerts = [];
+  await poll();
+  const first = last()[0]!;
+  expect(first).toMatchObject({ title: "Team A", detail: "Alice: New message", updatedAt: 321, mentioned: true, reveal: false });
+  expect(first.members[1]).toMatchObject({ name: "Alice", artwork: expect.stringMatching(/^data:image\/jpeg;base64,/u) });
+  expect(JSON.stringify(first)).not.toContain("message-1");
+  await poll();
+  expect(api.getPartnerNetwork).toHaveBeenCalledTimes(1);
+  output.focusedGroup.mockReturnValue("network:join:room");
+  selected(); await poll();
+  expect(last()[0]!.reveal).toBe(false);
+  const reply = selected("thread", true); await poll();
+  const group = last()[0]!;
+  expect(group).toMatchObject({ id: first.id, detail: "Thread · Alice: New message", mentioned: true, reveal: true });
+  expect(group.token).not.toBe(first.token);
+  expect(api.getPartnerNetwork).toHaveBeenCalledTimes(3);
+  await expect(focus(first)).resolves.toBeUndefined();
+  await expect(focus(group)).resolves.toEqual({ kind: "groupMessage", ...owner, groupId: "network:join:room",
+    messageId: reply.id, threadRootId: "thread", sequence: String(reply.sequence) });
+  await poll();
+  expect(last()[0]!.reveal).toBe(false);
+  expect(api.getPartnerNetwork).toHaveBeenCalledTimes(4);
+  expect(output.notify).not.toHaveBeenCalled();
+  room.notifications!.mode = "none"; room.notifications!.revision++;
+  await poll();
+  expect(last()).toEqual([]);
+  await expect(focus(group)).resolves.toBeUndefined();
+});
+
+it("uses the system notification only if the original status window cannot take the group alert", async () => {
+  const { native, selected, output, poll, last, api } = nativeSetup();
+  await poll();
+  native.publish.mockResolvedValueOnce(false);
+  selected(); await poll();
+  expect(last()[0]?.reveal).toBe(true);
+  expect(output.notify).toHaveBeenCalledTimes(1);
+  output.enabled.mockReturnValue(false);
+  selected(); await poll();
+  expect(last()[0]?.reveal).toBe(false);
+  expect(output.notify).toHaveBeenCalledTimes(1);
+  api.listPartnerNetwork.mockRejectedValueOnce(new ConnectError("revoked", Code.PermissionDenied));
+  await poll();
+  expect(last()).toEqual([]);
+});
+
+it.each(["read", "muted", "replaced", "changed membership", "wrong root", "deleted", "edited", "retired"])(
+  "rejects a %s group card on click and never navigates to another message", async reason => {
+    const { selected, poll, focus, last, api, response, notices } = nativeSetup();
+    selected("thread"); await poll();
+    const row = last()[0]!;
+    api.getPartnerNetwork.mockImplementationOnce(async () => {
+      const result = clone(wire.GetPartnerNetworkResponseSchema, response()), { room, history } = result.snapshot!;
+      if (reason === "read") room!.notifications!.attention = undefined;
+      if (reason === "muted") room!.notifications!.mode = "none";
+      if (reason === "replaced") room!.hostServerId = "other";
+      if (reason === "changed membership") room!.members[0]!.accessRevision++;
+      if (reason === "wrong root") history!.threadRoot!.id = "elsewhere";
+      if (reason === "deleted") history!.entries[0]!.message!.deleted = true;
+      if (reason === "edited") history!.entries[0]!.message!.revision++;
+      if (reason === "retired") notices.resetGroups();
+      return result;
+    });
+    await expect(focus(row)).resolves.toBeUndefined();
+  });
 
 it("resolves a read reply by its exact membership, root and position without using an alert as authority", async () => {
   const { api, room, send, response, scope } = setup();

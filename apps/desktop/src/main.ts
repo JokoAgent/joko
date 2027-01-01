@@ -314,6 +314,7 @@ import {
   parseDesktopNativeTaskStatusSnapshot,
   parseDesktopNativeTaskStatusVisibleSessionIds
 } from "./native-task-status.js";
+import { parseGroups as parseNativeTaskStatusGroups } from "./native-task-status-contract.js";
 import {
   createMacNativeTaskStatusHost,
   NATIVE_TASK_STATUS_WINDOW_INTERACTION,
@@ -10876,6 +10877,12 @@ function registerIpc(): void {
     if (parameters.length !== 3) throw new TypeError("Native task-status publication requires the current occurrence, projection and snapshot.");
     assertNativeTaskStatusProjectionRevision(parameters[1]);
     macNativeTaskStatusHost?.publish(parseDesktopNativeTaskStatusSnapshot(parameters[2]));
+  });
+  ipcMain.handle(DESKTOP_CHANNELS.nativeTaskStatusPublishGroups, (event, ...parameters: unknown[]) => {
+    assertCurrentMainApplicationDocumentSender(event, parameters[0]);
+    if (parameters.length !== 3) throw new TypeError("Group activity requires the current occurrence, projection and group list.");
+    assertNativeTaskStatusProjectionRevision(parameters[1]);
+    return macNativeTaskStatusHost?.publishGroups(parseNativeTaskStatusGroups(parameters[2])) === true;
   });
   ipcMain.handle(DESKTOP_CHANNELS.nativeTaskStatusAcknowledgeFocus, (event, ...parameters: unknown[]) => {
     assertCurrentMainApplicationDocumentSender(event, parameters[0]);

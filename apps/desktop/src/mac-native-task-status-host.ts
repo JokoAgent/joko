@@ -1,5 +1,5 @@
 import { EN_STRINGS, ZH_STRINGS, type NativeStrings } from "./i18n/native-task-status.js";
-import { NativeRemoteTaskTracker, remoteEntryToken } from "@joko/contracts";
+import { NativeRemoteTaskTracker, remoteEntryToken, type NativeTaskStatusGroup } from "@joko/contracts";
 import type {
   DesktopNativeTaskStatusAction,
   DesktopNativeTaskStatusDecision,
@@ -14,7 +14,7 @@ import {
   isSilentDesktopNativeTaskStatusSound,
   nativeTaskStatusPermissionDecisionAllowed,
   projectDesktopNativeTaskStatusSurface,
-  type DesktopNativeTaskStatusSurface
+  type NativeStatusRow, type DesktopNativeTaskStatusSurface
 } from "./native-task-status.js";
 import {
   resolveDesktopNativeTaskStatusLayoutPreference,
@@ -102,6 +102,7 @@ export interface MacNativeTaskStatusHost {
   readonly setSettings: (settings: DesktopNativeTaskStatusSettings) => void;
   readonly setApplicationFocused: (focused: boolean) => void;
   readonly publish: (snapshot: DesktopNativeTaskStatusSnapshot) => void;
+  readonly publishGroups: (groups: readonly NativeTaskStatusGroup[]) => boolean;
   readonly clearProjection: () => void;
   readonly refreshDisplays: () => void;
   readonly refreshVisibility: () => void;
@@ -117,6 +118,7 @@ interface HostedWindow {
   bounds: NativeTaskStatusWindowBounds;
   renderToken: number;
   loadedManualDocument?: string;
+  ready?: boolean;
   loadFailure?: { readonly timer: unknown };
   retiring: boolean;
 }
@@ -132,6 +134,7 @@ export function createMacNativeTaskStatusHost(options: MacNativeTaskStatusHostOp
   };
   let settings: DesktopNativeTaskStatusSettings | undefined;
   let snapshot: DesktopNativeTaskStatusSnapshot | undefined;
+  const groups = new Map<string, { row: NativeStatusRow; until: number | undefined; alert?: { at: number; mentioned: boolean } }>();
   let lastIncomingSnapshot: DesktopNativeTaskStatusSnapshot | undefined;
   const localDismissedSessions = new Map<string, string>();
   const pendingCompletions = new Map<string, string>();
@@ -271,12 +274,13 @@ export function createMacNativeTaskStatusHost(options: MacNativeTaskStatusHostOp
     if (snapshot === undefined) return { surface: undefined };
     const at = now();
     const manualExpanded = manualExpandedDisplayId !== undefined;
-    const unexpiredSessions = snapshot.sessions.filter((session) => {
+    const unexpiredSessions: NativeStatusRow[] = snapshot.sessions.filter((session) => {
       if (pendingCompletions.get(session.sessionId) === remoteEntryToken(session)) return false;
       if (session.remote || !isTerminalPhase(session.phase)) return true;
       const observedAt = terminalObservedAt.get(transientKey(session.sessionId, session.phase));
       return observedAt === undefined || observedAt + NATIVE_TASK_STATUS_UNREAD_TERMINAL_TTL_MS > at;
     });
+    for (const { row } of groups.values()) unexpiredSessions.push(row);
     const visibleSessionIds = applicationFocused
       ? new Set(options.getVisibleSessionIds?.() ?? [])
       : new Set<string>();
@@ -312,7 +316,7 @@ export function createMacNativeTaskStatusHost(options: MacNativeTaskStatusHostOp
       if (manualExpanded) return true;
       if (!isTerminalPhase(session.phase)) return true;
       const key = transientKey(session.sessionId, session.phase);
-      const deadline = terminalRevealUntil.get(key);
+      const deadline = session.groupChat ? groups.get(session.sessionId)?.until : terminalRevealUntil.get(key);
       return deadline === undefined || deadline > at;
     });
     const retainedSnapshot = {
@@ -360,10 +364,12 @@ export function createMacNativeTaskStatusHost(options: MacNativeTaskStatusHostOp
     }
     if (surface.policy === "transient" && surface.current !== undefined) {
       const key = transientKey(surface.current.sessionId, surface.current.phase);
-      let revealDeadline = terminalRevealUntil.get(key);
+      const group = groups.get(surface.current.sessionId);
+      let revealDeadline = group ? group.until : terminalRevealUntil.get(key);
       if (revealDeadline === undefined && startDwell) {
-        revealDeadline = at + terminalDwell(surface.current.phase);
-        terminalRevealUntil.set(key, revealDeadline);
+        revealDeadline = at + (group ? 5_000 : terminalDwell(surface.current.phase));
+        if (group) group.until = revealDeadline;
+        else terminalRevealUntil.set(key, revealDeadline);
       }
       if (revealDeadline !== undefined && revealDeadline > at) terminalDeadline = revealDeadline;
     }
@@ -601,13 +607,25 @@ export function createMacNativeTaskStatusHost(options: MacNativeTaskStatusHostOp
     }
     const sessionId = url.searchParams.get("sessionId");
     if (sessionId === null) return;
+    const group = groups.get(sessionId);
+    if (group) {
+      if (url.hostname !== "focus" || url.searchParams.get("token") !== remoteEntryToken(group.row)) return;
+      manualExpandedDisplayId = undefined;
+      manualExpandedAt = undefined;
+      hoverCooldownUntil = now() + NATIVE_TASK_STATUS_HOVER_COOLDOWN_MS;
+      waitForPointerExit = true;
+      group.until = 0;
+      render();
+      options.onAction({ kind: "focus", sessionId, entryToken: remoteEntryToken(group.row) });
+      return;
+    }
     const session = snapshot.sessions.find((candidate) => candidate.sessionId === sessionId);
     if (session === undefined) return;
     if (url.hostname === "completion" || url.hostname === "completion-prev" || url.hostname === "completion-next") {
       const token = url.searchParams.get("token");
       if (!isTerminalPhase(session.phase) || token !== remoteEntryToken(session)) return;
       if (url.hostname !== "completion") {
-        const entries = currentSurface().surface?.sessions.filter(value => isTerminalPhase(value.phase)) ?? [];
+        const entries = currentSurface().surface?.sessions.filter(value => !value.groupChat && isTerminalPhase(value.phase)) ?? [];
         const index = entries.findIndex(value => value.sessionId === sessionId);
         if (index < 0 || entries.length < 2) return;
         const next = entries[(index + (url.hostname === "completion-next" ? 1 : entries.length - 1)) % entries.length]!;
@@ -782,6 +800,7 @@ export function createMacNativeTaskStatusHost(options: MacNativeTaskStatusHostOp
           target.window.isDestroyed()) return;
         if (manualList) target.loadedManualDocument = document;
         target.window.showInactive();
+        target.ready = true;
       }).catch((error: unknown) => {
         const current = (): boolean => !disposed && hosted.get(display.id) === target &&
           target.renderToken === renderToken && !target.window.isDestroyed();
@@ -807,6 +826,7 @@ export function createMacNativeTaskStatusHost(options: MacNativeTaskStatusHostOp
     setSettings: (next: DesktopNativeTaskStatusSettings) => {
       settings = next;
       if (!next.enabled) {
+        groups.clear();
         manualExpandedDisplayId = undefined;
         manualExpandedAt = undefined;
       }
@@ -818,18 +838,42 @@ export function createMacNativeTaskStatusHost(options: MacNativeTaskStatusHostOp
       render();
     },
     clearProjection: () => {
+      groups.clear();
       snapshot = undefined;
       lastIncomingSnapshot = undefined;
       observedSnapshot = false;
       resetProjectionHistory();
       render();
     },
+    publishGroups: (next: readonly NativeTaskStatusGroup[]) => {
+      if (disposed || !options.supported || !settings?.enabled || !snapshot) return false;
+      const available = [...hosted.values()].some(entry => entry.ready && !entry.retiring && !entry.window.isDestroyed());
+      const at = now();
+      const present = new Set(next.map(item => item.id));
+      let changed = false;
+      for (const id of groups.keys()) if (!present.has(id)) { groups.delete(id); changed = true; }
+      for (const item of next) {
+        const previous = groups.get(item.id);
+        const row: NativeStatusRow = { sessionId: item.id, phase: "completed", title: item.title, detail: item.detail,
+          updatedAt: item.updatedAt, completionIdentity: item.token, activityLines: [], groupChat: item };
+        let alert = previous?.alert;
+        let until = previous ? previous.until : 0;
+        if (available && item.reveal && (!alert || at - alert.at >= 30_000 || item.mentioned && !alert.mentioned)) {
+          alert = { at, mentioned: item.mentioned };
+          if (until !== undefined && until <= at && hoveredDisplayId === undefined && manualExpandedDisplayId === undefined) until = undefined;
+        }
+        if (!previous || previous.until !== until || JSON.stringify(previous.row.groupChat) !== JSON.stringify(item)) changed = true;
+        groups.set(item.id, { row, until, ...(alert ? { alert } : {}) });
+      }
+      if (changed) render();
+      return available;
+    },
     publish: (next: DesktopNativeTaskStatusSnapshot) => {
       if (disposed || !options.supported || !isNewerNativeTaskStatusSnapshot(snapshot, next)) return;
       const previous = lastIncomingSnapshot ?? snapshot;
       const displayedIds = new Set(snapshot?.sessions.map(session => session.sessionId));
       lastIncomingSnapshot = next;
-      if (previous?.ownerId !== next.ownerId) resetProjectionHistory();
+      if (previous?.ownerId !== next.ownerId) { groups.clear(); resetProjectionHistory(); }
       const nextTerminalKeys = new Set(next.sessions
         .filter((session) => isTerminalPhase(session.phase))
         .map((session) => transientKey(session.sessionId, session.phase)));
@@ -898,6 +942,7 @@ export function createMacNativeTaskStatusHost(options: MacNativeTaskStatusHostOp
     dispose: () => {
       if (disposed) return;
       disposed = true;
+      groups.clear();
       cancelTerminalTimer();
       cancelSmartTimer();
       cancelCompactTimer();
@@ -925,7 +970,7 @@ export function renderNativeTaskStatusDocument(
   const strings = locale === "zh-CN" ? ZH_STRINGS : EN_STRINGS;
   const current = surface.current;
   const rows = surface.policy === "manual" ? surface.sessions : current === undefined ? [] : [current];
-  const multipleCompletions = surface.sessions.filter(session => isTerminalPhase(session.phase)).length > 1;
+  const multipleCompletions = surface.sessions.filter(session => !session.groupChat && isTerminalPhase(session.phase)).length > 1;
   const compactBody = current === undefined
     ? `<div class="compact-row compact-row--idle">
         <span class="phase-mark phase-mark--idle" aria-hidden="true"></span>
@@ -935,7 +980,7 @@ export function renderNativeTaskStatusDocument(
       </div>`
     : `<div class="compact-row">
         ${phaseMark(current.phase)}
-        <a class="task-main" href="${focusUrl(current)}"><strong>${escapeHtml(current.title || strings.untitled)}</strong><span>${escapeHtml(phaseLabel(current.phase, strings, current.interactionKind, current.inputHandoff))}</span></a>
+        <a class="task-main" href="${focusUrl(current)}"><strong>${escapeHtml(current.title || strings.untitled)}</strong><span>${escapeHtml(rowLabel(current, strings))}</span></a>
         ${isTerminalPhase(current.phase) && multipleCompletions ? completionNavigation(current, strings) : ""}
         ${countBadge(surface.counts, strings)}
         <a class="icon-action" href="${ACTION_SCHEME}//toggle" aria-label="${escapeAttribute(strings.expand)}" title="${escapeAttribute(strings.expand)}">${nativeIcon("chevron-down")}</a>
@@ -980,6 +1025,11 @@ function nativeIcon(icon: NativeTaskStatusIcon): string {
   return `<svg class="native-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">${NATIVE_TASK_STATUS_ICON_PATHS[icon]}</svg>`;
 }
 
+function rowLabel(session: NativeStatusRow, strings: NativeStrings): string {
+  return session.groupChat ? session.groupChat.mentioned ? strings.mention : strings.group
+    : phaseLabel(session.phase, strings, session.interactionKind, session.inputHandoff);
+}
+
 function renderSessionRow(session: DesktopNativeTaskStatusSurface["sessions"][number], strings: NativeStrings, multipleCompletions = false): string {
   const permission = session.permission;
   const actions = permission === undefined ? "" : `<div class="permission-actions">
@@ -990,16 +1040,19 @@ function renderSessionRow(session: DesktopNativeTaskStatusSurface["sessions"][nu
   const activity = session.activityLines.length === 0 ? "" : `<ol class="activity-lines" aria-label="${escapeAttribute(strings.recentActivity)}">${session.activityLines.map((line) =>
     `<li class="activity-line activity-line--${line.kind}"><span aria-hidden="true"></span><p>${escapeHtml(line.text)}</p></li>`).join("")}</ol>`;
   const companion = session.remote?.companion;
+  const members = session.groupChat?.members.map(member =>
+    `<span class="remote-companion" title="${escapeAttribute(member.name)}" aria-hidden="true">${member.artwork
+      ? `<img src="${escapeAttribute(member.artwork)}" alt="">` : escapeHtml(Array.from(member.name)[0]!)}</span>`).join("");
   const identity = companion ? `<span class="remote-companion" style="color:${companion.tint}" aria-hidden="true">${companion.artwork
-    ? `<img src="${escapeAttribute(companion.artwork)}" alt="">` : escapeHtml(companion.glyph)}</span>` : "";
+    ? `<img src="${escapeAttribute(companion.artwork)}" alt="">` : escapeHtml(companion.glyph)}</span>` : members ?? "";
   const focus = focusUrl(session);
   return `<article class="task-row task-row--${session.phase}">
-    <div class="task-status">${phaseMark(session.phase)}<span>${escapeHtml(phaseLabel(session.phase, strings, session.interactionKind, session.inputHandoff))}</span></div>
+    <div class="task-status">${phaseMark(session.phase)}<span>${escapeHtml(rowLabel(session, strings))}</span></div>
     <a class="task-copy" href="${focus}"><strong>${identity}${escapeHtml(session.title || strings.untitled)}</strong>${session.detail ? `<p>${escapeHtml(session.detail)}</p>` : ""}</a>
     <a class="focus-action" href="${focus}">${escapeHtml(strings.focus)}</a>
     ${activity}
     ${actions}
-    ${isTerminalPhase(session.phase) ? `<div class="permission-actions">
+    ${!session.groupChat && isTerminalPhase(session.phase) ? `<div class="permission-actions">
       ${multipleCompletions ? completionNavigation(session, strings) : ""}
       ${session.remote?.companion ? "" : completionActionLink(session, "archive", strings.archive)}
       ${completionActionLink(session, "markRead", strings.markRead)}

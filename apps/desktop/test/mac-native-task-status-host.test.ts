@@ -98,6 +98,62 @@ class FakeClock {
 }
 
 describe("macOS native task-status host", () => {
+  it("shows passive group activity, throttles reveals and opens only the original group entry", async () => {
+    const clock = new FakeClock(), windows: FakeWindow[] = [], onAction = vi.fn(), sound = vi.fn();
+    const host = createMacNativeTaskStatusHost({ supported: true, now: clock.now, setTimer: clock.setTimer, clearTimer: clock.clearTimer,
+      getDisplays: () => [{ id: 1, name: "Primary", primary: true, bounds: { x: 0, y: 0, width: 1600, height: 900 } }],
+      createWindow: bounds => { const window = new FakeWindow(bounds); windows.push(window); return window; },
+      onAction, onNewTask: vi.fn(), onOpenSettings: vi.fn(), onToggleSounds: vi.fn(), playSound: sound });
+    const settings = { enabled: true, display: { mode: "all" as const }, layout: "normal" as const, sounds: SOUND_SETTINGS };
+    const group = { id: "chat-group:" + "1".repeat(64), token: "2".repeat(64), title: "Team <A>", detail: "Thread · Alice: <Read me>",
+      members: [{ name: "Alice", artwork: "data:image/jpeg;base64,/9j/" }], mentioned: false, updatedAt: 123, reveal: false };
+    const publish = (revision: string) => host.publish(parseDesktopNativeTaskStatusSnapshot({ ownerId: "main", revision, locale: "en", sessions: [] }));
+    host.setSettings(settings);
+    expect(host.publishGroups([group])).toBe(false);
+    publish("1"); await Promise.resolve();
+    expect(host.publishGroups([group])).toBe(true);
+    expect(host.surface()).toMatchObject({ mode: "compact", sessions: [{ title: "Team <A>" }] });
+    const window = windows[0]!, document = () => window.documents.at(-1)!;
+    const reveal = { ...group, reveal: true };
+    expect(host.publishGroups([reveal])).toBe(true);
+    expect(host.surface()).toMatchObject({ policy: "transient", current: { sessionId: group.id } });
+    expect(document()).toContain("Team &lt;A&gt;");
+    expect(document()).toContain("Thread · Alice: &lt;Read me&gt;");
+    expect(document()).toContain("data:image/jpeg;base64,/9j/");
+    expect(document()).not.toContain("joko-task-status://completion");
+    const focus = () => document().match(/href="(joko-task-status:\/\/focus[^"]+)"/u)![1]!;
+    const original = focus();
+    window.navigate!(original.replace("//focus", "//completion") + "&action=archive");
+    expect(onAction).not.toHaveBeenCalled();
+    clock.advance(4_000); publish("2"); host.publishGroups([reveal]); clock.advance(1_000);
+    expect(host.surface()?.mode).toBe("compact");
+    clock.advance(24_999); host.publishGroups([reveal]);
+    expect(host.surface()?.mode).toBe("compact");
+    const mention = { ...reveal, mentioned: true, token: "3".repeat(64) };
+    host.publishGroups([mention]);
+    expect(document()).toContain("Mentioned you");
+    expect(host.surface()?.policy).toBe("transient");
+    window.navigate!(original);
+    expect(onAction).not.toHaveBeenCalled();
+    const current = focus();
+    window.navigate!(current);
+    expect(onAction).toHaveBeenCalledExactlyOnceWith({ kind: "focus", sessionId: group.id, entryToken: remoteEntryToken(host.surface()!.current!) });
+    expect(host.surface()?.mode).toBe("compact");
+    clock.advance(5_000); host.publishGroups([mention]);
+    expect(host.surface()?.mode).toBe("compact");
+    clock.advance(25_000); host.publishGroups([mention]);
+    expect(host.surface()?.policy).toBe("transient");
+    host.publishGroups([]); window.navigate!(current);
+    expect(onAction).toHaveBeenCalledTimes(1);
+    expect(host.surface()?.sessions).toHaveLength(0);
+    expect(sound).not.toHaveBeenCalled();
+    host.publishGroups([group]); host.clearProjection(); publish("3");
+    expect(host.surface()?.sessions).toHaveLength(0);
+    host.setSettings({ ...settings, enabled: false });
+    expect(host.publishGroups([mention])).toBe(false);
+    host.dispose();
+  });
+
   it("retires an in-flight native window load immediately when the projection is cleared", async () => {
     const windows: FakeWindow[] = [];
     const newTask = vi.fn();
