@@ -676,7 +676,9 @@ describe("mounted Partner collaboration product chain", () => {
       expect(deliveries()).toHaveLength(1);
       expect(deliveries()[0]!.body.text).toContain(answer);
       expect(await questions()).toHaveLength(1);
-      const sasha = await createPartner(node, owner, "Sasha", "mint-crane");
+      const sasha = await createPartner(node, owner, "Sasha", "mint-crane", {
+        gender: PartnerGender.FEMALE, allowSchedulerFollow: true
+      });
       browser = await chromium.launch({ executablePath: requiredEnvironment("JOKO_BROWSER_EXECUTABLE"), headless: true });
       const page = await browser.newPage({ locale: "en-US", viewport: { width: 1440, height: 900 } });
       await pairPartnerBrowser(page, node, "Question reader");
@@ -779,6 +781,9 @@ describe("mounted Partner collaboration product chain", () => {
       expect(copies).toHaveLength(1);
       const duplicate = copies[0]!, original = await profile();
       expect(duplicate.partnerId).not.toBe(original.partnerId);
+      for (const row of [original, duplicate]) {
+        expect(row).toMatchObject({ gender: PartnerGender.FEMALE, allowSchedulerFollow: true });
+      }
       expect(duplicate.identitySource).toBe(original.identitySource);
       expect(duplicate.capabilities).toEqual(original.capabilities);
       expect(duplicate.avatar).toEqual(original.avatar);
@@ -2661,7 +2666,8 @@ async function createPartner(
   fixture: RealPiSystemFixture,
   manager: Awaited<ReturnType<RealPiSystemFixture["pair"]>>,
   displayName: string,
-  avatar: string
+  avatar: string,
+  preferences?: { gender: PartnerGender; allowSchedulerFollow: boolean }
 ): Promise<{ readonly partnerId: string; readonly canonicalSessionId: string }> {
   const directory = await manager.clients.partner.getPartnerDirectory({});
   const response = await manager.clients.partner.createPartner({
@@ -2669,6 +2675,7 @@ async function createPartner(
     expectedDirectoryRevision: required(directory.directory?.revision, "Partner directory revision"),
     draft: create(PartnerDraftSchema, {
       displayName,
+      ...preferences,
       avatar: { value: { case: "presetId", value: avatar } },
       identitySource: `You are ${displayName}, a durable mounted-browser Partner.`,
       templateId: "general",
