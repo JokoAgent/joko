@@ -74,6 +74,7 @@ import { WorkspaceFilesRoute } from "./components/WorkspaceFilesRoute.js";
 import type { WorkspaceFileReconnectDraft } from "./components/workspace-file-editor.js";
 import { createInspectorTurnReviewRequest, type InspectorTurnReviewRequest } from "./components/inspector-review-focus.js";
 import { activateDetachedInspectorWindow } from "./components/inspector-detach.js";
+import { projectLinkForClipboard, useProjectLocation, visibleLinkedProject } from "./project-link-navigation.js";
 import { requestWorkspaceDocumentLeave } from "./workspace-document-lifecycle.js";
 import { useNewSessionSubmission, type NewSessionAcceptanceOwner } from "./use-new-session-submission.js";
 import { useViewedWorkerAttention, workerPaneOwner, type WorkerAttentionReceipts } from "./use-viewed-worker-attention.js";
@@ -222,7 +223,7 @@ type PendingDesktopDeepLinkDelivery =
   | {
     readonly kind: "route";
     readonly delivery: JokoDesktopDeepLinkDelivery;
-    readonly navigation: Exclude<JokoDesktopDeepLinkNavigation, { readonly kind: "portable" | 'deviceInvitation' | 'deviceApproval' | "networkMessageLink" }>;
+    readonly navigation: Exclude<JokoDesktopDeepLinkNavigation, { readonly kind: "portable" | 'deviceInvitation' | 'deviceApproval' | "networkMessageLink" | "projectLink" }>;
     readonly expectedHash: string;
     readonly sourceNavigationRevision: number;
     readonly rendererOccurrence: object;
@@ -1040,20 +1041,26 @@ function ApplicationWorkspace({ controller, initialInspectorSubagentFocusRequest
   }, [openPortableSessionImportFile, portableImportTargets.length, t]);
   const desktopDeepLinkDeliveryOrderRef = useRef(new DesktopDeepLinkDeliveryOrder());
   const desktopDeepLinkRendererOccurrenceRef = useRef<object | undefined>(undefined);
-  const [publicGroupDelivery, setPublicGroupDelivery] = useState<{
+  const projectLocation = useProjectLocation(controllerRef, () => {
+    if (navigationMode !== "expanded") setNavigationMode("expanded");
+  }, () => setActionError(t("timeline.referenceUnavailable")));
+  const [publicLinkDelivery, setPublicLinkDelivery] = useState<{
     delivery: JokoDesktopDeepLinkDelivery; link: string; signal: AbortSignal; rendererOccurrence: object;
   }>();
   useEffect(() => {
-    if (!publicGroupDelivery || !state.ready || state.connectionState === "connecting") return;
-    const { delivery, link, signal, rendererOccurrence } = publicGroupDelivery;
-    setPublicGroupDelivery(undefined);
+    if (!publicLinkDelivery || !state.ready || state.connectionState === "connecting") return;
+    const { delivery, link, signal, rendererOccurrence } = publicLinkDelivery;
+    setPublicLinkDelivery(undefined);
     const current = () => !signal.aborted && desktopDeepLinkRendererOccurrenceRef.current === rendererOccurrence;
     if (!current()) return;
     const open = controllerRef.current.openConversationLink;
     void (async () => {
       try {
-        if (!open) throw new Error();
-        await open(link, false, signal);
+        if (delivery.navigation.kind === "projectLink") await projectLocation.locate(link, signal);
+        else {
+          if (!open) throw new Error();
+          await open(link, false, signal);
+        }
       } catch {
         if (current()) setActionError(t("timeline.referenceUnavailable"));
       } finally {
@@ -1062,7 +1069,7 @@ function ApplicationWorkspace({ controller, initialInspectorSubagentFocusRequest
         }).catch(() => undefined);
       }
     })();
-  }, [publicGroupDelivery, state.ready, state.connectionState, t]);
+  }, [publicLinkDelivery, state.ready, state.connectionState, t]);
   useEffect(() => {
     if (auxiliaryApplicationWindow) return;
     const api = window.jokoDesktop?.deepLinks;
@@ -1099,9 +1106,9 @@ function ApplicationWorkspace({ controller, initialInspectorSubagentFocusRequest
       }
       setDeviceReview(undefined);
       setPortableImportRequest(undefined);
-      if (navigation.kind === "networkMessageLink") {
+      if (navigation.kind === "networkMessageLink" || navigation.kind === "projectLink") {
         setPendingDesktopDeepLinkDelivery(undefined);
-        setPublicGroupDelivery({ delivery, link: navigation.link, rendererOccurrence, signal });
+        setPublicLinkDelivery({ delivery, link: navigation.link, rendererOccurrence, signal });
         return;
       }
       const driver = navigation.kind === "settings" ? navigation.driver : undefined;
@@ -3547,17 +3554,19 @@ function ApplicationWorkspace({ controller, initialInspectorSubagentFocusRequest
       report(false);
     }
   };
-  const copyTargetLink = (target: TargetView): void => {
-    const write = navigator.clipboard?.writeText.bind(navigator.clipboard);
-    if (write === undefined) {
-      setLayoutNotice(t("projects.linkCopyFailed"));
-      return;
+  const copyTargetLink = async (target: TargetView): Promise<void> => {
+    const current = () => connectionOwner !== undefined && authenticatedConnectionKey(controllerRef.current.state) === connectionOwner;
+    const project = { projectId: target.id, serverId: state.activeProfile?.serverId ?? "" };
+    try {
+      if (!current() || visibleLinkedProject(controllerRef.current.state, project)?.backendId !== target.backendId) {
+        throw new Error("Project unavailable.");
+      }
+      const link = projectLinkForClipboard(window.location, project, window.jokoDesktop);
+      await navigator.clipboard.writeText(link);
+      if (current()) setLayoutNotice(t("projects.linkCopied"));
+    } catch {
+      if (current()) setLayoutNotice(t("projects.linkCopyFailed"));
     }
-    const link = new URL(appRouteHash({ kind: "projects", projectId: target.id }), window.location.href).href;
-    void write(link).then(
-      () => setLayoutNotice(t("projects.linkCopied")),
-      () => setLayoutNotice(t("projects.linkCopyFailed"))
-    );
   };
   const openTaskWindow = (
     session: Pick<SessionView, "id">,
@@ -3879,6 +3888,7 @@ function ApplicationWorkspace({ controller, initialInspectorSubagentFocusRequest
       }} />}
       {applicationMenuFeedback}
       {!formalFilesMode && !settingsRoute && <Sidebar
+        projectNavigationRef={projectLocation.sidebar}
         renderTaskPalette={renderTaskPalette}
         partnerController={commandOwner === undefined ? undefined : controller}
         appShortcutOverrides={shortcutOverrides}

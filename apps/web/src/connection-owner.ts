@@ -5,6 +5,12 @@ export function savedConnectionProfileKey(profile: ConnectionProfile): string {
     profile.transportKind ?? "https", profile.entryId ?? ""]);
 }
 
+export function hasSavedConnectionOwner(state: { readonly profiles: readonly ConnectionProfile[] }, profile: ConnectionProfile): boolean {
+  const saved = state.profiles.filter(candidate => candidate.id === profile.id);
+  return saved.length === 1 && savedConnectionProfileKey(saved[0]!) === savedConnectionProfileKey(profile)
+    && (saved[0]!.managedLocal === true) === (profile.managedLocal === true);
+}
+
 export function assertSavedConnectionOwner(expected: ConnectionProfile, current: ConnectionProfile | undefined): void {
   if (current && (savedConnectionProfileKey(current) !== savedConnectionProfileKey(expected)
     || (current.managedLocal === true) !== (expected.managedLocal === true))) {

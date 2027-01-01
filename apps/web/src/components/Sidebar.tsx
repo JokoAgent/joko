@@ -5,7 +5,7 @@ import { useProvisionalTaskPreview } from "../provisional-draft-preview.js";
 import { inspectorLayoutOwner, openInspectorExtension } from "./inspector-layout.js";
 import { ExtensionHostTaskPages, ExtensionHostUiScope, ExtensionHostUiSlot } from "./ExtensionHostUi.js";
 import type { DragEvent as ReactDragEvent, JSX, KeyboardEvent, MouseEvent as ReactMouseEvent, PointerEvent as ReactPointerEvent, ReactNode, RefObject } from "react";
-import { useCallback, useEffect, useEffectEvent, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useEffectEvent, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { savedConnectionProfileKey } from "../connection-owner.js";
 import { partnerSourceKey } from "../partner-sources.js";
@@ -417,6 +417,7 @@ function SidebarIdentityMarks({ pieces, t }: { readonly pieces: readonly Sidebar
 }
 export interface SidebarProps {
   readonly appShortcutOverrides?: SidebarFrameProps["appShortcutOverrides"];
+  readonly projectNavigationRef?: RefObject<PaletteProjectNavigation | null>;
   readonly renderTaskPalette?: (scope: PaletteTaskScope, navigation: PaletteProjectNavigation) => ReactNode;
   readonly groupNavigation?: (partners: ReactNode) => ReactNode;
   readonly partnerController?: AppController;
@@ -2700,7 +2701,7 @@ function SidebarContent(props: SidebarProps & { readonly recovery: SidebarRecove
     </div>
   );
 
-  return <>{props.renderTaskPalette?.(paletteScope, {
+  const projectNavigation: PaletteProjectNavigation = {
     canReveal,
     reveal: (targetId, stillVisible) => {
       if (!canReveal(targetId) || !stillVisible()) return;
@@ -2712,7 +2713,9 @@ function SidebarContent(props: SidebarProps & { readonly recovery: SidebarRecove
       if (!isPinnedProjectVisible(targetId) && deviceLayerActive && localDeviceId && collapsedDeviceSections.has(localDeviceId)) toggleDeviceSection(localDeviceId);
       setPaletteReveal({ targetId, stillVisible });
     }
-  })}
+  };
+  useImperativeHandle(props.projectNavigationRef, () => projectNavigation);
+  return <>{props.renderTaskPalette?.(paletteScope, projectNavigation)}
   {extensionPlacementMenu !== undefined && <ExtensionPlacementMenu {...extensionPlacementMenu} t={t} onClose={() => setExtensionPlacementMenu(undefined)} />}<SidebarFrameBody
     t={t}
     railSearchButtonRef={railSearchButtonRef}

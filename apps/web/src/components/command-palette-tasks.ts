@@ -1,7 +1,7 @@
 import type { ControllerState } from "../controller.js";
 import { matchesTaskListStatus } from "@joko/contracts";
 import { currentAppInputTaskRoot } from "../app-input-owners.js";
-import { authenticatedConnectionKey, savedConnectionProfileKey } from "../connection-owner.js";
+import { authenticatedConnectionKey, hasSavedConnectionOwner, savedConnectionProfileKey } from "../connection-owner.js";
 import { projectWorkspacePaths, selectedMachineProfileIds, selectedReachableRemoteProfileIds } from "../machine-federation.js";
 import type { AppSnapshot, ConnectionProfile, SessionView } from "../model.js";
 import { reviewRunForReviewerSession } from "./reviewer-session.js";
@@ -39,22 +39,16 @@ function projectKey(owner: string, source: string, epoch: number | undefined, ge
   return JSON.stringify(["project", owner, source, epoch ?? null, generation.toString(), targetId]);
 }
 
-function savedOwner(state: ControllerState, profile: ConnectionProfile): boolean {
-  const saved = state.profiles.filter(candidate => candidate.id === profile.id);
-  return saved.length === 1 && savedConnectionProfileKey(saved[0]!) === savedConnectionProfileKey(profile)
-    && (saved[0]!.managedLocal === true) === (profile.managedLocal === true);
-}
-
 /** Mirror saved ownership. An offline choice can narrow results but cannot supply live tasks. */
 export function paletteDevices(state: ControllerState): readonly PaletteDevice[] {
   const primary = state.activeProfile;
-  if (!state.ready || !primary || !authenticatedConnectionKey(state) || !savedOwner(state, primary)
+  if (!state.ready || !primary || !authenticatedConnectionKey(state) || !hasSavedConnectionOwner(state, primary)
     || state.machinePresenceByProfile[primary.id] !== "current" || state.sessionAccess || state.taskSource?.kind === "joined"
     || state.route.kind === "sharedTask") return [];
   const selected = new Set(selectedMachineProfileIds(state.preferences.machineSelection, state.profiles));
   return state.profiles.flatMap(profile => {
     const presence = state.machinePresenceByProfile[profile.id];
-    if (!selected.has(profile.id) || !savedOwner(state, profile) || presence === "accessDenied" || presence === "identityMismatch") return [];
+    if (!selected.has(profile.id) || !hasSavedConnectionOwner(state, profile) || presence === "accessDenied" || presence === "identityMismatch") return [];
     return [{ key: savedConnectionProfileKey(profile), name: profile.name,
       offline: profile.id !== primary.id && presence !== "online" }];
   });
@@ -76,7 +70,7 @@ export function captureTaskCommandFocus(doc: Document): TaskCommandFocus | undef
 /** Pane attributes select a candidate. Only the current authenticated snapshot can authorize it. */
 export function focusedCommandTask(state: ControllerState, focus: TaskCommandFocus | undefined): SessionView | undefined {
   const primary = state.activeProfile;
-  if (!focus || !state.ready || !primary || !authenticatedConnectionKey(state) || !savedOwner(state, primary)
+  if (!focus || !state.ready || !primary || !authenticatedConnectionKey(state) || !hasSavedConnectionOwner(state, primary)
     || state.route.kind !== "session" || state.route.backgroundExtensionId !== undefined || state.machineRouteHandoffPending
     || state.sessionAccess !== undefined || state.taskSource?.kind === "joined" || state.machinePresenceByProfile[primary.id] !== "current"
     || state.snapshot.generation <= 0n || state.snapshot.revision <= 0n) return;
@@ -92,7 +86,7 @@ export function paletteTasks(state: ControllerState, scope: PaletteTaskScope): r
   const owner = authenticatedConnectionKey(state);
   const primary = state.activeProfile;
   if (!state.ready || !primary || !owner || state.sessionAccess !== undefined || state.taskSource?.kind === "joined"
-    || state.route.kind === "sharedTask" || state.machinePresenceByProfile[primary.id] !== "current" || !savedOwner(state, primary)) return [];
+    || state.route.kind === "sharedTask" || state.machinePresenceByProfile[primary.id] !== "current" || !hasSavedConnectionOwner(state, primary)) return [];
   const selection = state.preferences.machineSelection;
   const live = state.nativeTaskStatusLiveSources ?? [];
   const remoteIds = selectedReachableRemoteProfileIds(selection, state.profiles, primary.id, state.machinePresenceByProfile,
@@ -131,7 +125,7 @@ export function paletteTasks(state: ControllerState, scope: PaletteTaskScope): r
     const candidates = live.filter(source => source.profile.id === id);
     const source = candidates[0];
     if (candidates.length !== 1 || !source || !Number.isSafeInteger(source.epoch) || source.epoch <= 0
-      || !savedOwner(state, source.profile)) continue;
+      || !hasSavedConnectionOwner(state, source.profile)) continue;
     add(source.profile, source.snapshot, source.epoch);
   }
   return tasks.sort((left, right) => right.updatedAt - left.updatedAt || left.key.localeCompare(right.key));
@@ -157,7 +151,7 @@ export function paletteProjects(state: ControllerState, scope?: PaletteTaskScope
   const owner = authenticatedConnectionKey(state);
   const primary = state.activeProfile;
   if (!state.ready || !primary || !owner || state.sessionAccess !== undefined || state.taskSource?.kind === "joined"
-    || state.route.kind === "sharedTask" || state.machinePresenceByProfile[primary.id] !== "current" || !savedOwner(state, primary)) return [];
+    || state.route.kind === "sharedTask" || state.machinePresenceByProfile[primary.id] !== "current" || !hasSavedConnectionOwner(state, primary)) return [];
   const selection = state.preferences.machineSelection;
   const live = state.nativeTaskStatusLiveSources ?? [];
   const remoteIds = selectedReachableRemoteProfileIds(selection, state.profiles, primary.id, state.machinePresenceByProfile,
@@ -199,7 +193,7 @@ export function paletteProjects(state: ControllerState, scope?: PaletteTaskScope
     const candidates = live.filter(source => source.profile.id === id);
     const source = candidates[0];
     if (candidates.length !== 1 || !source || !Number.isSafeInteger(source.epoch) || source.epoch <= 0
-      || !savedOwner(state, source.profile)) continue;
+      || !hasSavedConnectionOwner(state, source.profile)) continue;
     add(source.profile, source.snapshot, source.epoch);
   }
   return projects.sort((left, right) => right.updatedAt - left.updatedAt || left.label.localeCompare(right.label));

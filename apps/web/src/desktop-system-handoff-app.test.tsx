@@ -17,6 +17,7 @@ import { DEFAULT_UI_PREFERENCES, LocalState } from "./local-state.js";
 import { emptyTaskTeams } from "./task-teams.test-support.js";
 import { addSessionSplit, writeSessionSplitLayout } from "./session-split-layout.js";
 import { workspaceDocumentController } from "./workspace-document-controller.js";
+import { visibleLinkedProject } from "./project-link-navigation.js";
 import { registerWorkspaceDocumentLeaveGate } from "./workspace-document-lifecycle.js";
 import { acquireStartupUpdateInteractionBarrier } from "./startup-update-interaction.js";
 import {
@@ -903,6 +904,91 @@ describe("Desktop system handoff App boundary", () => {
     expect(fixture.container.textContent).toContain("This linked task is unavailable on the current machine.");
     expect(fixture.container.textContent).toContain("Joko will not guess a destination.");
     await fixture.dispose();
+  });
+
+  it("copies and reveals only the project on its original server without opening its latest task", async () => {
+    vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+    const base = connectedState({ route: { kind: "session", sessionId: "current" },
+      sessions: [session("current"), { ...session("latest"), projectId: "target", updatedAt: 50 }] });
+    const state: ControllerState = { ...base, machinePresenceByProfile: { "profile-a": "current" },
+      preferences: { ...base.preferences, sidebarOwnerLayouts: withSidebarOwnerLayout({}, "server-a", { collapsedProjectIds: ["target"] }) },
+      snapshot: { ...base.snapshot, generation: 1n, targets: [{ id: "target", backendId: "backend", name: "Engine",
+        workspaceId: "ws", workspaceName: "project", revision: 1n, trusted: true, pinned: false, archived: false }] } };
+    let receive: ((value: JokoDesktopDeepLinkDelivery) => void) | undefined;
+    const acknowledge = vi.fn(async () => true);
+    const api = desktopDeepLinkApi(listener => { receive = listener; }, acknowledge);
+    Object.defineProperty(window, "jokoDesktop", { configurable: true, value: api });
+    const clipboard = taskLinkClipboard();
+    const navigate = vi.fn(), setSidebarOwnerLayout = vi.fn(async () => undefined);
+    const view = renderApp(state, { navigate, setSidebarOwnerLayout });
+    try {
+      await view.render();
+      const header = view.container.querySelector<HTMLElement>('[data-project-header="target"]')!;
+      expect(header.getAttribute("aria-expanded")).toBe("false");
+      await act(async () => { header.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true })); });
+      const copy = [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find(item => item.textContent === "Copy project link");
+      expect(copy).toBeDefined();
+      await act(async () => { copy!.click(); });
+      const link = "joko://project/target?server=server-a";
+      expect(clipboard.writeText).toHaveBeenCalledExactlyOnceWith(link);
+      const send = async (id: number, address: string) => {
+        await act(async () => { receive!(delivery(id, { kind: "projectLink", link: address })); });
+        expect(acknowledge).toHaveBeenCalledWith({ documentOccurrence: "document-one", deliveryOccurrence: id });
+      };
+      await send(1, link.replace("server-a", "another"));
+      await send(2, link + "&profile=profile-a");
+      await send(3, link.replace("target", "unlisted"));
+      expect(setSidebarOwnerLayout).not.toHaveBeenCalled();
+      await view.render({ ...state, profiles: [{ ...state.activeProfile!, deviceId: "replacement" }] });
+      await send(4, link);
+      const duplicate = { ...state, snapshot: { ...state.snapshot, targets: [...state.snapshot.targets, ...state.snapshot.targets] } };
+      expect(visibleLinkedProject(duplicate, { projectId: "target", serverId: "server-a" })).toBeUndefined();
+      expect(setSidebarOwnerLayout).not.toHaveBeenCalled();
+      await view.render(state);
+      await send(5, link);
+      expect(setSidebarOwnerLayout).toHaveBeenCalledExactlyOnceWith({ collapsedProjectIds: [] });
+      expect(document.activeElement).toBe(view.container.querySelector('[data-project-header="target"]'));
+      expect(navigate).not.toHaveBeenCalled();
+    } finally { clipboard.restore(); await view.dispose(); }
+  });
+
+  it("retires a project delivery while leaving the file on the original connection", async () => {
+    vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
+    const base = connectedState({ route: { kind: "files", sessionId: "current", file: "notes.md" },
+      sessions: [{ ...session("current"), projectId: "target" }] });
+    const state: ControllerState = { ...base, machinePresenceByProfile: { "profile-a": "current" },
+      snapshot: { ...base.snapshot, generation: 1n, targets: [{ id: "target", backendId: "backend", name: "Engine",
+        workspaceId: "ws", workspaceName: "project", revision: 1n, trusted: true, pinned: false, archived: false }] } };
+    let receive: ((value: JokoDesktopDeepLinkDelivery) => void) | undefined;
+    const acknowledge = vi.fn(async () => true);
+    const api = desktopDeepLinkApi(listener => { receive = listener; }, acknowledge);
+    Object.defineProperty(window, "jokoDesktop", { configurable: true, value: api });
+    const navigate = vi.fn<AppController["navigate"]>(), setSidebarOwnerLayout = vi.fn(async () => undefined);
+    const view = renderApp(state, { navigate, setSidebarOwnerLayout });
+    try {
+      await view.render();
+      const link = "joko://project/target?server=server-a";
+      await act(async () => { receive!(delivery(1, { kind: "projectLink", link })); });
+      expect(navigate).toHaveBeenCalledExactlyOnceWith({ kind: "session", sessionId: "current" }, expect.anything());
+      const options = navigate.mock.calls[0]![1]!;
+      expect(options.isCurrent!()).toBe(true);
+      expect(acknowledge).not.toHaveBeenCalled();
+      await view.render({ ...state, connectionGeneration: state.connectionGeneration! + 1 });
+      expect(options.isCurrent!()).toBe(false);
+      await act(async () => { options.onSettled!(); });
+      expect(acknowledge).toHaveBeenCalledExactlyOnceWith({ documentOccurrence: "document-one", deliveryOccurrence: 1 });
+      expect(setSidebarOwnerLayout).not.toHaveBeenCalled();
+      await act(async () => { receive!(delivery(2, { kind: "projectLink", link })); });
+      const second = navigate.mock.calls[1]![1]!;
+      expect(second.isCurrent!()).toBe(true);
+      await view.render({ ...state, connectionGeneration: state.connectionGeneration! + 1,
+        route: { kind: "session", sessionId: "current" }, navigationRevision: 1 });
+      await act(async () => { second.onSettled!(); });
+      const header = view.container.querySelector('[data-project-header="target"]');
+      expect(header).not.toBeNull();
+      expect(document.activeElement).toBe(header);
+      expect(acknowledge).toHaveBeenCalledWith({ documentOccurrence: "document-one", deliveryOccurrence: 2 });
+    } finally { await view.dispose(); }
   });
 
   it("reveals the selected collapsed project in the sidebar without opening its latest task", async () => {

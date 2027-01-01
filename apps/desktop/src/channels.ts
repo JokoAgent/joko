@@ -708,6 +708,7 @@ export interface DesktopDriverNotice {
 
 export type DesktopDeepLinkNavigation =
   | import("@joko/contracts").PartnerNetworkAlertDestination
+  | { readonly kind: "projectLink"; readonly link: string }
   | { readonly kind: "networkMessageLink"; readonly link: string }
   | { readonly kind: 'deviceInvitation'; readonly invitation: string }
   | { readonly kind: 'deviceApproval'; readonly link: string }

@@ -699,6 +699,20 @@ describe("main application preload deep-link occurrence fence", () => {
     expect(loaded.listeners.has(DESKTOP_CHANNELS.setupAppearanceRequest)).toBe(false);
   });
 
+  it("delivers an isolated project address without renderer parameters", async () => {
+    const loaded = loadPreload("document-current");
+    const link = "joko://project/p%2F%E4%B8%80?server=node-A";
+    const navigation = { kind: "projectLink", link };
+    const envelope = { documentOccurrence: "document-current", deliveryOccurrence: 1, navigation };
+    loaded.setPending(envelope);
+    await expect(loaded.deepLinks.takePending()).resolves.toEqual(envelope);
+    for (const bad of [{ ...navigation, path: "/tmp" }, { ...navigation, link: link + "&profile=p" },
+      { ...navigation, link: "joko://task/p?server=node-A" }, { ...navigation, link: "joko://project/p" }]) {
+      loaded.setPending({ ...envelope, navigation: bad });
+      await expect(loaded.deepLinks.takePending()).rejects.toThrow(/Invalid public project/u);
+    }
+  });
+
   it("preserves a bounded public node source through the actual preload delivery", async () => {
     const loaded = loadPreload("document-current");
     loaded.setPending({ documentOccurrence: "document-current", deliveryOccurrence: 1,

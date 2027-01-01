@@ -21,6 +21,16 @@ import {
 } from "../src/deep-link.js";
 
 describe("Desktop public deep links", () => {
+  it("accepts only a public project on its original server through OS delivery", () => {
+    const link = "joko://project/p%2F%E4%B8%80?server=node-A";
+    expect(parseDesktopDeepLink(link)).toEqual({ kind: "projectLink", link });
+    expect(desktopInboundOpenIntentFromArgv(["joko", link], "win32")).toEqual({ kind: "projectLink", link });
+    for (const bad of [link + "&profile=elsewhere", link + "&server=node-A", link + "&message=m", link + "#fragment",
+      "joko://project/p", "joko://project/../p?server=local", "joko://app/index.html?authKey=k#/projects/p"]) {
+      expect(parseDesktopDeepLink(bad)).toBeUndefined();
+    }
+  });
+
   it("accepts only a bounded public group position without claiming a notification owner", () => {
     const link = "joko://partner-group/network%3Ajoin%3Aroom?server=node-A&message=reply&sequence=17&thread=root";
     expect(parseDesktopDeepLink(link)).toEqual({ kind: "networkMessageLink", link });

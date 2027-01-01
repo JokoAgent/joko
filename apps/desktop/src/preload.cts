@@ -2019,6 +2019,14 @@ function parseDesktopDeepLinkNavigation(value: unknown): DesktopDeepLinkNavigati
   if (!nativeRecord(value) || typeof value["kind"] !== "string") {
     throw new TypeError("Desktop deep-link navigation is invalid.");
   }
+  if (value["kind"] === "projectLink") {
+    const link = value["link"];
+    if (!exactRecord(value, ["kind", "link"]) || typeof link !== "string" || link.length > 4096
+      || !/^joko:\/\/project\/(?:[\w.~-]|%[A-F0-9]{2})+\?server=(?:[\w.~-]|%[A-F0-9]{2})+$/u.test(link)) {
+      throw new TypeError("Invalid public project link.");
+    }
+    return Object.freeze({ kind: "projectLink", link });
+  }
   if (value["kind"] === "networkMessageLink") {
     if (!exactRecord(value, ["kind", "link"]) || !boundedGroupMessageLink(value["link"])) throw new TypeError("Invalid group message link.");
     return Object.freeze({ kind: "networkMessageLink", link: value["link"] });
