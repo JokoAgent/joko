@@ -638,7 +638,7 @@ jobs:
           pnpm --filter @joko/mobile exec vitest run --reporter=verbose src/home-navigation.test.ts src/mobile-client.test.ts -t 'binds Worker runtime changes|released paired Worker history|archived collaboration Worker'
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/Sidebar.organizer.test.tsx src/components/SessionPane.objective-handoff.test.tsx src/components/sidebar-archive-search.test.ts src/components/Sidebar.machine-search.test.ts src/components/conversation-search.test.ts src/machine-federation.test.ts -t 'original Worker|paired Worker origin|local titles and body hits|originating Lead|local app ownership|failed model switch on the current owner task|archived collaboration Worker|released paired Worker history'
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/local-agent-service.test.ts src/local-agent-tools.test.ts src/hosted-agent-source-mcp.test.ts src/provider-group-hosted-lifecycle.test.ts src/hosted-agent-guest-peer.test.ts
-          pnpm --filter @joko/desktop exec vitest run --reporter=verbose src/local-agent-review.test.ts test/preload-deep-link.test.ts
+          pnpm --filter @joko/desktop exec vitest run --reporter=verbose src/local-agent-review.test.ts test/preload-deep-link.test.ts test/deep-link.test.ts
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/components/DesktopLocalAgentSettings.test.tsx
           pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/plugin-market.e2e.test.ts src/partner-import.e2e.test.ts -t 'ordinary Pi task|published Pi|activates the already installed engineer Partner|retries the failed installed skill|pauses the original monitor|keeps omitted Discord credentials|hands over the exact OpenClaw Discord bot'
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/extension-model-relay.test.ts
@@ -964,7 +964,7 @@ jobs:
           pnpm --filter @joko/contracts exec vitest run --reporter=verbose src/offline-task-inbox.test.ts src/task-settings-link.test.ts
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/proto-mapper.test.ts -t 'exact Session attention cursors|uses the attention Event timestamp'
           pnpm --filter @joko/web exec vitest run --reporter=verbose src/offline-task-inbox.test.tsx
-          pnpm --filter @joko/web exec vitest run --reporter=verbose src/controller.event-connection.test.tsx src/desktop-system-handoff-app.test.tsx -t 'keeps a selected reply through a late observed marker|desktop group notification|cold offline inbox|last observed reminder|visible Worker attention|session history side buttons|macOS session history swipes|task Inspector shortcut|open task in new window|copy task link|rename task|focus composer'
+          pnpm --filter @joko/web exec vitest run --reporter=verbose src/controller.event-connection.test.tsx src/desktop-system-handoff-app.test.tsx -t 'keeps a selected reply through a late observed marker|desktop group notification|copies and reveals only the project|retires a project delivery|cold offline inbox|last observed reminder|visible Worker attention|session history side buttons|macOS session history swipes|task Inspector shortcut|open task in new window|copy task link|rename task|focus composer'
       - name: Verify Mobile inbox actions and persisted retry receipts
         if: ${{ !cancelled() && steps.regression_inputs.outcome == 'success' }}
         shell: bash

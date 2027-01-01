@@ -1,4 +1,4 @@
-import { buildNetworkMessageLink, networkGroupRoute, PermissionMode } from "@joko/contracts";
+import { buildNetworkMessageLink, buildPublicProjectLink, networkGroupRoute, PermissionMode } from "@joko/contracts";
 import type { ElectronApplication, Page } from "playwright-core";
 import { expect } from "vitest";
 import type { PairedClient } from "./connect-clients.js";
@@ -29,7 +29,9 @@ export async function publishGroupLink(manager: PairedClient, serverId: string) 
   })));
   const address = "joko://task/" + encodeURIComponent(task) + "?server=" + encodeURIComponent(serverId);
   await send(source.id, "[Open the report task](" + address + ") and " + address);
-  return { target, source, answer, href, task, address };
+  const project = buildPublicProjectLink({ projectId: "workspace-real-pi", serverId });
+  await send(source.id, "[Report workspace](" + project + ")");
+  return { target, source, answer, href, task, address, project };
 }
 
 export async function followGroupLink(page: Page, fixture: Awaited<ReturnType<typeof publishGroupLink>>, application?: ElectronApplication) {
@@ -101,4 +103,26 @@ export async function followGroupLink(page: Page, fixture: Awaited<ReturnType<ty
   await page.locator(".sidebar-partners .partner-group-directory-row").filter({ hasText: source.name }).click();
   await taskLink.click();
   await verifyTask(page);
+  await page.locator(".sidebar-partners .partner-group-directory-row").filter({ hasText: source.name }).click();
+  const project = original.getByRole("button", { name: "Report workspace", exact: true });
+  await project.waitFor();
+  expect(await project.getAttribute("title")).toBe(fixture.project);
+  const projectSource = page.url();
+  await project.click({ button: "right" });
+  await menu.waitFor();
+  expect(await menu.getByRole("menuitem").allTextContents()).toEqual(["Locate project", "Copy link"]);
+  await menu.getByRole("menuitem", { name: "Locate project", exact: true }).click();
+  const header = page.locator('[data-project-header="workspace-real-pi"]');
+  await page.locator('[data-project-header="workspace-real-pi"]:focus').waitFor({ timeout: 10_000 });
+  expect(page.url()).toBe(projectSource);
+  expect(await header.innerText()).toContain("Real Pi E2E workspace");
+  await header.click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Copy project link", exact: true }).click();
+  const expected = new URL(projectSource);
+  expected.search = "";
+  expected.hash = "#/projects/workspace-real-pi";
+  const copied = () => application ? application.evaluate(({ clipboard }) => clipboard.readText())
+    : page.evaluate(() => navigator.clipboard.readText());
+  await expect.poll(copied, { timeout: 5_000 }).toBe(application ? fixture.project : expected.href);
+  expect(page.url()).toBe(projectSource);
 }
