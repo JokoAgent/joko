@@ -747,11 +747,22 @@ describe("mounted Partner collaboration product chain", () => {
       const query = () => owner.getPartnerNetwork({ roomId, mentionQuery: { history: true } });
       expect((await query()).snapshot?.personalMentions?.unreadCount).toBe(1);
       expect(reads).toEqual([]);
-      await locate.click();
-      const article = page.locator(".partner-network-thread article").filter({ hasText: "Review this decision" });
-      await article.waitFor();
-      expect(await article.getAttribute("data-rendered-share-message-id")).toBe(reply.id);
-      const after = await waitFor(query, value => value.snapshot?.personalMentions?.unreadCount === 0, "an exposed personal mention");
+      // A direct owner RPC can see the write before Playwright delivers the browser events.
+      const [acknowledgment, after] = await Promise.all([
+        page.waitForResponse(response => response.request().method() === "POST" && response.url().endsWith("/ManagePartnerNetwork")
+          && fromBinary(ManagePartnerNetworkRequestSchema, response.request().postDataBuffer()!).action === "mark-mentions-read"),
+        (async () => {
+          await locate.click();
+          const article = page.locator(".partner-network-thread article").filter({ hasText: "Review this decision" });
+          await article.waitFor();
+          expect(await article.getAttribute("data-rendered-share-message-id")).toBe(reply.id);
+          return waitFor(query, value => value.snapshot?.personalMentions?.unreadCount === 0, "an exposed personal mention");
+        })()
+      ]);
+      expect(acknowledgment.ok()).toBe(true);
+      const write = fromBinary(ManagePartnerNetworkRequestSchema, acknowledgment.request().postDataBuffer()!);
+      expect(write.operationId).toBeTruthy();
+      expect(write.operationId).toBe(reads[0]?.operationId);
       expect(after.snapshot?.personalMentions?.items).toMatchObject([{ messageId: reply.id, threadRootId: root.id, unread: false }]);
       expect(reads).toMatchObject([{ roomId, seenMentions: [{ messageId: reply.id, revision: 1 }] }]);
       await entry.click();
