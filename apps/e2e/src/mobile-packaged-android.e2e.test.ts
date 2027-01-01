@@ -30,7 +30,7 @@ import { nativeWallpaperPrompt, nativeWallpaperReply } from "./native-mobile-wal
 import { assertMobileUsageComparison, diagnosticsPrompt, diagnosticsPurpose, interruptMobileCatalog, provisionMobileComputer } from "./native-mobile-computer-fixture.js";
 import { provisionNativeMobileDeviceTerminal } from "./native-mobile-device-terminal-fixture.js";
 import { confirmDeviceTerminal, protectedPdfControl, readDeviceTerminal } from "./android-terminal-reader.js";
-import { checkMobileHome, groupChoiceFrame, normalizeNativeXmlAttributes, parseAndroidHierarchy, readMobileWindow, visibleGroupChoice, visiblePairingRequest } from "./android-window.js";
+import { checkMobileHome, groupChoiceFrame, normalizeNativeXmlAttributes, parseAndroidHierarchy, readMobileWindow, visibleGroupChoice, visiblePairingRequest, visibleWorktreeText } from "./android-window.js";
 import { qrChooserAction } from "./android-qr-chooser.js";
 import { createSessionMutation, pauseQueueMutation, queueRunIdFrom, resumeQueueMutation, sendInputMutation, sessionIdFrom, submit } from "./operations.js";
 
@@ -1938,8 +1938,17 @@ async function verifyAndroidProjectBranches(second: Awaited<ReturnType<typeof pr
   await second.checkWorktree("restored");
   await press("Isolated Worktree", false, "earlier");
   await reveal("Check out on demand", true);
-  await view.scroll(item => item.text?.includes("working directory when it needs one.") === true,
-    "the original on-demand explanation", "later", "newTask.form", true, true);
+  const revealText = async (text: string, direction: "earlier" | "later") => {
+    const line = () => visibleWorktreeText(view.current() ?? [], text);
+    let previous: AndroidUiNode | undefined = await view.scroll(item => item.text === text && item === line(), text, direction, "newTask.form", true, true);
+    await waitFor(async () => {
+      const current = visibleWorktreeText(await view.refresh(), text);
+      const stable = !!current && !!previous && isDeepStrictEqual(previous.bounds, current.bounds);
+      previous = current;
+      return stable;
+    }, stable => stable, "the complete worktree text inside the form: " + text, 25_000);
+  };
+  await revealText("Start from a fixed commit. The task can request a working directory when it needs one.", "later");
   await assertReadableWords("working directory", "branch-on-demand");
   await press("Check out immediately", false);
   await reveal("Check out immediately", true);
@@ -1948,10 +1957,10 @@ async function verifyAndroidProjectBranches(second: Awaited<ReturnType<typeof pr
   await screenshot("branch-source");
   await second.checkWorktree("source");
   const status = (behind: number) => `Ahead 0 · Behind ${behind} · Changed files 0`;
-  await view.scroll(item => shows(item, status(1)), "the local topic one commit behind", "earlier", "newTask.form", true, true);
+  await revealText(status(1), "earlier");
   await press("Sync branch");
   await view.wait(item => shows(item, "Commits synced · 1"), "the completed phone branch sync");
-  await view.scroll(item => shows(item, status(0)), "the updated local topic", "earlier", "newTask.form", true, true);
+  await revealText(status(0), "earlier");
   await assertReadableWords("changed files", "branch-synced");
   await second.checkWorktree("synced");
   await press("Default source", false);

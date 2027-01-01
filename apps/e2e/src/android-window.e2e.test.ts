@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { checkMobileHome, groupChoiceFrame, parseAndroidHierarchy, readMobileWindow, visibleGroupChoice, visiblePairingRequest } from "./android-window.js";
+import { checkMobileHome, groupChoiceFrame, parseAndroidHierarchy, readMobileWindow, visibleGroupChoice, visiblePairingRequest, visibleWorktreeText } from "./android-window.js";
 
 const start = '<hierarchy><node package="app.joko.mobile" bounds="[5,8][123,92]" clickable="true" ';
 const first = 'content-desc="Open menu" resource-id="open" class="android.widget.Button"/>';
@@ -16,6 +16,19 @@ it("targets only a single enabled pairing button inside the node form after iden
   for (const xml of [form + label, form + button + button, form + button.replace("clickable", 'enabled="false" clickable'),
     form + button.replace("1388", "1800"), form + button.replace("1280", "68"),
     form + button.replace("Request pairing", "Pair this device")]) expect(choose(xml)).toBeUndefined();
+});
+
+it("keeps scrolling when the worktree explanation or sync status is clipped at the form edge", () => {
+  const form = '<node package="app.joko.mobile" resource-id="newTask.form" scrollable="true" bounds="[31,63][1049,1857]"/>';
+  for (const text of ["Start from a fixed commit. The task can request a working directory when it needs one.",
+    "Ahead 0 · Behind 0 · Changed files 0"]) {
+    const row = '<node package="app.joko.mobile" text="' + text + '" bounds="[95,1517][985,1621]"/>';
+    const visible = (xml: string) => visibleWorktreeText(readMobileWindow(report("<hierarchy>" + xml + "</hierarchy>")), text);
+    expect(visible(form + row)?.text).toBe(text);
+    for (const xml of [row, form + form + row, form + row + row, form + row.replace(text, text.slice(0, -1)),
+      form + row.replace("1517", "63"), form + row.replace("1517", "1802").replace("1621", "1857"),
+      form + row.replace("1517", "1621"), form + row.replace("985", "1050")]) expect(visible(xml)).toBeUndefined();
+  }
 });
 
 it("reacquires the full original group and selected specific model together after a native alert", () => {

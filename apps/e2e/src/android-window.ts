@@ -58,6 +58,17 @@ export function visiblePairingRequest(nodes: readonly AndroidUiNode[]): AndroidU
   return button;
 }
 
+// The hierarchy reports the whole string even when the form clips its last line.
+export function visibleWorktreeText(nodes: readonly AndroidUiNode[], text: string) {
+  const [form, other] = nodes.filter(node => node.enabled && node.scrollable && node.resourceId?.endsWith("newTask.form"));
+  const [line, duplicate] = nodes.filter(node => node.text === text);
+  if (!form || other || !line || duplicate) return;
+  const { x1, x2, y1, y2 } = line.bounds;
+  if (x1 < form.bounds.x1 || x2 > form.bounds.x2 || x2 <= x1
+    || y1 <= form.bounds.y1 || y2 >= form.bounds.y2 || y2 <= y1) return;
+  return line;
+}
+
 // While a favorite write is in flight both buttons can be disabled. Their
 // geometry still tells the scroll driver to stop, never where to long press.
 export function groupChoiceFrame(nodes: readonly AndroidUiNode[], group: string) {
