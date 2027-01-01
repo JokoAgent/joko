@@ -447,7 +447,7 @@ describe("Mobile global wallpaper (iOS + Android) and WCAG contrast bounds", () 
       expect(original?.getAttribute("data-expo")).toBe("yes");
       expect(original?.getAttribute("data-source")).toBe(JSON.stringify({ uri: sampleWallpaper.imageUri }));
       expect(JSON.parse(original!.getAttribute("data-options")!)).toEqual({ allowDownscaling: true, accessible: false,
-        contentFit: "cover", contentPosition: "center", cachePolicy: "memory-disk", transition: 0 });
+        contentFit: "cover", contentPosition: "center", cachePolicy: "memory", transition: 0 });
       expect(original?.hasAttribute("data-blur")).toBe(false);
       expect(tint()).toBeNull();
       for (const [level, radius, alpha] of [[1, 1, dark ? 8 : 9], [4, 5, dark ? 35 : 39], [10, 13, dark ? 87 : 99],
@@ -455,6 +455,7 @@ describe("Mobile global wallpaper (iOS + Android) and WCAG contrast bounds", () 
         await render(level);
         expect(image()).toBe(original);
         expect(original?.getAttribute("data-blur")).toBe(String(radius));
+        expect(JSON.parse(original!.getAttribute("data-options")!).cachePolicy).toBe("memory-disk");
         expect(tint()?.getAttribute("data-bg")).toBe(fill);
         expect(Number(tint()?.getAttribute("data-opacity"))).toBeCloseTo(alpha / 255, 7);
         expect(original?.nextElementSibling).toBe(tint());
@@ -477,6 +478,12 @@ describe("Mobile global wallpaper (iOS + Android) and WCAG contrast bounds", () 
       expect(image()?.getAttribute("data-blur")).toBe("25");
       await render(20, true, 0);
       expect(image()).toBeNull();
+      expect(tint()).toBeNull();
+      await render(0, false, 90);
+      expect(image()).not.toBe(original);
+      expect(image()?.getAttribute("data-source")).toBe(JSON.stringify({ uri: sampleWallpaper.imageUri }));
+      expect(image()?.hasAttribute("data-blur")).toBe(false);
+      expect(JSON.parse(image()!.getAttribute("data-options")!).cachePolicy).toBe("memory");
       expect(tint()).toBeNull();
     } finally {
       motion.platform = "ios";

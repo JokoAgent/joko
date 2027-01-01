@@ -51,6 +51,9 @@ export function MobileWallpaperBackdrop({
   const androidStill = Platform.OS === "android" && typeof file !== "string" && !video;
   // Map the 0–20 control to the Android image transform's 0–25 radius.
   const radius = Math.round(blur * 25 / 20);
+  // The original poster is already durable. For a sharp still, decode that
+  // file again after a restart instead of a recompressed Glide resource.
+  const cachePolicy = radius === 0 ? "memory" : "memory-disk";
   const tint = Math.floor(255 * (blur / 20) * (dark ? 0.69 : 0.78)) / 255;
   return (
     <View
@@ -67,7 +70,7 @@ export function MobileWallpaperBackdrop({
         allowDownscaling
         contentFit="cover"
         contentPosition="center"
-        cachePolicy="memory-disk"
+        cachePolicy={cachePolicy}
         transition={0}
         blurRadius={radius || undefined}
         style={StyleSheet.absoluteFill}
