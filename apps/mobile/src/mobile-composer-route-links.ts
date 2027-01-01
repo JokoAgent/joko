@@ -1,3 +1,4 @@
+import { parseConversationLink } from "@joko/contracts";
 import { canonicalWorkspacePath } from "./workspace-files";
 
 export const mobileComposerRouteHrefMaximumCharacters = 4_096;
@@ -45,6 +46,7 @@ export interface MobileComposerWorkspacePathResolution {
 }
 
 export interface MobileComposerRoutePasteOptions {
+  readonly messageOwner?: { readonly sessionId: string; readonly serverId: string; readonly profileId: string };
   readonly workspacePath?: {
     readonly workspaceId: string;
     readonly serverPathDisplay: string;
@@ -55,6 +57,8 @@ export interface MobileComposerRoutePasteOptions {
 export type MobileComposerParsedRouteReference =
   | {
       readonly routeKind: "session";
+      readonly serverId?: string;
+      readonly profileId?: string;
       readonly href: string;
       readonly sessionId: string;
       readonly messageId?: string;
@@ -94,7 +98,7 @@ export type MobileComposerRouteResolutionTarget =
   | { readonly kind: "project"; readonly href: string; readonly projectId: string };
 
 const trailingLinkPunctuation = /[.,;:!?]+$/u;
-const routeLink = /(?:(?:joko:\/\/app[^\s"'<>]*?|https?:\/\/[^\s"'<>]*?)#\/(?:tasks|projects)\/[^\s"'<>]+|#\/(?:tasks|projects)\/[^\s"'<>]+)/giu;
+const routeLink = /(?:joko:\/\/task\/[^\s"'<>，。！？；、）】]+|(?:(?:joko:\/\/app[^\s"'<>]*?|https?:\/\/[^\s"'<>]*?)#\/(?:tasks|projects)\/[^\s"'<>]+|#\/(?:tasks|projects)\/[^\s"'<>]+))/giu;
 const pathCandidate = /(?:[A-Za-z]:[\\/]|\/)[^\s"'`<>|\u2000-\u206f\u3000-\u303f\ufe30-\ufe4f\uff00-\uffef]+/gu;
 const sensitiveQueryKey = /(?:auth|credential|password|secret|token|api[-_]?key|code)/iu;
 const controls = /[\u0000-\u001f\u007f]/u;
@@ -178,7 +182,7 @@ export function mobileComposerWorkspacePathRootSupported(serverPathDisplay: stri
 }
 
 function segmentMobileComposerRouteLinks(text: string): readonly MobileComposerRoutePasteSegment[] | null {
-  if (!text.includes("#/tasks/") && !text.includes("#/projects/")) return null;
+  if (!text.includes("#/tasks/") && !text.includes("#/projects/") && !text.includes("joko://task/")) return null;
   const candidates: Array<{
     readonly start: number;
     readonly end: number;
@@ -348,6 +352,17 @@ function segmentResolvedWorkspacePaths(
 export function parseMobileComposerRouteHref(value: string): MobileComposerParsedRouteReference | undefined {
   if (typeof value !== "string" || value.length === 0
     || value.length > mobileComposerRouteHrefMaximumCharacters || controls.test(value)) return undefined;
+  if (value.startsWith("joko://task/")) {
+    const target = parseConversationLink(value);
+    if (target?.kind !== "session") return undefined;
+    return {
+      routeKind: "session", href: value, sessionId: target.sessionId,
+      ...(target.serverId === undefined ? {} : { serverId: target.serverId }),
+      ...(target.profileId === undefined ? {} : { profileId: target.profileId }),
+      ...(target.messageId === undefined ? {} : { messageId: target.messageId }),
+      ...(target.messageEventId === undefined ? {} : { eventId: target.messageEventId })
+    };
+  }
   let base = "";
   let hash = value;
   if (!value.startsWith("#")) {
@@ -441,12 +456,12 @@ export function seedMobileComposerRouteReference(
   if (anchor !== undefined) {
     return {
       ...parsed,
-      displayText: shortMobileComposerReferenceId(anchor),
+      displayText: sanitizeMobileComposerReferenceLabel(shortMobileComposerReferenceId(anchor)) || "…",
       serialized: parsed.href,
       pending: true
     };
   }
-  const displayText = explicit || shortMobileComposerReferenceId(parsed.sessionId);
+  const displayText = explicit || sanitizeMobileComposerReferenceLabel(shortMobileComposerReferenceId(parsed.sessionId)) || "…";
   return {
     ...parsed,
     displayText,

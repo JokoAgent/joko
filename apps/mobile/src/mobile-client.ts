@@ -12303,7 +12303,7 @@ export class MobileClient {
   async resolveComposerRouteReference(target: MobileComposerRouteResolutionTarget): Promise<string | undefined> {
     const credential = this.#credential;
     const owner = this.#state.owner;
-    if (!credential || !owner || !this.#foreground || this.#state.status !== "connected"
+    if (!credential || !owner || !this.#foreground || this.#state.status !== "connected" || this.#joinedTask
       || owner.scope?.kind.case !== "owner" || owner.server?.serverId !== credential.serverId
       || owner.generation < 1n || !owner.snapshotId || !owner.revision || owner.revision.value < 1n) return undefined;
     const parsed = parseMobileComposerRouteHref(target.href);
@@ -12315,6 +12315,8 @@ export class MobileClient {
       return projects[0]!.displayName.trim() || "Untitled project";
     }
     if (parsed.routeKind !== "session" || parsed.sessionId !== target.sessionId
+      || (parsed.serverId !== undefined && parsed.serverId !== credential.serverId)
+      || (parsed.profileId !== undefined && parsed.profileId !== credential.profileId)
       || (target.kind === "session" && (parsed.messageId !== undefined || parsed.eventId !== undefined))
       || target.kind === "message" && (parsed.messageId !== target.messageId || parsed.eventId !== target.eventId)) {
       return undefined;
@@ -12329,16 +12331,16 @@ export class MobileClient {
     const epoch = this.#epoch;
     const ownerKey = composerRouteOwnerKey(credential, owner, session);
     const current = (): boolean => this.#current(epoch)
-      && this.#credential === credential
+      && this.#foreground && !this.#joinedTask && this.#credential === credential
       && this.#state.status === "connected"
       && this.#state.owner !== undefined
       && composerRouteOwnerKey(credential, this.#state.owner, session) === ownerKey;
     if (target.kind === "session") return session.displayName.trim() || "Untitled task";
 
     if (this.#state.selectedId === target.sessionId) {
-      const cached = referencedMobileTimelineText([
+      const cached = referencedMobileTimelineText(this.#state.window ?? [
         ...this.#state.older,
-        ...(this.#state.window ?? this.#state.detail?.timeline ?? []),
+        ...(this.#state.detail?.timeline ?? []),
         ...this.#state.live
       ], target);
       if (cached !== undefined) return cached;
@@ -12349,10 +12351,9 @@ export class MobileClient {
         if (!current()) return undefined;
         validateHistory(events, target.sessionId, owner.generation);
         if (!events.some((event) => event.eventId === target.eventId)) return undefined;
-        const text = referencedMobileTimelineText(events, target);
-        if (text !== undefined) return text;
+        return referencedMobileTimelineText(events, target);
       } catch {
-        if (!current()) return undefined;
+        return undefined;
       }
     }
     if (target.messageId === undefined) return undefined;

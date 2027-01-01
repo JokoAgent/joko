@@ -65,6 +65,16 @@ describe("mobile composer task, project, and Workspace path links", () => {
     });
   });
 
+  it("recognizes public messages with encoded identities and keeps malformed, privileged or group links literal", () => {
+    const href = "joko://task/task%20one?server=node&message=m%2F1&event=event-1";
+    expect(parseMobileComposerRouteHref(href)).toEqual({ href, routeKind: "session", sessionId: "task one",
+      serverId: "node", messageId: "m/1", eventId: "event-1" });
+    for (const value of [href + "&message=two", href + "&token=bad", "joko://task/one?event=orphan",
+      "joko://task/%ZZ", "joko://app/secret", "joko://partner-group/network%3Ajoin%3Aroom?message=m&sequence=1&server=node"]) {
+      expect(segmentMobileComposerRoutePaste(value)).toBeNull();
+    }
+  });
+
   it("seeds stable task/message wire text and bounds presentation", () => {
     const session = seedMobileComposerRouteReference({
       kind: "route-reference",

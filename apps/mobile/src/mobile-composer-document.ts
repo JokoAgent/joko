@@ -715,7 +715,7 @@ export function insertMobileStructuredClipboardText(
     return { ...insertMobileClipboardText(draft, selection, text, atomIdFactory(0)), insertedAtomIds: [] };
   }
   const segments = segmentMobileComposerRoutePaste(text, options);
-  if (segments !== null) return insertMobileRouteReferencePaste(draft, selection, segments, atomIdFactory);
+  if (segments !== null) return insertMobileRouteReferencePaste(draft, selection, segments, atomIdFactory, options.messageOwner);
   return { ...insertMobileClipboardText(draft, selection, text, atomIdFactory(0)), insertedAtomIds: [] };
 }
 
@@ -723,7 +723,8 @@ export function insertMobileRouteReferencePaste(
   draft: MobileComposerDraft,
   selection: MobileComposerSelection,
   segments: readonly MobileComposerRoutePasteSegment[],
-  atomIdFactory: (index: number) => string
+  atomIdFactory: (index: number) => string,
+  messageOwner?: MobileComposerRoutePasteOptions["messageOwner"]
 ): MobileComposerRoutePasteResult {
   const current = normalizeMobileComposerDraft(draft);
   if (!Array.isArray(segments) || !segments.some((segment) => segment?.kind === "route-reference")) {
@@ -747,7 +748,14 @@ export function insertMobileRouteReferencePaste(
       continue;
     }
     if (segment.kind !== "route-reference") throw new Error("The pasted Joko link is invalid.");
-    const seeded = seedMobileComposerRouteReference(segment);
+    const parsed = seedMobileComposerRouteReference(segment);
+    // Only the owning task may turn a fully addressed public message into a server-resolved reference.
+    const reference = parsed.routeKind === "session" && messageOwner && parsed.serverId === messageOwner.serverId
+      && (parsed.profileId === undefined || parsed.profileId === messageOwner.profileId)
+      && parsed.sessionId === messageOwner.sessionId && parsed.messageId && parsed.eventId
+      ? taskMessageReferenceHref({ sourceSessionId: parsed.sessionId, messageId: parsed.messageId, eventId: parsed.eventId })
+      : undefined;
+    const seeded = reference === undefined ? parsed : { ...parsed, href: reference, serialized: reference };
     const atomId = atomIdFactory(routeIndex++);
     assertIdentity(atomId, "composer atom occurrence");
     const candidate: MobileComposerRouteReferenceAtom = seeded.routeKind === "session"
@@ -758,6 +766,7 @@ export function insertMobileRouteReferencePaste(
           href: seeded.href,
           serialized: seeded.serialized,
           sessionId: seeded.sessionId,
+          ...(reference === undefined ? {} : { referenceMessage: true as const }),
           ...(seeded.messageId === undefined ? {} : { messageId: seeded.messageId }),
           ...(seeded.eventId === undefined ? {} : { eventId: seeded.eventId }),
           displayText: seeded.displayText,
@@ -821,7 +830,8 @@ export function updateMobileRouteReferenceAtom(
   const anchored = atom.routeKind === "session"
     && (atom.messageId !== undefined || atom.eventId !== undefined);
   const displayText = anchored
-    ? summarizeMobileComposerMessageReference(resolvedText.slice(0, mobileComposerMessageReferenceTextMaximumCharacters))
+    ? sanitizeMobileComposerReferenceLabel(summarizeMobileComposerMessageReference(
+      resolvedText.slice(0, mobileComposerMessageReferenceTextMaximumCharacters)))
     : sanitizeMobileComposerReferenceLabel(resolvedText);
   if (displayText === "") return undefined;
   const serialized = anchored ? atom.href : `[${displayText}](${atom.href})`;

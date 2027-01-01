@@ -10,13 +10,13 @@ export function referencedMobileTimelineText(
   events: readonly Event[],
   target: Extract<MobileComposerRouteResolutionTarget, { readonly kind: "message" }>
 ): string | undefined {
-  const identities = new Set([target.messageId, target.eventId]
-    .filter((value): value is string => value !== undefined));
-  if (identities.size === 0) return undefined;
-  const row = timelineRows(events).find((candidate) =>
-    identities.has(candidate.id) || identities.has(candidate.eventId));
-  if (row?.kind !== "user" && row?.kind !== "assistant") return undefined;
-  const text = boundMobileComposerMessageReference(row.text);
+  if (target.messageId === undefined && target.eventId === undefined) return undefined;
+  const matches = timelineRows(events.filter(event => event.identity?.sessionId === target.sessionId))
+    .filter(row => (target.messageId === undefined || row.id === target.messageId)
+      && (target.eventId === undefined || row.eventId === target.eventId)
+      && !row.internalInput && (row.kind === "user" || row.kind === "assistant"));
+  if (matches.length !== 1) return undefined;
+  const text = boundMobileComposerMessageReference(matches[0]!.text);
   return text === "" ? undefined : text;
 }
 

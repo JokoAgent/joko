@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import {
   emptyMobileComposerDraft,
   insertMobileStructuredClipboardText,
+  mobileComposerInput,
   mobileComposerDraftsEqual
 } from "./mobile-composer-document";
 import { enrichMobileComposerRouteReferences } from "./mobile-composer-route-enrichment";
@@ -52,6 +53,42 @@ describe("mobile composer task-link enrichment", () => {
       start: enriched.draft.text.length,
       end: enriched.draft.text.length
     });
+  });
+
+  it("hydrates a public task title and binds only an exact owner message to the authoritative input range", async () => {
+    const task = "joko://task/other?server=node";
+    const href = "joko://task/current?message=m&event=e&server=node";
+    const original = "#/tasks/current?message=m&event=e";
+    const foreign = href.replace("server=node", "server=peer");
+    const inserted = insertMobileStructuredClipboardText(emptyMobileComposerDraft(), { start: 0, end: 0 },
+      "📚 " + task + "， [text](" + href + ") " + foreign + "。", index => "paste-" + index,
+      { messageOwner: { serverId: "node", sessionId: "current", profileId: "profile" } });
+    expect(inserted.insertedAtomIds).toHaveLength(3);
+    const resolved = await enrichMobileComposerRouteReferences(inserted.draft, inserted.selection, inserted.insertedAtomIds,
+      async target => target.href === task ? "Other task" : target.href === original ? "[Text] @user" : undefined);
+    expect(resolved.draft.atoms).toMatchObject([
+      { href: task, displayText: "Other task" },
+      { href: original, displayText: "Text ＠user", referenceMessage: true },
+      { href: foreign, serialized: foreign }
+    ]);
+    const input = mobileComposerInput(resolved.draft);
+    const body = input.parts[0]!.content.value as string;
+    expect(body).toBe("📚 [Other task](" + task + ")， " + original + " " + foreign + "。");
+    const start = body.indexOf(original);
+    expect(input.messageReferences).toMatchObject([{ start, end: start + original.length, sourceSessionId: "current",
+      messageId: "m", eventId: "e" }]);
+    expect(resolved.selection.end).toBe(body.length);
+  });
+
+  it("retains public wire links without body authority outside the same ordinary task", () => {
+    const href = "joko://task/current?message=m&event=e&server=node";
+    for (const value of [href, href.replace("current", "other"), href + "&profile=foreign", href.replace("&event=e", ""),
+      href.replace("&server=node", "")]) {
+      const result = insertMobileStructuredClipboardText(emptyMobileComposerDraft(), { start: 0, end: 0 },
+        value, () => "link", value === href ? {} : { messageOwner: { sessionId: "current", serverId: "node", profileId: "local" } });
+      expect(result.draft.atoms).toMatchObject([{ href: value, serialized: value }]);
+      expect(mobileComposerInput(result.draft).messageReferences).toEqual([]);
+    }
   });
 
   it("keeps the immediate sanitized links when resolution fails", async () => {

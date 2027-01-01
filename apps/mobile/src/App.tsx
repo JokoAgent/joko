@@ -8094,12 +8094,18 @@ export function TaskScreen({ colors, state, locale, onBack, onHome, onNew, onFil
         selection,
         text,
         () => randomUUID(),
-        workspacePathControls === undefined ? {} : {
-          workspacePath: {
+        {
+          ...(workspacePathControls === undefined ? {} : { workspacePath: {
             workspaceId: workspacePathControls.workspaceId,
             serverPathDisplay: workspacePathControls.serverPathDisplay,
             resolutions: pathResolutions
-          }
+          } }),
+          ...(client.state.status === "connected" && client.state.activeProfileId === identity.profileId
+            && client.state.taskSource?.kind !== "joined" && client.taskHeaderSourceKey() && client.state.node?.serverId
+            && !workerReadOnly && !partnerIdentity.partner && session && session.sessionId === identity.sessionId
+            && !session.hidden && !session.derivationOrigin?.sideChat && !session.automationOrigin
+            ? { messageOwner: { sessionId: identity.sessionId, profileId: identity.profileId, serverId: client.state.node.serverId } }
+            : {})
         }
       );
       composerDraftRef.current = result.draft;

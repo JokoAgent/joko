@@ -17526,6 +17526,29 @@ describe("native composer task-link resolution", () => {
     expect(network.readNativeSessionTree).not.toHaveBeenCalled();
   });
 
+  it("resolves a pasted public link only on its original owner and never substitutes another event or native entry", async () => {
+    const network = routeNetwork([messageEvent]);
+    vi.mocked(network.readAround).mockResolvedValue([messageEvent]);
+    network.readNativeSessionTree = vi.fn(async () => branchTree(9n, "session-r9", "native-current"));
+    const app = client(network, memoryStorage(credential).storage);
+    await app.start();
+    const href = "joko://task/session?message=message-1&event=event-completed&server=node-1";
+    const target = { kind: "message" as const, href, sessionId: "session", messageId: "message-1", eventId: "event-completed" };
+    await expect(app.resolveComposerRouteReference({ kind: "session", sessionId: "session",
+      href: "joko://task/session?server=node-1" })).resolves.toBe("Task");
+    await expect(app.resolveComposerRouteReference(target)).resolves.toBe("Durable answer");
+    for (const foreign of [href.replace("node-1", "other"), href + "&profile=elsewhere", href + "&server=node-1"]) {
+      await expect(app.resolveComposerRouteReference({ ...target, href: foreign })).resolves.toBeUndefined();
+    }
+    expect(network.readAround).not.toHaveBeenCalled();
+    await expect(app.resolveComposerRouteReference({ ...target, messageId: "native-current",
+      href: href.replace("message-1", "native-current") })).resolves.toBeUndefined();
+    await expect(app.resolveComposerRouteReference({ ...target, eventId: "different",
+      href: href.replace("event-completed", "different") })).resolves.toBeUndefined();
+    expect(network.readAround).toHaveBeenCalledTimes(2);
+    expect(network.readNativeSessionTree).not.toHaveBeenCalled();
+  });
+
   it("uses an exact authenticated around-read and then the validated native tree fallback", async () => {
     const network = routeNetwork();
     vi.mocked(network.readAround).mockResolvedValue([messageEvent]);
