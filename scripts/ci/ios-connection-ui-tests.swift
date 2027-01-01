@@ -348,7 +348,7 @@ final class JokoConnectionUITests: XCTestCase {
         }
     }
 
-    private func replace(_ field: XCUIElement, with text: String, knownPublicInvitation: Bool = false,
+    private func replaceText(_ field: XCUIElement, with text: String, knownPublicInvitation: Bool = false,
                          traceFirstAddressEntry: Bool = false,
                          file: StaticString = #filePath, line: UInt = #line) {
         tap(field, atCenter: true)
@@ -435,6 +435,13 @@ final class JokoConnectionUITests: XCTestCase {
         } while !valueMatches && valueDeadline.timeIntervalSinceNow > 0
         if !valueMatches { recordPublicInputMismatch(field, expected: text, knownPublicInvitation: knownPublicInvitation, stage: "replace") }
         XCTAssertTrue(valueMatches, "The native field must contain the exact requested value.", file: file, line: line)
+    }
+
+    private func replace(_ field: XCUIElement, with text: String, knownPublicInvitation: Bool = false,
+                         traceFirstAddressEntry: Bool = false,
+                         file: StaticString = #filePath, line: UInt = #line) {
+        replaceText(field, with: text, knownPublicInvitation: knownPublicInvitation,
+                    traceFirstAddressEntry: traceFirstAddressEntry, file: file, line: line)
         // The URL keyboard's real Done accessory dismisses it. On a layout
         // without that accessory, tapping the form heading blurs the field.
         let done = app.buttons["Done"].firstMatch
@@ -2466,7 +2473,10 @@ final class JokoConnectionUITests: XCTestCase {
         let site = try observe("website")
         let port = try XCTUnwrap(site["port"])
         let url = "http://127.0.0.1:\(port)/viewer"
-        replace(address, with: url)
+        // Done belongs to the file preview here. Submit through the same URL field with Go.
+        replaceText(address, with: url)
+        XCTAssertEqual(windows.count, 1)
+        XCTAssertTrue(address.hasFocus || app.keyboards.firstMatch.exists)
         address.typeText("\n")
         page(url, "Isolated website fixture", "guide-website")
         let back = owner.buttons["Back to file"].firstMatch
