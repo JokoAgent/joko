@@ -220,6 +220,24 @@ describe("conversation authority and foreign membership", () => {
     expect(f.current()).toEqual(left);
   });
 
+  it("selects the latest personal mention even outside the 100 delivery pointers", () => {
+    const f = fixture();
+    f.invite("join"); f.accept("join");
+    const state = () => f.store.unreadState(f.room.id, f.ownerId);
+    f.send("First", f.guestId, "first", [f.ownerId]);
+    const second = f.send("Second", f.guestId, "second", [f.ownerId]);
+    for (let i = 0; i < 101; i++) f.send("Ordinary " + i, f.guestId, "ordinary-" + i, []);
+    const unread = state();
+    expect(unread.unreadCount).toBe(103);
+    expect(unread.alerts).toHaveLength(100);
+    expect(unread.alerts.every(item => !item.mentioned && item.sequence > second.sequence)).toBe(true);
+    expect(unread.attention).toEqual({ messageId: second.id, threadRootId: "", sequence: second.sequence,
+      messageRevision: second.revision, mentioned: true });
+    expect(f.store.unreadState(f.room.id, f.guestId).attention).toBeUndefined();
+    f.manage("remove-list");
+    expect(state().attention).toBeUndefined();
+  });
+
   it("keeps self messages from adding unread and retains history for current members only", () => {
     const f = fixture(); f.send("my message");
     const count = () => f.store.unreadState(f.room.id, f.ownerId).unreadCount;

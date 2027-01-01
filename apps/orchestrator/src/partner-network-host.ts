@@ -112,10 +112,11 @@ export class PartnerNetworkHost {
     const result = networkRoom({ ...room, hostOrigin: this.#origin() }, selfId, joinId);
     const viewer = room.members.find(actor => actor.id === selfId && actor.state === "joined" && actor.kind === "human");
     if (viewer) {
-      const { unreadCount, mentioned, alerts } = this.storage.unreadState(room.id, selfId);
+      const { unreadCount, mentioned, alerts, attention } = this.storage.unreadState(room.id, selfId);
       result.unreadCount = BigInt(unreadCount);
       if (room.state !== "dissolved") result.notifications = create(contract.PartnerNetworkNotificationsSchema, {
         mode: viewer.notifications?.mode ?? "all", inherited: !viewer.notifications, revision: BigInt(viewer.notifications?.revision ?? 0), mentioned,
+        ...(attention ? { attention: { ...attention, sequence: BigInt(attention.sequence) } } : {}),
         alerts: alerts.map(alert => ({ ...alert, sequence: BigInt(alert.sequence) }))
       });
     }

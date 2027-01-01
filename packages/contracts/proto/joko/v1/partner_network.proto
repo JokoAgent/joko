@@ -207,12 +207,16 @@ message PartnerNetworkNotifications {
   bool mentioned = 4;
   // At most the latest 100 eligible message pointers. No content or credentials.
   repeated PartnerNetworkAlert alerts = 5;
+  // Newest eligible unread mention, otherwise newest eligible unread message.
+  // This personal selection spans the full unread set, independent of the delivery batch.
+  PartnerNetworkAlert attention = 6;
 }
 message PartnerNetworkAlert {
   string message_id = 1;
   string thread_root_id = 2;
   uint64 sequence = 3;
   uint32 message_revision = 4;
+  bool mentioned = 5;
 }
 message PartnerNetworkNotificationPreference {
   string mode = 1;

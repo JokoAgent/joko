@@ -902,9 +902,10 @@ export class PartnerNetworkStore {
   unreadState(roomId: string, actorId: string) {
     const { room, actor } = this.assertJoined(roomId, actorId), readers = new Map<string, NetworkReader>();
     const mode = actor.notifications?.mode ?? "all";
-    const alerts: { messageId: string; threadRootId: string; sequence: number; messageRevision: number }[] = [];
+    const alerts: { messageId: string; threadRootId: string; sequence: number; messageRevision: number; mentioned: boolean }[] = [];
+    let attention: (typeof alerts)[number] | undefined;
     let unreadCount = 0, mentioned = false;
-    if (room.state !== "active") return { unreadCount, mentioned, alerts };
+    if (room.state !== "active") return { unreadCount, mentioned, alerts, attention };
     const personal = this.personalMentions(roomId, actorId);
     for (const message of this.messages(roomId).reverse()) {
       if (message.deleted || message.authorId === actorId || message.kind === "member-joined" || message.sequence <= actor.joinedAfter) continue;
@@ -918,12 +919,14 @@ export class PartnerNetworkStore {
       if (root && !reader.following && !addressed) continue;
       unreadCount++;
       mentioned ||= addressed;
-      if (actor.removedFromList || mode === "none" || alerts.length >= 100
+      if (actor.removedFromList || mode === "none" || alerts.length >= 100 && (attention?.mentioned || !addressed)
         || mode === "mentions" && !addressed || message.kind === "capability-notice") continue;
       if (message.assistantReplyTo && this.message(room.id, message.assistantReplyTo).authorId !== actorId) continue;
-      alerts.push({ messageId: message.id, threadRootId: root, sequence: message.sequence, messageRevision: message.revision });
+      const pointer = { messageId: message.id, threadRootId: root, sequence: message.sequence, messageRevision: message.revision, mentioned: addressed };
+      if (alerts.length < 100) alerts.push(pointer);
+      if (!attention || addressed && !attention.mentioned) attention = pointer;
     }
-    return { unreadCount, mentioned, alerts: alerts.reverse() };
+    return { unreadCount, mentioned, alerts: alerts.reverse(), attention };
   }
   message(roomId: string, messageId: string): NetworkMessage { const value = this.#get<NetworkMessage>(roomId, `message:${networkIdentity(messageId)}`); if (!value) throw new PartnerNetworkStoreError("not_found"); return clone(value); }
   #append(room: NetworkRoom, message: Omit<NetworkMessage, "id" | "sequence" | "createdAt" | "reactions" | "deleted" | "revision">): NetworkMessage {
