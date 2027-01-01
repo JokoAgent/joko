@@ -66,7 +66,7 @@ function accessRejected(error: unknown): boolean {
 function errorText(error: unknown, m: Copy): string {
   return accessRejected(error) ? m.denied : m.unavailable;
 }
-function useDirectory(api: PartnerNetworkApi | undefined) {
+export function usePartnerNetworkDirectory(api: PartnerNetworkApi | undefined) {
   const [result, setResult] = useState<{ api: PartnerNetworkApi; rooms: wire.PartnerNetworkRoom[] }>();
   const [failure, setFailure] = useState<{ api: PartnerNetworkApi; reason: unknown; denied: boolean }>();
   const [refresh, setRefresh] = useState(0);
@@ -122,7 +122,7 @@ export function PartnerNetworkNavigation({ controller, onClose, children }: {
   controller: AppController; onClose(): void; children: ReactNode;
 }): JSX.Element {
   const { icons } = useGroupListView();
-  const api = controller.partnerNetwork, { rooms, refresh, error, denied } = useDirectory(api), m = wire.partnerNetworkMessages(controller.state.effectiveLocale);
+  const api = controller.partnerNetwork, { rooms, refresh, error, denied } = usePartnerNetworkDirectory(api), m = wire.partnerNetworkMessages(controller.state.effectiveLocale);
   const lifecycle = useNetworkDirectoryActions(controller, error === undefined ? rooms : undefined, refresh);
   const pins = useGroupPins(controller.state.activeProfile);
   const visibility = useGroupVisibility(controller);
@@ -161,7 +161,7 @@ export function PartnerNetworkNavigation({ controller, onClose, children }: {
   </SidebarGroups>;
 }
 export function PartnerNetworkSection({ controller, partners }: { controller: AppController; partners: readonly PartnerProfileView[] }): JSX.Element | null {
-  const api = controller.partnerNetwork, m = wire.partnerNetworkMessages(controller.state.effectiveLocale), directory = useDirectory(api);
+  const api = controller.partnerNetwork, m = wire.partnerNetworkMessages(controller.state.effectiveLocale), directory = usePartnerNetworkDirectory(api);
   const lifecycle = useNetworkDirectoryActions(controller, directory.error === undefined ? directory.rooms : undefined, directory.refresh);
   const pins = useGroupPins(controller.state.activeProfile);
   const visibility = useGroupVisibility(controller);

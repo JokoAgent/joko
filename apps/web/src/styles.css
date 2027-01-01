@@ -989,6 +989,7 @@ time { color: var(--text-faint); font-size: var(--text-11); white-space: nowrap;
 .conversation-search-result { min-width: 0; border-radius: var(--radius-sm); transition: background .12s ease; }
 @media (any-hover: hover) { .conversation-search-result:hover { background: color-mix(in srgb, var(--sidebar-item-hover) 58%, transparent); } }
 .conversation-search-result__session { width: 100%; min-width: 0; display: grid; grid-template-columns: 18px minmax(0, 1fr) auto; align-items: start; gap: 7px; border-radius: var(--radius-sm); padding: 8px 8px 7px; background: transparent; color: var(--text-soft); text-align: left; }
+.conversation-search-result__session > .partner-avatar { width: 18px; height: 18px; }
 .conversation-search-result__session > svg { width: 14px; height: 14px; margin-top: 1px; color: var(--text-faint); }
 .conversation-search-result__copy { min-width: 0; display: grid; gap: 4px; }
 .conversation-search-result__title-line { min-width: 0; display: flex; align-items: center; gap: 5px; }

@@ -74,6 +74,7 @@ import {
   X
 } from "lucide-react";
 import type { AppController, AppRoute, RemoteSessionMessageSearchProject } from "../controller.js";
+import { PartnerSearchResult, useSidebarPartnerSearch, type PartnerSearchOption } from "./SidebarPartnerSearch.js";
 import { SidebarPartners, useSidebarPartners } from "./SidebarPartners.js";
 import { SidebarConversationList, SidebarPartnerView } from "./SidebarPartnerView.js";
 import type { AppSnapshot, ConnectionProfile, ExtensionCatalogEntryView, FederatedSessionMessageSearchMatchView, FederatedSessionMessageSearchOutcome, FederatedSessionMessageSearchPage, InboxTaskSource, MachineCacheView, MachinePresenceView, MachineSessionCacheView, ScheduleView, SessionMessageSearchFiltersView, SessionMessageSearchMatchView, SessionTitleSuggestionView, SessionView, TargetView } from "../model.js";
@@ -270,7 +271,7 @@ export type FederatedSidebarSearchGroup =
   | { readonly kind: "local"; readonly key: string; readonly result: ConversationSearchResult }
   | { readonly kind: "remote"; readonly key: string; readonly result: RemoteMachineSearchResult };
 
-type SidebarSearchOption = ConversationSearchOption | RemoteMachineSearchOption;
+type SidebarSearchOption = ConversationSearchOption | RemoteMachineSearchOption | PartnerSearchOption;
 const SIDEBAR_MAIN_VIEW_OPTIONS = [
   { value: "text", label: "nav.viewText", Icon: AlignJustify },
   { value: "list", label: "nav.viewList", Icon: LayoutList }
@@ -1180,8 +1181,10 @@ function SidebarContent(props: SidebarProps & { readonly recovery: SidebarRecove
     props.messageSearchSort,
     CONVERSATION_SEARCH_RESULT_LIMIT
   ), [currentSearchProfileId, localSearchCandidates, messageSearchError, messageSearchLoading, props.messageSearchSort, remoteSearchCandidates]);
+  const partnerMatches = useSidebarPartnerSearch(props.partnerController,
+    props.open && !remotePinsOnly && searchLock === undefined ? normalizedQuery : "", machineSelection ?? "all");
   const searchGroups = useMemo(() => {
-    let offset = 0;
+    let offset = partnerMatches.length;
     return federatedSearchGroups.map((group) => {
       const optionOffset = offset;
       if (group.kind === "remote") {
@@ -1194,8 +1197,8 @@ function SidebarContent(props: SidebarProps & { readonly recovery: SidebarRecove
       offset += options.length;
       return { ...group, options, optionOffset };
     });
-  }, [expandedSearchSessions, federatedSearchGroups]);
-  const allSearchOptions = useMemo(() => searchGroups.flatMap<SidebarSearchOption>((group) => group.options), [searchGroups]);
+  }, [expandedSearchSessions, federatedSearchGroups, partnerMatches.length]);
+  const allSearchOptions: SidebarSearchOption[] = [...partnerMatches, ...searchGroups.flatMap<SidebarSearchOption>(group => group.options)];
   const activeSearchOption = activeSearchOptionKey === undefined
     ? (allSearchOptions.length > 0 ? 0 : -1)
     : allSearchOptions.findIndex((option) => sidebarSearchOptionKey(option, currentSearchProfileId) === activeSearchOptionKey);
@@ -1832,6 +1835,20 @@ function SidebarContent(props: SidebarProps & { readonly recovery: SidebarRecove
 
   const activateSearchOption = (option: SidebarSearchOption | undefined): void => {
     if (option === undefined) return;
+    if (option.kind === "partnerConversation") {
+      const current = props.partnerController;
+      if (!current || document.visibilityState === "hidden" || !partnerMatches.some(match => match.key === option.key)) return;
+      setRailSearchOpen(false);
+      if (option.row) {
+        const destination = option.row.initializationState === "ready" ? "session" : "preparation";
+        void current.openSourcePartner?.(option.source, option.id, destination)
+          .then(() => props.onClose()).catch(() => notifySidebar(t("partners.loadFailed")));
+      } else {
+        current.navigate({ kind: "partners", groupId: option.id });
+        props.onClose();
+      }
+      return;
+    }
     if (option.kind === "remoteMessage") {
       setRailSearchOpen(false);
       props.machineControl?.onOpenMessageMatch(option.profileId, option.match);
@@ -2607,7 +2624,14 @@ function SidebarContent(props: SidebarProps & { readonly recovery: SidebarRecove
   const renderSearchPopup = (ownsActiveIds: boolean, inRailPopover: boolean): JSX.Element => (
     <div id={ownsActiveIds ? "conversation-search-results" : undefined} className="conversation-search-popup" role="listbox" aria-label={t("nav.searchResults")}>
       {showPartialSearchDisclosure && <p className="sidebar-search__partial" role="status">{t("nav.searchMatchPartial")}</p>}
-      {searchGroups.length > 0 && <div className="conversation-search-results">
+      {allSearchOptions.length > 0 && <div className="conversation-search-results">
+        {props.partnerController && partnerMatches.map((option, index) => <PartnerSearchResult
+          key={option.key} option={option} controller={props.partnerController!} t={t}
+          id={ownsActiveIds ? searchOptionId(index) : undefined} selected={activeSearchOption === index}
+          activate={() => activateSearchOption(option)} highlight={() => setActiveSearchOption(index)}
+          onWindow={() => { setRailSearchOpen(false); props.onClose(); }}
+          dragStart={inRailPopover ? handleRailSearchDragStart : undefined}
+          dragEnd={inRailPopover ? handleRailSearchDragEnd : undefined} />)}
         {searchGroups.map((group) => group.kind === "remote" ? <RemoteMachineSearchResults
           key={group.key}
           result={group.result}
@@ -4839,6 +4863,7 @@ function searchOptionId(index: number): string {
 }
 
 function sidebarSearchOptionKey(option: SidebarSearchOption, currentProfileId: string): string {
+  if (option.kind === "partnerConversation") return option.key;
   if ("profileId" in option) {
     return JSON.stringify([option.profileId, option.kind, option.session.id, option.kind === "remoteMessage" ? option.match.eventId : null]);
   }

@@ -6,6 +6,7 @@ import { createRoot, type Root } from "react-dom/client";
 import Sortable, { type SortableEvent } from "sortablejs";
 import { afterEach, beforeAll, describe, expect, it, onTestFinished, vi } from "vitest";
 import { create } from "@bufbuild/protobuf";
+import { ListPartnerGroupsResponseSchema, PartnerNetworkRoomSchema } from "@joko/contracts";
 import { GetPartnerGlanceResponseSchema, PartnerGlanceRowSchema, PartnerTaskGroupSchema, ReadPartnerChannelResponseSchema } from "@joko/contracts";
 
 import type { AppController } from "../controller.js";
@@ -309,6 +310,83 @@ describe("Sidebar organizer display controls", () => {
     expect(setPartnerHidden).toHaveBeenCalledTimes(2);
     expect(setPartnerHidden).toHaveBeenLastCalledWith("same", 3n, false, expect.any(AbortSignal));
     expect(JSON.parse(localStorage.getItem(key)!)).toEqual([]);
+  });
+
+  it("searches Partners by their local skills and remote computer, then opens the original group by member", async () => {
+    const openPartner = vi.fn(async () => ({ opened: true }));
+    Object.defineProperty(window, "jokoDesktop", { configurable: true, value: {
+      capabilities: ["session.windows"], platform: "win32", sessionWindows: { openPartner }
+    } });
+    onTestFinished(() => { Reflect.deleteProperty(window, "jokoDesktop"); });
+    const active = activeProfileMachineControl("local"), local = active.activeProfile!;
+    const peer = { id: "peer", deviceId: "other", serverId: "studio", name: "Studio", origin: "https://studio.example" };
+    const machineControl = { ...active, profiles: [local, peer], presenceByProfile: { local: "current", peer: "online" } as const };
+    const snapshot = { ...scheduleSnapshot([]), generation: 1n };
+    const row = { id: "same", revision: 3n, displayName: "Alex", description: "Release lead", activityAt: 100,
+      avatar: "mint-crane", lifecycle: "active", initializationState: "ready", unreadReplyCount: 0 };
+    const sources = machineControl.profiles.map(profile => ({
+      key: partnerSourceKey(profile), profileId: profile.id, name: profile.name, epoch: 5, status: "online", rows: [row]
+    }));
+    const list = vi.fn(async () => ({ owner: { partnerId: row.id, revision: row.revision },
+      skills: [{ name: "Publish report", slug: "publish-report" }], total: 1 }));
+    const read = vi.fn(), openSourcePartner = vi.fn(async () => {}), navigate = vi.fn();
+    const group = { id: "ordinary", name: "Review room", members: [{ name: "Alex" }] };
+    const room = create(PartnerNetworkRoomSchema, { id: "original", name: "Across computers", joinId: "guest",
+      availability: "available", state: "archived", members: [{ name: "Maya", state: "joined" }, { name: "Former", state: "left" }] });
+    const controller = { state: { ready: true, connectionState: "connected", connectionGeneration: 1, activeProfile: local,
+      profiles: machineControl.profiles, route: { kind: "session" }, snapshot, partnerSources: sources },
+      partnerSkillsApi: () => ({ list, read }), openSourcePartner, navigate,
+      partnerGroupApi: (ownerKey: string) => ({ ownerKey, list: async () => create(ListPartnerGroupsResponseSchema, {
+        revision: { value: 1n }, groups: [group], changeSequence: 1n }) }),
+      partnerNetwork: { listPartnerNetwork: async () => ({ rooms: [room, { ...room, id: "denied", availability: "denied" }] }) }
+    } as unknown as AppController;
+    const view = await renderSidebar(DEFAULT_UI_PREFERENCES.sidebarDisplayPreferences, vi.fn(), { snapshot, machineControl, partnerController: controller });
+    const input = required(view.container.querySelector<HTMLInputElement>("#conversation-search-input"));
+    const search = async (value: string) => {
+      await act(async () => setNativeValue(input, value));
+      return [...view.container.querySelectorAll<HTMLButtonElement>('.conversation-search-result__session')];
+    };
+    const enter = () => act(async () => { input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); });
+    const matches = await search("aLeX");
+    expect(matches.map(item => item.querySelector(".conversation-search-result__title")?.textContent)).toEqual(["Alex", "Alex", "Review room"]);
+    expect(matches[0]!.textContent).toContain("Release lead");
+    expect(matches[1]!.textContent).toContain("Studio");
+    expect(input.getAttribute("aria-activedescendant")).toBe(matches[0]!.id);
+    await act(async () => {
+      matches[1]!.dispatchEvent(new MouseEvent("auxclick", { bubbles: true, button: 1, cancelable: true }));
+      matches[2]!.dispatchEvent(new MouseEvent("click", { bubbles: true, ctrlKey: true, cancelable: true }));
+    });
+    expect(openPartner).toHaveBeenNthCalledWith(1, { kind: "private", profileId: "peer", serverId: "studio", conversationId: "same" });
+    expect(openPartner).toHaveBeenNthCalledWith(2, { kind: "group", profileId: "local", serverId: local.serverId, conversationId: "ordinary" });
+    expect(openSourcePartner).not.toHaveBeenCalled();
+    expect(navigate).not.toHaveBeenCalled();
+    await act(async () => { input.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true })); });
+    expect(input.getAttribute("aria-activedescendant")).toBe(matches[1]!.id);
+    await enter();
+    expect(openSourcePartner).toHaveBeenLastCalledWith(partnerSourceKey(peer), "same", "session");
+    expect(await search("Publish report")).toHaveLength(1);
+    await enter();
+    expect(openSourcePartner).toHaveBeenLastCalledWith(partnerSourceKey(local), "same", "session");
+    expect(read).not.toHaveBeenCalled();
+    expect(list).toHaveBeenCalledOnce();
+    expect(await search("STUDIO")).toHaveLength(1);
+    const localRooms = await search("review room");
+    await act(async () => localRooms[0]!.click());
+    expect(navigate).toHaveBeenCalledExactlyOnceWith({ kind: "partners", groupId: "ordinary" });
+    expect(await search("Former")).toHaveLength(0);
+    expect(await search("Maya")).toHaveLength(1);
+    await enter();
+    expect(navigate).toHaveBeenLastCalledWith({ kind: "partners", groupId: "network:guest:original" });
+    const pinned = required(view.container.querySelector<HTMLInputElement>(".conversation-search-filter__projects input"));
+    await act(async () => pinned.click());
+    expect(await search("Alex")).toHaveLength(0);
+    await act(async () => pinned.click());
+    expect(await search("Alex")).toHaveLength(3);
+    await view.rerenderMachineControl({ ...machineControl, selection: ["peer"] });
+    expect(await search("alex")).toHaveLength(1);
+    sources[1]!.status = "offline";
+    await view.rerenderSnapshot({ ...snapshot, revision: 4n });
+    expect(await search("Studio")).toHaveLength(0);
   });
 
   it("opens archived Partner settings and deletion only from the current computer when the active list is empty", async () => {
