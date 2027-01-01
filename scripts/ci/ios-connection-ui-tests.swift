@@ -882,10 +882,12 @@ final class JokoConnectionUITests: XCTestCase {
         reportCheckpoint("12-native-pdf-task-ready")
         surface.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
         reportCheckpoint("12-native-pdf-editor-tapped")
-        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 10), "The task composer must enter text editing before the paste gesture.")
+        // WebKit can publish the focused textbox and its keyboard in separate
+        // accessibility updates. Bind the keyboard check to the settled editor.
         let composer = taskMessageEditors(in: taskWindow).firstMatch
         waitForTaskRead("Original workspace PDF task", composer: composer, timeout: 25)
         waitForStableLayout(composer, in: taskWindow, requireButton: true)
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 10), "The task composer must enter text editing before the paste gesture.")
         XCTAssertTrue(title.exists && surface.frame.intersects(composer.frame) && composer.isEnabled && composer.isHittable,
                       "The original task must have an active and exposed message editor.")
         composer.press(forDuration: 0.8)
