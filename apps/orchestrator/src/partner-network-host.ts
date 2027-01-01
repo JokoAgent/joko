@@ -175,12 +175,14 @@ export class PartnerNetworkHost {
     let messages = this.storage.messages(room.id).filter(message => !before || message.sequence < before);
     if (request.threadRootId) {
       const root = this.storage.message(room.id, request.threadRootId); if (root.deleted || root.threadRootId) throw new PartnerNetworkStoreError("not_found");
+      if (request.fromUnread || (request.afterSequence !== undefined && networkInteger(request.afterSequence) < root.sequence))
+        throw new PartnerNetworkStoreError("invalid");
       messages = messages.filter(message => message.id === root.id || message.threadRootId === root.id);
     } else messages = messages.filter(message => !message.threadRootId);
     const applications = request.threadRootId
       ? [] : this.storage.pendingApplications(room, actorId);
     const reader = this.storage.reader(room.id, actorId, request.threadRootId);
-    if ((request.afterSequence !== undefined || request.fromUnread) && (before || request.threadRootId)
+    if ((request.afterSequence !== undefined || request.fromUnread) && before
       || request.fromUnread && request.afterSequence !== undefined) throw new PartnerNetworkStoreError("invalid");
     const resume = request.fromUnread && messages.slice(0, -100).some(message =>
       message.sequence > reader.readSequence && !message.deleted && message.authorId !== actorId && message.kind !== "member-joined");
@@ -188,12 +190,14 @@ export class PartnerNetworkHost {
     if (after !== undefined && after > room.latestSequence) throw new PartnerNetworkStoreError("invalid");
     const forward = after === undefined ? undefined : messages.filter(message => message.sequence > after);
     const page = forward ? forward.slice(0, 50) : messages.slice(-100);
-    const hasMore = forward ? forward.length < messages.length : messages.filter(message => !request.threadRootId || message.id !== request.threadRootId).length > 100;
+    const hasMore = forward ? messages.some(message => message.id !== request.threadRootId && message.sequence <= after!)
+      : messages.filter(message => !request.threadRootId || message.id !== request.threadRootId).length > 100;
+    const nextAfterSequence = forward && forward.length > page.length ? BigInt(page.at(-1)!.sequence) : undefined;
     if (request.threadRootId && !page.some(message => message.id === request.threadRootId)) page.unshift(this.storage.message(room.id, request.threadRootId));
     return create(contract.PartnerNetworkSnapshotSchema, { room: this.#room(room, actorId), messages: this.#projectMessages(room, page, actor), hasMore,
       pendingApplicationCount: applications.length, pendingApplications: applications.slice(0, 50).map(networkApplication),
       readingAfterSequence: after === undefined ? undefined : BigInt(after),
-      nextAfterSequence: forward && forward.length > page.length ? BigInt(page.at(-1)!.sequence) : undefined,
+      nextAfterSequence,
       canContinue: this.storage.canContinue(room.id, request.threadRootId),
       readerStateSupported: true, threadReadSequence: BigInt(reader.readSequence), threadFollowing: reader.following, threads: this.#threads(room.id, actorId),
       executions: this.storage.executions(room.id).filter(job => ["queued", "running", "failed", "unknown"].includes(job.status) && networkReplyThread(this.storage.message(room.id, job.sourceMessageId)) === request.threadRootId).slice(-100).map(networkExecution),

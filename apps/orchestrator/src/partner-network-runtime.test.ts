@@ -2087,6 +2087,33 @@ describe("Built-in conversation authority and execution", () => {
       { ...guest, sourceMessageIds: [source.id] }), authority());
     expect(inline.executions.map(row => row.id)).toEqual([job.id]);
   });
+  it("continues a group reply follow beyond five thread pages through the original Home without moving either reader", async () => {
+    const f = await fixture();
+    const send = (operationId: string, threadRootId = "") => f.host.send(create(contract.SendPartnerNetworkRequestSchema,
+      { roomId: f.room.id, operationId, threadRootId, text: operationId }), f.host.selfId);
+    const root = send("original-question");
+    const ids = Array.from({ length: 251 }, (_, i) => send("answer-" + i, root.id).id);
+    send("other-question");
+    const read = (afterSequence: bigint) => f.foreign.snapshot(create(contract.GetPartnerNetworkRequestSchema, {
+      roomId: f.room.id, joinId: f.joined.joinId, threadRootId: root.id, afterSequence
+    }), authority());
+    const replies: string[] = [];
+    let cursor = root.sequence;
+    for (let page = 0; page < 6; page++) {
+      const current = await read(cursor);
+      expect(current.readingAfterSequence).toBe(cursor);
+      expect(current.messages[0]?.id).toBe(root.id);
+      expect(current.hasMore).toBe(page > 0);
+      expect(current.room?.readSequence).toBe(f.joined.readSequence);
+      expect(current.threadReadSequence).toBe(0n);
+      replies.push(...current.messages.slice(1).map(message => message.id));
+      cursor = current.messages.at(-1)!.sequence;
+      expect(current.nextAfterSequence).toBe(page === 5 ? undefined : cursor);
+    }
+    expect(replies).toEqual(ids);
+    expect((await read(cursor)).messages.map(message => message.id)).toEqual([root.id]);
+    await expect(read(root.sequence - 1n)).rejects.toMatchObject({ code: Code.InvalidArgument });
+  }, 30_000);
   it("reads loaded old-page and Thread failures through the authoritative RPC and clears replaced rounds, tombstones and revoked readers", async () => {
     const f = await fixture(), actor = f.room.members.find(member => member.kind === "partner")!, sources: contract.PartnerNetworkMessage[] = [];
     f.store.setSetting("service", "partner-network.v1:host", `room:${f.room.id}`, { ...f.host.storage.get(f.room.id), singleSpeaker: false });
