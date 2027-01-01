@@ -5,6 +5,7 @@ import type { AppController } from "../controller.js";
 import { withLocalReceiptLock } from "../local-state.js";
 import type { ConnectionProfile, Locale, PartnerProfileView } from "../model.js";
 import type { PartnerSourceView } from "../partner-sources.js";
+import { groupDrop, withPartnerSplitDrag } from "../partner-split-drag.js";
 import { partnerConversationButton } from "../partner-window-navigation.js";
 import { PartnerConversationButton, type ConversationMenuAction } from "./PartnerConversationButton.js";
 import type { Translator } from "./types.js";
@@ -79,8 +80,9 @@ export function useGroupSettings(controller: AppController, groupId: string, mai
   }] as const;
 }
 
-export function GroupConversationRow({ profile, scope, id, route, name, pinnedAt, locale, partnerPin, active = false,
+export function GroupConversationRow({ controller, revision, profile, scope, id, route, name, pinnedAt, locale, partnerPin, active = false,
   icons, activate, canPin = true, hide, settings, actions, children }: {
+  controller: AppController; revision?: bigint;
   profile?: Owner; scope: string; id: string; route: string; name: string; pinnedAt?: number; locale: Locale;
   partnerPin: number; active?: boolean; icons?: boolean; activate: () => void; canPin?: boolean;
   hide?: (id: string, route: string) => Promise<void>; children: ReactNode;
@@ -94,9 +96,10 @@ export function GroupConversationRow({ profile, scope, id, route, name, pinnedAt
     setFailed(undefined);
     void setGroupPinned(profile, id, !pinnedAt, { partnerPin }).catch(() => setFailed({ owner, message: "partnerGroup.pinFailed" }));
   };
+  const activation = partnerConversationButton(profile, "group", route, name, t("session.openNewWindow"), activate);
   return <div className="partner-group-pin-row">
     <PartnerConversationButton owner={owner} name={name} title={icons ? name : undefined} active={active} t={t}
-      activation={partnerConversationButton(profile, "group", route, name, t("session.openNewWindow"), activate)}
+      activation={{ ...activation, props: withPartnerSplitDrag(activation.props, profile && groupDrop(controller, route, revision)) }}
       settings={profile ? settings : undefined}
       actions={profile ? actions : undefined}
       onHide={profile && hide ? () => {

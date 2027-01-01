@@ -1,10 +1,26 @@
 export type SessionSplitAxis = "row" | "column";
 export type SessionSplitSide = "left" | "right" | "top" | "bottom";
 
-export interface SessionSplitPane {
-  readonly kind: "pane";
-  readonly key: string;
-  readonly sessionId: string;
+export interface SplitConversation {
+  readonly kind: "group";
+  readonly source: string;
+  readonly id: string;
+}
+
+// A conversation has a local display key only. It never names a task on the
+// current computer, even when its original task or group has the same id.
+export type SessionSplitPane = { readonly kind: "pane"; readonly key: string } & (
+  | { readonly sessionId: string; readonly conversation?: never }
+  | { readonly conversation: SplitConversation; readonly sessionId?: never }
+);
+
+export function splitPaneId(pane: SessionSplitPane): string {
+  return pane.sessionId ?? "chat:" + pane.key;
+}
+
+export function conversationPane(layout: SessionSplitLayout, target: SplitConversation) {
+  return sessionSplitPanes(layout.root).find(({ conversation }) => conversation?.kind === target.kind
+    && conversation.source === target.source && conversation.id === target.id);
 }
 
 export interface SessionSplitBranch {
@@ -87,7 +103,7 @@ export function sessionSplitPanes(node: SessionSplitNode | undefined): readonly 
 }
 
 export function sessionSplitSessionIds(layout: SessionSplitLayout): readonly string[] {
-  return sessionSplitPanes(layout.root).map((pane) => pane.sessionId);
+  return sessionSplitPanes(layout.root).flatMap(pane => pane.sessionId === undefined ? [] : [pane.sessionId]);
 }
 
 function replaceNode(
@@ -103,7 +119,7 @@ function replaceNode(
 }
 
 function removeSession(node: SessionSplitNode, sessionId: string): SessionSplitNode | undefined {
-  if (node.kind === "pane") return node.sessionId === sessionId ? undefined : node;
+  if (node.kind === "pane") return splitPaneId(node) === sessionId ? undefined : node;
   const first = removeSession(node.first, sessionId);
   const second = removeSession(node.second, sessionId);
   if (first === undefined) return second;
@@ -125,8 +141,21 @@ function readStoredNode(
   if (!storedIdentity(key) || seenKeys.has(key)) return undefined;
   seenKeys.add(key);
   if (record["kind"] === "pane") {
-    if (Object.keys(record).sort().join(",") !== "key,kind,sessionId") return undefined;
     if (paneBudget.value >= MAXIMUM_SESSION_SPLIT_PANES) return undefined;
+    const fields = Object.keys(record).sort().join(",");
+    if (fields === "conversation,key,kind") {
+      const target = record["conversation"];
+      if (!target || typeof target !== "object" || Object.keys(target).sort().join(",") !== "id,kind,source") return undefined;
+      const { id, source, kind } = target as Record<string, unknown>;
+      if (kind !== "group" || !storedIdentity(id) || !storedIdentity(source)) return undefined;
+      if (id.startsWith("network:") && !/^network:(host|[A-Za-z0-9-]+):[A-Za-z0-9-]+$/u.test(id)) return undefined;
+      const pane: SessionSplitPane = { kind: "pane", key, conversation: { id, kind, source } };
+      if (!storedIdentity(splitPaneId(pane)) || seenSessions.has(splitPaneId(pane))) return undefined;
+      paneBudget.value += 1;
+      seenSessions.add(splitPaneId(pane));
+      return pane;
+    }
+    if (fields !== "key,kind,sessionId") return undefined;
     const sessionId = record["sessionId"];
     if (!storedIdentity(sessionId) || seenSessions.has(sessionId)) return undefined;
     paneBudget.value += 1;
@@ -159,26 +188,31 @@ export function normalizeSessionSplitLayout(value: unknown): SessionSplitLayout 
   const record = value as Record<string, unknown>;
   if (Object.keys(record).sort().join(",") !== "root,version" || record["version"] !== STORAGE_VERSION) return {};
   const root = readStoredNode(record["root"], new Set(), new Set(), { value: 0 });
-  return sessionSplitPanes(root).length >= 2 ? { root } : {};
+  const panes = sessionSplitPanes(root);
+  if (panes.some(pane => pane.conversation && conversationPane({ root }, pane.conversation) !== pane)) return {};
+  return panes.length >= 2 && panes.some(pane => pane.sessionId !== undefined) ? { root } : {};
 }
 
 export function addSessionSplit(
   layout: SessionSplitLayout,
-  sessionIdValue: string,
+  target: string | SplitConversation,
   anchorSessionIdValue: string,
   side: SessionSplitSide
 ): SessionSplitLayout {
-  const sessionId = normalizeIdentity(sessionIdValue);
   const anchorSessionId = normalizeIdentity(anchorSessionIdValue);
-  if (sessionId === "" || anchorSessionId === "" || sessionId === anchorSessionId) return layout;
   const panes = sessionSplitPanes(layout.root);
-  if (panes.some((pane) => pane.sessionId === sessionId) || panes.length >= MAXIMUM_SESSION_SPLIT_PANES) return layout;
-  if (layout.root !== undefined && !panes.some((pane) => pane.sessionId === anchorSessionId)) return layout;
+  if (!anchorSessionId || panes.length >= MAXIMUM_SESSION_SPLIT_PANES) return layout;
+  if (layout.root !== undefined && !panes.some(pane => splitPaneId(pane) === anchorSessionId)) return layout;
+  if (typeof target !== "string" && (conversationPane(layout, target) || !storedIdentity(target.source) || !storedIdentity(target.id))) return layout;
   const keys = allKeys(layout.root);
   let paneKey = nextKey("pane");
   while (keys.has(paneKey)) paneKey = nextKey("pane");
   keys.add(paneKey);
-  const inserted: SessionSplitPane = { kind: "pane", key: paneKey, sessionId };
+  const inserted: SessionSplitPane = typeof target === "string"
+    ? { kind: "pane", key: paneKey, sessionId: normalizeIdentity(target) }
+    : { kind: "pane", key: paneKey, conversation: target };
+  const id = splitPaneId(inserted);
+  if (!id || id === anchorSessionId || panes.some(pane => splitPaneId(pane) === id)) return layout;
   const branchFor = (anchor: SessionSplitPane): SessionSplitBranch => {
     let branchKey = nextKey("split");
     while (keys.has(branchKey)) branchKey = nextKey("split");
@@ -200,7 +234,7 @@ export function addSessionSplit(
   return {
     root: replaceNode(
       layout.root,
-      (node) => node.kind === "pane" && node.sessionId === anchorSessionId,
+      (node) => node.kind === "pane" && splitPaneId(node) === anchorSessionId,
       (node) => branchFor(node as SessionSplitPane)
     )
   };
@@ -210,7 +244,8 @@ export function removeSessionSplit(layout: SessionSplitLayout, sessionIdValue: s
   const sessionId = normalizeIdentity(sessionIdValue);
   if (sessionId === "" || layout.root === undefined) return layout;
   const root = removeSession(layout.root, sessionId);
-  return sessionSplitPanes(root).length >= 2 ? { root } : {};
+  const panes = sessionSplitPanes(root);
+  return panes.length >= 2 && panes.some(pane => pane.sessionId !== undefined) ? { root } : {};
 }
 
 export function replaceSessionSplit(
@@ -222,12 +257,12 @@ export function replaceSessionSplit(
   const nextSessionId = normalizeIdentity(nextSessionIdValue);
   if (layout.root === undefined || currentSessionId === "" || nextSessionId === "" || currentSessionId === nextSessionId) return layout;
   const panes = sessionSplitPanes(layout.root);
-  if (!panes.some((pane) => pane.sessionId === currentSessionId) || panes.some((pane) => pane.sessionId === nextSessionId)) return layout;
+  if (!panes.some(pane => splitPaneId(pane) === currentSessionId) || panes.some(pane => splitPaneId(pane) === nextSessionId)) return layout;
   return {
     root: replaceNode(
       layout.root,
-      (node) => node.kind === "pane" && node.sessionId === currentSessionId,
-      (node) => ({ ...node as SessionSplitPane, sessionId: nextSessionId })
+      (node) => node.kind === "pane" && splitPaneId(node) === currentSessionId,
+      (node) => ({ kind: "pane", key: node.key, sessionId: nextSessionId })
     )
   };
 }

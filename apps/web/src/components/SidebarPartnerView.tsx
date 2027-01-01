@@ -22,6 +22,7 @@ export interface SidebarConversation {
 }
 
 interface SidebarGroup extends SidebarConversation {
+  route?: string;
   count: bigint;
   confirmedPin: boolean;
   hiddenHere?: LocallyHiddenGroup;
@@ -34,6 +35,22 @@ const GroupRows = createContext<readonly SidebarGroup[]>([]);
 export function SidebarGroups({ rows, children }: { rows: readonly SidebarGroup[]; children: ReactNode }) {
   const others = useContext(GroupRows);
   return <GroupRows.Provider value={[...others, ...rows]}>{children}</GroupRows.Provider>;
+}
+
+// Compact splits mount only the focused pane. Resolve the other tab titles
+// from the live authorized list without opening or marking those groups read.
+export function SplitGroupTitles({ groups, onTitle }: {
+  groups: readonly { key: string; route: string; title?: string }[];
+  onTitle(key: string, title: string): void;
+}) {
+  const rows = useContext(GroupRows);
+  useLayoutEffect(() => {
+    for (const group of groups) {
+      const row = rows.find(item => item.route === group.route);
+      if (row && row.name !== group.title) onTitle(group.key, row.name);
+    }
+  }, [rows, groups, onTitle]);
+  return null;
 }
 
 export function useSidebarGroupsPresent() {

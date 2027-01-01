@@ -13,6 +13,9 @@ import {
   replaceSessionSplit,
   resizeSessionSplit,
   sessionSplitPanes,
+  sessionSplitSessionIds,
+  splitPaneId,
+  conversationPane,
   writeSessionSplitLayout
 } from "./session-split-layout.js";
 
@@ -42,6 +45,44 @@ describe("session split layout", () => {
     layout = removeSessionSplit(layout, "session-a");
     layout = removeSessionSplit(layout, "session-d");
     expect(layout).toEqual({});
+  });
+
+  it("keeps authenticated group destinations distinct from same-id tasks across edits and cold restore", () => {
+    const group = { kind: "group", source: "computer-a", id: "same" } as const;
+    const remote = { ...group, id: "network:join-1:room-1" };
+    const pair = addSessionSplit({}, group, "same", "left");
+    const id = splitPaneId(conversationPane(pair, group)!);
+    expect(id).not.toBe("same");
+    expect(sessionSplitSessionIds(pair)).toEqual(["same"]);
+    const layout = addSessionSplit(pair, remote, id, "right");
+    expect(addSessionSplit(layout, { ...remote }, "same", "bottom")).toBe(layout);
+    expect(sessionSplitPanes(layout.root)).toHaveLength(3);
+    writeSessionSplitLayout("computer-a", layout);
+    clearSessionSplitLayoutForTests();
+    const restored = readSessionSplitLayout("computer-a");
+    expect(restored).toEqual(layout);
+    expect(reconcileSessionSplit(restored, new Set(["same"]))).toBe(restored);
+    expect(reconcileSessionSplit(restored, new Set())).toEqual({});
+    const replaced = replaceSessionSplit(restored, id, "new-task");
+    expect(conversationPane(replaced, group)).toBeUndefined();
+    expect(sessionSplitSessionIds(replaced)).toEqual(["new-task", "same"]);
+    const closed = removeSessionSplit(restored, id);
+    expect(sessionSplitSessionIds(closed)).toEqual(["same"]);
+    expect(conversationPane(closed, remote)?.conversation).toEqual(remote);
+    expect(removeSessionSplit(closed, "same")).toEqual({});
+  });
+
+  it("rejects malformed, ambiguous or authority-bearing conversation destinations on cold restore", () => {
+    const group = { kind: "group", source: "computer-a", id: "network:host:room-1" } as const;
+    const pair = addSessionSplit({}, group, "same", "left");
+    for (const change of [{ id: "network:host:" }, { id: "" }, { source: " " }, { credential: "no" }, { kind: "session" }]) {
+      const raw = JSON.parse(JSON.stringify({ version: 1, root: pair.root }));
+      Object.assign(raw.root.first.conversation, change);
+      expect(normalizeSessionSplitLayout(raw)).toEqual({});
+    }
+    const raw = JSON.parse(JSON.stringify({ version: 1, root: pair.root }));
+    raw.root.second.sessionId = splitPaneId(conversationPane(pair, group)!);
+    expect(normalizeSessionSplitLayout(raw)).toEqual({});
   });
 
   it("rejects duplicates, missing anchors, and panes beyond the bounded maximum", () => {

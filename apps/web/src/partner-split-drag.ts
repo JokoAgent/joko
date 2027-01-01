@@ -1,13 +1,15 @@
 import { useLayoutEffect, useRef } from "react";
 import type { ButtonHTMLAttributes } from "react";
+import { networkGroupRoute } from "@joko/contracts";
 import { authenticatedConnectionKey } from "./connection-owner.js";
 import type { AppController } from "./controller.js";
 import { partnerSourceKey, validatePartnerSourceOwner, validatePartnerSourceSession, type PartnerSourceRow } from "./partner-sources.js";
 import { cancelSessionWindowDragPreview } from "./session-window-drag-preview.js";
-import type { SessionSplitLayout } from "./session-split-layout.js";
+import type { SessionSplitLayout, SplitConversation } from "./session-split-layout.js";
 import { randomUuid } from "./web-crypto.js";
 
-export interface PartnerDrop {
+interface PrivateDrop {
+  readonly kind: "private";
   readonly owner: string;
   readonly source: string;
   readonly epoch: number;
@@ -15,16 +17,30 @@ export interface PartnerDrop {
   readonly revision: bigint;
 }
 
+interface GroupDrop extends SplitConversation {
+  readonly owner: string;
+  readonly revision: bigint;
+}
+
+export type PartnerDrop = PrivateDrop | GroupDrop;
+
+export function groupDrop(controller: AppController, id: string, revision: bigint | undefined): GroupDrop | undefined {
+  const { activeProfile } = controller.state;
+  const owner = authenticatedConnectionKey(controller.state);
+  if (!owner || !activeProfile || !revision) return;
+  return { kind: "group", owner, source: partnerSourceKey(activeProfile), id, revision };
+}
+
 const type = "application/x-joko-partner-split";
 const drags = new WeakMap<Document, { token: string; row: HTMLButtonElement; drop: PartnerDrop; clear(): void }>();
 
-export function localPartnerDrop(controller: AppController, source: string, row: PartnerSourceRow): PartnerDrop | undefined {
+export function localPartnerDrop(controller: AppController, source: string, row: PartnerSourceRow): PrivateDrop | undefined {
   const { activeProfile, partnerSources } = controller.state;
   const owner = authenticatedConnectionKey(controller.state);
   if (!owner || !activeProfile || partnerSourceKey(activeProfile) !== source || row.initializationState !== "ready") return;
   const directory = partnerSources?.find(item => item.key === source && item.status === "online");
   if (!directory?.rows.some(item => item.id === row.id && item.revision === row.revision)) return;
-  return { owner, source, epoch: directory.epoch, id: row.id, revision: row.revision };
+  return { kind: "private", owner, source, epoch: directory.epoch, id: row.id, revision: row.revision };
 }
 
 // Keep the conversation and credential scope in the originating document. A
@@ -80,7 +96,7 @@ export function takePartnerDrop(doc: Document, data: DataTransfer): PartnerDrop 
 function checkPartnerDrop(controller: AppController, drop: PartnerDrop) {
   const state = controller.state, profile = state.activeProfile;
   if (!profile || document.visibilityState !== "visible" || authenticatedConnectionKey(state) !== drop.owner
-    || partnerSourceKey(profile) !== drop.source || !state.partnerSources?.some(source =>
+    || partnerSourceKey(profile) !== drop.source || drop.kind === "private" && !state.partnerSources?.some(source =>
       source.key === drop.source && source.epoch === drop.epoch && source.status === "online"
       && source.rows.some(row => row.id === drop.id && row.revision === drop.revision && row.initializationState === "ready"))) {
     throw new Error("The selected partner changed.");
@@ -93,6 +109,19 @@ export async function resolvePartnerDrop(current: () => AppController, drop: Par
   signal.throwIfAborted();
   const controller = current();
   checkPartnerDrop(controller, drop);
+  if (drop.kind === "group") {
+    const group = drop.id.startsWith("network:")
+      ? (await controller.partnerNetwork?.listPartnerNetwork({}, { signal }))?.rooms.find(room =>
+        networkGroupRoute(room) === drop.id && room.revision === drop.revision && !room.removedFromList
+        && room.availability === "available" && (room.state === "active" || room.state === "archived")
+        && room.members.some(member => member.id === room.selfId && member.state === "joined"))
+      : (await controller.partnerGroupApi(drop.owner).list(signal)).groups.find(row =>
+        row.id === drop.id && row.revision?.value === drop.revision);
+    signal.throwIfAborted();
+    checkPartnerDrop(current(), drop);
+    if (!group) throw new Error("The selected group changed.");
+    return { kind: "group", source: drop.source, id: drop.id } satisfies SplitConversation;
+  }
   const [partner, links] = await Promise.all([controller.getPartner(drop.id, signal), controller.listPartnerSessions(drop.id, signal)]);
   signal.throwIfAborted();
   const snapshot = checkPartnerDrop(current(), drop);
@@ -109,7 +138,7 @@ export function usePartnerSplitDrop(controller: AppController, taskScope: string
     document.addEventListener("visibilitychange", retire);
     return () => { document.removeEventListener("visibilitychange", retire); retire(); };
   }, [taskScope, layout]);
-  return (drop: PartnerDrop, open: (sessionId: string) => void, failed: () => void) => {
+  return (drop: PartnerDrop, open: (target: string | SplitConversation) => void, failed: () => void) => {
     if (!taskScope) return;
     pending.current?.abort();
     const request = pending.current = new AbortController();

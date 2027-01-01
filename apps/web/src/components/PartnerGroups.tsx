@@ -103,12 +103,12 @@ export function PartnerGroupsNavigation({ controller, onClose, children }: {
     const id = "group:" + group.id;
     const updated = group.updatedAt;
     return {
-      key: id, name: group.name, count: group.unreadCount, active: group.id === active,
+      key: id, route: online ? group.id : undefined, name: group.name, count: group.unreadCount, active: group.id === active,
       hiddenHere: visibility.hidden(id, group.name, "local", online),
       activityAt: updated ? Number(updated.seconds) * 1000 + Math.floor(updated.nanos / 1e6) : 0,
       pinnedAt: pins.get(id), confirmedPin: online && pins.has(id),
       node: <PartnerAvatarProvider controller={controller} ownerKey={key}>
-        <GroupConversationRow profile={dragProfile} scope={key + ":" + group.revision?.value} id={id} route={group.id}
+        <GroupConversationRow controller={controller} revision={group.revision?.value} profile={dragProfile} scope={key + ":" + group.revision?.value} id={id} route={group.id}
           name={group.name} pinnedAt={pins.get(id)} locale={controller.state.effectiveLocale} partnerPin={partnerPin}
           icons={icons} active={active === group.id} hide={visibility.hide}
           settings={{ label: m.settings, open: () => { controller.navigate({ kind: "partners", groupId: group.id, groupSettings: true }); onClose(); } }}
@@ -146,7 +146,7 @@ export function PartnerGroupsSection({ controller, partners, t }: { controller: 
     {state.status === "loading" && <Spinner />}
     <LocalHiddenGroups groups={hidden} t={t} />
     <div className="partner-group-directory">{orderedGroups(visible, pins, group => "group:" + group.id).map(group =>
-      <GroupConversationRow key={group.id} profile={dragProfile} scope={key + ":" + group.revision?.value}
+      <GroupConversationRow controller={controller} revision={group.revision?.value} key={group.id} profile={dragProfile} scope={key + ":" + group.revision?.value}
         id={"group:" + group.id} route={group.id} name={group.name} pinnedAt={pins.get("group:" + group.id)}
         locale={controller.state.effectiveLocale} partnerPin={partnerPin} hide={visibility.hide}
         settings={{ label: m.settings, open: () => controller.navigate({ kind: "partners", groupId: group.id, groupSettings: true }) }}
@@ -185,7 +185,7 @@ function GroupCreate({ view, controller, partners, m, onClose, onCreated, ownerD
   </Modal>;
 }
 
-export function PartnerGroupPage({ controller, groupId, t, onOpenNavigation }: { controller: AppController; groupId: string; t: Translator; onOpenNavigation(): void }): JSX.Element {
+export function PartnerGroupPage({ controller, groupId, t, onOpenNavigation, onPaneTitle }: { onPaneTitle?(name: string): void; controller: AppController; groupId: string; t: Translator; onOpenNavigation(): void }): JSX.Element {
   const { root, view, state, key, scope, m } = useGroups(controller, groupId), [partners, setPartners] = useState<readonly PartnerProfileView[]>([]);
   const [settings, setSettings] = useGroupSettings(controller, groupId);
   const group = state.detail?.detail?.group, detail = state.detail?.detail, timeline = useRef<HTMLDivElement>(null), content = useRef<HTMLDivElement>(null), last = useRef<HTMLDivElement>(null);
@@ -226,7 +226,8 @@ export function PartnerGroupPage({ controller, groupId, t, onOpenNavigation }: {
     observer.observe(element);
     return () => { active = false; unsubscribe(); observer.disconnect(); };
   }, [view, groupId, state.status, tail?.id, tail?.sequence]);
-  const separateWindow = controller.state.partnerWindowOwner !== undefined;
+  useEffect(() => { if (group?.name) onPaneTitle?.(group.name); }, [group?.name, onPaneTitle]);
+  const separateWindow = !!onPaneTitle || controller.state.partnerWindowOwner !== undefined;
   if (!view) return <main className="partner-group-page" ref={root}>{!separateWindow && <Button onClick={() => controller.navigate({ kind: "partners" })}>{m.back}</Button>}<p>{m.unavailable}</p></main>;
   return <PartnerAvatarProvider controller={controller} ownerKey={key}><main className="partner-group-page" ref={root}
     onDragOver={event => { if (dropFiles.current && event.dataTransfer.types.includes("Files")) event.preventDefault(); }}

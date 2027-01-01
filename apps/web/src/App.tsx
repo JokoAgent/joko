@@ -68,6 +68,7 @@ import { useOfflineTaskInbox, usePairedTaskInbox } from "./offline-task-inbox.js
 import type { RemoteInboxChoice } from "./task-inbox-sources.js";
 import type { PortableSessionImportOwner } from "./portable-session-import-connection.js";
 import { PortableSessionDropTarget } from "./components/PortableSessionDropTarget.js";
+import { SplitGroupTitles } from "./components/SidebarPartnerView.js";
 import { SessionSplitView } from "./components/SessionSplitView.js";
 import { WorkspaceFilesRoute } from "./components/WorkspaceFilesRoute.js";
 import type { WorkspaceFileReconnectDraft } from "./components/workspace-file-editor.js";
@@ -154,11 +155,16 @@ import {
   removeSessionSplit,
   replaceSessionSplit,
   sessionSplitPanes,
+  sessionSplitSessionIds,
+  splitPaneId,
+  conversationPane,
+  type SplitConversation,
   writeSessionSplitLayout,
   type SessionSplitLayout,
   type SessionSplitSide
 } from "./session-split-layout.js";
 import { desktopSessionTaskLink, isSessionApplicationWindow, openSessionWindowFallback, sessionTaskLink, type SessionWindowMessageAnchor } from "./session-window-navigation.js";
+import { partnerSourceKey } from "./partner-sources.js";
 import { usePartnerSplitDrop } from "./partner-split-drag.js";
 import { partnerApplicationWindowIdentity, partnerWindowMatchesProfile } from "./partner-window-navigation.js";
 import {
@@ -531,6 +537,10 @@ function ApplicationWorkspace({ controller, initialInspectorSubagentFocusRequest
   const [pendingRunningMoves, setPendingRunningMoves] = useState<ReadonlyMap<string, PendingRunningTaskMove>>(() => new Map());
   const runningMoveRequestSeqRef = useRef(0);
   const [sessionSplitLayout, setSessionSplitLayout] = useState<SessionSplitLayout>({});
+  const [conversationNames, setConversationNames] = useState<ReadonlyMap<string, string>>(new Map());
+  const setConversationTitle = useCallback((key: string, name: string) => {
+    setConversationNames(names => names.get(key) === name ? names : new Map(names).set(key, name));
+  }, []);
   const [focusedSplitSessionId, setFocusedSplitSessionId] = useState<string>();
   const [splitMessageForks, setSplitMessageForks] = useState<readonly SplitMessageFork[]>([]);
   const [portableExportSession, setPortableExportSession] = useState<SessionView>();
@@ -1416,10 +1426,13 @@ function ApplicationWorkspace({ controller, initialInspectorSubagentFocusRequest
     splitOwnerRef.current = splitOwnerId;
     const layout = readSessionSplitLayout(splitOwnerId, !auxiliaryApplicationWindow);
     setSessionSplitLayout(layout);
-    setFocusedSplitSessionId(activeSession?.id ?? sessionSplitPanes(layout.root)[0]?.sessionId);
+    setConversationNames(new Map());
+    setFocusedSplitSessionId(activeSession?.id ?? sessionSplitSessionIds(layout)[0]);
   }, [activeSession?.id, auxiliaryApplicationWindow, splitOwnerId]);
   const commitSessionSplitLayout = useCallback((layout: SessionSplitLayout): void => {
     setSessionSplitLayout(layout);
+    const retained = new Set(sessionSplitPanes(layout.root).filter(pane => pane.conversation).map(pane => pane.key));
+    setConversationNames(names => names.size ? new Map([...names].filter(([key]) => retained.has(key))) : names);
     if (splitOwnerId !== undefined) writeSessionSplitLayout(splitOwnerId, layout, !auxiliaryApplicationWindow);
   }, [auxiliaryApplicationWindow, splitOwnerId]);
   useEffect(() => {
@@ -1453,14 +1466,21 @@ function ApplicationWorkspace({ controller, initialInspectorSubagentFocusRequest
       || state.machineRouteHandoffPending || controller.isMachineRouteHandoffPending?.()) return;
     const activeIds = new Set(state.snapshot.sessions.filter((session) => !session.archived).map((session) => session.id));
     const knownIds = new Set(state.snapshot.sessions.map((session) => session.id));
-    const next = reconcileSessionSplit(sessionSplitLayout, activeIds);
+    let next = reconcileSessionSplit(sessionSplitLayout, activeIds);
+    const localSource = state.activeProfile && partnerSourceKey(state.activeProfile);
+    for (const pane of sessionSplitPanes(next.root)) {
+      if (pane.conversation && (pane.conversation.source !== localSource || knownIds.has(splitPaneId(pane)))) {
+        next = removeSessionSplit(next, splitPaneId(pane));
+      }
+    }
     if (next !== sessionSplitLayout) commitSessionSplitLayout(next);
     const routeSessionId = state.route.kind === "session" ? state.route.sessionId : undefined;
-    const focusedExists = focusedSplitSessionId === undefined || activeIds.has(focusedSplitSessionId);
+    const focusedExists = focusedSplitSessionId === undefined || activeIds.has(focusedSplitSessionId)
+      || sessionSplitPanes(next.root).some(pane => pane.conversation && splitPaneId(pane) === focusedSplitSessionId);
     const routeExists = routeSessionId === undefined || backgroundTaskRoute || knownIds.has(routeSessionId);
     if (focusedExists && routeExists) return;
     const replacement = sessionSplitPanes(sessionSplitLayout.root)
-      .find((pane) => activeIds.has(pane.sessionId))?.sessionId;
+      .find((pane) => pane.sessionId !== undefined && activeIds.has(pane.sessionId))?.sessionId;
     setFocusedSplitSessionId(replacement);
     // Let an active deletion settle its original sidebar order before the
     // ordinary missing-task redirect chooses the first available task.
@@ -1506,14 +1526,14 @@ function ApplicationWorkspace({ controller, initialInspectorSubagentFocusRequest
     if (sessionSplitLayout.root === undefined) return;
     const panes = sessionSplitPanes(sessionSplitLayout.root);
     if (panes.some((pane) => pane.sessionId === activeSession.id)) {
-      if (routeChanged || !panes.some((pane) => pane.sessionId === focusedSplitSessionId)) {
+      if (routeChanged || !panes.some(pane => splitPaneId(pane) === focusedSplitSessionId)) {
         setFocusedSplitSessionId(activeSession.id);
       }
       return;
     }
-    const replaceId = panes.some((pane) => pane.sessionId === focusedSplitSessionId)
+    const replaceId = panes.some(pane => splitPaneId(pane) === focusedSplitSessionId)
       ? focusedSplitSessionId!
-      : panes[0]?.sessionId;
+      : sessionSplitSessionIds(sessionSplitLayout)[0];
     if (replaceId === undefined) return;
     const next = replaceSessionSplit(sessionSplitLayout, replaceId, activeSession.id);
     if (next !== sessionSplitLayout) commitSessionSplitLayout(next);
@@ -2497,13 +2517,10 @@ function ApplicationWorkspace({ controller, initialInspectorSubagentFocusRequest
     const panes = sessionSplitPanes(sessionSplitLayout.root);
     if (panes.length < 2) return false;
     const currentId = focusedSplitSessionId ?? activeSession?.id;
-    const index = currentId === undefined ? -1 : panes.findIndex(pane => pane.sessionId === currentId);
+    const index = currentId === undefined ? -1 : panes.findIndex(pane => splitPaneId(pane) === currentId);
     const next = panes[(index + 1) % panes.length];
-    if (next === undefined || next.sessionId === currentId) return false;
-    setFocusedSplitSessionId(next.sessionId);
-    if (state.route.kind !== "session" || state.route.sessionId !== next.sessionId) {
-      controller.navigate({ kind: "session", sessionId: next.sessionId });
-    }
+    if (!next || splitPaneId(next) === currentId) return false;
+    focusSplitSession(splitPaneId(next));
     return true;
   };
   const openFocusedTaskFileBrowser = (): boolean => {
@@ -3048,7 +3065,7 @@ function ApplicationWorkspace({ controller, initialInspectorSubagentFocusRequest
       {connectionOwner && !state.sessionAccess && state.taskSource?.kind !== "joined" && !state.machineRouteHandoffPending
         && <MergedTaskArchive key={connectionOwner} controller={controller} t={t} runAction={runAction}
           viewed={activeSession && !directedBackgroundTask
-            ? [activeSession.id, ...(state.route.kind === "session" ? sessionSplitPanes(sessionSplitLayout.root).map(pane => pane.sessionId) : [])]
+            ? [activeSession.id, ...(state.route.kind === "session" ? sessionSplitSessionIds(sessionSplitLayout) : [])]
             : []} />}
       {layoutNotice !== undefined && <div className="offline-banner" role="status"><span>{layoutNotice}</span><IconButton label={t("common.dismiss")} onClick={() => setLayoutNotice(undefined)}><X aria-hidden="true" /></IconButton></div>}
       {state.connectionState === "offline" && <div className="offline-banner" role="status"><AlertTriangle aria-hidden="true" /><span>{t("error.offline")}</span><Button tone="ghost" onClick={() => runAction("refresh", controller.refresh)}><RefreshCcw aria-hidden="true" />{t("common.refresh")}</Button></div>}
@@ -3145,15 +3162,17 @@ function ApplicationWorkspace({ controller, initialInspectorSubagentFocusRequest
   );
   const focusSplitSession = (sessionId: string): void => {
     setFocusedSplitSessionId(sessionId);
+    if (sessionSplitPanes(sessionSplitLayout.root).some(pane => pane.conversation && splitPaneId(pane) === sessionId)) return;
     if (state.route.kind !== "session" || state.route.sessionId !== sessionId) {
       controller.navigate({ kind: "session", sessionId });
     }
   };
-  const addSessionToSplit = (sessionId: string, anchorSessionId: string, side: SessionSplitSide): void => {
+  const addSessionToSplit = (target: string | SplitConversation, anchorSessionId: string, side: SessionSplitSide): void => {
     const panes = sessionSplitPanes(sessionSplitLayout.root);
-    if (panes.some((pane) => pane.sessionId === sessionId) || (sessionSplitLayout.root === undefined && activeSession?.id === sessionId)) {
+    const duplicate = typeof target === "string" ? panes.find(pane => pane.sessionId === target) : conversationPane(sessionSplitLayout, target);
+    if (duplicate || (typeof target === "string" && !sessionSplitLayout.root && activeSession?.id === target)) {
       setLayoutNotice(t("split.duplicate"));
-      focusSplitSession(sessionId);
+      if (duplicate) focusSplitSession(splitPaneId(duplicate));
       return;
     }
     const count = sessionSplitLayout.root === undefined ? 1 : panes.length;
@@ -3161,19 +3180,21 @@ function ApplicationWorkspace({ controller, initialInspectorSubagentFocusRequest
       setLayoutNotice(t("split.maximum"));
       return;
     }
-    const next = addSessionSplit(sessionSplitLayout, sessionId, anchorSessionId, side);
+    const next = addSessionSplit(sessionSplitLayout, target, anchorSessionId, side);
     if (next === sessionSplitLayout) return;
     commitSessionSplitLayout(next);
-    focusSplitSession(sessionId);
+    if (typeof target === "string") focusSplitSession(target);
+    else setFocusedSplitSessionId(splitPaneId(conversationPane(next, target)!));
   };
   const closeSessionSplitPane = (sessionId: string): void => {
-    const remaining = sessionSplitPanes(sessionSplitLayout.root).filter((pane) => pane.sessionId !== sessionId);
+    const remaining = sessionSplitPanes(sessionSplitLayout.root).filter(pane => splitPaneId(pane) !== sessionId);
     const next = removeSessionSplit(sessionSplitLayout, sessionId);
     commitSessionSplitLayout(next);
     if (focusedSplitSessionId !== sessionId && activeSession?.id !== sessionId) return;
-    const replacement = remaining[0]?.sessionId;
-    setFocusedSplitSessionId(replacement);
-    if (replacement !== undefined) controller.navigate({ kind: "session", sessionId: replacement });
+    const replacement = remaining.find(pane => pane.sessionId === activeSession?.id) ?? remaining.find(pane => pane.sessionId !== undefined);
+    setFocusedSplitSessionId(replacement?.sessionId);
+    if (replacement?.sessionId) focusSplitSession(replacement.sessionId);
+    else if (remaining[0]?.conversation) controller.navigate({ kind: "partners", groupId: remaining[0].conversation.id });
   };
   const removeSessionsFromNavigation = (
     sessions: readonly SessionView[],
@@ -3187,7 +3208,7 @@ function ApplicationWorkspace({ controller, initialInspectorSubagentFocusRequest
     const viewed = deletion?.viewedId ?? activeSession?.id;
     if (!navigateAfterRemoval || !viewed || !removed.has(viewed)) return;
     const live = controllerRef.current.state.snapshot.sessions;
-    const replacement = sessionSplitPanes(nextLayout.root)[0]?.sessionId ?? fallbackSessionIds.find(sessionId =>
+    const replacement = sessionSplitSessionIds(nextLayout)[0] ?? fallbackSessionIds.find(sessionId =>
       !removed.has(sessionId) && live.some(session => session.id === sessionId && !session.archived));
     const redirect = deletion && sidebarDeletionRedirect(deletion.order, viewed, removed, live);
     controller.navigate(replacement ? { kind: "session", sessionId: replacement } : redirect ?? { kind: "session" });
@@ -3218,7 +3239,7 @@ function ApplicationWorkspace({ controller, initialInspectorSubagentFocusRequest
     const { archived, group } = review;
     if (!checkArchiveSelection(sessions, archived)) return;
     const navigationRevision = controllerRef.current.state.navigationRevision;
-    const originalPaneIds = sessionSplitPanes(sessionSplitLayout.root).map(pane => pane.sessionId);
+    const originalPaneIds = sessionSplitSessionIds(sessionSplitLayout);
     const current = () => {
       const live = controllerRef.current.state;
       return live.ready && live.connectionState === "connected" && live.activeProfile !== undefined
@@ -3679,9 +3700,20 @@ function ApplicationWorkspace({ controller, initialInspectorSubagentFocusRequest
   };
   const renderSessionSplitPane = (sessionId: string): JSX.Element | null => {
     if (activeSession?.id === sessionId) return renderActiveSessionPane(false);
-    const paneKey = splitOwnerId !== undefined && splitOwnerRef.current === splitOwnerId
-      ? sessionSplitPanes(sessionSplitLayout.root).find((pane) => pane.sessionId === sessionId)?.key
-      : undefined;
+    const pane = sessionSplitPanes(sessionSplitLayout.root).find(item => splitPaneId(item) === sessionId);
+    const owned = splitOwnerId !== undefined && splitOwnerRef.current === splitOwnerId;
+    if (pane?.conversation) {
+      const { source, id } = pane.conversation;
+      if (!owned || !connectionOwner || !state.activeProfile || partnerSourceKey(state.activeProfile) !== source) return null;
+      const key = JSON.stringify([connectionOwner, pane.key]);
+      const props = { controller, t,
+        onOpenNavigation: () => setWindowNavigationOpen(true),
+        onPaneTitle: (name: string) => setConversationTitle(pane.key, name) };
+      return id.startsWith("network:")
+        ? <PartnerNetworkPage key={key} {...props} route={id} />
+        : <PartnerGroupPage key={key} {...props} groupId={id} />;
+    }
+    const paneKey = owned ? pane?.key : undefined;
     const session = state.snapshot.sessions.find(candidate => candidate.id === sessionId);
     return <SplitSessionPaneHost
       key={workerPaneOwner(connectionOwner, session) ?? sessionId}
@@ -3793,7 +3825,13 @@ function ApplicationWorkspace({ controller, initialInspectorSubagentFocusRequest
         partnerController={commandOwner === undefined ? undefined : controller}
         appShortcutOverrides={shortcutOverrides}
         groupNavigation={partners => <><PartnerGroupsNavigation controller={controller} t={t} onClose={closeNavigation}>
-          <PartnerNetworkNavigation controller={controller} onClose={closeNavigation}>{partners}</PartnerNetworkNavigation>
+          <PartnerNetworkNavigation controller={controller} onClose={closeNavigation}>
+            {connectionOwner && sessionSplitLayout.root && <SplitGroupTitles onTitle={setConversationTitle}
+              groups={sessionSplitPanes(sessionSplitLayout.root).flatMap(pane => pane.conversation && state.activeProfile
+                && pane.conversation.source === partnerSourceKey(state.activeProfile)
+                ? [{ key: pane.key, route: pane.conversation.id, title: conversationNames.get(pane.key) }] : [])} />}
+            {partners}
+          </PartnerNetworkNavigation>
         </PartnerGroupsNavigation><TaskSharingNavigation controller={controller} t={t} onClose={closeNavigation} /></>}
         snapshot={sidebarReadSnapshot}
         pairedDraftSessionIds={state.pairedDraftSessionIds}
@@ -4102,6 +4140,7 @@ function ApplicationWorkspace({ controller, initialInspectorSubagentFocusRequest
             focusedSessionId={focusedSplitSessionId ?? activeSession.id}
             sessions={directedBackgroundTask ? [activeSession] : state.snapshot.sessions}
             t={t}
+            conversationNames={conversationNames}
             renderPane={renderSessionSplitPane}
             onLayoutChange={commitSessionSplitLayout}
             onFocus={focusSplitSession}

@@ -12,6 +12,7 @@ import type { SessionView } from "../model.js";
 import {
   resizeSessionSplit,
   sessionSplitPanes,
+  splitPaneId,
   setRootSessionSplitAxis,
   type SessionSplitBranch,
   type SessionSplitLayout,
@@ -34,6 +35,7 @@ export interface SessionSplitViewProps {
   readonly currentSessionId: string;
   readonly focusedSessionId: string;
   readonly sessions: readonly SessionView[];
+  readonly conversationNames?: ReadonlyMap<string, string>;
   readonly t: Translator;
   readonly renderPane: (sessionId: string) => ReactNode;
   readonly onLayoutChange: (layout: SessionSplitLayout) => void;
@@ -49,7 +51,14 @@ export function SessionSplitView(props: SessionSplitViewProps): JSX.Element {
   const surfaceRef = useRef<HTMLDivElement>(null);
   const [compact, setCompact] = useState<boolean>();
   const panes = useMemo(() => sessionSplitPanes(props.layout.root), [props.layout.root]);
-  const sessionNames = useMemo(() => new Map(props.sessions.map((session) => [session.id, session.name])), [props.sessions]);
+  const taskNames = useMemo(() => new Map(props.sessions.map((session) => [session.id, session.name])), [props.sessions]);
+  const sessionNames = useMemo(() => {
+    const names = new Map(taskNames);
+    for (const pane of panes) {
+      if (pane.conversation) names.set(splitPaneId(pane), props.conversationNames?.get(pane.key) ?? props.t("contacts.groups"));
+    }
+    return names;
+  }, [panes, taskNames, props.conversationNames, props.t]);
 
   useLayoutEffect(() => {
     const surface = surfaceRef.current;
@@ -68,12 +77,13 @@ export function SessionSplitView(props: SessionSplitViewProps): JSX.Element {
     return () => observer.disconnect();
   }, [props.layout.root]);
 
-  const compactSessionId = panes.some((pane) => pane.sessionId === props.focusedSessionId)
+  const compactSessionId = panes.some((pane) => splitPaneId(pane) === props.focusedSessionId)
     ? props.focusedSessionId
-    : panes[0]?.sessionId ?? props.currentSessionId;
+    : panes[0] ? splitPaneId(panes[0]) : props.currentSessionId;
   const visibleSessionIds = useMemo(() => (props.layout.root === undefined ? [props.currentSessionId]
-    : compact === undefined ? [] : compact ? [compactSessionId] : panes.map(pane => pane.sessionId))
-    .filter(sessionId => sessionNames.has(sessionId)), [compact, compactSessionId, panes, props.currentSessionId, props.layout.root, sessionNames]);
+    : compact === undefined ? [] : compact ? [compactSessionId] : panes.map(splitPaneId))
+    .filter(id => taskNames.has(id) && !panes.some(pane => pane.conversation && splitPaneId(pane) === id)),
+  [compact, compactSessionId, panes, props.currentSessionId, props.layout.root, taskNames]);
   const onVisibleSessionIdsChange = props.onVisibleSessionIdsChange;
   useLayoutEffect(() => { onVisibleSessionIdsChange?.(visibleSessionIds); }, [onVisibleSessionIdsChange, visibleSessionIds]);
   useLayoutEffect(() => () => onVisibleSessionIdsChange?.(undefined), [onVisibleSessionIdsChange]);
@@ -96,12 +106,12 @@ export function SessionSplitView(props: SessionSplitViewProps): JSX.Element {
               key={pane.key}
               type="button"
               role="tab"
-              aria-selected={pane.sessionId === compactSessionId}
-              tabIndex={pane.sessionId === compactSessionId ? 0 : -1}
-              className={cx(pane.sessionId === compactSessionId && "is-active")}
-              onClick={() => props.onFocus(pane.sessionId)}
+              aria-selected={splitPaneId(pane) === compactSessionId}
+              tabIndex={splitPaneId(pane) === compactSessionId ? 0 : -1}
+              className={cx(splitPaneId(pane) === compactSessionId && "is-active")}
+              onClick={() => props.onFocus(splitPaneId(pane))}
               onKeyDown={(event) => moveTablistSelection(event, "horizontal")}
-            >{sessionNames.get(pane.sessionId) ?? props.t("session.unnamed")}</button>)}
+            >{sessionNames.get(splitPaneId(pane)) ?? props.t("session.unnamed")}</button>)}
           </div>
           <SessionSplitLeaf
             sessionId={compactSessionId}
@@ -140,16 +150,16 @@ function SessionSplitTree(props: SessionSplitViewProps & {
 }): JSX.Element {
   if (props.node.kind === "pane") {
     return <SessionSplitLeaf
-      sessionId={props.node.sessionId}
-      name={props.sessionNames.get(props.node.sessionId) ?? props.t("session.unnamed")}
-      active={props.node.sessionId === props.focusedSessionId}
+      sessionId={splitPaneId(props.node)}
+      name={props.sessionNames.get(splitPaneId(props.node)) ?? props.t("session.unnamed")}
+      active={splitPaneId(props.node) === props.focusedSessionId}
       only={false}
       t={props.t}
       onFocus={props.onFocus}
       onPreviewFocus={props.onPreviewFocus}
       onClose={props.onClose}
       onDropSession={props.onDropSession} onDropPartner={props.onDropPartner}
-    >{props.renderPane(props.node.sessionId)}</SessionSplitLeaf>;
+    >{props.renderPane(splitPaneId(props.node))}</SessionSplitLeaf>;
   }
   return <SessionSplitBranchView
     branch={props.node}

@@ -1521,6 +1521,64 @@ describe("mounted Partner collaboration product chain", () => {
     expect(fixture.providerRequests).toHaveLength(0);
   });
 
+  mountedIt("keeps local and network groups in their own split panes across reload and sends only to the selected room", { timeout: 90_000 }, async () => {
+    fixture = await RealPiSystemFixture.start({ webDirectory: requiredEnvironment("JOKO_MOUNTED_WEB_DIR"), enableInternalServer: true });
+    const owner = await fixture.pair("Group split owner");
+    const first = await createPartner(fixture, owner, "Iris", "mint-crane");
+    const second = await createPartner(fixture, owner, "Linden", "nightfall");
+    const { partnerGroup, partnerNetwork } = owner.clients;
+    const { revision } = await partnerGroup.listPartnerGroups({});
+    const group = required((await partnerGroup.createPartnerGroup({ name: "Local workshop", requestId: crypto.randomUUID(),
+      expectedDirectoryRevision: revision, memberIds: [first.partnerId, second.partnerId] })).group, "local group");
+    const room = required((await partnerNetwork.createPartnerNetwork({ operationId: crypto.randomUUID(),
+      name: "Project desk", displayName: "Original owner" })).room, "network room");
+    browser = await chromium.launch({ executablePath: requiredEnvironment("JOKO_BROWSER_EXECUTABLE"), headless: true });
+    const page = await browser.newPage({ locale: "en-US", viewport: { width: 1680, height: 980 } });
+    await pairPartnerBrowser(page, fixture, "Group split browser");
+    await page.locator(`.sidebar-partners [data-sidebar-partner-id="${first.partnerId}"] .partner-group-directory-row`).click();
+    const task = page.locator(`[data-session-split-pane="${first.canonicalSessionId}"]`);
+    await task.locator(".timeline").waitFor();
+    const original = page.url();
+    const split = (name: string) => page.locator("[data-session-split-pane]").filter({ has: page.getByRole("heading", { name, exact: true }) });
+    await page.locator(".sidebar-partners .partner-group-directory-row").filter({ hasText: group.name }).dragTo(task);
+    await split(group.name).waitFor({ timeout: 15_000 });
+    await page.locator("#conversation-search-input").fill(room.name);
+    await page.getByRole("option", { name: /Project desk/ }).dragTo(split(group.name));
+    await split(room.name).waitFor({ timeout: 15_000 });
+    expect(page.url()).toBe(original);
+    await page.reload({ waitUntil: "domcontentloaded" });
+    const tabs = page.locator(".session-split-compact__tabs");
+    await tabs.getByRole("tab", { name: group.name, exact: true }).click();
+    await split(group.name).waitFor();
+    await tabs.getByRole("tab", { name: room.name, exact: true }).click();
+    await split(room.name).waitFor();
+    expect(page.url()).toBe(original);
+    await page.setViewportSize({ width: 2240, height: 980 });
+    await tabs.waitFor({ state: "detached" });
+    await task.locator(".timeline").waitFor();
+    await split(group.name).waitFor();
+    await split(room.name).locator(".partner-network-main textarea:enabled").fill("Arrived at the project desk");
+    const [reply] = await Promise.all([
+      page.waitForResponse(response => response.url().endsWith("/SendPartnerNetwork") && response.request().method() === "POST"),
+      split(room.name).getByRole("button", { name: "Send", exact: true }).click()
+    ]);
+    const posted = fromBinary(SendPartnerNetworkRequestSchema, reply.request().postDataBuffer()!);
+    expect(posted).toMatchObject({ roomId: room.id, text: "Arrived at the project desk" });
+    const receipt = required(fromBinary(SendPartnerNetworkResponseSchema, await reply.body()).message, "group receipt");
+    await split(room.name).getByText(posted.text, { exact: true }).waitFor();
+    await split(room.name).getByRole("button", { name: "Sent", exact: true }).waitFor();
+    const messages = (await partnerNetwork.getPartnerNetwork({ roomId: room.id })).snapshot!.messages;
+    expect(messages.filter(item => item.text === posted.text)).toMatchObject([{ id: receipt.id }]);
+    expect((await partnerGroup.getPartnerGroup({ groupId: group.id })).detail!.messages).toHaveLength(0);
+    expect(page.url()).toBe(original);
+    await split(room.name).locator(".session-split-pane__header .icon-button").click();
+    await split(room.name).waitFor({ state: "detached" });
+    await split(group.name).locator(".session-split-pane__header .icon-button").click();
+    await task.locator(".timeline").waitFor();
+    expect(await page.locator("[data-session-split-pane]").count()).toBe(1);
+    expect(fixture.providerRequests).toHaveLength(0);
+  });
+
   mountedIt("opens an archived partner from the sidebar and restores the original conversation after cancelling deletion", { timeout: 90_000 }, async () => {
     fixture = await RealPiSystemFixture.start({ webDirectory: requiredEnvironment("JOKO_MOUNTED_WEB_DIR"), enableInternalServer: true });
     const owner = await fixture.pair("Archive owner");

@@ -36,7 +36,7 @@ function setup() {
     previewPartnerNetwork: vi.fn(async () => create(wire.PreviewPartnerNetworkResponseSchema, {
       room: { ...room, selfId: "" }, link: { id: "link", roomId: "room", state: "active" } })),
     joinPartnerNetwork: vi.fn(async (_request: Partial<wire.JoinPartnerNetworkRequest>) => create(wire.JoinPartnerNetworkResponseSchema, { room: { ...room, joinId: "joined" } })) };
-  const controller = { partnerNetwork: api as unknown as PartnerNetworkApi, state: { route: { kind: "session" }, effectiveLocale: "en", activeProfile: { id: crypto.randomUUID(), deviceId: "browser", serverId: "authority" }, connectionGeneration: 1 },
+  const controller = { partnerNetwork: api as unknown as PartnerNetworkApi, state: { route: { kind: "session" }, effectiveLocale: "en", activeProfile: { id: crypto.randomUUID(), deviceId: "browser", serverId: "authority", origin: "https://authority.test" }, connectionGeneration: 1, snapshot: { generation: 1n } },
     listPartners: vi.fn(async () => ({ partners: [] })), navigate: vi.fn() } as unknown as AppController;
   return { api, controller, rows };
 }

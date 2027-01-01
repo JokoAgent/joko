@@ -2,7 +2,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { EndpointTrustError } from "@joko/connection-transport/trust";
 import type { AppController } from "./controller.js";
-import { acceptsPartnerDrop, localPartnerDrop, resolvePartnerDrop, takePartnerDrop, withPartnerSplitDrag } from "./partner-split-drag.js";
+import { acceptsPartnerDrop, groupDrop, localPartnerDrop, resolvePartnerDrop, takePartnerDrop, withPartnerSplitDrag } from "./partner-split-drag.js";
 import type { GatewayCallbacks, OrchestratorGateway } from "./gateway.js";
 import { emptySnapshot, type AppSnapshot, type ConnectionProfile, type PartnerProfileView, type PartnerSessionView } from "./model.js";
 import { PartnerSourceDirectory, parsePartnerSourceCache, partnerSourceKey, partnerSourceRows, validatePartnerSourceSession } from "./partner-sources.js";
@@ -280,6 +280,30 @@ describe("dragging a Partner into a split", () => {
       row.dispatchEvent(new Event("dragend"));
       expect(takePartnerDrop(document, dataTransfer)).toBeUndefined();
     } finally { row.remove(); }
+  });
+
+  it("checks the live group revision and connection before projecting either group type", async () => {
+    const { state, controller } = await selectedPartner();
+    const signal = new AbortController().signal;
+    const room = { id: "room-1", joinId: "join-1", selfId: "self", revision: 3n,
+      members: [{ id: "self", state: "joined" }], state: "active", availability: "available", removedFromList: false };
+    const view = { ...controller, partnerGroupApi: () => ({ list: async () => ({ groups: [{ id: "same", revision: { value: 3n } }] }) }),
+      partnerNetwork: { listPartnerNetwork: async () => ({ rooms: [room] }) } } as unknown as AppController;
+    for (const id of ["same", "network:join-1:room-1"]) {
+      const latest = groupDrop(view, id, 3n)!;
+      await expect(resolvePartnerDrop(() => view, latest, signal)).resolves.toEqual({ kind: "group", source: partnerSourceKey(first), id });
+      await expect(resolvePartnerDrop(() => view, { ...latest, revision: 2n }, signal)).rejects.toThrow();
+      const pending = resolvePartnerDrop(() => view, latest, signal);
+      state.connectionGeneration++;
+      await expect(pending).rejects.toThrow();
+    }
+    const joined = groupDrop(view, "network:join-1:room-1", 3n)!;
+    for (const change of [{ availability: "denied" }, { removedFromList: true }, { selfId: "different" }, { joinId: "join-2" }]) {
+      const previous = { ...room };
+      Object.assign(room, change);
+      await expect(resolvePartnerDrop(() => view, joined, signal)).rejects.toThrow();
+      Object.assign(room, previous);
+    }
   });
 
   it.each(["device", "epoch", "connection", "partner", "home", "abort"])("discards a late reply after a change to %s", async change => {

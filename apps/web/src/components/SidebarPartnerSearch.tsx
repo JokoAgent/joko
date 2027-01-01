@@ -7,7 +7,7 @@ import type { AppController } from "../controller.js";
 import type { MachineSelection } from "../machine-federation.js";
 import type { ConnectionProfile } from "../model.js";
 import { partnerSourceKey, type PartnerSourceRow, type PartnerSourceView } from "../partner-sources.js";
-import { localPartnerDrop, withPartnerSplitDrag } from "../partner-split-drag.js";
+import { groupDrop, localPartnerDrop, withPartnerSplitDrag } from "../partner-split-drag.js";
 import { partnerConversationButton } from "../partner-window-navigation.js";
 import { PartnerAvatar, PartnerAvatarProvider } from "./PartnerAvatar.js";
 import { usePartnerNetworkDirectory } from "./PartnerNetwork.js";
@@ -26,6 +26,7 @@ export interface PartnerSearchOption {
   readonly detail: string;
   readonly row?: PartnerSourceRow;
   readonly archived?: boolean;
+  readonly revision?: bigint;
 }
 
 export function projectPartnerSearch(query: string, owner: string, active: ConnectionProfile, profiles: readonly ConnectionProfile[],
@@ -54,16 +55,16 @@ export function projectPartnerSearch(query: string, owner: string, active: Conne
     || (a.source === local && b.source === local ? Number(!!b.row?.pinnedAt) - Number(!!a.row?.pinnedAt)
       || b.row!.activityAt - a.row!.activityAt || a.id.localeCompare(b.id) : 0));
   if (!allowed(active.id)) return options;
-  const group = (id: string, name: string, members: readonly string[], archived = false) => {
+  const group = (id: string, name: string, members: readonly string[], revision: bigint | undefined, archived = false) => {
     if (!matches(name) && !members.some(matches)) return;
     options.push({ kind: "partnerConversation", key: JSON.stringify([owner, local, "group", id]), owner, source: local,
-      profile: active, id, name, detail: members.join(" · "), archived });
+      profile: active, id, name, detail: members.join(" · "), revision, archived });
   };
-  for (const item of groups) group(item.id, item.name, item.members.map(member => member.name));
+  for (const item of groups) group(item.id, item.name, item.members.map(member => member.name), item.revision?.value);
   for (const room of rooms) {
     if (room.removedFromList || room.availability !== "available" || room.state !== "active" && room.state !== "archived") continue;
     group(networkGroupRoute(room), room.name, room.members.filter(member => member.state === "joined")
-      .map(member => partnerNetworkActorName(member, room)), room.state === "archived");
+      .map(member => partnerNetworkActorName(member, room)), room.revision, room.state === "archived");
   }
   return options;
 }
@@ -133,7 +134,7 @@ export function PartnerSearchResult({ option, controller, t, id, selected, activ
   const { row, name, detail, archived } = option;
   const windowProfile = !row || row.initializationState === "ready" ? option.profile : undefined;
   const activation = partnerConversationButton(windowProfile, row ? "private" : "group", option.id, name, t("session.openNewWindow"), activate);
-  const props = withPartnerSplitDrag(activation.props, row && localPartnerDrop(controller, option.source, row));
+  const props = withPartnerSplitDrag(activation.props, row ? localPartnerDrop(controller, option.source, row) : groupDrop(controller, option.id, option.revision));
   return <div className="conversation-search-result">
     <button {...props} type="button" id={id} role="option" aria-selected={selected}
       className={cx("conversation-search-result__session", selected && "is-keyboard-active")}

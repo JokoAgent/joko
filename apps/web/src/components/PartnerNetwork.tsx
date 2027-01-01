@@ -134,12 +134,13 @@ export function PartnerNetworkNavigation({ controller, onClose, children }: {
   const rows = api && !denied ? (rooms ?? []).filter(room => !room.removedFromList && room.state === "active").map(room => {
     const id = networkPinId(room), indicator = wire.partnerNetworkIndicator(room);
     return {
-      key: "network:" + id, name: room.name, count: indicator?.kind === "ordinary" ? indicator.count : 0n,
+      key: "network:" + id, route: profile && error === undefined && room.availability === "available" ? partnerNetworkRoute(room) : undefined,
+      name: room.name, count: indicator?.kind === "ordinary" ? indicator.count : 0n,
       hiddenHere: room.availability !== "denied" ? visibility.hidden(id, room.name, "network", !!profile && error === undefined) : undefined,
       activityAt: Number(room.updatedAtMs), pinnedAt: pins.get(id), active: partnerNetworkRoute(room) === active,
       confirmedPin: error === undefined && room.availability !== "denied" && pins.has(id),
       mentioned: indicator?.kind === "mention" ? m.mentionedYou : undefined,
-      node: <GroupConversationRow profile={error === undefined && room.availability !== "denied" ? profile : undefined}
+      node: <GroupConversationRow controller={controller} revision={room.revision} profile={error === undefined && room.availability !== "denied" ? profile : undefined}
         scope={controller.state.connectionGeneration + ":" + room.revision} id={id} route={partnerNetworkRoute(room)}
         name={room.name} pinnedAt={pins.get(id)} locale={controller.state.effectiveLocale} partnerPin={partnerPin}
         icons={icons} active={active === partnerNetworkRoute(room)} hide={visibility.hide}
@@ -194,7 +195,7 @@ export function PartnerNetworkSection({ controller, partners }: { controller: Ap
       room={room} api={api} m={m} refresh={directory.refresh} />)}
     {rooms?.length === 0 && !directory.rooms?.some(wire.partnerNetworkApplication) && <p>{m.empty}</p>}
     <div className="partner-group-directory">{rooms?.map(room =>
-      <GroupConversationRow key={networkPinId(room)} profile={room.availability !== "denied" ? profile : undefined}
+      <GroupConversationRow controller={controller} revision={room.revision} key={networkPinId(room)} profile={room.availability !== "denied" ? profile : undefined}
         scope={controller.state.connectionGeneration + ":" + room.revision} id={networkPinId(room)} route={partnerNetworkRoute(room)}
         name={room.name} pinnedAt={pins.get(networkPinId(room))} locale={controller.state.effectiveLocale} partnerPin={partnerPin}
         canPin={room.state === "active" || pins.has(networkPinId(room))}
@@ -371,12 +372,12 @@ function NetworkEntry({ api, m, kind, partners, owner, onClose, onJoined }: { ap
     {error && <p role="alert">{error}</p>}<Button type="submit" tone="primary" disabled={busy || kind === "create" && (!name.trim() || !displayName.trim()) || kind === "join" && (!invitation.trim() || (!!preview || !!retryJoin) && !displayName.trim())}>{busy ? <Spinner /> : kind === "create" ? m.create : retryJoin ? m.retryJoin : approval ? m.requestJoin : preview ? m.accept : m.preview}</Button>
   </form></Modal>;
 }
-export function PartnerNetworkPage({ controller, route, t, onOpenNavigation }: { controller: AppController; route: string; t: Translator; onOpenNavigation(): void }): JSX.Element {
+export function PartnerNetworkPage({ controller, route, t, onOpenNavigation, onPaneTitle }: { onPaneTitle?(name: string): void; controller: AppController; route: string; t: Translator; onOpenNavigation(): void }): JSX.Element {
   const api = controller.partnerNetwork, m = wire.partnerNetworkMessages(controller.state.effectiveLocale), target = routeKey(route);
   if (!api) return <div className="partner-group-empty">{m.unavailable}</div>;
-  return <NetworkWorkspace key={`${route}:${controller.state.activeProfile?.id}:${controller.state.connectionGeneration}`} api={api} target={target} controller={controller} m={m} t={t} onOpenNavigation={onOpenNavigation} />;
+  return <NetworkWorkspace key={`${route}:${controller.state.activeProfile?.id}:${controller.state.connectionGeneration}`} api={api} target={target} controller={controller} onPaneTitle={onPaneTitle} m={m} t={t} onOpenNavigation={onOpenNavigation} />;
 }
-interface NetworkConversationProps { api: PartnerNetworkApi; target: { roomId: string; joinId: string }; controller: AppController; m: Copy; t: Translator; onOpenNavigation(): void; }
+interface NetworkConversationProps { onPaneTitle?(name: string): void; api: PartnerNetworkApi; target: { roomId: string; joinId: string }; controller: AppController; m: Copy; t: Translator; onOpenNavigation(): void; }
 function NetworkWorkspace(props: NetworkConversationProps): JSX.Element {
   const [accessDenied, setAccessDenied] = useState(false);
   const state = props.controller.state;
@@ -403,7 +404,7 @@ function NetworkWorkspace(props: NetworkConversationProps): JSX.Element {
   const denyAccess = () => setAccessDenied(true);
   if (accessDenied) return <section className="partner-group-page partner-network-page">
     <header className="partner-group-header">
-      {props.controller.state.partnerWindowOwner === undefined && <IconButton label={props.m.back} onClick={props.onOpenNavigation}><ArrowLeft /></IconButton>}
+      {!props.onPaneTitle && props.controller.state.partnerWindowOwner === undefined && <IconButton label={props.m.back} onClick={props.onOpenNavigation}><ArrowLeft /></IconButton>}
       <h1>{props.m.title}</h1>
     </header>
     <p className="partner-group-error" role="alert">{props.m.denied}<Button onClick={() => setAccessDenied(false)}>{props.m.refresh}</Button></p>
@@ -424,7 +425,7 @@ function hasTimelineViewport(element: HTMLElement | null): element is HTMLElemen
 }
 
 interface Pending extends wire.PartnerNetworkOutboxEntry { readonly status: "queued" | "sending" | "failed" }
-function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, thread, openThread, focusId, focusMention, setThread, denyAccess }: NetworkConversationProps & {
+function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, onPaneTitle, thread, openThread, focusId, focusMention, setThread, denyAccess }: NetworkConversationProps & {
   denyAccess(): void;
   thread: string; openThread: string; focusId?: string;
   focusMention?: wire.NetworkMessagePosition;
@@ -461,6 +462,7 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
   const lifetime = useRef(new AbortController()), list = useRef<HTMLDivElement>(null), requestTail = useRef(Promise.resolve()), attempt = useRef<wire.SendPartnerNetworkRequest | undefined>(undefined);
   const pendingActions = useRef(new Set<string>());
   const deletedThread = !!thread && messages.some(row => row.id === thread && row.deleted);
+  useEffect(() => { if (snapshot?.room?.name) onPaneTitle?.(snapshot.room.name); }, [snapshot?.room?.name, onPaneTitle]);
   const room = snapshot?.room, self = room?.members.find(member => member.id === room.selfId), allowed = room?.state === "active" && self?.state === "joined" && !deletedThread;
   const pollingStopped = room?.state === "dissolved" || room?.state === "archived";
   const [failedNotification, setFailedNotification] = useState<string>();
@@ -1012,7 +1014,7 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
   const speaking = snapshot?.plans.find(plan => plan.kind === "talk" && plan.status === "running")?.steps.find(step => step.status === "running");
   const speakingName = room?.members.find(actor => actor.id === speaking?.actorId)?.name;
   return <section className="partner-group-page partner-network-page"><header className="partner-group-header">
-    {(thread || controller.state.partnerWindowOwner === undefined) && <IconButton label={thread ? m.close : m.back} onClick={() => thread ? setThread("") : onOpenNavigation()}><ArrowLeft /></IconButton>}
+    {(thread || !onPaneTitle && controller.state.partnerWindowOwner === undefined) && <IconButton label={thread ? m.close : m.back} onClick={() => thread ? setThread("") : onOpenNavigation()}><ArrowLeft /></IconButton>}
     {room?.avatarSha256 && <NetworkAvatar api={api} room={room} />}
     <div><h1>{thread ? m.replies : room?.name || m.title}</h1><small>{speakingName ? `${speakingName} · ${m.speaking}` : thread ? room?.name : `${room?.members.filter(member => member.state === "joined").length ?? 0} ${m.members}`}</small></div>
     {!thread && room && snapshot?.personalMentions && <Button tone="ghost" aria-haspopup="dialog" aria-label={m.personalMentions}

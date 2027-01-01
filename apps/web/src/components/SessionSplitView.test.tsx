@@ -4,7 +4,7 @@ import { act, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
-import { addSessionSplit } from "../session-split-layout.js";
+import { addSessionSplit, conversationPane, splitPaneId } from "../session-split-layout.js";
 import { SESSION_LINK_DRAG_MIME } from "./composer-internal-drop.js";
 import type { SessionView } from "../model.js";
 import { SESSION_SPLIT_DRAG_TYPE, ratioWithPixelMinimum, sessionSplitMinimumSize, SessionSplitView } from "./SessionSplitView.js";
@@ -80,6 +80,30 @@ describe("SessionSplitView", () => {
       width.mockRestore(); height.mockRestore(); vi.unstubAllGlobals();
     }
     expect(publish).toHaveBeenLastCalledWith(undefined);
+  });
+
+  it("publishes no viewed task for a compact group tab even if its group id matches a real task", async () => {
+    vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+    vi.stubGlobal("ResizeObserver", undefined);
+    const container = document.body.appendChild(document.createElement("div"));
+    const root = createRoot(container);
+    const target = { kind: "group", source: "computer-a", id: "two" } as const;
+    const layout = addSessionSplit({}, target, "one", "right");
+    const pane = conversationPane(layout, target)!;
+    const publish = vi.fn();
+    try {
+      await act(async () => root.render(<SessionSplitView layout={layout} currentSessionId="one" focusedSessionId={splitPaneId(pane)}
+        sessions={sessions} conversationNames={new Map([[pane.key, "Room A"]])}
+        t={key => key} renderPane={id => <main>{id}</main>} onVisibleSessionIdsChange={publish}
+        onFocus={vi.fn()} onLayoutChange={vi.fn()} onClose={vi.fn()} onDropSession={vi.fn()} />));
+      expect(container.querySelector('[role="tab"][aria-selected="true"]')?.textContent).toBe("Room A");
+      expect(publish).toHaveBeenLastCalledWith([]);
+      expect(publish).not.toHaveBeenCalledWith(["two"]);
+    } finally {
+      await act(async () => root.unmount());
+      container.remove();
+      vi.unstubAllGlobals();
+    }
   });
 
   it("accounts for nested descendants before deciding whether to degrade", () => {
