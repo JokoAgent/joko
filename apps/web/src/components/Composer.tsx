@@ -140,7 +140,7 @@ export interface ComposerSelectionQuoteInsertion {
   readonly onApplied?: () => void;
 }
 
-export function Composer({ controller, session, backend, sessionUsage, readOnly: taskReadOnly = false, runtimeCatalogPending = false, autoFocus = true, focusRequest, queue, queueControl, workspace, extraDirectories, resources, artifacts, sessions, commands, messageHistory, controls, runningStatus, messageMentionInsertion, selectionQuoteInsertion, attachmentInsertion, rewindDraftRef, rewindDraftContinuation, objectiveDialogHandoff, t, runAction, onLocalSend, onDraftMutation, onOpenObjective, onObjectiveDialogHandoffRejected, onStop, stopInFlight = false, onCompact, onJumpToMessage }: {
+export function Composer({ controller, session, backend, sessionUsage, readOnly: taskReadOnly = false, canAddWholeMessageReference, runtimeCatalogPending = false, autoFocus = true, focusRequest, queue, queueControl, workspace, extraDirectories, resources, artifacts, sessions, commands, messageHistory, controls, runningStatus, messageMentionInsertion, selectionQuoteInsertion, attachmentInsertion, rewindDraftRef, rewindDraftContinuation, objectiveDialogHandoff, t, runAction, onLocalSend, onDraftMutation, onOpenObjective, onObjectiveDialogHandoffRejected, onStop, stopInFlight = false, onCompact, onJumpToMessage }: {
   readonly controller: AppController;
   readonly session: SessionView;
   readonly backend?: BackendView;
@@ -148,6 +148,7 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
   /** Reviewer tasks keep the composer visible but freeze every mutation. */
   readonly readOnly?: boolean;
   readonly runtimeCatalogPending?: boolean;
+  readonly canAddWholeMessageReference?: boolean;
   readonly autoFocus?: boolean;
   /** Monotonic request used by adjacent controls to return focus to the editor. */
   readonly focusRequest?: () => boolean;
@@ -3375,7 +3376,10 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
             workingDirectory={workspace?.serverPath}
             knownWorkspacePaths={knownWorkspacePaths}
             directoryPaste={directoryPaste}
-            resolveRouteReference={(target) => resolveComposerRouteReferenceFromRuntime(controllerRef.current, target, t("session.unnamed"))}
+            messageOwner={canAddWholeMessageReference && !effectiveBashMode && !composerLocked && !beforeCheckout
+              && hydratedSession === session.id && controller.state.activeProfile && controller.state.connectionState === "connected"
+              ? { sessionId: session.id, profileId: controller.state.activeProfile.id, serverId: controller.state.activeProfile.serverId } : undefined}
+            resolveRouteReference={(target) => resolveComposerRouteReferenceFromRuntime(() => controllerRef.current, target, t("session.unnamed"))}
           />
         </PromptRecommendationEditorFrame>
         {pairedReady && pairedNotice && <div role="status">

@@ -25,6 +25,7 @@ mountedIt("inserts distinct whole-message references at the caret and delivers o
     const firstBody = "First exact source: hazel orbit eighty";
     const secondBody = "Second exact source: bronze window seventy";
     const plainBody = "Plain link source: marble ceiling sixty";
+    const pastedBody = "Pasted exact source cobalt lantern fifty";
     const seedVisibleTurn = (id: string, text: string) => {
       // Preserve each historical turn's user boundary in the product timeline, outside Pi's current context.
       store.appendEvent({ id: `${id}-prompt`, sessionId, backendId: session.backendId, targetId: session.targetId,
@@ -41,6 +42,10 @@ mountedIt("inserts distinct whole-message references at the caret and delivers o
     const first = seedVisibleTurn("whole-reference-first", firstBody);
     const second = seedVisibleTurn("whole-reference-second", secondBody);
     const plain = seedVisibleTurn("ordinary-message-link", plainBody);
+    const pasted = seedVisibleTurn("pasted-message-link", pastedBody);
+    const publicLink = "joko://task/" + encodeURIComponent(sessionId) + "?" + new URLSearchParams({
+      server: fixture.application.serverId, message: pasted.anchor.messageId, event: pasted.anchor.eventId
+    });
     expect(fixture.providerRequests).toEqual([]);
 
     const challenge = (await fixture.anonymous.connection.beginPairing({ deviceDisplayName: "Message reference browser" })).challenge!;
@@ -79,17 +84,26 @@ mountedIt("inserts distinct whole-message references at the caret and delivers o
       node instanceof HTMLElement && node.dataset.composerMention === "true" ? node.dataset.display : node.textContent));
     expect(draftPieces).toEqual(["Before ", firstBody, " ", secondBody, ` ${tail}`]);
 
+    await page.context().grantPermissions(["clipboard-read", "clipboard-write"], { origin: fixture.baseUrl });
+    await draft.press("ControlOrMeta+End");
+    await page.evaluate(value => navigator.clipboard.writeText(value), " plus " + publicLink);
+    await draft.press("ControlOrMeta+V");
+    const chip = draft.locator('[data-composer-mention="true"]').nth(2);
+    await waitFor(() => chip.getAttribute("data-display"), value => value === pastedBody, "the exact public message from the clipboard");
+    expect(await chip.getAttribute("data-serialized")).toBe(pasted.href);
+
     await pane.locator(".send-button").click();
     const queued = await waitFor(async () => store.listQueueItems({ sessionId }).at(0), value => value !== undefined, "the accepted message references");
     if (queued === undefined) throw new Error("The original message reference input was not queued.");
-    expect(queued.body.text).toBe(`Before ${first.href} ${second.href} ${tail}`);
+    expect(queued.body.text).toBe(`Before ${first.href} ${second.href} ${tail} plus ${pasted.href}`);
     expect(queued.body.messageReferences?.map(({ start, end, ...anchor }) => ({ ...anchor, text: queued.body.text.slice(start, end) })))
-      .toEqual([{ ...first.anchor, text: first.href }, { ...second.anchor, text: second.href }]);
+      .toEqual([{ ...first.anchor, text: first.href }, { ...second.anchor, text: second.href }, { ...pasted.anchor, text: pasted.href }]);
     await waitFor(() => manager.clients.run.getRun({ runId: queued.runId }), value => value.run?.state === RunState.SUCCEEDED, "the original Pi turn");
     expect(fixture.providerRequests).toHaveLength(1);
     const providerBody = JSON.stringify(fixture.providerRequests[0]?.body);
     expect(providerBody).toContain(firstBody);
     expect(providerBody).toContain(secondBody);
+    expect(providerBody).toContain(pastedBody);
     expect(providerBody).toContain(plain.href);
     expect(providerBody).not.toContain(plainBody);
   } finally {

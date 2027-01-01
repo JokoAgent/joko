@@ -5,6 +5,9 @@ import { act, createRef, type RefObject } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ComposerRichTextEditor, type ComposerRichTextEditorHandle } from "./ComposerRichTextEditor.js";
+import { serializeComposerDocument } from "../composer-quote-document.js";
+import type { AppController } from "../controller.js";
+import { resolveComposerRouteReferenceFromRuntime } from "./composer-route-reference-runtime.js";
 import type { ComposerInlineMentionRange } from "../model.js";
 import { composerInternalDropCaretPosition } from "./composer-internal-drop-caret.js";
 import { skipComposerListNormalization } from "./composer-list-normalization.js";
@@ -181,6 +184,33 @@ describe("rich composer paste integration", () => {
     act(() => expect(mounted.handle.current?.editPastedText(3, edited, "", "Pasted text (0 lines)")).toBe(true));
     expect(editor.state.doc.firstChild?.type.name).toBe("paragraph");
     expect(editor.state.doc.textContent).toBe("- ");
+  });
+
+  it("pastes public task and message links, submitting a body reference only for the current ordinary task", async () => {
+    const messageOwner = { sessionId: "current", serverId: "node", profileId: "profile" };
+    const task = "joko://task/other?server=node";
+    const original = "joko://task/current?event=e&message=m&profile=profile";
+    const foreign = original.replace("profile=profile", "profile=another");
+    const reference = "#/tasks/current?message=m&event=e";
+    const state = { ready: true, connectionState: "connected", connectionGeneration: 1,
+      activeProfile: { id: "profile", serverId: "node" },
+      snapshot: { sessions: [{ id: "current", name: "Current" }, { id: "other", name: "Other task" }],
+        timelineBySession: new Map([["current", [{ kind: "assistant", id: "m", sourceEventId: "e", text: "Original answer" }]]]) } };
+    const controller = { state, loadSessionTimelineAround: vi.fn(), getSessionTree: vi.fn() } as unknown as AppController;
+    const mounted = await mount({ messageOwner, resolveRouteReference: target =>
+      resolveComposerRouteReferenceFromRuntime(() => controller, target, "Untitled") });
+    const editor = (mounted.editor as HTMLElement & { editor: Editor }).editor;
+    act(() => paste(mounted.editor, "📚 " + task + "， [text](" + original + ") " + foreign + "。"));
+    await vi.waitFor(() => {
+      const nodes = editor.state.doc.firstChild!.content.content.filter(node => node.type.name === "composerRouteReference");
+      expect(nodes.map(node => node.attrs["display"])).toEqual(["Other task", "Original answer", "m"]);
+    });
+    const text = "📚 [Other task](" + task + ")， " + reference + " " + foreign + "。";
+    const start = text.indexOf(reference);
+    expect(serializeComposerDocument(editor.getJSON())).toMatchObject({ text,
+      messageReferences: [{ start, end: start + reference.length, sourceSessionId: "current", messageId: "m", eventId: "e" }] });
+    expect(controller.getSessionTree).not.toHaveBeenCalled();
+    expect(controller.loadSessionTimelineAround).not.toHaveBeenCalled();
   });
 
   it("does not reinterpret a route-segment paste that starts with a list marker", async () => {

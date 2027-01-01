@@ -15,6 +15,7 @@ import {
   WorkspaceLineRangeSchema,
   WorkspaceMentionSchema,
   isTaskMessageReferenceAnchor,
+  ownedTaskMessageReference,
   taskMessageReferenceHref,
   validInputMessageReferences,
   type InputContent,
@@ -749,12 +750,8 @@ export function insertMobileRouteReferencePaste(
     }
     if (segment.kind !== "route-reference") throw new Error("The pasted Joko link is invalid.");
     const parsed = seedMobileComposerRouteReference(segment);
-    // Only the owning task may turn a fully addressed public message into a server-resolved reference.
-    const reference = parsed.routeKind === "session" && messageOwner && parsed.serverId === messageOwner.serverId
-      && (parsed.profileId === undefined || parsed.profileId === messageOwner.profileId)
-      && parsed.sessionId === messageOwner.sessionId && parsed.messageId && parsed.eventId
-      ? taskMessageReferenceHref({ sourceSessionId: parsed.sessionId, messageId: parsed.messageId, eventId: parsed.eventId })
-      : undefined;
+    const anchor = parsed.routeKind === "session" && messageOwner ? ownedTaskMessageReference(parsed.href, messageOwner) : undefined;
+    const reference = anchor && taskMessageReferenceHref(anchor);
     const seeded = reference === undefined ? parsed : { ...parsed, href: reference, serialized: reference };
     const atomId = atomIdFactory(routeIndex++);
     assertIdentity(atomId, "composer atom occurrence");

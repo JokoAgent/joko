@@ -1,3 +1,4 @@
+import type { TaskMessageReferenceOwner } from "@joko/contracts";
 import type { JSONContent } from "@tiptap/core";
 import Document from "@tiptap/extension-document";
 import HardBreak from "@tiptap/extension-hard-break";
@@ -112,9 +113,10 @@ export const ComposerRichTextEditor = forwardRef<ComposerRichTextEditorHandle, {
   readonly knownWorkspacePaths?: readonly string[];
   readonly directoryPaste?: ComposerDirectoryPaste;
   readonly resolveRouteReference?: ComposerRouteReferenceResolver;
+  readonly messageOwner?: TaskMessageReferenceOwner;
   readonly vim?: { readonly scope: string; readonly suspended: boolean; readonly label: (mode: ComposerVimMode) => string };
-}>(function ComposerRichTextEditor({ document, draftOwner, editable, disabled, placeholder, onDocumentChange, onKeyDown, onClipboardFiles, pastedTextLabel, onPastedTextOpen, workingDirectory, knownWorkspacePaths = [], directoryPaste, resolveRouteReference, vim }, forwardedRef): JSX.Element {
-  const pasteRuntimeRef = useRef({ editable, disabled, onClipboardFiles, pastedTextLabel, workingDirectory, knownWorkspacePaths, directoryPaste, resolveRouteReference });
+}>(function ComposerRichTextEditor({ document, draftOwner, editable, disabled, placeholder, onDocumentChange, onKeyDown, onClipboardFiles, pastedTextLabel, onPastedTextOpen, workingDirectory, knownWorkspacePaths = [], directoryPaste, messageOwner, resolveRouteReference, vim }, forwardedRef): JSX.Element {
+  const pasteRuntimeRef = useRef({ editable, disabled, onClipboardFiles, pastedTextLabel, workingDirectory, knownWorkspacePaths, directoryPaste, messageOwner, resolveRouteReference });
   const vimPreference = useVimMode();
   const vimEnabled = vim !== undefined && vimPreference && editable && !disabled;
   const vimInput = useMemo(() => new ComposerVim(), []);
@@ -128,7 +130,7 @@ export const ComposerRichTextEditor = forwardRef<ComposerRichTextEditorHandle, {
     historyMicrotaskGeneration: 0,
     historySuppressed: false
   });
-  pasteRuntimeRef.current = { editable, disabled, onClipboardFiles, pastedTextLabel, workingDirectory, knownWorkspacePaths, directoryPaste, resolveRouteReference };
+  pasteRuntimeRef.current = { editable, disabled, onClipboardFiles, pastedTextLabel, workingDirectory, knownWorkspacePaths, directoryPaste, messageOwner, resolveRouteReference };
   const editor = useEditor({
     immediatelyRender: false,
     shouldRerenderOnTransaction: false,
@@ -220,7 +222,7 @@ export const ComposerRichTextEditor = forwardRef<ComposerRichTextEditorHandle, {
         }
         const segments = segmentComposerPaste(text, { workingDirectory: runtime.workingDirectory });
         if (segments !== null) {
-          const insertion = composerPasteNodes(view.state.schema, segments, runtime.workingDirectory, new Set(runtime.knownWorkspacePaths));
+          const insertion = composerPasteNodes(view.state.schema, segments, runtime.workingDirectory, new Set(runtime.knownWorkspacePaths), runtime.messageOwner);
           if (insertion !== undefined) {
             event.preventDefault();
             view.dispatch(skipComposerListNormalization(
@@ -559,7 +561,8 @@ function composerPasteNodes(
   schema: Parameters<typeof Fragment.fromJSON>[0],
   segments: readonly ComposerPasteSegment[],
   workingDirectory: string | undefined,
-  knownWorkspacePaths: ReadonlySet<string>
+  knownWorkspacePaths: ReadonlySet<string>,
+  messageOwner?: TaskMessageReferenceOwner
 ): { readonly nodes: readonly import("@tiptap/pm/model").Node[]; readonly pending: readonly PendingComposerRouteReferenceResolution[] } | undefined {
   const routeType = schema.nodes[ComposerRouteReferenceNode.name];
   const hardBreak = schema.nodes["hardBreak"];
@@ -590,7 +593,7 @@ function composerPasteNodes(
       nodes.push(routeType.create({ kind: "path", display: relative, serialized: `@${relative}`, reference: relative } satisfies ComposerRouteReferenceAttrs));
       continue;
     }
-    const seeded = seedComposerRouteReference(segment);
+    const seeded = seedComposerRouteReference(segment, messageOwner);
     nodes.push(routeType.create(seeded.attrs));
     if (seeded.pending !== undefined) pending.push(seeded.pending);
   }

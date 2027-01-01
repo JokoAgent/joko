@@ -236,13 +236,13 @@ it.each(["src/index.ts", "src\\index.ts"])("preserves file snippet quotes for %s
   expect(() => pairedDraftBytes("target-task", oversized)).toThrow(LocalOnlyDraft);
 });
 
-it("round-trips Partner reply/todo quotes and session/project/directory route references on Web", async () => {
+it.each(["#/tasks/task-2", "joko://task/task-2?server=node"])("round-trips Partner reply/todo quotes and session/project/directory route references on Web with %s", async href => {
   const signal = new AbortController().signal;
   const routeWire = create(PairedComposerDraftSchema, {
     spans: [
       { value: { case: "text", value: "See " } },
       { value: { case: "routeReference", value: create(ComposerDraftRouteReferenceSchema, {
-        kind: "session", targetId: "task-2", href: "#/tasks/task-2", display: "Release checklist", serialized: "[Release checklist](#/tasks/task-2)"
+        kind: "session", targetId: "task-2", href, display: "Release checklist", serialized: "[Release checklist](" + href + ")"
       }) } },
       { value: { case: "text", value: " in " } },
       { value: { case: "routeReference", value: create(ComposerDraftRouteReferenceSchema, {
@@ -268,7 +268,7 @@ it("round-trips Partner reply/todo quotes and session/project/directory route re
   const newComposerRouteWire = create(PairedComposerDraftSchema, {
     spans: [
       { value: { case: "routeReference", value: create(ComposerDraftRouteReferenceSchema, {
-        kind: "session", targetId: "task-2", href: "#/tasks/task-2", display: "Release checklist", serialized: "[Release checklist](#/tasks/task-2)"
+        kind: "session", targetId: "task-2", href, display: "Release checklist", serialized: "[Release checklist](" + href + ")"
       }) } },
       { value: { case: "text", value: " " } },
       { value: { case: "routeReference", value: create(ComposerDraftRouteReferenceSchema, {

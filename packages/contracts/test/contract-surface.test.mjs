@@ -6,6 +6,25 @@ import { create, fromBinary, ScalarType, toBinary } from "@bufbuild/protobuf";
 
 import * as contract from "../dist/index.js";
 
+test("only an addressed owner task may hydrate whole messages and only plain tasks pair as route chips", () => {
+  const owner = { profileId: "profile", serverId: "node", sessionId: "task" };
+  const task = "joko://task/task";
+  const message = task + "?message=m&event=e";
+  for (const suffix of ["&server=node", "&profile=profile", "&profile=profile&server=node"]) {
+    assert.deepEqual(contract.ownedTaskMessageReference(message + suffix, owner),
+      { sourceSessionId: "task", messageId: "m", eventId: "e" });
+  }
+  for (const other of [message, message + "&server=other", message + "&server=node&profile=other",
+    message.replace("task/task", "task/sibling") + "&server=node", task + "?server=node&message=m"]) {
+    assert.equal(contract.ownedTaskMessageReference(other, owner), undefined);
+    assert.equal(contract.isValidPairedDraftRouteReferenceHref("session", "task", other), false);
+  }
+  assert.equal(contract.isValidPairedDraftRouteReferenceHref("session", "task", task + "?server=node"), true);
+  assert.equal(contract.isValidPairedDraftRouteReferenceHref("session", "sibling", task), false);
+  assert.equal(contract.isValidPairedDraftRouteReferenceHref("session", "task", task + "?token=hidden"), false);
+  assert.equal(contract.isValidPairedDraftRouteReferenceHref("project", "task", task), false);
+});
+
 test("paired Worker opens preserve the explicit directory review without downgrading an older command", () => {
   const project = { serverId: "execution", targetId: "project", targetRevision: { value: 3n }, backendId: "pi",
     backendGeneration: 7n, providerId: "provider", modelId: "model" };

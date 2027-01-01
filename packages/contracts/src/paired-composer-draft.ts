@@ -2,6 +2,7 @@ import { create, equals, toBinary } from "@bufbuild/protobuf";
 import { ComposerDraftFileSchema, ComposerDraftSpanSchema, PairedComposerDraftSchema,
   type ComposerDraftFile, type PairedComposerDraft } from "./gen/joko/v1/composer_draft_pb.js";
 import { normalizeImageMarks } from "./image-marks.js";
+import { parseConversationLink } from "./task-link-source.js";
 import { isTaskMessageReferenceAnchor } from "./message-reference.js";
 
 export const pairedDraftFileCount = 20;
@@ -34,6 +35,10 @@ export function sanitizePairedDraftRouteReferenceLabel(value: string): string {
 export function isValidPairedDraftRouteReferenceHref(kind: "session" | "project", targetId: string, href: string): boolean {
   if (!isValidDraftSessionId(targetId) || !href || href.length > 4_096
     || routeControlRe.test(href) || loneSurrogateRe.test(href)) return false;
+  if (href.startsWith("joko://task/")) {
+    const target = parseConversationLink(href);
+    return kind === "session" && target?.kind === "session" && target.sessionId === targetId && target.messageId === undefined;
+  }
   let base = "";
   let hash = href;
   if (!href.startsWith("#")) {

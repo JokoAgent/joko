@@ -4,6 +4,8 @@ import Document from "@tiptap/extension-document";
 import Paragraph from "@tiptap/extension-paragraph";
 import Text from "@tiptap/extension-text";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { AppController } from "../controller.js";
+import { resolveComposerRouteReferenceFromRuntime } from "./composer-route-reference-runtime.js";
 import { ComposerRouteReferenceNode, type ComposerRouteReferenceAttrs } from "./ComposerRouteReferenceNode.js";
 import {
   COMPOSER_MESSAGE_REFERENCE_LABEL_LIMIT,
@@ -96,4 +98,29 @@ describe("composer route reference resolution", () => {
     await vi.waitFor(() => expect(firstAttrs(instance).display).toBe("Project Alpha"));
     expect(firstAttrs(instance).serialized).toBe(href);
   });
+});
+
+it("requires both message and event on the original connection even when a native entry or another event matches", async () => {
+  const title = "joko://task/task?server=node";
+  const target = { kind: "message" as const, href: title + "&message=m&event=e", sessionId: "task", messageId: "m", eventId: "e" };
+  const exact = { id: "m", sourceEventId: "e", kind: "assistant", text: "exact" };
+  const wrong = [{ ...exact, sourceEventId: "another" }, { ...exact, id: "other", nativeEntryId: "m" }];
+  const profile = { id: "profile", serverId: "node" };
+  const state = { ready: true, connectionState: "connected", activeProfile: profile, connectionGeneration: 1,
+    snapshot: { sessions: [{ id: "task", generation: 1n }], timelineBySession: new Map([["task", wrong]]) } };
+  const around = vi.fn(async () => wrong);
+  const tree = vi.fn();
+  const read = () => ({ state, loadSessionTimelineAround: around, getSessionTree: tree } as unknown as AppController);
+  for (const href of [target.href.replace("node", "other"), target.href + "&profile=peer", target.href + "&event=dup"]) {
+    await expect(resolveComposerRouteReferenceFromRuntime(read, { ...target, href }, "Untitled")).resolves.toBeNull();
+  }
+  expect(around).not.toHaveBeenCalled();
+  await expect(resolveComposerRouteReferenceFromRuntime(read, target, "Untitled")).resolves.toBeNull();
+  expect(around).toHaveBeenCalledExactlyOnceWith("task", "e", 160);
+  around.mockResolvedValue([exact]);
+  await expect(resolveComposerRouteReferenceFromRuntime(read, target, "Untitled")).resolves.toBe("exact");
+  const pending = resolveComposerRouteReferenceFromRuntime(read, target, "Untitled");
+  state.connectionGeneration++;
+  await expect(pending).resolves.toBeNull();
+  expect(tree).not.toHaveBeenCalled();
 });

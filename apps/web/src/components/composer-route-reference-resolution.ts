@@ -1,3 +1,4 @@
+import { ownedTaskMessageReference, taskMessageReferenceHref, type TaskMessageReferenceOwner } from "@joko/contracts";
 import type { EditorView } from "@tiptap/pm/view";
 import type { ComposerRouteReferenceAttrs } from "./ComposerRouteReferenceNode.js";
 import {
@@ -37,7 +38,8 @@ export interface SeededComposerRouteReference {
 
 /** Build the immediate chip without waiting for storage or a remote task lookup. */
 export function seedComposerRouteReference(
-  segment: Extract<ComposerPasteSegment, { readonly kind: "session" | "project" }>
+  segment: Extract<ComposerPasteSegment, { readonly kind: "session" | "project" }>,
+  owner?: TaskMessageReferenceOwner
 ): SeededComposerRouteReference {
   const explicit = segment.label === null ? "" : sanitizeComposerReferenceLabel(segment.label);
   if (segment.kind === "project") {
@@ -62,20 +64,24 @@ export function seedComposerRouteReference(
   const anchorIdentity = segment.messageId ?? segment.eventId;
   if (anchorIdentity !== undefined) {
     const display = shortComposerReferenceId(anchorIdentity);
+    const anchor = owner && ownedTaskMessageReference(segment.href, owner);
+    const owned = anchor && anchor.sourceSessionId === segment.sessionId
+      && anchor.messageId === segment.messageId && anchor.eventId === segment.eventId ? anchor : undefined;
+    const href = owned ? taskMessageReferenceHref(owned) : segment.href;
     return {
       attrs: {
         kind: "session",
         display,
-        // A message anchor is stable location metadata. Its resolved body is
-        // carried separately and must never replace the deep-link wire text.
-        serialized: segment.href,
+        // Whole-message references use the same validated wire anchor as the message menu.
+        serialized: href,
         reference: segment.sessionId,
-        href: segment.href
+        ...(owned ? { sourceMessageId: owned.messageId, sourceEventId: owned.eventId } : {}),
+        href
       },
       pending: {
         target: {
           kind: "message",
-          href: segment.href,
+          href,
           sessionId: segment.sessionId,
           ...(segment.messageId === undefined ? {} : { messageId: segment.messageId }),
           ...(segment.eventId === undefined ? {} : { eventId: segment.eventId })

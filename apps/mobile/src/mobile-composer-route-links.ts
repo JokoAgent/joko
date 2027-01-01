@@ -1,4 +1,4 @@
-import { parseConversationLink } from "@joko/contracts";
+import { parseConversationLink, type TaskMessageReferenceOwner } from "@joko/contracts";
 import { canonicalWorkspacePath } from "./workspace-files";
 
 export const mobileComposerRouteHrefMaximumCharacters = 4_096;
@@ -46,7 +46,7 @@ export interface MobileComposerWorkspacePathResolution {
 }
 
 export interface MobileComposerRoutePasteOptions {
-  readonly messageOwner?: { readonly sessionId: string; readonly serverId: string; readonly profileId: string };
+  readonly messageOwner?: TaskMessageReferenceOwner;
   readonly workspacePath?: {
     readonly workspaceId: string;
     readonly serverPathDisplay: string;
@@ -57,10 +57,10 @@ export interface MobileComposerRoutePasteOptions {
 export type MobileComposerParsedRouteReference =
   | {
       readonly routeKind: "session";
-      readonly serverId?: string;
-      readonly profileId?: string;
       readonly href: string;
       readonly sessionId: string;
+      readonly serverId?: string;
+      readonly profileId?: string;
       readonly messageId?: string;
       readonly eventId?: string;
     }

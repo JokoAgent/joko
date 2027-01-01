@@ -1,3 +1,21 @@
+import { parseConversationLink } from "./task-link-source.js";
+
+export interface TaskMessageReferenceOwner {
+  readonly sessionId: string;
+  readonly serverId: string;
+  readonly profileId: string;
+}
+
+/** An unqualified address can navigate, but cannot grant a whole-message reference. */
+export function ownedTaskMessageReference(href: string, owner: TaskMessageReferenceOwner): TaskMessageReferenceAnchor | undefined {
+  const target = parseConversationLink(href);
+  if (target?.kind !== "session" || target.sessionId !== owner.sessionId || !target.messageId || !target.messageEventId
+    || (target.serverId === undefined && target.profileId === undefined)
+    || (target.serverId !== undefined && target.serverId !== owner.serverId)
+    || (target.profileId !== undefined && target.profileId !== owner.profileId)) return;
+  return { sourceSessionId: target.sessionId, messageId: target.messageId, eventId: target.messageEventId };
+}
+
 export interface TaskMessageReferenceAnchor {
   readonly sourceSessionId: string;
   readonly messageId: string;
