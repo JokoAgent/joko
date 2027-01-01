@@ -419,7 +419,7 @@ describe("MobilePushController", () => {
       settings: async () => ({ mode, automatic: false, fcm: google }),
       setMode: async next => { mode = next; }, start, stop, permitted: async () => true, show: async () => {}, dismiss: async () => {}
     } });
-    f.client.client.openAndroidNotificationInbox = owner => ({ serverId: owner.serverId, current: () => true, read });
+    f.client.client.openAndroidNotificationInbox = owner => ({ serverId: owner.serverId, current: () => true, prepare: async () => {}, read });
     await f.controller.start(() => true);
     expect(start).not.toHaveBeenCalled();
     expect(f.notifications.requestPermissionsAsync).not.toHaveBeenCalled();

@@ -544,6 +544,7 @@ export interface MobileNetwork {
   acknowledgeViewedPartnerPrivateThread?(credential: PairedCredential, row: ViewedPartnerPrivateThread,
     signal: AbortSignal): Promise<MobilePrivateReadState>;
   getMobilePushCapability(origin: string, signal?: AbortSignal, platform?: "ios" | "android" | "android_direct"): Promise<MobilePushCapabilityResult>;
+  prepareMobileNotification(credential: PairedCredential, signal: AbortSignal): Promise<void>;
   readMobileNotification(credential: PairedCredential, input: { registrationId: string; channelToken: string; acknowledgedDeliveryId: string },
     signal: AbortSignal): Promise<import("./android-notification-receiver").AndroidNotification | undefined>;
   registerMobilePush(credential: PairedCredential, input: MobilePushRegistrationInput,
@@ -3137,6 +3138,12 @@ export const mobileNetwork: MobileNetwork = {
       revision,
       ticket
     };
+  },
+  async prepareMobileNotification(credential, signal) {
+    if (!credential.endpointPublicKey || !credential.transportKind || credential.transportKind === 'https') return;
+    const route = trustedEndpointTransport(credential.origin, credential.endpointPublicKey, credential.transportKind);
+    if (!route || route.kind === 'http-connect' || route.kind === 'iroh' && route.mobileMode === 'native') return;
+    await (await import('./mobile-linkspan-runtime')).prepareAndroidNotificationRenderer(route.kind, signal);
   },
   async readMobileNotification(credential, input, signal) {
     const clients = credential.transportKind && credential.transportKind !== 'https'

@@ -11,6 +11,7 @@ export interface AndroidNotification {
 export interface AndroidNotificationInbox {
   readonly serverId: string;
   current(): boolean;
+  prepare(signal: AbortSignal): Promise<void>;
   read(receipt: string, signal: AbortSignal): Promise<AndroidNotification | undefined>;
 }
 
@@ -50,7 +51,8 @@ export class AndroidNotificationReceiver {
     if (this.#active && !this.#active.current()) this.stop();
   }
 
-  async start(session: string, inbox: AndroidNotificationInbox, locale: string, paused: (reason: "stopped" | "revoked") => void) {
+  async start(session: string, inbox: AndroidNotificationInbox, locale: string, paused: (reason: "stopped" | "revoked") => void,
+    registration: AbortSignal) {
     this.stop();
     const abort = new AbortController();
     const current = () => !abort.signal.aborted && inbox.current();
@@ -95,6 +97,14 @@ export class AndroidNotificationReceiver {
     // and its delivery receipt have settled. Never start overlapping reads.
     const poll = () => reading ??= read().finally(() => { reading = undefined; });
     try {
+      // A listener can outlive the foreground registration only after its
+      // renderer is ready. Stop pending preparation on registration loss.
+      const cancel = () => { if (!abort.signal.aborted) this.stop(); };
+      registration.throwIfAborted();
+      registration.addEventListener("abort", cancel, { once: true });
+      try { await inbox.prepare(abort.signal); }
+      finally { registration.removeEventListener("abort", cancel); }
+      if (!current()) { if (!abort.signal.aborted) this.stop(); return; }
       await this.service.start(session, locale, poll, () => {
         if (abort.signal.aborted) return;
         this.stop();

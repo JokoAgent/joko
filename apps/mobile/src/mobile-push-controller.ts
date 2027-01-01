@@ -523,7 +523,7 @@ export class MobilePushController {
             this.#generation += 1;
             this.#publish({ enabled: true, saving: this.#state.saving, status: "error", error: "sync" });
           } else if (this.#foreground) void this.reconcile();
-        });
+        }, controller.signal);
       }
       if (current()) {
         this.#serverConfirmationRequired = false;

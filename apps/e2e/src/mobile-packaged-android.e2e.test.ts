@@ -2465,6 +2465,7 @@ async function verifyAndroidDirectDelivery(current: OrchestratorE2eFixture, mana
   const keys = () => adb("shell", "cmd", "notification", "list");
   const service = (list: string) => list.includes("|" + packageName + "|7928|");
   await waitFor(keys, service, "the ongoing Android connection notification", 15_000);
+  const signalsAtStart = current.webRtcSignalingRequests;
   await interaction("system-home", () => adb("shell", "input", "keyevent", "KEYCODE_HOME"));
   await waitFor(nativeHierarchy, items => items.some(item => item.packageName?.includes("launcher"))
     && !items.some(item => item.packageName === packageName), "the launcher before producing the notification", 15_000);
@@ -2475,6 +2476,7 @@ async function verifyAndroidDirectDelivery(current: OrchestratorE2eFixture, mana
     "the original background delivery task");
   const receipts = () => store.listMobilePushDeliveries().filter(item => item.sessionId === sessionId && item.registrationId === registered!.id);
   const receive = async () => {
+    const signalsAtCompletion = current.webRtcSignalingRequests;
     const claims = vi.spyOn(store, "claimAndroidNotification");
     try {
       await waitFor(async () => receipts().map(row => row.status), statuses => statuses.includes("delivered"),
@@ -2485,6 +2487,8 @@ async function verifyAndroidDirectDelivery(current: OrchestratorE2eFixture, mana
       const reads = claims.mock.calls.filter(([id]) => id === registered!.id);
       claims.mockRestore();
       console.info(JSON.stringify({ phase: "android-direct-delivery", reads: reads.length,
+        signalingBeforeCompletion: signalsAtCompletion - signalsAtStart,
+        signalingWhileWaiting: current.webRtcSignalingRequests - signalsAtCompletion,
         acknowledged: reads.filter(([, receipt]) => !!receipt).length, registrationCurrent: registration()?.id === registered!.id,
         service: service(await keys()), pending: deliveries.filter(row => row.status === "pending").length,
         dispatching: deliveries.filter(row => row.status === "dispatching").length,

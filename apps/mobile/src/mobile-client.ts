@@ -5162,6 +5162,11 @@ export class MobileClient {
     };
     return {
       serverId: authority.serverId, current,
+      prepare: async signal => {
+        if (!this.#foreground || !current() || signal.aborted) throw new Error("The Android notification owner changed.");
+        await this.network.prepareMobileNotification(credential, signal);
+        if (!this.#foreground || !current() || signal.aborted) throw new Error("The Android notification owner changed.");
+      },
       read: async (acknowledgedDeliveryId, signal) => {
         if (!current() || signal.aborted) throw new Error("The Android notification owner changed.");
         const result = await this.network.readMobileNotification(credential, { registrationId, channelToken, acknowledgedDeliveryId }, signal);

@@ -7,7 +7,43 @@ vi.mock('@joko/connection-transport/webrtc', () => ({
   connectWebRtcBridge: (bridge: { request(input: object): Promise<unknown> }) =>
     bridge.request({ method: 'connect', streamId: 'original-stream', args: 'private' })
 }));
-import { androidNotificationClients, MobileLinkspanRuntime, mobileLinkspanRuntime, notificationRuntime } from './mobile-linkspan-runtime';
+import { androidNotificationClients, MobileLinkspanRuntime, mobileLinkspanRuntime, notificationRuntime, prepareAndroidNotificationRenderer } from './mobile-linkspan-runtime';
+
+it('prepares just the selected listener renderer before Home and uses it for the first background stream', async () => {
+  const listener = new AbortController(), send = vi.fn(), started = vi.fn();
+  const preparing = prepareAndroidNotificationRenderer('webrtc', listener.signal).then(started);
+  try {
+    await Promise.resolve();
+    expect(started).not.toHaveBeenCalled();
+    const [surface] = notificationRuntime.snapshot();
+    expect(surface?.kind).toBe('webrtc');
+    notificationRuntime.ready(surface!, send);
+    await preparing;
+    expect(send).not.toHaveBeenCalled();
+    mobileLinkspanRuntime.suspend();
+    const read = androidNotificationClients(listener.signal).webRtc.connect('https://paired.example', 'pinned', { signal: listener.signal });
+    await vi.waitFor(() => expect(send).toHaveBeenCalledOnce());
+    expect(notificationRuntime.snapshot()).toEqual([surface]);
+    notificationRuntime.settle(surface!, send.mock.calls[0]![0], true, 'connected');
+    await expect(read).resolves.toBe('connected');
+  } finally { listener.abort(); mobileLinkspanRuntime.resume(); }
+});
+
+it('retires a preparing listener without reusing its late WebView on another connection', async () => {
+  const first = new AbortController(), second = new AbortController();
+  const pending = prepareAndroidNotificationRenderer('webrtc', first.signal);
+  const [retired] = notificationRuntime.snapshot();
+  first.abort();
+  await expect(pending).rejects.toThrow('suspended');
+  const current = prepareAndroidNotificationRenderer('webrtc', second.signal);
+  try {
+    notificationRuntime.ready(retired!, vi.fn());
+    const [replacement] = notificationRuntime.snapshot();
+    expect(replacement).not.toBe(retired);
+    notificationRuntime.fail(replacement!, 'did not start');
+    await expect(current).rejects.toThrow('did not start');
+  } finally { second.abort(); }
+});
 
 it('keeps only the Android listener bridge on Home and discards late results after replacing a listener', async () => {
   const first = new AbortController(), second = new AbortController();

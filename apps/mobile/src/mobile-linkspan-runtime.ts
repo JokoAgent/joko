@@ -15,6 +15,7 @@ interface Surface {
   send?: (id: number, request: RuntimeRequest) => void;
   dispose?: () => void;
   readonly waiting: Map<number, RuntimeRequest>;
+  readonly starting: Set<{ resolve(): void; reject(error: Error): void }>;
   timer?: ReturnType<typeof setTimeout>;
 }
 
@@ -30,6 +31,24 @@ export class MobileLinkspanRuntime {
   readonly subscribe = (listener: () => void): (() => void) => { this.#listeners.add(listener); return () => { this.#listeners.delete(listener); }; };
   readonly snapshot = (): readonly MobileLinkspanSurface[] => this.#snapshot;
 
+  #mount(kind: MobileLinkspanBackend): Surface {
+    const current: Surface = { view: { kind, occurrence: ++this.#sequence }, pending: new Map(), waiting: new Map(), starting: new Set() };
+    this.#surfaces.set(kind, current);
+    current.timer = setTimeout(() => this.fail(current.view, 'The native connection runtime did not start.'), 30_000);
+    this.#publish();
+    return current;
+  }
+
+  /** Android cannot rely on React mounting a new WebView after the Activity
+   * leaves the foreground. Prepare just the selected renderer, without a stream. */
+  async prepare(kind: MobileLinkspanBackend): Promise<void> {
+    if (!this.#active) throw new LinkspanError('closed', 'The native connection is suspended.');
+    if (!this.available(kind)) throw new LinkspanError('unavailable', 'This relay runtime was not selected for this app build.');
+    const surface = this.#surfaces.get(kind) ?? this.#mount(kind);
+    if (!this.#current(surface.view)) throw new LinkspanError('closed', 'The original native connection runtime was retired.');
+    if (!surface.send) await new Promise<void>((resolve, reject) => surface.starting.add({ resolve, reject }));
+  }
+
   request(kind: MobileLinkspanBackend, request: RuntimeRequest): Promise<unknown> {
     if (!this.#active) return Promise.reject(new LinkspanError('closed', 'The native connection is suspended. Reconnect when the app is active.'));
     if (!this.available(kind)) return Promise.reject(new LinkspanError('unavailable', 'This relay runtime was not selected for this app build.'));
@@ -42,11 +61,7 @@ export class MobileLinkspanRuntime {
     if (surface === undefined) {
       if (request.method === 'close' || request.method === 'abort') return Promise.resolve(undefined);
       if (request.method !== 'connect' && request.method !== 'identity') return Promise.reject(new LinkspanError('closed', 'The original native connection runtime was retired.'));
-      surface = { view: { kind, occurrence: ++this.#sequence }, pending: new Map(), waiting: new Map() };
-      this.#surfaces.set(kind, surface);
-      const current = surface;
-      current.timer = setTimeout(() => this.fail(current.view, 'The native connection runtime did not start.'), 30_000);
-      this.#publish();
+      surface = this.#mount(kind);
     }
     const control = request.method === 'abort' || request.method === 'close';
     if (surface.pending.size >= 512 || !control && surface.pending.size >= 384) return Promise.reject(new Error('The native connection runtime is busy.'));
@@ -66,6 +81,8 @@ export class MobileLinkspanRuntime {
     clearTimeout(current.timer); current.timer = undefined;
     current.send = send;
     current.dispose = dispose;
+    for (const pending of current.starting) pending.resolve();
+    current.starting.clear();
     for (const [id, request] of current.waiting) {
       try { send(id, request); }
       catch { this.fail(current.view, 'The native connection renderer stopped.'); return; }
@@ -88,6 +105,8 @@ export class MobileLinkspanRuntime {
     if (current === undefined) return;
     this.#surfaces.delete(view.kind); clearTimeout(current.timer);
     try { current.dispose?.(); } catch { /* The renderer may already have terminated. */ }
+    for (const pending of current.starting) pending.reject(new Error(message));
+    current.starting.clear();
     for (const pending of current.pending.values()) pending.reject(new Error(message));
     current.pending.clear(); current.waiting.clear(); current.send = undefined; current.dispose = undefined;
     this.#publish();
@@ -107,7 +126,7 @@ let listener: AbortSignal | undefined;
 
 /** Only the authenticated Android inbox owns this lifetime. Ordinary streams
  * still close on Activity pause, even on the same origin and transport. */
-export function androidNotificationClients(signal: AbortSignal): EndpointClientBindings {
+function bindNotificationRuntime(signal: AbortSignal): void {
   signal.throwIfAborted();
   if (listener !== signal) {
     if (listener) throw new LinkspanError('closed', 'Another Android listener is active.');
@@ -119,6 +138,16 @@ export function androidNotificationClients(signal: AbortSignal): EndpointClientB
       notificationRuntime.suspend();
     }, { once: true });
   }
+}
+
+export async function prepareAndroidNotificationRenderer(kind: MobileLinkspanBackend, signal: AbortSignal): Promise<void> {
+  bindNotificationRuntime(signal);
+  await notificationRuntime.prepare(kind);
+  signal.throwIfAborted();
+}
+
+export function androidNotificationClients(signal: AbortSignal): EndpointClientBindings {
+  bindNotificationRuntime(signal);
   const bridge = (kind: MobileLinkspanBackend) => ({
     request: (message: RuntimeRequest) => {
       signal.throwIfAborted();

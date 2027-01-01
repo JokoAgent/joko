@@ -22,10 +22,48 @@ function fixture(queue: AndroidNotification[]) {
     if (queue[0]?.deliveryId === receipt) queue.shift();
     return queue[0];
   });
-  const start = () => receiver.start("session", { serverId: "owner", current: () => live, read }, "en", paused);
-  return { start, receiver, show, dismiss, stop, paused, permitted, read,
+  const registration = new AbortController();
+  const prepare = vi.fn(async (_signal: AbortSignal) => {});
+  const start = () => receiver.start("session", { serverId: "owner", current: () => live, prepare, read }, "en", paused, registration.signal);
+  return { start, prepare, registration, receiver, show, dismiss, stop, paused, permitted, read,
     tick: () => tick(), pause: () => pause(), retire: () => { live = false; receiver.checkOwner(); } };
 }
+
+it("waits for the renderer before publishing the service, then keeps it on Home", async () => {
+  const view = fixture([task]);
+  const start = vi.spyOn(view.receiver.service, "start");
+  const ready = Promise.withResolvers<void>();
+  view.prepare.mockImplementationOnce(() => ready.promise);
+  const started = view.start();
+  expect(view.prepare).toHaveBeenCalledOnce();
+  expect(start).not.toHaveBeenCalled();
+  expect(view.read).not.toHaveBeenCalled();
+  ready.resolve();
+  await started;
+  expect(start).toHaveBeenCalledOnce();
+  view.registration.abort();
+  expect(view.prepare.mock.calls[0]![0].aborted).toBe(false);
+  await view.tick();
+  expect(view.show).toHaveBeenCalledExactlyOnceWith(task);
+  view.receiver.stop();
+  expect(view.prepare.mock.calls[0]![0].aborted).toBe(true);
+});
+
+it.each(["registration", "owner"] as const)("never publishes a stale service after losing its %s during renderer startup", async reason => {
+  const view = fixture([task]);
+  const start = vi.spyOn(view.receiver.service, "start");
+  const ready = Promise.withResolvers<void>();
+  view.prepare.mockImplementationOnce(() => ready.promise);
+  const started = view.start();
+  if (reason === "registration") view.registration.abort();
+  else view.retire();
+  expect(view.prepare.mock.calls[0]![0].aborted).toBe(true);
+  ready.resolve();
+  await started;
+  expect(start).not.toHaveBeenCalled();
+  expect(view.read).not.toHaveBeenCalled();
+  expect(view.stop).toHaveBeenCalledOnce();
+});
 
 it("only advances a presented Android notification and retries the original id after a failed presentation", async () => {
   const view = fixture([task, group]);

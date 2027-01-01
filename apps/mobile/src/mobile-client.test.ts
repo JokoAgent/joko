@@ -1065,6 +1065,7 @@ function fakeNetwork(): MobileNetwork {
     getPartnerPrivateThread: vi.fn(async () => { throw new Error("No private thread fixture was configured."); }),
     markPartnerPrivateThreadRead: vi.fn(async () => { throw new Error("No private read fixture was configured."); }),
     getMobilePushCapability: vi.fn(async () => ({ supported: true })),
+    prepareMobileNotification: vi.fn(async () => {}),
     readMobileNotification: vi.fn(async () => undefined),
     registerMobilePush: vi.fn(async (_credential, input) => ({
       registrationId: input.ticket.registrationId,
@@ -7518,7 +7519,11 @@ describe("native mobile push authority", () => {
     const owner = app.mobilePushAuthority()!;
     const inbox = app.openAndroidNotificationInbox(owner, "original-registration", "channel");
     const controller = new AbortController();
+    await inbox.prepare(controller.signal);
+    expect(network.prepareMobileNotification).toHaveBeenCalledExactlyOnceWith(credential, controller.signal);
     app.setForeground(false);
+    await expect(inbox.prepare(controller.signal)).rejects.toThrow("owner changed");
+    expect(network.prepareMobileNotification).toHaveBeenCalledOnce();
     expect(inbox.current()).toBe(true);
     await expect(inbox.read("previous", controller.signal)).resolves.toBeUndefined();
     expect(network.readMobileNotification).toHaveBeenCalledExactlyOnceWith(credential, {
