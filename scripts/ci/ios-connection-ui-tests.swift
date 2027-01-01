@@ -1722,6 +1722,36 @@ final class JokoConnectionUITests: XCTestCase {
         wait(app.buttons["Open menu"].firstMatch, "exists == true AND hittable == true")
     }
 
+    private func waitForPairedDraftClear(_ phase: String, file: StaticString = #filePath, line: UInt = #line) {
+        let owner = app.windows.containing(.button, identifier: "task.header.back").element
+        let placeholders = ["", "Task message", "Message Joko…", "Type a message or hold to talk"]
+        let references = ["Task link Original draft task", "Project link Original draft project", "Workspace path docs"]
+        var status = "no original task window"
+        let cleared = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
+            // A missing WebKit field also has no value. Verify ownership, the field
+            // and removal of the three references in the same accessibility tree.
+            guard let window = try? owner.snapshot() else { status = "no original task window"; return false }
+            var original = false, editors: [XCUIElementSnapshot] = [], chips = 0
+            func inspect(_ node: XCUIElementSnapshot, web: Bool) {
+                if node.identifier == "task.header.title" && node.label == "Original workspace PDF task" { original = true }
+                let inEditor = web || node.elementType == .webView
+                if inEditor && node.label == "Task message" && (node.elementType == .textView || node.elementType == .textField) {
+                    editors.append(node)
+                }
+                if inEditor && node.elementType == .button && references.contains(node.label) { chips += 1 }
+                for child in node.children { inspect(child, web: inEditor) }
+            }
+            inspect(window, web: false)
+            let value = editors.first?.value
+            let empty = value == nil || (value as? String).map { placeholders.contains($0) } == true
+            let enabled = editors.first?.isEnabled == true
+            status = "original=\(original), editors=\(editors.count), enabled=\(enabled), empty=\(empty), references=\(chips)"
+            return original && editors.count == 1 && enabled && empty && chips == 0
+        }, object: nil)
+        let result = XCTWaiter.wait(for: [cleared], timeout: 20)
+        XCTAssertEqual(result, .completed, "Paired draft clear \(phase) failed (\(status)).", file: file, line: line)
+    }
+
     private func checkPairedDraftRevisions(_ composer: XCUIElement, title: XCUIElement) throws {
         for (phase, text) in [("first", "First paired revision"), ("second", "Second paired revision")] {
             let receipt = try XCTUnwrap(pdfFixtureInput("ci-paired-draft/\(phase)", method: "POST"))
@@ -1745,7 +1775,7 @@ final class JokoConnectionUITests: XCTestCase {
         screenshot("13-paired-draft-routes")
         let clear = try XCTUnwrap(pdfFixtureInput("ci-paired-draft/clear", method: "POST"))
         XCTAssertEqual(clear["verified"], "true", "The real node must read back all three references after the iOS edit.")
-        wait(composer, "value == nil OR value IN {'', 'Task message', 'Message Joko…', 'Type a message or hold to talk'}", timeout: 20)
+        waitForPairedDraftClear("references")
         screenshot("13-paired-draft-cleared")
         try focusTaskEditor(title: "Original workspace PDF task", checkpoint: "draft")
         composer.typeText("Quartz")
@@ -2148,7 +2178,7 @@ final class JokoConnectionUITests: XCTestCase {
         wait(composer, "value == 'Quartz'", timeout: 20)
         let reset = try XCTUnwrap(pdfFixtureInput("ci-paired-draft/clear-reply", method: "POST"))
         XCTAssertEqual(reset["verified"], "true", "The paired node must clear only the original Quartz reply without starting a Run.")
-        wait(composer, "value == nil OR value IN {'', 'Task message', 'Message Joko…', 'Type a message or hold to talk'}", timeout: 20)
+        waitForPairedDraftClear("reply")
         try focusTaskEditor(title: "Original workspace PDF task", checkpoint: "wallpaper")
         composer.typeText("Show the wallpaper reading sample")
         wait(composer, "value == 'Show the wallpaper reading sample'")
