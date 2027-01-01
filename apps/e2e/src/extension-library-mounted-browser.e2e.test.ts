@@ -1383,7 +1383,7 @@ describe("mounted Extension Library main-view bridge", () => {
       const selectSnippet = async () => {
         // The stream restores its scroll position and installs selection handlers
         // after mounting. A later scroll correctly dismisses the quote toolbar.
-        const selector = originalSelector + " .timeline-shell .timeline[data-joko-selection-quote-context] .message-assistant__body";
+        const selector = originalSelector + " .timeline-shell .timeline[data-joko-selection-quote-context] .message-assistant__body[data-extension-selection]";
         const reply = page.locator(selector);
         await page.evaluate(() => document.fonts.ready.then(() => undefined));
         await reply.hover();
@@ -1415,28 +1415,41 @@ describe("mounted Extension Library main-view bridge", () => {
           const next = measure();
           if (!next || next.start !== first.start || next.end !== first.end || next.y !== first.y) return false;
           window.getSelection()!.removeAllRanges();
-          return next;
-        }, { selector, answer, text: " Pi plugin " });
-        const drag = await ready.jsonValue();
-        await ready.dispose();
-        if (!drag) throw new Error("Missing the exact original Pi reply carets.");
-        await page.mouse.move(drag.start, drag.y);
-        await page.mouse.down();
-        await page.mouse.move(drag.end, drag.y, { steps: 6 });
-        await page.mouse.up();
-        const selection = await reply.evaluate((body, position) => {
-          const doc = body.ownerDocument, range = doc.getSelection();
-          const inReply = range?.rangeCount === 1 && body.contains(range.getRangeAt(0).commonAncestorContainer);
-          const hit = (x: number) => body.contains(doc.elementFromPoint(x, position.y));
-          return {
-            text: inReply ? range.toString() : undefined,
-            state: { inReply, collapsed: range?.isCollapsed, start: hit(position.start), end: hit(position.end),
-              anchor: body.contains(range?.anchorNode ?? null), focus: body.contains(range?.focusNode ?? null),
-              from: range?.anchorOffset, to: range?.focusOffset,
-              composerFocused: !!doc.activeElement?.closest(".composer-rich-editor") }
+          // Keep the original text node alive in the handle. Re-querying after a
+          // task transition could silently inspect a replacement at identical bounds.
+          const sample = () => {
+            const selection = document.getSelection();
+            const inReply = node.isConnected && selection?.rangeCount === 1 && selection.anchorNode === node && selection.focusNode === node;
+            return {
+              text: inReply ? selection.toString() : undefined,
+              state: { connected: node.isConnected, inReply, collapsed: selection?.isCollapsed, position: measure(),
+                from: selection?.anchorOffset, to: selection?.focusOffset,
+                composerFocused: !!document.activeElement?.closest(".composer-rich-editor") }
+            };
           };
-        }, drag);
-        expect(selection.text, JSON.stringify(selection.state)).toBe(" Pi plugin ");
+          return { position: next, sample };
+        }, { selector, answer, text: " Pi plugin " });
+        try {
+          const drag = await ready.evaluate(value => value && value.position);
+          if (!drag) throw new Error("Missing the exact original Pi reply carets.");
+          // Give each phase of the one physical gesture its own presented frame.
+          // No application selection changes or subsequent attempts during the drag.
+          const sampleFrame = () => ready.evaluate(async value => {
+            await new Promise(requestAnimationFrame);
+            if (!value) throw new Error("Missing the original Pi reply.");
+            return value.sample();
+          });
+          await page.mouse.move(drag.start, drag.y);
+          await page.mouse.down();
+          const pressed = await sampleFrame();
+          await page.mouse.move(drag.end, drag.y, { steps: 6 });
+          const extended = await sampleFrame();
+          await page.mouse.up();
+          const released = await sampleFrame();
+          const trace = JSON.stringify({ drag, pressed: pressed.state, extended: extended.state, released: released.state });
+          expect(extended.text, trace).toBe(" Pi plugin ");
+          expect(released.text, trace).toBe(" Pi plugin ");
+        } finally { await ready.dispose(); }
       };
       await selectSnippet();
       const inspect = page.getByRole("button", { name: "Inspect selected reply" });
