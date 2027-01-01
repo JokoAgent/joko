@@ -32,7 +32,7 @@ type Viewable = (input: { viewableItems: { item: ViewItem; isViewable: boolean }
 const hardware = vi.hoisted(() => ({ back: undefined as (() => boolean) | undefined, keyboardVisible: false }));
 const native = vi.hoisted(() => ({ composer: undefined as MobileComposerRichInputProps | undefined, id: 0,
   openURL: vi.fn<(url: string) => Promise<void>>().mockResolvedValue(undefined), alert: vi.fn(),
-  cellLayout: undefined as MeasureCell | undefined, scrollToIndex: vi.fn(), scrollToEnd: vi.fn(), geometry: {} as ListMeasurements, viewable: undefined as Viewable | undefined, timeline: [] as ViewItem[] }));
+  cellLayout: undefined as MeasureCell | undefined, scrollToOffset: vi.fn(), scrollToIndex: vi.fn(), scrollToEnd: vi.fn(), geometry: {} as ListMeasurements, viewable: undefined as Viewable | undefined, timeline: [] as ViewItem[] }));
 vi.mock("expo-crypto", () => ({ randomUUID: () => `operation-${++native.id}` }));
 const copyInvitation = vi.hoisted(() => vi.fn(async (_link: string) => true));
 vi.mock("expo-clipboard", () => ({ setStringAsync: copyInvitation }));
@@ -106,7 +106,7 @@ vi.mock("react-native", async () => {
     FlatList: React.forwardRef(({ data, renderItem, ListEmptyComponent, ListFooterComponent, ListHeaderComponent, onViewableItemsChanged, ...geometry }: ListMeasurements & { data?: readonly unknown[]; renderItem(value: { item: unknown; index: number }): ReactNode; ListEmptyComponent?: ReactNode; ListFooterComponent?: ReactNode; ListHeaderComponent?: ReactNode; onViewableItemsChanged?: Viewable }, ref) => {
       native.viewable = onViewableItemsChanged;
       if (onViewableItemsChanged) { native.timeline = (data ?? []) as ViewItem[]; native.geometry = geometry; }
-      React.useImperativeHandle(ref, () => ({ scrollToEnd: native.scrollToEnd, scrollToIndex: native.scrollToIndex }));
+      React.useImperativeHandle(ref, () => ({ scrollToEnd: native.scrollToEnd, scrollToOffset: native.scrollToOffset, scrollToIndex: native.scrollToIndex }));
       const Cell = geometry.CellRendererComponent;
       return createElement("div", {}, ListHeaderComponent, data?.length ? data.map((item, index) => Cell && (item as { unreadMention?: boolean }).unreadMention
         ? createElement(Cell, { key: index, item, style: { measure: true }, children: renderItem({ item, index }) })
@@ -1253,6 +1253,31 @@ it("keeps mobile message readers on the exact message and distinguishes sent fro
   await click("Close");
   expect(document.body.textContent).toContain("Second");
 });
+
+it.each([[140, 50, null], [60, 300, null], [75, 50, 75], [250, 80, 130], [125, 320, 125]])(
+  "reveals a measured personal mention in its original mobile viewport at %i with height %i", async (y, height, expected) => {
+    const f = fixture();
+    f.room.availability = "available";
+    const item = { messageId: "original", sequence: 5n, revision: 1, unread: true, text: "Notice", authorName: "Peer" };
+    const getPartnerNetwork = vi.fn(async () => create(contract.GetPartnerNetworkResponseSchema, { snapshot: {
+      room: f.room, personalMentions: { items: [item], unreadCount: 1 },
+      messages: [{ id: item.messageId, text: "Original text", sequence: item.sequence, authorId: "peer", revision: 1, unreadMention: true }]
+    } }));
+    await mount(f, { ...f.api, ownerKey: "reveal-" + y, getPartnerNetwork });
+    await click("Shared room");
+    await act(async () => {
+      native.geometry.onScroll!({ nativeEvent: { contentOffset: { y: 100 }, contentSize: { height: 900 }, layoutMeasurement: { height: 200 } } });
+      native.cellLayout!({ nativeEvent: { layout: { y, height } } });
+    });
+    native.scrollToOffset.mockClear(); native.scrollToIndex.mockClear(); getPartnerNetwork.mockClear();
+    await click("Mentioned you · 1");
+    expect(native.scrollToIndex).not.toHaveBeenCalled();
+    if (expected === null) expect(native.scrollToOffset).not.toHaveBeenCalled();
+    else expect(native.scrollToOffset).toHaveBeenCalledExactlyOnceWith({ offset: expected, animated: false });
+    expect(getPartnerNetwork).not.toHaveBeenCalled();
+    expect(f.manage).not.toHaveBeenCalled();
+    expect(document.body.textContent).toContain("Original text");
+  });
 
 it("keeps dismissed personal mentions unread and locates only a new mobile alert after returning", async () => {
   const f = fixture();

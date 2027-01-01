@@ -1985,6 +1985,20 @@ test("message readers keep the current author and reject leaked lists, stale roo
   assert.equal(panel.result, undefined);
 });
 
+test("personal mention reveal moves to the nearest edge only when the original needs it", () => {
+  const delta = contract.partnerMentionRevealDelta;
+  for (const [top, height] of [[15, 20], [0, 100], [80, 20], [-90, 200], [0, 200], [-.3, 10], [.4, 102]]) {
+    assert.equal(delta(top, height, 100), 0);
+  }
+  assert.equal(delta(-10, 50, 100), -10);
+  assert.equal(delta(90, 30, 100), 20);
+  assert.equal(delta(120, 25, 100), 45);
+  assert.equal(delta(-130, 200, 100), -30);
+  assert.equal(delta(30, 200, 100), 30);
+  assert.equal(delta(80, 0, 100), undefined);
+  assert.equal(delta(NaN, 20, 100), undefined);
+});
+
 test("personal mention alerts span pages, dismiss once per owner, and leave all read receipts untouched", async context => {
   context.mock.timers.enable({ apis: ["setTimeout"] });
   const room = create(contract.PartnerNetworkRoomSchema, { id: "hint", joinId: "joined", selfId: "me", hostServerId: "host",

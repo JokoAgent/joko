@@ -59,4 +59,5 @@
 .partner-group-message.is-queue > .partner-group-message-body { background: transparent; border: 0; padding: 0; }
 .partner-network-thread-target { outline: 2px solid var(--msg-link, var(--line)); outline-offset: 4px; border-radius: var(--radius-sm); }
 @media (max-width: 800px) { .partner-network-workspace.has-thread > .partner-network-main, .partner-network-thread-resize { display: none; } .partner-network-thread { flex-basis: 100% !important; min-width: 0; } }
+.partner-network-mention-target { outline: none; box-shadow: 0 0 0 4px var(--surface-raised), var(--shadow-float); }
 @media (max-width: 640px) { .partner-network-section > header { align-items: flex-start; flex-direction: column; } .partner-network-composer { padding: 12px; } }

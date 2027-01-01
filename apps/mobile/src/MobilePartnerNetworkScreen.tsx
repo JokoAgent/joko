@@ -177,7 +177,7 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
   const [tasksOpen, setTasksOpen] = useState(false);
   const [failureList, setFailureList] = useState(false);
   const unreadEntry = useRef<string | undefined>(undefined);
-  const entryTarget = useRef<{ id: string; attempts: number; offset?: number; mentionSequence?: bigint } | undefined>(undefined);
+  const entryTarget = useRef<{ id: string; attempts: number; offset?: number; mentionSequence?: bigint; local?: boolean; edge?: number } | undefined>(undefined);
   const returnToMain = useRef<MobileRoomPosition | undefined>(undefined);
   const openedRead = useRef<bigint | undefined>(undefined);
   const reading = useRef<contract.PartnerNetworkReadingWindow | undefined>(undefined);
@@ -201,13 +201,21 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
   const roomSignal = lifetime.signal;
   const viewport = useMemo(() => new MobileNetworkViewport(), [roomSignal]);
   const mentionSample = useRef<() => void>(() => {});
+  const revealMeasured = useRef<() => boolean>(() => false);
+  const [mentionJump, setMentionJump] = useState(0);
+  const [highlight, setHighlight] = useState<{ id: string; signal: AbortSignal }>();
+  useEffect(() => {
+    if (!highlight) return;
+    const timer = setTimeout(() => setHighlight(undefined), 2000);
+    return () => clearTimeout(timer);
+  }, [highlight]);
   const Cell = useMemo<FlatListProps<TimelineRow>["CellRendererComponent"]>(() =>
     function RoomCell({ item, style, onLayout, onFocusCapture, children }) {
       useLayoutEffect(() => () => { viewport.cells.delete(item.id); mentionSample.current(); }, [item.id]);
       // VirtualizedList passes its native focus handler through the cell wrapper.
       const cellProps = { style, onFocusCapture };
       return <View {...cellProps} onLayout={event => {
-        if (!("failure" in item)) { viewport.cells.set(item.id, event.nativeEvent.layout); mentionSample.current(); }
+        if (!("failure" in item)) { viewport.cells.set(item.id, event.nativeEvent.layout); revealMeasured.current(); mentionSample.current(); }
         onLayout?.(event);
       }}>{children}</View>;
     }, [viewport]);
@@ -939,14 +947,47 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
     list.current?.scrollToIndex({ index, animated: false, viewPosition: 0.5 });
     if (visibleNotices.includes(noticeId)) setFailureFocus(undefined);
   }, [roomSignal, foreground, failureFocus, snapshot, messages, visibleNotices, timeline]);
+  const locateMention = (item: contract.PartnerNetworkMention) => {
+    if (!room || roomSignal.aborted) return;
+    if (item.threadRootId !== thread || !messages.some(row => row.id === item.messageId && row.threadRootId === thread
+      && row.sequence === item.sequence && !row.deleted)) {
+      selectRoom(room, item.threadRootId, undefined, item.messageId, item.sequence);
+      return;
+    }
+    const first = messages.find(row => row.id === viewport.firstVisible);
+    setFailureFocus(undefined);
+    entryTarget.current = { id: item.messageId, mentionSequence: item.sequence, attempts: 0, local: true,
+      edge: first && first.sequence < item.sequence ? 1 : 0 };
+    setMentionJump(n => n + 1);
+  };
+  revealMeasured.current = () => {
+    const target = entryTarget.current;
+    if (!target?.mentionSequence || roomSignal.aborted || !foreground || !list.current
+      || (!target.local && snapshot?.readingAfterSequence !== target.mentionSequence - 1n)
+      || !messages.some(row => row.id === target.id && row.sequence === target.mentionSequence
+        && row.threadRootId === thread && !row.deleted)) return false;
+    const cell = viewport.cells.get(target.id);
+    if (!cell) return false;
+    const delta = contract.partnerMentionRevealDelta(cell.y - viewport.offset, cell.height, viewport.height);
+    if (delta === undefined) return false;
+    entryTarget.current = undefined;
+    if (delta) {
+      following.current = false;
+      viewport.held = true;
+      list.current.scrollToOffset({ offset: Math.max(0, viewport.offset + delta), animated: false });
+    }
+    setHighlight({ id: target.id, signal: roomSignal });
+    return true;
+  };
   useEffect(() => {
     const target = entryTarget.current;
-    if (!target || !foreground || roomSignal.aborted || failureFocus || target.attempts) return;
+    if (!target || !foreground || roomSignal.aborted || failureFocus) return;
     const index = timeline.findIndex(row => row.id === target.id);
-    if (target.mentionSequence && snapshot && (snapshot.readingAfterSequence !== target.mentionSequence - 1n
+    if (target.mentionSequence && snapshot && ((!target.local && snapshot.readingAfterSequence !== target.mentionSequence - 1n)
       || !messages.some(row => row.id === target.id && row.threadRootId === thread && !row.deleted && row.sequence === target.mentionSequence))) {
       entryTarget.current = undefined; setError(m.sourceUnavailable); return;
     }
+    if (target.attempts || revealMeasured.current()) return;
     if (index < 0 && thread && snapshot) {
       const before = messages.find(row => row.threadRootId === thread)?.sequence;
       if (!snapshot.hasMore || !before || pages.current.includes(before)) { entryTarget.current = undefined; setError(m.sourceUnavailable); }
@@ -955,8 +996,9 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
     }
     if (index < 0 || !list.current) return;
     target.attempts++;
-    list.current.scrollToIndex({ index, animated: false, viewPosition: 0, viewOffset: target.offset });
-  }, [roomSignal, foreground, failureFocus, timeline, thread, snapshot]);
+    if (target.mentionSequence) { following.current = false; viewport.held = true; }
+    list.current.scrollToIndex({ index, animated: false, viewPosition: target.edge ?? 0, viewOffset: target.offset });
+  }, [roomSignal, foreground, failureFocus, timeline, thread, snapshot, mentionJump]);
   const readingSurface = colors.canvas ? { backgroundColor: colors.surface } : undefined;
   const button = (label: string, onPress: () => void, disabled = false, accessibilityLabel?: string) =>
     label === m.continue && !snapshot?.canContinue ? null : <Pressable accessibilityRole="button" accessibilityLabel={accessibilityLabel}
@@ -1069,7 +1111,7 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
               if (inbox.history && (thread !== item.threadRootId || !messages.some(row => row.id === item.messageId))) {
                 void inbox.loadOriginal(room, item);
               } else {
-                inbox.close(); selectRoom(room, item.threadRootId, undefined, item.messageId, item.sequence);
+                inbox.close(); locateMention(item);
               }
             }}>
             <Text style={{ color: colors.ink }}>{[item.unread && m.unread, item.authorName, item.threadRootId && m.mentionInThread, item.text].filter(Boolean).join(" · ")}</Text>
@@ -1138,7 +1180,7 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
         CellRendererComponent={Cell}
         onLayout={({ nativeEvent }) => {
           viewport.height = nativeEvent.layout.height;
-          mentionSample.current(); confirmThreadTail();
+          revealMeasured.current(); mentionSample.current(); confirmThreadTail();
         }}
         onScrollBeginDrag={() => {
           if (roomSignal.aborted) return;
@@ -1161,9 +1203,12 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
             target.attempts++;
             list.current?.scrollToOffset({ offset: averageItemLength * index, animated: false });
             setTimeout(() => {
-              if (!roomSignal.aborted && entryTarget.current === target) list.current?.scrollToIndex({ index, animated: false, viewPosition: 0, viewOffset: target.offset });
+              if (!roomSignal.aborted && entryTarget.current === target) list.current?.scrollToIndex({ index, animated: false, viewPosition: target.edge ?? 0, viewOffset: target.offset });
             }, 100);
             return;
+          }
+          if (!roomSignal.aborted && target?.mentionSequence && target.id === timeline[index]?.id) {
+            entryTarget.current = undefined; setError(m.sourceUnavailable); return;
           }
           if (roomSignal.aborted || !failureFocus || timeline[index]?.id !== alertRowId(failureFocus)) return;
           if (++focusRetries.current > 3) { setFailureFocus(undefined); setError(m.sourceUnavailable); return; }
@@ -1201,7 +1246,10 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
             <Text style={{ color: colors.muted }}>{m.messageDeleted}</Text>
             {!thread && item.threadPreview && button(item.threadPreview.replyCount + " " + m.replies, () => selectRoom(room, item.id))}
           </View>
-          : <View style={[styles.row, readingSurface, { borderColor: colors.border, alignSelf: item.kind === "plan" ? "stretch" : item.authorId === room?.selfId ? "flex-end" : "flex-start" }]}>{item === messages[unreadIndex] && (!thread || unreadIndex > firstReply) && <Text accessibilityRole="header" style={{ color: colors.muted }}>{thread ? m.newRepliesDivider : m.newMessagesDivider}</Text>}{room && item.kind !== "plan" && memberPhoto(room, item.authorId, 24)}
+          : <View style={[styles.row, readingSurface,
+            highlight?.signal === roomSignal && highlight.id === item.id && { backgroundColor: colors.surface,
+              boxShadow: [{ offsetX: 0, offsetY: 0, spreadDistance: 4, blurRadius: 4, color: colors.border }] },
+            { borderColor: colors.border, alignSelf: item.kind === "plan" ? "stretch" : item.authorId === room?.selfId ? "flex-end" : "flex-start" }]}>{item === messages[unreadIndex] && (!thread || unreadIndex > firstReply) && <Text accessibilityRole="header" style={{ color: colors.muted }}>{thread ? m.newRepliesDivider : m.newMessagesDivider}</Text>}{room && item.kind !== "plan" && memberPhoto(room, item.authorId, 24)}
             {!(item.kind === "plan" && snapshot?.plans.some(plan => plan.id === item.planId && plan.kind === "talk")) && (canSend && !busy && foreground && room?.members.some(actor => actor.id === item.authorId && actor.state === "joined" && actor.kind === "partner")
           ? <Pressable accessibilityRole="button" accessibilityLabel={`@${item.authorName}`} style={styles.touchTarget} onLongPress={() => pickMention(item.authorId, m.everyone, true)}
               accessibilityActions={[{ name: "activate", label: `@${item.authorName}` }]} onAccessibilityAction={event => { if (event.nativeEvent.actionName === "activate") pickMention(item.authorId, m.everyone, true); }}>
@@ -1288,7 +1336,7 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
         </View>} />
         {hint && room && inbox && <View style={[styles.mentionHint, { backgroundColor: colors.surface, borderColor: colors.border }]}>
           <Pressable accessibilityRole="button" style={styles.mentionTarget} onPress={() =>
-            selectRoom(room, hint.target.threadRootId, undefined, hint.target.messageId, hint.target.sequence)}>
+            locateMention(hint.target)}>
             <Text numberOfLines={1} style={{ color: colors.ink }}>{m.mentionHint} · {hint.count}</Text>
           </Pressable>
           <Pressable accessibilityRole="button" accessibilityLabel={m.dismissMentionHint}

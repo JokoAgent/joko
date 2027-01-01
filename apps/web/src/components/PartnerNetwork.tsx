@@ -352,7 +352,7 @@ function NetworkWorkspace(props: NetworkConversationProps): JSX.Element {
   const [focusFailure, setFocusFailure] = useState<wire.PartnerNetworkFailurePointer>();
   const [mention, setMention] = useState<wire.NetworkMessagePosition | undefined>(position);
   const open = (id: string, messageId?: string, failure?: wire.PartnerNetworkFailurePointer, focus?: wire.NetworkMessagePosition) => {
-    setMention(focus);
+    setMention(focus && { ...focus });
     setThread(id); setFocusId(messageId); setFocusFailure(failure);
   };
   useEffect(() => { if (position) open(position.threadRootId, undefined, undefined, position); }, [position]);
@@ -622,8 +622,31 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
     void saved.catch(() => { if (!signal.aborted && lastRead.current.get(thread) === through) lastRead.current.delete(thread); });
   };
   const [mentionTarget, setMentionTarget] = useState<wire.NetworkMessagePosition>();
+  const clearHighlight = useRef<() => void>(() => {});
+  useEffect(() => () => clearHighlight.current(), [thread, draftScope]);
+  const revealMention = (target: wire.NetworkMessagePosition) => {
+    const timeline = list.current;
+    const element = [...timeline?.querySelectorAll<HTMLElement>("[data-rendered-share-message-id]") ?? []]
+      .find(node => node.dataset.renderedShareMessageId === target.messageId);
+    if (!element || !timeline || !messages.some(row => row.id === target.messageId && row.sequence === target.sequence
+      && row.threadRootId === thread && !row.deleted)) return false;
+    const viewport = timeline.getBoundingClientRect(), rect = element.getBoundingClientRect();
+    const top = Math.max(0, viewport.top), bottom = Math.min(timeline.ownerDocument.documentElement.clientHeight, viewport.bottom);
+    const delta = wire.partnerMentionRevealDelta(rect.top - top, rect.height, bottom - top);
+    if (delta) { following.current = false; timeline.scrollTop += delta; }
+    clearHighlight.current();
+    element.classList.add("partner-network-thread-target", "partner-network-mention-target");
+    const clear = () => element.classList.remove("partner-network-thread-target", "partner-network-mention-target");
+    const timer = setTimeout(clear, 2000);
+    clearHighlight.current = () => { clearTimeout(timer); clear(); };
+    return true;
+  };
   useEffect(() => {
     if (!focusMention || focusMention.threadRootId !== thread) return;
+    if (revealMention(focusMention)) {
+      setMentionTarget(undefined);
+      return;
+    }
     following.current = false; loadedBefore.current = []; positionEntry.current = false;
     olderAnchor.current = undefined; unreadEntry.current = undefined;
     reading.current = { after: [focusMention.sequence - 1n] };
@@ -632,15 +655,7 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
   }, [focusMention, thread]);
   useEffect(() => {
     if (!mentionTarget || !snapshot || snapshot.readingAfterSequence !== mentionTarget.sequence - 1n) return;
-    const element = [...list.current?.querySelectorAll<HTMLElement>("[data-rendered-share-message-id]") ?? []]
-      .find(node => node.dataset.renderedShareMessageId === mentionTarget.messageId);
-    if (!element || !messages.some(row => row.id === mentionTarget.messageId && row.sequence === mentionTarget.sequence && row.threadRootId === thread && !row.deleted)) {
-      setError(m.sourceUnavailable);
-    } else {
-      element.scrollIntoView?.({ block: "center", behavior: "auto" });
-      element.classList.add("partner-network-thread-target");
-      setTimeout(() => element.classList.remove("partner-network-thread-target"), 2000);
-    }
+    if (!revealMention(mentionTarget)) setError(m.sourceUnavailable);
     setMentionTarget(undefined);
   }, [mentionTarget, snapshot, messages, thread]);
   const markRef = useRef(markVisible); markRef.current = markVisible;

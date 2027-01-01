@@ -1079,6 +1079,28 @@ describe("Shared conversation UI receipts", () => {
     expect(view.element.querySelector(".partner-network-thread")).toBeNull();
   });
 
+  it.each([[70, 50, 110], [-100, 440, 110], [-20, 50, 90], [210, 80, 160], [35, 360, 145]])(
+    "moves only to the nearest edge for a loaded personal mention at %i of height %i", async (top, height, expected) => {
+      const f = setup();
+      const item = { messageId: "original", text: "Notice", sequence: 5n, unread: true, revision: 1 };
+      f.api.getPartnerNetwork.mockImplementation(async () => create(wire.GetPartnerNetworkResponseSchema, { snapshot: {
+        room, personalMentions: { items: [item], unreadCount: 1 },
+        messages: [{ id: item.messageId, text: "Original text", sequence: item.sequence, authorId: "peer", revision: 1, unreadMention: true }]
+      } }));
+      const view = await mount(<PartnerNetworkPage controller={f.controller} route="network:host:room" t={t} onOpenNavigation={() => {}} />);
+      const scroll = view.element.querySelector<HTMLElement>(".partner-group-timeline")!;
+      const article = view.element.querySelector<HTMLElement>('[data-rendered-share-message-id="original"]')!;
+      vi.spyOn(Element.prototype, "clientHeight", "get").mockReturnValue(800);
+      vi.spyOn(scroll, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 100, 400, 240));
+      vi.spyOn(article, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 100 + top, 400, height));
+      scroll.scrollTop = 110; f.api.getPartnerNetwork.mockClear();
+      await act(async () => { button("Mentioned you · 1").click(); await settle(); });
+      expect(scroll.scrollTop).toBe(expected);
+      expect(article.classList.contains("partner-network-mention-target")).toBe(true);
+      expect(f.api.getPartnerNetwork).not.toHaveBeenCalled();
+      expect(f.api.managePartnerNetwork).not.toHaveBeenCalled();
+    });
+
   it("keeps the original draft and focus when dismissing a batch of personal mentions", async () => {
     const f = setup();
     const items = [3n, 2n].map(sequence => ({ messageId: "notice-" + sequence, threadRootId: "original",

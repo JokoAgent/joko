@@ -14,6 +14,16 @@ export function readablePartnerMention(top: number, height: number, viewportHeig
   return height > 0 && viewportHeight > 0 && visible >= .6 * Math.min(height, viewportHeight);
 }
 
+/** Signed movement within the timeline. A tall original only needs to cover
+ * the viewport. Ignore sub-pixel jitter at either edge. */
+export function partnerMentionRevealDelta(top: number, height: number, viewportHeight: number) {
+  if (![top, height, viewportHeight].every(Number.isFinite) || height <= 0 || viewportHeight <= 0) return;
+  const bottom = top + height - viewportHeight;
+  if (top < -.5 && bottom < -.5) return Math.max(top, bottom);
+  if (top > .5 && bottom > .5) return Math.min(top, bottom);
+  return 0;
+}
+
 interface Pointer { messageId: string; revision: number }
 type ReadRequest = { roomId: string; joinId: string; action: "mark-mentions-read"; operationId: string; seenMentions: Pointer[] };
 interface MentionApi {

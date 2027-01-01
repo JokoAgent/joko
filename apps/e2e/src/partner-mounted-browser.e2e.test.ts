@@ -773,10 +773,26 @@ describe("mounted Partner collaboration product chain", () => {
       expect(write.operationId).toBe(reads[0]?.operationId);
       expect(after.snapshot?.personalMentions?.items).toMatchObject([{ messageId: reply.id, threadRootId: root.id, unread: false }]);
       expect(reads).toMatchObject([{ roomId, seenMentions: [{ messageId: reply.id, revision: 1 }] }]);
+      const article = page.locator(".partner-network-thread article").filter({ hasText: "Review this decision" });
+      const measure = () => article.evaluate(node => {
+        const timeline = node.closest(".partner-group-timeline")!;
+        const box = node.getBoundingClientRect(), viewport = timeline.getBoundingClientRect();
+        return { visible: box.top >= viewport.top && box.bottom <= viewport.bottom, offset: timeline.scrollTop,
+          width: box.width, height: box.height, left: box.left, top: box.top };
+      });
+      const emphasis = page.locator(".partner-network-thread .partner-network-mention-target");
+      await emphasis.waitFor({ state: "detached" });
+      const initial = await measure();
+      expect(initial.visible).toBe(true);
       await entry.click();
       await modal.getByText("No mentions", { exact: true }).waitFor();
       await modal.getByRole("button", { name: "Mention history", exact: true }).click();
-      await modal.getByRole("button", { name: "Visitor · Thread reply · Review this decision", exact: true }).waitFor();
+      await modal.getByRole("button", { name: "Visitor · Thread reply · Review this decision", exact: true }).click();
+      await emphasis.waitFor();
+      expect(await emphasis.getAttribute("data-rendered-share-message-id")).toBe(reply.id);
+      expect(await measure()).toEqual(initial);
+      await emphasis.waitFor({ state: "detached" });
+      expect(await measure()).toEqual(initial);
       expect(reads).toHaveLength(1);
     } finally { await peer.close({ removeRoot: true }); }
   });
