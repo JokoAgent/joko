@@ -53,10 +53,14 @@ describe("local media byte cache", () => {
     const buffer = Buffer.alloc(2_100_156, 7), bytes = buffer.subarray(1, -1);
     const { blob } = source(bytes);
     const snapshot = mobileBlobSha256(bytes);
+    const outer = mobileBlobSha256(buffer);
+    const original = digest(buffer);
     const write = cache.put(owner, blob, bytes, current);
     buffer.fill(9);
-    await expect(snapshot).resolves.toBe(blob.sha256Hex);
-    await write;
+    const [innerHash, outerHash] = await Promise.all([snapshot, outer, write]);
+    expect(innerHash).toBe(blob.sha256Hex);
+    expect(outerHash).toBe(original);
+    expect(innerHash).not.toBe(outerHash);
     const read = await cache.get(owner, blob, current);
     expect(digest(read!.bytes)).toBe(blob.sha256Hex);
     const native = vi.spyOn(await import("expo-crypto"), "digest");
