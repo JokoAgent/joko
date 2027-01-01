@@ -1300,6 +1300,35 @@ it("keeps an online-confirmed share usable during transient failures within boun
   }
 });
 
+it("reads the revoked member again on explicit refresh even with a pre-removal background response in flight", async () => {
+  const f = await fixture({ pluginEngine: true });
+  let release!: () => void, entered!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const captured = new Promise<void>(resolve => { entered = resolve; });
+  try {
+    const request = await f.apply(f.issue().link);
+    const received = await f.approve(request.request!.requestId);
+    expect(received.state).toBe("active");
+    expect(received.models.length).toBeGreaterThan(0);
+    f.afterRead(async () => { entered(); await gate; });
+    const background = f.home().refresh({ ...f.authority, deviceId: "recipient-home", signal: signal() });
+    await captured;
+    f.sharing.member(create(contract.SetProviderShareMemberRequestSchema, {
+      operationId: "revoke-during-refresh", shareId: received.shareId, memberId: received.memberId,
+      generation: BigInt(received.generation), action: "remove"
+    }));
+    const explicit = f.home().refresh(f.authority);
+    release();
+    await Promise.all([background, explicit]);
+    const removed = [{ joinId: received.joinId, state: "removed", models: [], trustedForCredentials: false }];
+    expect(f.home().listReceived()).toMatchObject(removed);
+    expect(() => f.home().assertReceived(received)).toThrow();
+    await f.restart();
+    expect(f.home().listReceived()).toMatchObject(removed);
+    expect(() => f.home().assertReceived(received)).toThrow();
+  } finally { release(); f.afterRead(undefined); await f.close(); }
+});
+
 it("persists shared-provider credential trust monotonically across refresh, restart, pause, and revocation", async () => {
   const f = await fixture();
   try {

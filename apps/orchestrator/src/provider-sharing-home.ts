@@ -50,7 +50,7 @@ export class ProviderSharingHome implements ProviderSharingDirectoryPort {
   readonly #actions = new Map<string, HomeDisk["actions"][number]>(); readonly #listeners = new Set<() => void>();
   readonly #flights = new Map<string, Promise<unknown>>();
   readonly #reshareStates = new Map<string, ReadonlyMap<string, symbol>>();
-  readonly #trustQueues = new Map<string, Promise<unknown>>();
+  readonly #queues = new Map<string, Promise<unknown>>();
   readonly #continuity: ProviderShareAuthorityContinuity;
   readonly #shutdownWatches = new Map<string, ShutdownWatch>();
   #saveFlight = Promise.resolve(); #closed = false;
@@ -123,7 +123,8 @@ export class ProviderSharingHome implements ProviderSharingDirectoryPort {
   async refresh(auth: ProviderSharingHomeAuthority): Promise<void> {
     this.check(auth);
     await Promise.all([...this.#intents.values()].filter(row => ["pending", "prepared", "sent", "unknown"].includes(row.status)).map(row => this.single(`recover:${row.id}`, () => this.recover(row, auth))));
-    await Promise.all([...this.#joins.keys()].map(joinId => this.single(`refresh:${joinId}`, () => this.refreshJoin(joinId, auth))));
+    // A prior read may predate a membership or model change acknowledged to the caller.
+    await Promise.all([...this.#joins.keys()].map(joinId => this.enqueue(`refresh:${joinId}`, () => this.refreshJoin(joinId, auth))));
     for (const action of this.#actions.values()) if (action.status === "unknown" && action.kind === "leave") await this.leave(action.id, action.joinId, auth);
     this.check(auth);
   }
@@ -220,7 +221,7 @@ export class ProviderSharingHome implements ProviderSharingDirectoryPort {
     id(operationId);
     const targetJoinId = id(joinId);
     if (typeof trusted !== "boolean") throw invalid();
-    return this.enqueueTrust(targetJoinId, async () => {
+    return this.enqueue(`trust:${targetJoinId}`, async () => {
       this.check(auth);
       this.reconcileExpired(false);
       const stored = this.#joins.get(targetJoinId);
@@ -238,7 +239,7 @@ export class ProviderSharingHome implements ProviderSharingDirectoryPort {
   }
   trustForCredentials(identity: ProviderSharingReceivedIdentity, signal?: AbortSignal): Promise<void> {
     const targetJoinId = id(identity.joinId);
-    return this.enqueueTrust(targetJoinId, async () => {
+    return this.enqueue(`trust:${targetJoinId}`, async () => {
       if (this.#closed) throw unavailable();
       signal?.throwIfAborted();
       this.assertReceived(identity);
@@ -489,13 +490,13 @@ export class ProviderSharingHome implements ProviderSharingDirectoryPort {
   private check(auth: ProviderSharingHomeAuthority): void { if (this.#closed) throw unavailable(); auth.signal.throwIfAborted(); auth.assertCurrent(); }
   private single<T>(key: string, task: () => Promise<T>): Promise<T> { const old = this.#flights.get(key); if (old) return old as Promise<T>;
     const promise = task().finally(() => { if (this.#flights.get(key) === promise) this.#flights.delete(key); }); this.#flights.set(key, promise); return promise; }
-  private enqueueTrust<T>(joinId: string, task: () => Promise<T>): Promise<T> {
-    const previous = this.#trustQueues.get(joinId) ?? Promise.resolve();
+  private enqueue<T>(key: string, task: () => Promise<T>): Promise<T> {
+    const previous = this.#queues.get(key) ?? Promise.resolve();
     const run = previous.then(task);
     const tail = run.then(() => undefined, () => undefined).finally(() => {
-      if (this.#trustQueues.get(joinId) === tail) this.#trustQueues.delete(joinId);
+      if (this.#queues.get(key) === tail) this.#queues.delete(key);
     });
-    this.#trustQueues.set(joinId, tail);
+    this.#queues.set(key, tail);
     return run;
   }
   private save(): Promise<void> {
