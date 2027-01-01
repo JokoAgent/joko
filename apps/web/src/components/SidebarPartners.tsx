@@ -13,14 +13,13 @@ import { matchesPartnerSourceTask, partnerSourceKey, type PartnerSourceTaskView 
 import { PartnerChannelDetail } from "./PartnerChannelDetail.js";
 import { partnerConversationDragProps } from "../partner-window-navigation.js";
 import { PartnerAvatar, PartnerAvatarProvider } from "./PartnerAvatar.js";
-import { partnerListAttentionOnly, partnerListShowsIcons, SidebarPartnerHeader, useGroupListView, useSidebarGroupsPresent } from "./SidebarPartnerView.js";
+import { partnerListAttentionOnly, partnerListShowsIcons, SidebarConversationList, SidebarPartnerHeader, useGroupListView, useSidebarGroupsPresent } from "./SidebarPartnerView.js";
 import type { Translator } from "./types.js";
 import { TimelineLinkMenu } from "./TimelineLinkMenu.js";
 import { IconButton } from "./ui.js";
 import { usePartnerDocumentForeground } from "./use-partner-working-status.js";
 
 const COLLAPSED_TASKS = 4;
-const PARTNER_PREVIEW_LIMIT = 5;
 
 export function useSidebarPartners(controller: AppController | undefined, list: SidebarPartnerList, enabled: boolean, sessions: readonly SessionView[],
   selection: MachineSelection = "all",
@@ -183,7 +182,7 @@ export function SidebarPartners({ controller, navigation, list, change, t, onClo
   readonly renderTasks: (sessions: readonly SessionView[]) => ReactNode;
 }): JSX.Element | null {
   const { owner, entries, active, visible, localAvailable, selected, preview: taskPreview, displayed, channelApi } = navigation;
-  const { icons, className } = useGroupListView();
+  const { icons } = useGroupListView();
   const [failure, setFailure] = useState<{ owner: string; entryKey: string }>();
   const [menu, setMenu] = useState<{ owner: string; key: string; revision: bigint; pinnedAt?: number; trigger: HTMLButtonElement;
     position: { x: number; y: number } }>();
@@ -193,13 +192,9 @@ export function SidebarPartners({ controller, navigation, list, change, t, onClo
   };
   const [unfoldedOwner, setUnfoldedOwner] = useState<string>();
   const hasGroups = useSidebarGroupsPresent();
-  if (!owner || entries.length === 0 && !hasGroups) return null;
+  if (!owner) return <SidebarConversationList t={t} />;
+  if (!entries.length && !hasGroups) return null;
   const unfolded = unfoldedOwner === owner;
-  const preview = visible.slice(0, PARTNER_PREVIEW_LIMIT);
-  const kept = new Set([active, selected]);
-  for (const entry of kept) {
-    if (entry && !preview.includes(entry)) preview[preview.findLastIndex(item => !kept.has(item))] = entry;
-  }
   const showAll = () => {
     setUnfoldedOwner(owner);
     change({ ...list, icons: false, collapsed: false });
@@ -210,17 +205,20 @@ export function SidebarPartners({ controller, navigation, list, change, t, onClo
     try { await controller.openSourcePartner?.(sourceKey, id, "session"); onClose(); }
     catch { setFailure({ owner, entryKey }); }
   };
-  const title = t("nav.partners");
-  return <section className={`partner-groups-navigation sidebar-partners ${className}`} aria-label={title}>
-      <SidebarPartnerHeader key={owner} list={list} change={change} showAll={showAll} t={t}
-        pinnedPartner={entries.some(entry => entry.source.status === "online" && !!entry.row?.pinnedAt)} />
-      {(unfolded || list.collapsed || icons ? visible : preview).map(({ key, source, row, profile, local, name }) => <PartnerAvatarProvider key={key} controller={controller}
+  const partners = visible.map(({ key, source, row, profile, local, name }) => {
+    const status = row && source.attention?.get(row.id);
+    const attention = status && t(status === "waiting" ? "workbench.state.waiting" : "partners.state.error");
+    const unread = row && row.unreadReplyCount > 0 ? t("partners.unreadReplies", { count: row.unreadReplyCount }) : undefined;
+    return {
+      key, name, activityAt: row?.activityAt ?? 0, pinnedAt: row?.pinnedAt, attention, unread,
+      active: active?.key === key, expanded: selected?.key === key,
+      node: <PartnerAvatarProvider controller={controller}
         sourceKey={source.key} ownerKey={`${owner}:${source.epoch}`}><div data-sidebar-partner-id={row?.id} data-machine-profile={profile.id}>
         <div className="partner-group-pin-row">
           {row ? <button type="button" className={`partner-group-directory-row${active?.key === key ? " is-active" : ""}`}
             title={icons ? [name, ...(!local ? [source.name] : []), row.latestReplyPreview].filter(Boolean).join(" · ") : undefined}
             {...partnerConversationDragProps(profile, "private", row.id, row.displayName, t("session.openNewWindow"))}
-            aria-haspopup={controller.pinSourcePartner ? "menu" : undefined}
+            aria-current={active?.key === key ? "page" : undefined} aria-haspopup={controller.pinSourcePartner ? "menu" : undefined}
             onContextMenu={event => {
               if (!controller.pinSourcePartner || source.status !== "online") return;
               event.preventDefault(); event.stopPropagation();
@@ -232,9 +230,8 @@ export function SidebarPartners({ controller, navigation, list, change, t, onClo
             <span className={icons ? "sr-only" : undefined}><strong>{row.displayName}{!local && <small> · {source.name}</small>}</strong>
               {row.latestReplyPreview && <small>{row.latestReplyPreview}</small>}</span>
             {!!row.pinnedAt && <Pin className="sidebar-partner-pin" aria-label={t("partnerGroup.unpin", { name })} />}
-            {source.attention?.has(row.id) && <span className="partner-group-unread partner-group-unread--attention"
-              aria-label={t(source.attention.get(row.id) === "waiting" ? "workbench.state.waiting" : "partners.state.error")} />}
-            {row.unreadReplyCount > 0 && <span className="partner-group-unread" aria-label={t("partners.unreadReplies", { count: row.unreadReplyCount })} />}
+            {attention && <span className="partner-group-unread partner-group-unread--attention" aria-label={attention} />}
+            {unread && <span className="partner-group-unread" aria-label={unread} />}
           </button>
             : <button type="button" className="partner-group-directory-row" aria-expanded={selected?.key === key}
               title={icons ? [name, ...(!local ? [source.name] : [])].join(" · ") : undefined}
@@ -276,8 +273,11 @@ export function SidebarPartners({ controller, navigation, list, change, t, onClo
           {!navigation.failed && !navigation.loading && taskPreview.length === 0 && <p className="sidebar__empty">{t("partners.noTasks")}</p>}
           {navigation.hasMore && <button type="button" className="session-list-show-all" onClick={navigation.toggleAll}>{navigation.showAll ? m.less : m.more}</button>}
         </div>}
-      </div></PartnerAvatarProvider>)}
-      {!icons && !list.collapsed && entries.length > PARTNER_PREVIEW_LIMIT && <button type="button" className="session-list-show-all" aria-expanded={unfolded}
-        onClick={() => setUnfoldedOwner(unfolded ? undefined : owner)}>{unfolded ? m.less : m.more}</button>}
-    </section>;
+      </div></PartnerAvatarProvider>
+    };
+  });
+  return <SidebarConversationList t={t} partners={partners} unfolded={unfolded} showAll={showAll}
+    toggle={{ label: unfolded ? m.less : m.more, click: () => setUnfoldedOwner(unfolded ? undefined : owner) }}
+    header={<SidebarPartnerHeader key={owner} list={list} change={change} showAll={showAll} t={t}
+      pinnedPartner={entries.some(entry => entry.source.status === "online" && !!entry.row?.pinnedAt)} />} />;
 }

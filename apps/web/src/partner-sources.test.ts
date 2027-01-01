@@ -13,10 +13,12 @@ describe("independent Partner source directory", () => {
   it("excludes archived remote profiles and rejects incompatible cached archived rows while keeping active and paused display rows", () => {
     const base = profile(first);
     const rows = partnerSourceRows({ directory: { revision: 1n, activeCount: 2, archivedCount: 1, errorCount: 0, updatedAt: 1, templates: [] },
-      partners: [base, { ...base, id: "paused", lifecycle: "paused" }, { ...base, id: "archived", lifecycle: "archived" }, { ...base, id: "deleted", lifecycle: "deleted" }] });
+      partners: [{ ...base, activity: { ...base.activity, latestReplyAt: 84 } }, { ...base, id: "paused", lifecycle: "paused" }, { ...base, id: "archived", lifecycle: "archived" }, { ...base, id: "deleted", lifecycle: "deleted" }] });
     expect(rows.map(row => row.id)).toEqual(["same-partner", "paused"]);
     const key = partnerSourceKey(first), cache = { version: 1, sourceKey: key, rows: rows.map(row => ({ ...row, revision: row.revision.toString() })) };
     expect(parsePartnerSourceCache(JSON.stringify(cache), key).map(row => row.id)).toEqual(["same-partner", "paused"]);
+    expect(parsePartnerSourceCache(JSON.stringify(cache), key).map(row => row.activityAt)).toEqual([84, base.createdAt]);
+    expect(parsePartnerSourceCache(JSON.stringify({ ...cache, rows: [{ ...cache.rows[0], activityAt: -1 }] }), key)).toEqual([]);
     cache.rows.push({ ...cache.rows[0]!, id: "archived", lifecycle: "archived" });
     expect(parsePartnerSourceCache(JSON.stringify(cache), key)).toEqual([]);
   });

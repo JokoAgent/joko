@@ -537,11 +537,40 @@ describe("mounted Partner collaboration product chain", () => {
       expect(deliveries()).toHaveLength(1);
       expect(deliveries()[0]!.body.text).toContain(answer);
       expect(await questions()).toHaveLength(1);
-      await createPartner(node, owner, "Sasha", "mint-crane");
+      const sasha = await createPartner(node, owner, "Sasha", "mint-crane");
       browser = await chromium.launch({ executablePath: requiredEnvironment("JOKO_BROWSER_EXECUTABLE"), headless: true });
       const page = await browser.newPage({ locale: "en-US", viewport: { width: 1440, height: 900 } });
       await pairPartnerBrowser(page, node, "Question reader");
-      const view = page.locator(".sidebar-partners").getByRole("button", { name: "Partner list view" });
+      const sidebar = page.locator(".sidebar-partners");
+      const view = sidebar.getByRole("button", { name: "Partner list view" });
+      const partner = sidebar.locator(`[data-sidebar-partner-id="${sasha.partnerId}"] .partner-group-directory-row`);
+      const order = (first: string, last: string) => waitFor(
+        () => sidebar.locator(".partner-group-directory-row strong").allTextContents(),
+        names => names.length === 2 && names[0] === first && names[1] === last,
+        "the two original conversations in sidebar order"
+      );
+      await partner.waitFor();
+      await sidebar.getByRole("button", { name: "Pin " + name, exact: true }).click();
+      await sidebar.getByRole("button", { name: "Unpin " + name, exact: true }).waitFor();
+      await order(name, "Sasha");
+      await partner.click({ button: "right" });
+      await page.getByRole("menuitem", { name: "Pin Sasha", exact: true }).click();
+      await partner.locator(".sidebar-partner-pin").waitFor();
+      await order("Sasha", name);
+      const profile = async () => required((await owner.clients.partner.getPartner({ partnerId: sasha.partnerId })).partner, "Sasha");
+      const pinnedAt = required((await profile()).pinnedAt, "Sasha's original pin");
+      await page.reload({ waitUntil: "domcontentloaded" });
+      await connectSavedPartnerBrowser(page, node, "Question reader");
+      await partner.locator(".sidebar-partner-pin").waitFor();
+      expect((await profile()).pinnedAt).toEqual(pinnedAt);
+      await order("Sasha", name);
+      await partner.click({ button: "right" });
+      await page.getByRole("menuitem", { name: "Unpin Sasha", exact: true }).click();
+      await partner.locator(".sidebar-partner-pin").waitFor({ state: "detached" });
+      await order(name, "Sasha");
+      expect((await profile()).pinnedAt).toBeUndefined();
+      await sidebar.getByRole("button", { name: "Unpin " + name, exact: true }).click();
+      await sidebar.getByRole("button", { name: "Pin " + name, exact: true }).waitFor();
       const compact = page.locator(".partner-groups-navigation.partner-compact .partner-group-directory-row").filter({ hasText: name });
       await view.click();
       await page.getByRole("menuitemradio", { name: "Compact list" }).click();

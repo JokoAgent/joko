@@ -12,7 +12,7 @@ import type { AppController } from "../controller.js";
 import type { PartnerNetworkApi } from "../partner-network-api.js";
 import { PartnerNetworkNavigation, PartnerNetworkPage, PartnerNetworkSection } from "./PartnerNetwork.js";
 import { DEFAULT_SIDEBAR_PARTNER_LIST } from "../sidebar-layout.js";
-import { SidebarGroupCounts, SidebarPartnerHeader, SidebarPartnerView } from "./SidebarPartnerView.js";
+import { SidebarConversationList, SidebarPartnerHeader, SidebarPartnerView } from "./SidebarPartnerView.js";
 import type { Translator } from "./types.js";
 import * as imageAttachments from "../image-attachment.js";
 
@@ -104,10 +104,11 @@ describe("Shared conversation UI receipts", () => {
     f.api.listPartnerNetwork.mockResolvedValue(create(wire.ListPartnerNetworkResponseSchema, { rooms: rows.map(row => ({ ...room, ...row, notifications: create(wire.PartnerNetworkNotificationsSchema, row.notifications) })) }));
     const render = (icons: boolean, collapsed: boolean) => {
       const list = { ...DEFAULT_SIDEBAR_PARTNER_LIST, icons, collapsed, collapsedAvatars: false };
-      return <SidebarGroupCounts expand={showAll}><SidebarPartnerView.Provider value={list}>
-        <SidebarPartnerHeader list={list} t={t} change={vi.fn()} showAll={showAll} />
-        <PartnerNetworkNavigation controller={f.controller} onClose={vi.fn()} />
-      </SidebarPartnerView.Provider></SidebarGroupCounts>;
+      return <SidebarPartnerView.Provider value={list}>
+        <PartnerNetworkNavigation controller={f.controller} onClose={vi.fn()}>
+          <SidebarConversationList t={t} showAll={showAll} header={<SidebarPartnerHeader list={list} t={t} change={vi.fn()} showAll={showAll} />} />
+        </PartnerNetworkNavigation>
+      </SidebarPartnerView.Provider>;
     };
     const { element, root } = await mount(render(false, false));
     const label = (name: string) => [...element.querySelectorAll(".partner-group-directory-row")].find(button => button.querySelector("strong")?.textContent === name);
@@ -145,10 +146,11 @@ describe("Shared conversation UI receipts", () => {
     vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(120);
     vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 50, 36));
     const list = { ...DEFAULT_SIDEBAR_PARTNER_LIST, icons: true };
-    const { element } = await mount(<SidebarGroupCounts expand={expand}><SidebarPartnerView.Provider value={list}>
-      <SidebarPartnerHeader list={list} t={t} change={vi.fn()} showAll={expand} />
-      <PartnerNetworkNavigation controller={f.controller} onClose={vi.fn()} />
-    </SidebarPartnerView.Provider></SidebarGroupCounts>);
+    const { element } = await mount(<SidebarPartnerView.Provider value={list}>
+      <PartnerNetworkNavigation controller={f.controller} onClose={vi.fn()}>
+        <SidebarConversationList t={t} showAll={expand} header={<SidebarPartnerHeader list={list} t={t} change={vi.fn()} showAll={expand} />} />
+      </PartnerNetworkNavigation>
+    </SidebarPartnerView.Provider>);
     expect(element.querySelector(".partner-group-total")?.textContent).toBe(mentioned ? "3" : "6");
     const more = element.querySelector<HTMLButtonElement>(".partner-group-overflow")!;
     expect(more.textContent).toBe("+2");
@@ -168,7 +170,7 @@ describe("Shared conversation UI receipts", () => {
     ] }));
     const render = (collapsedAvatars: boolean) => <SidebarPartnerView.Provider value={{
       ...DEFAULT_SIDEBAR_PARTNER_LIST, compact: true, collapsed: true, collapsedAvatars
-    }}><PartnerNetworkNavigation controller={f.controller} onClose={vi.fn()} /></SidebarPartnerView.Provider>;
+    }}><PartnerNetworkNavigation controller={f.controller} onClose={vi.fn()}><SidebarConversationList t={t} /></PartnerNetworkNavigation></SidebarPartnerView.Provider>;
     const view = await mount(render(false));
     const labels = () => [...view.element.querySelectorAll(".partner-group-directory-row strong")].map(node => node.textContent);
     expect(labels()).toEqual(["Shared room"]);
@@ -194,7 +196,7 @@ describe("Shared conversation UI receipts", () => {
       return create(wire.ManagePartnerNetworkResponseSchema, { room: { ...room, revision: 2n } });
     });
     const render = (source: AppController) => <PartnerNetworkNavigation controller={{ ...source,
-      state: { ...source.state, connectionState: "connected" } }} onClose={vi.fn()} />;
+      state: { ...source.state, connectionState: "connected" } }} onClose={vi.fn()}><SidebarConversationList t={t} /></PartnerNetworkNavigation>;
     const view = await mount(render(f.controller));
     await act(async () => button("Hidden groups", view.element).click());
     await act(async () => button("Restore to list · Shared room").click());
@@ -706,7 +708,7 @@ describe("Shared conversation UI receipts", () => {
     f.api.listPartnerNetwork.mockResolvedValue(create(wire.ListPartnerNetworkResponseSchema, {
       rooms: [{ ...room, availability: "denied", unreadCount: 1n }]
     }));
-    const { element } = await mount(<><PartnerNetworkNavigation controller={f.controller} onClose={() => {}} />
+    const { element } = await mount(<><PartnerNetworkNavigation controller={f.controller} onClose={() => {}}><SidebarConversationList t={t} /></PartnerNetworkNavigation>
       <PartnerNetworkSection controller={f.controller} partners={[]} /></>);
     const rows = element.querySelectorAll<HTMLButtonElement>(".partner-group-directory-row");
     expect(rows).toHaveLength(2);
@@ -788,7 +790,7 @@ describe("Shared conversation UI receipts", () => {
   });
   it("keeps a failed retry tied to the denied sidebar connection", async () => {
     const first = setup(), replacement = setup(), m = wire.partnerNetworkMessages("en");
-    const sidebar = (controller: AppController) => <PartnerNetworkNavigation controller={controller} onClose={vi.fn()} />;
+    const sidebar = (controller: AppController) => <PartnerNetworkNavigation controller={controller} onClose={vi.fn()}><SidebarConversationList t={t} /></PartnerNetworkNavigation>;
     first.api.listPartnerNetwork.mockRejectedValueOnce(new ConnectError("revoked", Code.PermissionDenied));
     const { element, root } = await mount(sidebar(first.controller));
     expect(element.textContent).toContain(m.denied);
@@ -1793,10 +1795,11 @@ describe("Shared conversation UI receipts", () => {
     expect(view.element.querySelector('button[aria-label="Unpin Beta Room"]')?.getAttribute("aria-pressed")).toBe("true");
     const change = vi.fn(), showAll = vi.fn();
     const list = { ...DEFAULT_SIDEBAR_PARTNER_LIST, collapsed: true };
-    await act(async () => view.root.render(<SidebarGroupCounts expand={showAll}><SidebarPartnerView.Provider value={list}>
-      <SidebarPartnerHeader list={list} t={key => key} change={change} showAll={showAll} />
-      <PartnerNetworkNavigation controller={f.controller} onClose={vi.fn()} />
-    </SidebarPartnerView.Provider></SidebarGroupCounts>));
+    await act(async () => view.root.render(<SidebarPartnerView.Provider value={list}>
+      <PartnerNetworkNavigation controller={f.controller} onClose={vi.fn()}>
+        <SidebarConversationList t={t} showAll={showAll} header={<SidebarPartnerHeader list={list} t={key => key} change={change} showAll={showAll} />} />
+      </PartnerNetworkNavigation>
+    </SidebarPartnerView.Provider>));
     expect(change).toHaveBeenCalledExactlyOnceWith({ ...list, collapsedAvatars: true });
   });
   it("binds automatic group assistant replies to the selected thread preference and opens local task history on Web", async () => {

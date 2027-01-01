@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { create } from "@bufbuild/protobuf";
 import { base64Encode } from "@bufbuild/protobuf/wire";
+import { timestampFromMs } from "@bufbuild/protobuf/wkt";
 import * as wire from "@joko/contracts";
 import { locks } from "node:worker_threads";
 import { act, StrictMode } from "react";
@@ -10,8 +11,9 @@ import type { AppController } from "../controller.js";
 import { emptySnapshot, type PartnerProfileView } from "../model.js";
 import { DEFAULT_UI_PREFERENCES } from "../local-state.js";
 import { PartnerGroupPage, PartnerGroupsNavigation, PartnerGroupsSection } from "./PartnerGroups.js";
+import { PartnerNetworkNavigation } from "./PartnerNetwork.js";
 import { DEFAULT_SIDEBAR_PARTNER_LIST } from "../sidebar-layout.js";
-import { SidebarGroupCounts, SidebarPartnerHeader, SidebarPartnerView } from "./SidebarPartnerView.js";
+import { SidebarConversationList, SidebarPartnerHeader, SidebarPartnerView } from "./SidebarPartnerView.js";
 import * as imageAttachments from "../image-attachment.js";
 import * as partnerAvatar from "../partner-avatar.js";
 import { sha256HexSync } from "../web-crypto.js";
@@ -162,7 +164,7 @@ it("identifies a node without group support and rechecks on explicit refresh", a
   vi.useFakeTimers();
   const f = fixture();
   vi.mocked(f.api.list).mockRejectedValueOnce(Object.assign(new Error("[unimplemented] ListPartnerGroups"), { code: 12 }));
-  await act(async () => { root.render(<PartnerGroupsNavigation controller={f.controller} t={t} onClose={() => undefined} />); await settle(); });
+  await act(async () => { root.render(<PartnerGroupsNavigation controller={f.controller} t={t} onClose={() => undefined}><SidebarConversationList t={t} /></PartnerGroupsNavigation>); await settle(); });
   expect(host.querySelector('[role="alert"]')?.textContent).toContain(m.unsupported);
   expect(host.textContent).not.toContain("[unimplemented]");
   expect(button(m.create).disabled).toBe(true);
@@ -180,10 +182,11 @@ it("enables collapsed avatars once for a current group pin and respects an expli
   const change = vi.fn(), showAll = vi.fn();
   const render = (owner: string, optOut = false) => act(async () => {
     const list = { ...DEFAULT_SIDEBAR_PARTNER_LIST, compact: true, ...(optOut ? { collapsedAvatars: false } : {}) };
-    root.render(<SidebarGroupCounts key={owner} expand={showAll}><SidebarPartnerView.Provider value={list}>
-      <SidebarPartnerHeader list={list} t={t} change={change} showAll={showAll} />
-      <PartnerGroupsNavigation controller={f.controller} t={t} onClose={vi.fn()} />
-    </SidebarPartnerView.Provider></SidebarGroupCounts>);
+    root.render(<SidebarPartnerView.Provider key={owner} value={list}>
+      <PartnerGroupsNavigation controller={f.controller} t={t} onClose={vi.fn()}>
+        <SidebarConversationList t={t} showAll={showAll} header={<SidebarPartnerHeader list={list} t={t} change={change} showAll={showAll} />} />
+      </PartnerGroupsNavigation>
+    </SidebarPartnerView.Provider>);
   });
   await render("original");
   expect(change).not.toHaveBeenCalled();
@@ -200,6 +203,81 @@ it("enables collapsed avatars once for a current group pin and respects an expli
   expect(change).toHaveBeenCalledOnce();
 });
 
+it("combines original group and Partner rows by pin time and activity with one preview and overflow", async () => {
+  vi.stubGlobal("navigator", Object.create(navigator, { locks: { value: locks } }));
+  const f = fixture();
+  f.setGroups([create(wire.PartnerGroupSummarySchema, { ...f.group, updatedAt: timestampFromMs(2000) })]);
+  const peer = create(wire.PartnerNetworkRoomSchema, { id: f.group.id, name: "Peer group", hostServerId: "authority",
+    state: "active", availability: "available", updatedAtMs: 3000n, unreadCount: 2n, notifications: { mode: "all", mentioned: true } });
+  const listPartnerNetwork = vi.fn(async () => create(wire.ListPartnerNetworkResponseSchema, { rooms: [peer] }));
+  const controller = { ...f.controller, partnerNetwork: { listPartnerNetwork } } as unknown as AppController;
+  const partners = ["Pinned", "Recent", "Quiet", "Selected"].map((name, i) => ({
+    name, key: name, pinnedAt: i === 0 ? 1500 : undefined, activityAt: [3, 4000, 600, 1][i]!, active: i === 3,
+    attention: i === 2 ? "Waiting for a decision" : undefined,
+    node: <button className="partner-group-directory-row"><strong>{name}</strong></button>
+  }));
+  const showAll = vi.fn(), toggle = { label: "More", click: vi.fn() };
+  const render = (icons: boolean, unfolded: boolean) => act(async () => {
+    root.render(<SidebarPartnerView.Provider value={{ ...DEFAULT_SIDEBAR_PARTNER_LIST, icons }}>
+      <PartnerGroupsNavigation controller={controller} t={t} onClose={vi.fn()}>
+        <PartnerNetworkNavigation controller={controller} onClose={vi.fn()}>
+          <SidebarConversationList t={t} partners={partners} showAll={showAll} toggle={toggle} unfolded={unfolded} />
+        </PartnerNetworkNavigation>
+      </PartnerGroupsNavigation>
+    </SidebarPartnerView.Provider>);
+  });
+  const names = () => [...host.querySelectorAll(".partner-group-directory-row strong")].map(node => node.textContent);
+  await render(false, false);
+  expect(names()).toEqual(["Pinned", "Recent", "Peer group", "Shared project", "Selected"]);
+  await act(async () => host.querySelector<HTMLButtonElement>(".session-list-show-all")!.click());
+  expect(toggle.click).toHaveBeenCalledOnce();
+  await render(false, true);
+  expect(names()).toEqual(["Pinned", "Recent", "Peer group", "Shared project", "Quiet", "Selected"]);
+
+  const pressPin = (name: string) => act(async () => {
+    host.querySelector<HTMLButtonElement>(`[aria-label="Pin ${name}"]`)!.click();
+    await vi.waitFor(() => expect(host.querySelector(`[aria-label="Unpin ${name}"]`)).not.toBeNull());
+  });
+  const clock = vi.spyOn(Date, "now").mockReturnValue(2001);
+  await pressPin("Shared project");
+  expect(names().slice(0, 3)).toEqual(["Shared project", "Pinned", "Recent"]);
+  await pressPin("Peer group");
+  clock.mockRestore();
+  expect(names().slice(0, 3)).toEqual(["Peer group", "Shared project", "Pinned"]);
+  await act(async () => {
+    host.querySelector<HTMLButtonElement>('[aria-label="Unpin Peer group"]')!.click();
+    await vi.waitFor(() => expect(host.querySelector('[aria-label="Pin Peer group"]')).not.toBeNull());
+  });
+  let resize!: () => void;
+  vi.stubGlobal("ResizeObserver", class {
+    constructor(measure: () => void) { resize = measure; }
+    observe() {} disconnect() {}
+  });
+  const width = vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(165);
+  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function(this: HTMLElement) {
+    return new DOMRect(0, 0, this.classList.contains("partner-group-pin-row") ? 70 : 40, 36);
+  });
+  await render(true, false);
+  expect(names()).toEqual(["Shared project", "Selected"]);
+  expect(host.querySelectorAll(".partner-group-overflow")).toHaveLength(1);
+  const more = host.querySelector<HTMLButtonElement>(".partner-group-overflow")!;
+  expect(more.textContent).toBe("+4");
+  expect(more.title).toContain("Pinned · Recent · Peer group · Quiet");
+  expect(more.querySelector(".partner-group-mention")).not.toBeNull();
+  expect(more.title).toContain("Waiting for a decision");
+  await act(async () => { width.mockReturnValue(70); resize(); });
+  expect(names()).toEqual([]);
+  expect(more.textContent).toBe("+6");
+  await act(async () => { width.mockReturnValue(500); resize(); });
+  expect(names()).toEqual(["Shared project", "Pinned", "Recent", "Peer group", "Quiet", "Selected"]);
+  expect(host.querySelector(".partner-group-overflow")).toBeNull();
+  await act(async () => { width.mockReturnValue(165); resize(); });
+  await act(async () => host.querySelector<HTMLButtonElement>(".partner-group-overflow")!.click());
+  expect(showAll).toHaveBeenCalledOnce();
+  expect(f.api.list).toHaveBeenCalledTimes(1);
+  expect(listPartnerNetwork).toHaveBeenCalledTimes(1);
+});
+
 it("keeps Partner reply previews in the compact group list, totals ordinary replies once when collapsed and opens the original avatar", async () => {
   const f = fixture();
   f.setGroups([create(wire.PartnerGroupSummarySchema, { ...f.group,
@@ -208,10 +286,11 @@ it("keeps Partner reply previews in the compact group list, totals ordinary repl
   const expand = vi.fn();
   const render = async (collapsed: boolean, collapsedAvatars = false) => act(async () => {
     const list = { ...DEFAULT_SIDEBAR_PARTNER_LIST, compact: true, collapsed, collapsedAvatars };
-    root.render(<SidebarGroupCounts expand={expand}><SidebarPartnerView.Provider value={list}>
-      <SidebarPartnerHeader list={list} change={vi.fn()} t={t} showAll={expand} />
-      <PartnerGroupsNavigation controller={f.controller} t={t} onClose={() => undefined} />
-    </SidebarPartnerView.Provider></SidebarGroupCounts>);
+    root.render(<SidebarPartnerView.Provider value={list}>
+      <PartnerGroupsNavigation controller={f.controller} t={t} onClose={() => undefined}>
+        <SidebarConversationList t={t} showAll={expand} header={<SidebarPartnerHeader list={list} change={vi.fn()} t={t} showAll={expand} />} />
+      </PartnerGroupsNavigation>
+    </SidebarPartnerView.Provider>);
     await settle();
   });
   await render(false);
@@ -234,7 +313,7 @@ it("keeps Partner reply previews in the compact group list, totals ordinary repl
 it("keeps the ordinary task navigation current from an empty directory and retires finite reads when hidden", async () => {
   vi.useFakeTimers(); const visibility = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible");
   const f = fixture(true);
-  await act(async () => { root.render(<PartnerGroupsNavigation controller={f.controller} t={t} onClose={() => undefined} />); await settle(); });
+  await act(async () => { root.render(<PartnerGroupsNavigation controller={f.controller} t={t} onClose={() => undefined}><SidebarConversationList t={t} /></PartnerGroupsNavigation>); await settle(); });
   expect(host.querySelector(".partner-group-directory-row")).toBeNull(); expect(f.api.changes).not.toHaveBeenCalled(); expect(f.api.list).toHaveBeenCalledTimes(1);
   let finish: ((value: wire.ListPartnerGroupsResponse) => void) | undefined, readSignal: AbortSignal | undefined;
   vi.mocked(f.api.list).mockImplementationOnce(signal => { readSignal = signal; return new Promise(resolve => { finish = resolve; }); });

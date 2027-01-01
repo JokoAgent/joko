@@ -3760,7 +3760,9 @@ function ApplicationWorkspace({ controller, initialInspectorSubagentFocusRequest
         renderTaskPalette={renderTaskPalette}
         partnerController={commandOwner === undefined ? undefined : controller}
         appShortcutOverrides={shortcutOverrides}
-        groupNavigation={<><TaskSharingNavigation controller={controller} t={t} onClose={closeNavigation} /><PartnerGroupsNavigation controller={controller} t={t} onClose={closeNavigation} /><PartnerNetworkNavigation controller={controller} onClose={closeNavigation} /></>}
+        groupNavigation={partners => <><PartnerGroupsNavigation controller={controller} t={t} onClose={closeNavigation}>
+          <PartnerNetworkNavigation controller={controller} onClose={closeNavigation}>{partners}</PartnerNetworkNavigation>
+        </PartnerGroupsNavigation><TaskSharingNavigation controller={controller} t={t} onClose={closeNavigation} /></>}
         snapshot={sidebarReadSnapshot}
         pairedDraftSessionIds={state.pairedDraftSessionIds}
         activeSessionId={creatingNewSession ? undefined : activeSession?.id}

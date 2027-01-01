@@ -7,6 +7,7 @@ import type { PartnerAvatarView } from "./partner-avatar.js";
 
 export type PartnerSourceStatus = "loading" | "online" | "offline" | "readFailed" | "accessDenied" | "identityMismatch";
 export interface PartnerSourceRow {
+  readonly activityAt: number;
   readonly pinnedAt?: number;
   readonly id: string;
   readonly revision: bigint;
@@ -66,6 +67,7 @@ export function partnerSourceRows(result: PartnerListView): readonly PartnerSour
     id: partner.id, revision: partner.revision, displayName: partner.displayName, description: partner.description,
     avatar: partner.avatar, lifecycle: partner.lifecycle, initializationState: partner.initializationState,
     ...(partner.pinnedAt === undefined ? {} : { pinnedAt: partner.pinnedAt }),
+    activityAt: partner.activity.latestReplyAt ?? partner.createdAt,
     unreadReplyCount: partner.activity.unreadReplyCount,
     ...(partner.activity.latestReplyPreview === undefined ? {} : { latestReplyPreview: partner.activity.latestReplyPreview })
   }));
@@ -80,12 +82,13 @@ export function parsePartnerSourceCache(raw: string | null, sourceKey: string): 
     const rows: PartnerSourceRow[] = [];
     const ids = new Set<string>();
     for (const item of value.rows) {
-      if (!record(item) || !exactKeys(item, ["id", "revision", "displayName", "description", "avatar", "lifecycle", "initializationState", "unreadReplyCount", "latestReplyPreview", "pinnedAt"], ["latestReplyPreview", "pinnedAt"])
+      if (!record(item) || !exactKeys(item, ["id", "revision", "displayName", "description", "avatar", "lifecycle", "initializationState", "unreadReplyCount", "activityAt", "latestReplyPreview", "pinnedAt"], ["latestReplyPreview", "pinnedAt"])
         || item.pinnedAt !== undefined && (typeof item.pinnedAt !== "number" || !Number.isSafeInteger(item.pinnedAt) || item.pinnedAt <= 0)
         || !text(item.id, 256) || ids.has(item.id) || typeof item.revision !== "string" || !/^[1-9][0-9]{0,19}$/u.test(item.revision)
         || !text(item.displayName, 200) || !text(item.description, 12_000, true)
         || !["active", "paused"].includes(String(item.lifecycle))
         || !["pending", "ready", "error"].includes(String(item.initializationState))
+        || !Number.isSafeInteger(item.activityAt) || (item.activityAt as number) < 0
         || !Number.isSafeInteger(item.unreadReplyCount) || (item.unreadReplyCount as number) < 0
         || (item.latestReplyPreview !== undefined && !text(item.latestReplyPreview, 4_000, true))) return [];
       const avatar = cacheAvatar(item.avatar);
@@ -94,7 +97,7 @@ export function parsePartnerSourceCache(raw: string | null, sourceKey: string): 
       rows.push({ id: item.id, revision: BigInt(item.revision), displayName: item.displayName, description: item.description,
         avatar, lifecycle: item.lifecycle as PartnerSourceRow["lifecycle"], initializationState: item.initializationState as PartnerSourceRow["initializationState"],
         ...(item.pinnedAt === undefined ? {} : { pinnedAt: item.pinnedAt }),
-        unreadReplyCount: item.unreadReplyCount as number,
+        activityAt: item.activityAt as number, unreadReplyCount: item.unreadReplyCount as number,
         ...(item.latestReplyPreview === undefined ? {} : { latestReplyPreview: item.latestReplyPreview as string }) });
     }
     return rows;

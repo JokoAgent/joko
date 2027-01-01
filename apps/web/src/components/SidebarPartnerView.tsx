@@ -1,5 +1,5 @@
 import { Check, ChevronDown, ChevronRight, CircleUserRound, LayoutList, List } from "lucide-react";
-import { createContext, useContext, useLayoutEffect, useRef, useState, type JSX, type ReactNode } from "react";
+import { createContext, Fragment, useContext, useLayoutEffect, useRef, useState, type JSX, type ReactNode } from "react";
 import { DEFAULT_SIDEBAR_PARTNER_LIST, type SidebarPartnerList } from "../sidebar-layout.js";
 import { TimelineLinkMenu } from "./TimelineLinkMenu.js";
 import type { Translator } from "./types.js";
@@ -7,64 +7,128 @@ import { IconButton } from "./ui.js";
 
 export const SidebarPartnerView = createContext(DEFAULT_SIDEBAR_PARTNER_LIST);
 
-type GroupCount = { name: string; count: bigint; pinned: boolean };
-type GroupCounts = Partial<Record<"network" | "local", readonly GroupCount[]>>;
-const GroupTotals = createContext<GroupCounts>({});
-const PublishGroupCounts = createContext<React.Dispatch<React.SetStateAction<GroupCounts>> | undefined>(undefined);
-
-const ExpandGroupList = createContext<(() => void) | undefined>(undefined);
-
-export function SidebarGroupCounts({ children, expand }: { children: ReactNode; expand: () => void }) {
-  const [counts, publish] = useState<GroupCounts>({});
-  return <PublishGroupCounts.Provider value={publish}>
-    <GroupTotals.Provider value={counts}><ExpandGroupList.Provider value={expand}>{children}</ExpandGroupList.Provider></GroupTotals.Provider>
-  </PublishGroupCounts.Provider>;
+export interface SidebarConversation {
+  key: string;
+  name: string;
+  activityAt: number;
+  pinnedAt?: number;
+  active: boolean;
+  expanded?: boolean;
+  mentioned?: string;
+  attention?: string;
+  unread?: string;
+  node: ReactNode;
 }
 
-// Navigation already owns the directory reads. Keep counts scoped to its mounted owner.
-export function useSidebarGroupCounts(source: keyof GroupCounts, rows: readonly GroupCount[]) {
-  const publish = useContext(PublishGroupCounts);
-  useLayoutEffect(() => {
-    if (!publish) return;
-    publish(previous => ({ ...previous, [source]: rows }));
-    return () => publish(previous => ({ ...previous, [source]: [] }));
-  }, [source, rows, publish]);
+interface SidebarGroup extends SidebarConversation {
+  count: bigint;
+  confirmedPin: boolean;
+}
+
+const GroupRows = createContext<readonly SidebarGroup[]>([]);
+
+// The mounted directories retain their own subscriptions and actions. Share only
+// the current render with the list, so no previous owner's handlers survive a swap.
+export function SidebarGroups({ rows, children }: { rows: readonly SidebarGroup[]; children: ReactNode }) {
+  const others = useContext(GroupRows);
+  return <GroupRows.Provider value={[...others, ...rows]}>{children}</GroupRows.Provider>;
 }
 
 export function useSidebarGroupsPresent() {
-  const { network, local } = useContext(GroupTotals);
-  return !!(network?.length || local?.length);
+  return useContext(GroupRows).length > 0;
 }
 
-export function useGroupStrip(icons: boolean, size: number) {
-  const expand = useContext(ExpandGroupList);
+const previewLimit = 5;
+
+function keepCurrent(rows: readonly SidebarConversation[], limit: number) {
+  if (limit === 0) return [];
+  if (rows.length <= limit) return rows;
+  const kept = rows.filter(row => row.active || row.expanded);
+  const picked = new Set(kept);
+  for (const row of rows) {
+    if (picked.size >= limit) break;
+    picked.add(row);
+  }
+  return rows.filter(row => picked.has(row));
+}
+
+// Group actions and Partner avatars have different widths. Measure the actual
+// rows before paint and reserve space for one common overflow control.
+function useStripSpace(icons: boolean, rows: readonly SidebarConversation[]) {
   const strip = useRef<HTMLDivElement>(null);
-  const [slots, setSlots] = useState<number>();
+  const order = icons ? JSON.stringify(rows.map(item => [item.key, item.active])) : "";
+  const [layout, setLayout] = useState<{ order: string; slots: number }>();
   useLayoutEffect(() => {
     const row = strip.current;
-    const first = row?.firstElementChild;
-    if (!icons || !expand || !row || !first || typeof ResizeObserver === "undefined") return;
+    if (!order) { setLayout(undefined); return; }
+    if (!row?.firstElementChild || typeof ResizeObserver === "undefined") return;
+    const elements = [...row.children];
+    const widths = elements.map(item => item.getBoundingClientRect().width);
+    const gap = parseFloat(getComputedStyle(row).columnGap) || 0;
+    const overflow = row.querySelector(".partner-group-directory-row")?.getBoundingClientRect().width;
+    if (!overflow || widths.some(width => !width)) return;
+    const active = rows.findIndex(item => item.active);
     const measure = () => {
-      const gap = parseFloat(getComputedStyle(row).columnGap) || 0;
-      const width = first.getBoundingClientRect().width;
-      if (width && row.clientWidth) setSlots(Math.max(2, Math.floor((row.clientWidth + gap) / (width + gap))));
+      if (!row.clientWidth) return;
+      let used = 0, slots = 0;
+      for (let i = 0; i < widths.length; i++) {
+        const width = widths[i]!;
+        const withCurrent = active > i ? widths[active]! : width;
+        const more = i + 1 < widths.length ? gap + overflow : 0;
+        if (used + withCurrent + more <= row.clientWidth) slots = i + 1;
+        used += width + gap;
+      }
+      setLayout(previous => previous?.order === order && previous.slots === slots ? previous : { order, slots });
     };
     const observer = new ResizeObserver(measure);
     observer.observe(row);
-    observer.observe(first);
     measure();
     return () => observer.disconnect();
-  }, [icons, !!expand, size]);
-  return { strip, expand, limit: icons && expand && slots !== undefined && size > slots ? slots - 1 : size };
+  }, [order]);
+  return { strip, slots: order && layout?.order === order ? layout.slots : rows.length };
 }
 
-export function GroupOverflow({ names, label, mentioned, expand }: {
-  names: readonly string[]; label: string; mentioned?: string; expand?: () => void;
+export function SidebarConversationList({ t, partners = [], header, unfolded, toggle, showAll }: {
+  t: Translator;
+  partners?: readonly SidebarConversation[];
+  header?: ReactNode;
+  unfolded?: boolean;
+  toggle?: { label: string; click: () => void };
+  showAll?: () => void;
 }) {
-  if (!names.length || !expand) return null;
-  const title = [label, ...names, mentioned].filter(Boolean).join(" · ");
+  const groups = useContext(GroupRows);
+  const list = useContext(SidebarPartnerView);
+  const { icons, className, attentionOnly } = useGroupListView();
+  const rows = [...partners, ...groups.filter(group => !attentionOnly || group.active || group.mentioned)]
+    .sort((a, b) => (b.pinnedAt ?? 0) - (a.pinnedAt ?? 0)
+      || (a.pinnedAt ? a.key.localeCompare(b.key) : b.activityAt - a.activityAt));
+  const { strip, slots } = useStripSpace(icons && !!showAll, rows);
+  const preview = !icons && !list.collapsed && !!toggle && rows.length > previewLimit;
+  const shown = keepCurrent(rows, preview && !unfolded ? previewLimit : slots);
+  const hidden = icons && shown.length < rows.length ? rows.filter(row => !shown.includes(row)) : [];
+  if (!header && !rows.length) return null;
+  return <section className={`partner-groups-navigation sidebar-partners ${className}`} aria-label={t("nav.partners")}>
+    {header}
+    <div ref={strip} className="partner-group-strip-rows">
+      {shown.map(row => <Fragment key={row.key}>{row.node}</Fragment>)}
+      <ConversationOverflow hidden={hidden} label={t("partners.showAll")} expand={showAll} />
+    </div>
+    {preview && <button type="button" className="session-list-show-all" aria-expanded={unfolded}
+      onClick={toggle.click}>{toggle.label}</button>}
+  </section>;
+}
+
+function ConversationOverflow({ hidden, label, expand }: {
+  hidden: readonly SidebarConversation[]; label: string; expand?: () => void;
+}) {
+  if (!hidden.length || !expand) return null;
+  const mention = hidden.find(row => row.mentioned)?.mentioned;
+  const attention = hidden.find(row => row.attention)?.attention;
+  const unread = hidden.find(row => row.unread)?.unread;
+  const title = [label, "+" + hidden.length, ...hidden.map(row => row.name), mention, attention, unread].filter(Boolean).join(" · ");
+  const indicator = mention ? "partner-group-mention" : attention ? "partner-group-unread--attention" : "";
   return <button type="button" className="partner-group-directory-row partner-group-overflow" title={title} aria-label={title} onClick={expand}>
-    +{names.length}{mentioned && <span aria-hidden="true" className="partner-group-unread partner-group-mention" />}
+    +{hidden.length}{(mention || attention || unread) && <span aria-hidden="true" className={`partner-group-unread ${indicator}`} />}
   </button>;
 }
 
@@ -100,9 +164,8 @@ export function SidebarPartnerHeader({ list, t, change, showAll, pinnedPartner }
   showAll: () => void;
 }): JSX.Element {
   const [menu, setMenu] = useState<{ trigger: HTMLButtonElement; position: { x: number; y: number } }>();
-  const { network, local } = useContext(GroupTotals);
-  const groups = [...(network ?? []), ...(local ?? [])];
-  const pinned = pinnedPartner || groups.some(row => row.pinned);
+  const groups = useContext(GroupRows);
+  const pinned = pinnedPartner || groups.some(row => row.confirmedPin);
   // This header is keyed by the authenticated owner. An explicit choice, including
   // turning avatars off, always wins over a later directory refresh or another pin.
   const initialized = useRef(false);
@@ -131,7 +194,7 @@ export function SidebarPartnerHeader({ list, t, change, showAll, pinnedPartner }
       onClick={() => change({ ...list, collapsed: !list.collapsed })}>
       {list.collapsed ? <ChevronRight aria-hidden="true" /> : <ChevronDown aria-hidden="true" />}{t("nav.partners")}
     </button>
-    {(list.collapsed || list.icons) && total > 0n && <button type="button" className="partner-group-count partner-group-total"
+    {(list.collapsed || list.icons) && total > 0n && <button type="button" className="partner-group-total"
       aria-label={`${t("partners.showAll")} · ${total} · ${summary}`} title={summary} onClick={showAll}>{total > 99n ? "99+" : total.toString()}</button>}
     {(list.collapsed || list.icons) && <IconButton label={t("partners.showAll")} onClick={showAll}><LayoutList /></IconButton>}
     <IconButton label={t("partners.sidebarView")} aria-haspopup="menu" aria-expanded={!!menu} onClick={event => {

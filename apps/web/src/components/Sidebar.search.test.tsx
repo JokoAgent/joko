@@ -61,14 +61,14 @@ describe("Sidebar progressive conversation search", () => {
         return <button type="button" className="test-group">Group</button>;
       }
       const onNavigate = vi.fn();
-      const { container, rerender } = await renderSidebar(async () => [], { onNavigate, groupNavigation: <Groups /> });
+      const { container, rerender } = await renderSidebar(async () => [], { onNavigate, groupNavigation: partners => <>{partners}<Groups /></> });
       await lockProjectSearch(container, "Project A");
       await act(async () => vi.advanceTimersByTimeAsync(32));
       const search = container.querySelector<HTMLInputElement>("#conversation-search-input")!;
       const list = container.querySelector(".sidebar__sessions");
       container.querySelector<HTMLButtonElement>(".test-group")!.focus();
       failed = true;
-      await rerender({ groupNavigation: <Groups /> });
+      await rerender({ groupNavigation: partners => <>{partners}<Groups /></> });
       const retry = container.querySelector<HTMLButtonElement>(".sidebar__sessions .sidebar-error button")!;
       expect(document.activeElement).toBe(retry);
       expect(container.textContent).not.toContain("sensitive group details");

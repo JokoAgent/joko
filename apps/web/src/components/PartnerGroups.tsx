@@ -1,6 +1,6 @@
 import { textComposerEnter } from "./composer-behavior.js";
 import { randomUuid } from "../web-crypto.js";
-import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type JSX } from "react";
+import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type JSX, type ReactNode } from "react";
 import { ArrowLeft, Check, CircleAlert, CircleCheck, CircleDashed, FileText, FolderOpen, Paperclip, Plus, Send, Settings, Sparkles, Square, Users, X } from "lucide-react";
 import * as groupWire from "@joko/contracts";
 import { findPartnerGroupMentionQuery, insertPartnerGroupMention } from "@joko/contracts";
@@ -25,7 +25,7 @@ import { TimelineTextAttachmentLightbox } from "./TimelineTextAttachmentLightbox
 import { timelineArtifactSupportsTextPreview } from "./timeline-text-attachment.js";
 import { NativeArtifactFileActionsMenu, NativeFileActionsContext } from "./NativeFileCopyMenu.js";
 import { TimelineLinkMenu } from "./TimelineLinkMenu.js";
-import { GroupOverflow, useGroupListView, useGroupStrip, useSidebarGroupCounts } from "./SidebarPartnerView.js";
+import { SidebarGroups, useGroupListView } from "./SidebarPartnerView.js";
 import { localProjectPickerOwner, sameProjectPickerOwner } from "./ProjectEditor.js";
 import { InteractionDialog } from "./InteractionDialog.js";
 import { interactionDecision, mapInteraction } from "../gateway.js";
@@ -85,36 +85,45 @@ function GroupReplyCount({ count, label }: { count: bigint; label: string }) {
   </span>;
 }
 
-export function PartnerGroupsNavigation({ controller, t, onClose }: { controller: AppController; t: Translator; onClose(): void }): JSX.Element | null {
-  const { icons, className, attentionOnly } = useGroupListView();
+export function PartnerGroupsNavigation({ controller, t, onClose, children }: {
+  controller: AppController; t: Translator; onClose(): void; children: ReactNode;
+}): JSX.Element {
+  const { icons } = useGroupListView();
   const { root, view, state, key, m } = useGroups(controller), [partners, setPartners] = useState<readonly PartnerProfileView[]>([]), [creating, setCreating] = useState(false);
   const profile = controller.state.activeProfile, pins = useGroupPins(profile);
   useEffect(() => { const abort = new AbortController(); if (view) void controller.listPartners(undefined, abort.signal).then(result => { if (!abort.signal.aborted) setPartners(result.partners); }).catch(() => undefined); return () => abort.abort(); }, [controller, view]);
   const catalog = view ? state.catalog?.groups : undefined;
   const online = state.status === "ready" && controller.state.connectionState === "connected";
-  const counts = useMemo(() => (catalog ?? []).map(group => ({ name: group.name, count: group.unreadCount,
-    pinned: online && pins.has("group:" + group.id) })), [catalog, online, pins]);
-  useSidebarGroupCounts("local", counts);
   const route = controller.state.route;
   const active = route.kind === "partners" ? route.groupId : undefined;
-  const groups = orderedGroups((catalog ?? []).filter(group => !attentionOnly || group.id === active), pins, group => "group:" + group.id);
-  const { strip, limit, expand } = useGroupStrip(icons, groups.length);
-  if (!view) return null;
   const dragProfile = online ? profile : undefined;
-  return <PartnerAvatarProvider controller={controller} ownerKey={key}><section className={`partner-groups-navigation ${className}`} ref={root} aria-label={m.groups}>
-    <header><span>{m.groups}</span><IconButton label={m.create} disabled={state.status !== "ready"} onClick={() => setCreating(true)}><Plus /></IconButton></header>
-    <div ref={strip} className="partner-group-strip-rows">
-    {groups.slice(0, limit).map(group => <div className="partner-group-pin-row" key={group.id}><button type="button"
-      title={icons ? group.name : undefined} className={`partner-group-directory-row${active === group.id ? " is-active" : ""}`}
-      {...partnerConversationDragProps(dragProfile, "group", group.id, group.name, t("session.openNewWindow"))}
-      onClick={() => { controller.navigate({ kind: "partners", groupId: group.id }); onClose(); }}><AvatarPile group={group} partners={partners} api={view.api} />
-      <span className={icons ? "sr-only" : undefined}><strong>{group.name}</strong><small>{group.speakers.length ? m.replying : group.openPlan ? m.plan : group.lastMessage?.content || group.members.map(member => member.name).join(" · ")}</small></span>{!icons && <GroupReplyCount count={group.unreadCount} label={m.unread} />}</button>
-      <GroupPinButton profile={profile} id={"group:" + group.id} name={group.name} pinned={pins.has("group:" + group.id)} locale={controller.state.effectiveLocale} /></div>)}
-    <GroupOverflow names={groups.slice(limit).map(group => group.name)} label={t("partners.showAll")} expand={expand} />
-    </div>
-    {state.error && <p role="alert">{state.unsupported ? m.unsupported : state.error}<Button onClick={() => view.setActive(true)}>{m.refresh}</Button></p>}
-    {creating && <GroupCreate key={key} view={view} controller={controller} partners={partners} m={m} onClose={() => setCreating(false)} onCreated={group => { setCreating(false); controller.navigate({ kind: "partners", groupId: group.id }); onClose(); }} ownerDocument={root.current?.ownerDocument} />}
-  </section></PartnerAvatarProvider>;
+  const rows = view ? (catalog ?? []).map(group => {
+    const id = "group:" + group.id;
+    const updated = group.updatedAt;
+    return {
+      key: id, name: group.name, count: group.unreadCount, active: group.id === active,
+      activityAt: updated ? Number(updated.seconds) * 1000 + Math.floor(updated.nanos / 1e6) : 0,
+      pinnedAt: pins.get(id), confirmedPin: online && pins.has(id),
+      node: <PartnerAvatarProvider controller={controller} ownerKey={key}>
+        <div className="partner-group-pin-row"><button type="button"
+          title={icons ? group.name : undefined} aria-current={active === group.id ? "page" : undefined} className={`partner-group-directory-row${active === group.id ? " is-active" : ""}`}
+          {...partnerConversationDragProps(dragProfile, "group", group.id, group.name, t("session.openNewWindow"))}
+          onClick={() => { controller.navigate({ kind: "partners", groupId: group.id }); onClose(); }}><AvatarPile group={group} partners={partners} api={view.api} />
+          <span className={icons ? "sr-only" : undefined}><strong>{group.name}</strong><small>{group.speakers.length ? m.replying : group.openPlan ? m.plan : group.lastMessage?.content || group.members.map(member => member.name).join(" · ")}</small></span>{!icons && <GroupReplyCount count={group.unreadCount} label={m.unread} />}</button>
+          <GroupPinButton profile={profile} id={id} name={group.name} pinned={pins.has(id)} locale={controller.state.effectiveLocale} /></div>
+      </PartnerAvatarProvider>
+    };
+  }) : [];
+  return <SidebarGroups rows={rows}>
+    {children}
+    {view && <PartnerAvatarProvider controller={controller} ownerKey={key}>
+      <section className="partner-groups-navigation" ref={root} aria-label={m.groups}>
+        <header><span>{m.groups}</span><IconButton label={m.create} disabled={state.status !== "ready"} onClick={() => setCreating(true)}><Plus /></IconButton></header>
+        {state.error && <p role="alert">{state.unsupported ? m.unsupported : state.error}<Button onClick={() => view.setActive(true)}>{m.refresh}</Button></p>}
+        {creating && <GroupCreate key={key} view={view} controller={controller} partners={partners} m={m} onClose={() => setCreating(false)} onCreated={group => { setCreating(false); controller.navigate({ kind: "partners", groupId: group.id }); onClose(); }} ownerDocument={root.current?.ownerDocument} />}
+      </section>
+    </PartnerAvatarProvider>}
+  </SidebarGroups>;
 }
 export function PartnerGroupsSection({ controller, partners, t }: { controller: AppController; partners: readonly PartnerProfileView[]; t: Translator }): JSX.Element {
   const { root, view, state, key, m } = useGroups(controller), [creating, setCreating] = useState(false);

@@ -10,17 +10,29 @@ type Owner = Pick<ConnectionProfile, "serverId" | "id" | "origin" | "deviceId">;
 function storageKey(profile: Owner): string {
   return "joko.group-pins.v1:" + JSON.stringify([profile.serverId, profile.id, profile.origin, profile.deviceId]);
 }
-function decode(raw: string | null): string[] {
-  try { const ids: unknown = JSON.parse(raw ?? "[]"); return Array.isArray(ids) ? [...new Set(ids.filter(id => typeof id === "string"))] : []; }
-  catch { return []; }
+function decode(raw: string | null): Map<string, number> {
+  const pins = new Map<string, number>();
+  try {
+    const entries: unknown = JSON.parse(raw ?? "[]");
+    if (Array.isArray(entries)) for (const pair of entries) {
+      if (Array.isArray(pair) && pair.length === 2 && typeof pair[0] === "string" && pair[0]
+        && Number.isSafeInteger(pair[1]) && pair[1] > 0) pins.set(pair[0], pair[1]);
+    }
+  } catch { /* Corrupt display preferences are not a pin. */ }
+  return pins;
 }
 export async function setGroupPinned(profile: Owner | undefined, id: string, pinned: boolean, owner: Window = window): Promise<void> {
   if (!profile) return;
   const key = storageKey(profile);
   await withLocalReceiptLock(owner, key, async () => {
-    const ids = decode(owner.localStorage.getItem(key));
-    if (ids.includes(id) === pinned) return;
-    owner.localStorage.setItem(key, JSON.stringify(pinned ? [id, ...ids] : ids.filter(value => value !== id)));
+    const pins = decode(owner.localStorage.getItem(key));
+    if (pins.has(id) === pinned) return;
+    if (pinned) {
+      let at = Date.now();
+      for (const prior of pins.values()) at = Math.max(at, prior + 1);
+      pins.set(id, at);
+    } else pins.delete(id);
+    owner.localStorage.setItem(key, JSON.stringify([...pins]));
     owner.dispatchEvent(new Event(changed));
   });
 }
@@ -32,11 +44,11 @@ export function useGroupPins(profile: Owner | undefined) {
   const raw = useSyncExternalStore(subscribe, () => {
     try { return profile ? window.localStorage.getItem(storageKey(profile)) : null; } catch { return null; }
   }, () => null);
-  return useMemo(() => new Map(decode(raw).map((id, rank) => [id, rank])), [raw]);
+  return useMemo(() => decode(raw), [raw]);
 }
 export function orderedGroups<T>(groups: readonly T[], pins: ReadonlyMap<string, number>, key: (group: T) => string): readonly T[] {
   if (!pins.size) return groups;
-  return [...groups].sort((a, b) => (pins.get(key(a)) ?? pins.size) - (pins.get(key(b)) ?? pins.size));
+  return [...groups].sort((a, b) => (pins.get(key(b)) ?? 0) - (pins.get(key(a)) ?? 0));
 }
 export function GroupPinButton({ profile, id, name, pinned, locale }: { profile?: Owner; id: string; name: string; pinned: boolean; locale: string }) {
   const [failed, setFailed] = useState(false);

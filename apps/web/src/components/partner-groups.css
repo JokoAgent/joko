@@ -1,5 +1,6 @@
 .partner-groups-section { padding: 0 24px 20px; }
 .partner-groups-navigation { display: grid; gap: 4px; padding: 10px; }
+.partner-groups-navigation:empty { display: none; }
 .partner-groups-navigation > [role="alert"] { display: grid; justify-items: start; gap: 6px; margin: 4px 0; overflow-wrap: anywhere; color: var(--text-soft); }
 .partner-groups-navigation > header { display: flex; align-items: center; justify-content: space-between; color: var(--text-soft); font-size: var(--text-12); }
 .partner-groups-navigation .partner-group-directory-row { padding: 8px; border-color: transparent; min-height: 50px; }
@@ -39,8 +40,8 @@
 .partner-group-photo { width: 32px; height: 32px; border-radius: var(--radius-full); object-fit: cover; }
 .partner-group-avatar-settings { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .partner-group-unread { margin-left: auto; flex-shrink: 0; width: 8px; height: 8px; border-radius: var(--radius-pip); background: var(--accent); }
-.partner-group-count, .partner-group-muted { flex: none; margin-left: auto; display: inline-flex; align-items: center; justify-content: center; color: var(--text-soft); }
-.partner-group-count { font-size: var(--text-12); font-weight: 600; line-height: 18px; min-width: 20px; padding: 0 5px; border-radius: 0; background: var(--surface-subtle); font-variant-numeric: tabular-nums; }
+.partner-group-count, .partner-group-total, .partner-group-muted { flex: none; margin-left: auto; display: inline-flex; align-items: center; justify-content: center; color: var(--text-soft); }
+.partner-group-count, .partner-group-total { font-size: var(--text-12); font-weight: 600; line-height: 18px; min-width: 20px; padding: 0 5px; border-radius: 0; background: var(--surface-subtle); font-variant-numeric: tabular-nums; }
 .partner-group-total { cursor: pointer; border: 0; min-height: 24px; border-radius: var(--radius-sm); }
 .partner-group-total:hover { background: var(--surface-hover); color: var(--text); }
 .partner-group-count.partner-group-mention { color: var(--accent-ink); background: var(--accent); }
