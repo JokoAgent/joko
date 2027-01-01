@@ -1,7 +1,7 @@
 import type { MobileState } from "./mobile-client";
 import type { MobileHomeSearchMatch } from "./home-navigation";
 import { timelineRows } from "./timeline";
-import { parseNetworkMessageLink, taskLinkSourceProfileId, type ExtensionCardSessionTarget, type NetworkMessagePosition } from "@joko/contracts";
+import { parseNetworkMessageLink, parseTaskLinkTarget, taskLinkSourceProfileId, type ExtensionCardSessionTarget, type NetworkMessagePosition } from "@joko/contracts";
 
 export const mobileNativeIntentMaximumCharacters = 4_096;
 export const mobileNativeIntentIdentityMaximumCharacters = 256;
@@ -135,7 +135,7 @@ export function parseMobileNativeIntent(value: unknown): MobileNativeIntent | un
   if (url.protocol !== "joko:" || url.username !== "" || url.password !== "" || url.port !== "" || url.hash !== "") {
     return undefined;
   }
-  if (url.hostname === "task") return parseSessionIntent(url);
+  if (url.hostname === "task") return parseTaskLinkTarget(url);
   if (url.hostname === "partner-group") {
     const groupId = oneEncodedPathComponent(url.pathname), profileId = optionalIdentityQuery(url, "profile");
     if (groupId?.startsWith("network:")) {
@@ -156,8 +156,8 @@ export function parseMobileNativeIntent(value: unknown): MobileNativeIntent | un
 }
 
 /** Build the public task handoff using only its public node identity when known. */
-export function mobileExtensionCardTaskLink(
-  target: ExtensionCardSessionTarget,
+export function mobileCardTaskLink(
+  target: ExtensionCardSessionTarget & { readonly messageId?: string; readonly messageEventId?: string },
   activeProfileId: string | undefined,
   saved: readonly { readonly profileId: string; readonly serverId: string }[]
 ): string | undefined {
@@ -165,10 +165,11 @@ export function mobileExtensionCardTaskLink(
   const profileId = taskLinkSourceProfileId(saved, activeProfileId, undefined, target.serverId);
   const serverId = saved.find(source => source.profileId === profileId)?.serverId;
   if (!profileId || !serverId || !boundedIdentity(profileId) || !boundedIdentity(serverId)) return;
-  const url = buildMobileTaskDeepLink(target.sessionId, serverId) + "&profile=" + encodeURIComponent(profileId);
+  const url = buildMobileSessionDeepLink({ ...target, serverId }) + "&profile=" + encodeURIComponent(profileId);
   const intent = parseMobileNativeIntent(url);
   return intent?.kind === "session" && intent.profileId === profileId && intent.serverId === serverId
-    && intent.sessionId === target.sessionId ? url : undefined;
+    && intent.sessionId === target.sessionId && intent.messageId === target.messageId
+    && intent.messageEventId === target.messageEventId ? url : undefined;
 }
 
 export function buildMobileTaskDeepLink(sessionId: string, serverId?: string): string {
@@ -407,26 +408,6 @@ export function mobileNativeIntentMessageMatches(
 ): boolean {
   return row.id === focus.messageId
     && (focus.messageEventId === undefined || row.eventId === focus.messageEventId);
-}
-
-function parseSessionIntent(url: URL): Extract<MobileNativeIntent, { readonly kind: "session" }> | undefined {
-  if (!exactQuery(url, ["event", "message", "profile", "server"])) return undefined;
-  const sessionId = oneEncodedPathComponent(url.pathname);
-  if (!boundedIdentity(sessionId)) return undefined;
-  const profileId = optionalIdentityQuery(url, "profile");
-  const serverId = optionalIdentityQuery(url, "server");
-  const messageId = optionalIdentityQuery(url, "message");
-  const messageEventId = optionalIdentityQuery(url, "event");
-  if (profileId === false || serverId === false || messageId === false || messageEventId === false
-    || (messageEventId !== undefined && messageId === undefined)) return undefined;
-  return Object.freeze({
-    kind: "session",
-    sessionId,
-    ...(profileId === undefined ? {} : { profileId }),
-    ...(serverId === undefined ? {} : { serverId }),
-    ...(messageId === undefined ? {} : { messageId }),
-    ...(messageEventId === undefined ? {} : { messageEventId })
-  });
 }
 
 function buildMobileSessionDeepLink(input: {

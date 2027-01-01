@@ -1,4 +1,4 @@
-import { buildTaskSettingsLink, parseNetworkMessageLink, parseTaskSettingsLink, type TaskSettingsLink } from "@joko/contracts";
+import { buildTaskSettingsLink, taskLinkSourceProfileId, parseMcpAppNavigation, parseNetworkMessageLink, parseTaskSettingsLink, type TaskSettingsLink } from "@joko/contracts";
 import { createContext, useContext, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { defaultUrlTransform } from "react-markdown";
 import { Settings } from "lucide-react";
@@ -32,6 +32,9 @@ export function taskSettingsHash(target: TaskSettingsLink, t: Translator): strin
 
 type ResolveSettings = (target: TaskSettingsLink, t: Translator) => (() => void) | undefined;
 const TaskSettingsContext = createContext<ResolveSettings | undefined>(undefined);
+
+type OpenTaskAppLink = (sessionId: string, value: string, t: Translator) => Promise<void>;
+export const TaskAppNavigation = createContext<OpenTaskAppLink | undefined>(undefined);
 
 function eligibleDesktops(state: AppController["state"]) {
   const { activeProfile, snapshot } = state;
@@ -117,8 +120,43 @@ export function TaskSettingsLinkProvider({ controller, session, blocked, childre
   const groupLinks = ready && !blocked && connectionState === "connected" && taskSource?.kind !== "joined" && !sessionAccess
     && activeProfile && controller.state.snapshot.sessions.some(item => item.id === id && item.generation === generation)
     ? controller.openNetworkMessageLink : undefined;
+  const openAppLink = useMemo<OpenTaskAppLink | undefined>(() => {
+    if (!activeProfile || !eligible) return;
+    return async (sessionId, value, t) => {
+      const unavailable = () => new Error("MCP_APP_LINK_UNAVAILABLE");
+      const app = current.current?.controller;
+      const isCurrent = () => {
+        const owner = current.current, state = owner?.controller.state;
+        return owner?.id === id && owner.generation === generation && state?.connectionState === "connected"
+          && state.connectionGeneration === connectionGeneration && state.navigationRevision === navigationRevision
+          && state.activeProfile?.id === activeProfile.id && state.activeProfile.serverId === activeProfile.serverId
+          && state.activeProfile.deviceId === activeProfile.deviceId && state.activeProfile.origin === activeProfile.origin
+          && !state.sessionAccess && state.taskSource?.kind !== "joined"
+          && state.snapshot.sessions.some(item => item.id === id && item.generation === generation);
+      };
+      const target = parseMcpAppNavigation(value);
+      if (!app || !target || sessionId !== id || !isCurrent()) throw unavailable();
+      if (target.kind === "settings") {
+        const open = resolve?.(target.settings, t);
+        if (!open) throw unavailable();
+        open();
+      } else if (target.kind === "groupMessage") {
+        if (target.link.serverId !== activeProfile.serverId || !app.openNetworkMessageLink) throw unavailable();
+        await app.openNetworkMessageLink(value, false);
+      } else {
+        const serverId = target.serverId ?? activeProfile.serverId;
+        const profileId = taskLinkSourceProfileId(app.state.profiles.map(row => ({ profileId: row.id, serverId: row.serverId })),
+          activeProfile.id, undefined, serverId);
+        if (!profileId) throw unavailable();
+        await app.openMachineSession(profileId, target.sessionId, { serverId, isCurrent,
+          messageId: target.messageId, messageEventId: target.messageEventId });
+      }
+    };
+  }, [activeProfile, connectionGeneration, eligible, generation, id, navigationRevision, resolve]);
   return <TaskSettingsContext.Provider value={resolve}>
-    <NetworkMessageLinkContext.Provider value={groupLinks}>{children}</NetworkMessageLinkContext.Provider>
+    <TaskAppNavigation.Provider value={openAppLink}>
+      <NetworkMessageLinkContext.Provider value={groupLinks}>{children}</NetworkMessageLinkContext.Provider>
+    </TaskAppNavigation.Provider>
     {picker && <Modal open size="small" title={picker.t("settings.remoteDesktop.open")} showClose onClose={dismiss}
       closeLabel={picker.t("common.close")} description={picker.t("settings.deviceControl.pairedDevices") + " · " + picker.target.page}>
       <div className="settings-list">

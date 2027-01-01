@@ -8,6 +8,7 @@ import type { AppController } from "../controller.js";
 import type { McpAppApi } from "../model.js";
 import { translate } from "../i18n.js";
 import { AppFrameHeight, keepOffscreen, recalledHeight, rememberHeight, reserveAppFrame } from "./mcp-app-layout.js";
+import { TaskSettingsLinkProvider } from "./TaskSettingsLink.js";
 import { McpAppCard, McpAppTimelineProvider } from "./McpAppCard.js";
 
 beforeEach(() => {
@@ -110,6 +111,45 @@ it("reclaims a late open through its original connection when the visible node c
   expect(first.mock.calls.some(([request]) => request.operation === McpAppOperation.TEARDOWN && (request as { viewId?: string }).viewId === "first")).toBe(true);
   expect(second.mock.calls.some(([request]) => (request as { viewId?: string })?.viewId === "first")).toBe(false);
   expect(f.element.querySelector("iframe")?.getAttribute("src")).toContain("/second");
+});
+
+it("routes granted App links through the original task's settings, room and paired machine owners only", async () => {
+  const f = mount();
+  const group = "joko://partner-group/network%3Ajoin%3Aroom?server=one&message=reply&sequence=17&thread=root";
+  const urls = ["joko://task/other?message=reply&event=sent&server=two", "joko://settings-link/providers?device=one", group,
+    group.replace("server=one", "server=two"), "joko://task/other?profile=forged", "joko://task/other?server=unknown",
+    "joko://settings-link/providers?device=two", "joko://pair/credentials", "https://example.test/"];
+  const invoke = vi.fn(async (request: { op: string; after?: number; linkId?: string; url?: string }) => {
+    if (request.op === "poll") return request.after === 0 ? urls.map((url, i) => ({ seq: i + 1, openLink: { id: String(i), url } }))
+      : new Promise<never>(() => {});
+    if (request.op === "open-link") return { validForMs: 3000, url: request.url };
+    return {};
+  });
+  const surface = async () => ({ html: "<p>Form</p>", policy: "default-src 'none'", invoke });
+  const operate = vi.fn().mockResolvedValue(create(McpAppServiceOperateResponseSchema, {
+    viewId: "view", proxyUrl: "https://node.example.test/mcp-apps/proxy/" + "a".repeat(64)
+  }));
+  const base = controller(operate, "one", false, surface);
+  const session = { id: "task", generation: 1n };
+  const app = { ...base, state: { ...base.state, ready: true, connectionGeneration: 5, navigationRevision: 7,
+    profiles: [base.state.activeProfile, { id: "paired", serverId: "two" }], route: { kind: "session", sessionId: session.id },
+    snapshot: { generation: 1n, sessions: [session] } }, navigate: vi.fn(), openNetworkMessageLink: vi.fn(), openMachineSession: vi.fn()
+  } as unknown as AppController;
+  await act(async () => f.root.render(<TaskSettingsLinkProvider controller={app} session={session} blocked={false}>
+    <McpAppTimelineProvider controller={app}><McpAppCard card={card} locale="en" t={t} /></McpAppTimelineProvider>
+  </TaskSettingsLinkProvider>));
+  await vi.waitFor(() => expect(invoke.mock.calls.filter(([r]) => r.op === "link-result").map(([r]) => r))
+    .toEqual(urls.map((_, i) => ({ op: "link-result", linkId: String(i), success: [0, 1, 2, 8].includes(i) }))));
+  expect(app.openMachineSession).toHaveBeenCalledExactlyOnceWith("paired", "other", {
+    serverId: "two", messageId: "reply", messageEventId: "sent", isCurrent: expect.any(Function)
+  });
+  expect(app.navigate).toHaveBeenCalledExactlyOnceWith({ kind: "settings" }, { exactHash: "#/settings/providers", isCurrent: expect.any(Function) });
+  expect(app.openNetworkMessageLink).toHaveBeenCalledExactlyOnceWith(group, false);
+  expect(app.openHttpLink).toHaveBeenCalledExactlyOnceWith("https://example.test/");
+  const guard = vi.mocked(app.openMachineSession).mock.calls[0]![2]!.isCurrent!;
+  expect(guard()).toBe(true);
+  await act(async () => f.root.render(null));
+  expect(guard()).toBe(false);
 });
 
 it("keeps the private browser bridge alive for the original bounded teardown", async () => {

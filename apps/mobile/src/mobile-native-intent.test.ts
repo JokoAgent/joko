@@ -8,7 +8,7 @@ import {
   MobileExternalIntentFence,
   buildMobileMessageDeepLink,
   buildMobileTaskDeepLink,
-  mobileExtensionCardTaskLink,
+  mobileCardTaskLink,
   executeMobileNativeIntent,
   isMobileIncomingShareUrl,
   installMobileNativeIntentLinking,
@@ -28,8 +28,11 @@ import { parseMobileNotificationResponseIntent } from "./mobile-notification-int
 describe("mobile public native intents", () => {
   it("binds internal card navigation to the saved source even when tasks share an ID", () => {
     const saved = [{ profileId: "source", serverId: "east" }, { profileId: "other", serverId: "west" }];
-    const link = (serverId?: string, sources = saved) => mobileExtensionCardTaskLink(
+    const link = (serverId?: string, sources = saved) => mobileCardTaskLink(
       { sessionId: "same", ...(serverId && { serverId }) }, "source", sources);
+    const reply = mobileCardTaskLink({ sessionId: "same", serverId: "west", messageId: "reply", messageEventId: "event" }, "source", saved);
+    expect(parseMobileNativeIntent(reply)).toEqual({ kind: "session", sessionId: "same", profileId: "other", serverId: "west",
+      messageId: "reply", messageEventId: "event" });
     expect(parseMobileNativeIntent(link())).toEqual({ kind: "session", sessionId: "same", profileId: "source", serverId: "east" });
     expect(parseMobileNativeIntent(link("west"))).toEqual({ kind: "session", sessionId: "same", profileId: "other", serverId: "west" });
     expect(link("gone")).toBeUndefined();

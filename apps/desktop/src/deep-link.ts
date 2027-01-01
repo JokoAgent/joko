@@ -1,5 +1,5 @@
 import { posix, win32 } from "node:path";
-import { parseNetworkMessageLink, parseTaskShareInvitation } from "@joko/contracts";
+import { parseNetworkMessageLink, parseTaskLinkTarget, parseTaskShareInvitation } from "@joko/contracts";
 import { parseDeviceTarget, parseDeviceAuthorizationReview } from '@joko/connection-transport/device-authorization';
 
 import {
@@ -82,7 +82,7 @@ export function parseDesktopDeepLink(value: unknown): ParsedDesktopDeepLink | un
   if (url.hostname === "partner-group") {
     return parseNetworkMessageLink(value) ? Object.freeze({ kind: "networkMessageLink", link: value }) : undefined;
   }
-  if (url.hostname === "task" || url.hostname === "session") return parseSessionUrl(url);
+  if (url.hostname === "task" || url.hostname === "session") return parseTaskLinkTarget(url);
   if (url.hostname === "settings") return parseSettingsUrl(url);
   if (url.hostname === "focus") return parseFocusUrl(url);
   if (url.hostname === "portable" && url.pathname === "/import" && exactQuery(url, [])) {
@@ -276,26 +276,6 @@ export class DesktopInboundOpenIntentFence {
   }
 }
 
-function parseSessionUrl(url: URL): Extract<ParsedDesktopDeepLink, { readonly kind: "session" }> | undefined {
-  if (!exactQuery(url, ["event", "message", "profile", "server"])) return undefined;
-  const sessionId = oneEncodedPathComponent(url.pathname);
-  if (!boundedIdentity(sessionId)) return undefined;
-  const profileId = optionalIdentityQuery(url, "profile");
-  const serverId = optionalIdentityQuery(url, "server");
-  const messageId = optionalIdentityQuery(url, "message");
-  const messageEventId = optionalIdentityQuery(url, "event");
-  if (profileId === false || serverId === false || messageId === false || messageEventId === false ||
-    (messageEventId !== undefined && messageId === undefined)) return undefined;
-  return Object.freeze({
-    kind: "session",
-    sessionId,
-    ...(profileId === undefined ? {} : { profileId }),
-    ...(serverId === undefined ? {} : { serverId }),
-    ...(messageId === undefined ? {} : { messageId }),
-    ...(messageEventId === undefined ? {} : { messageEventId })
-  });
-}
-
 function parseSettingsUrl(url: URL): Extract<ParsedDesktopDeepLink, { readonly kind: "settings" }> | undefined {
   if (!exactQuery(url, [])) return undefined;
   const rawSection = url.pathname === "" || url.pathname === "/" ? "general" : oneEncodedPathComponent(url.pathname);
@@ -320,12 +300,6 @@ function exactQuery(url: URL, allowedKeys: readonly string[]): boolean {
     seen.add(key);
   }
   return true;
-}
-
-function optionalIdentityQuery(url: URL, key: string): string | undefined | false {
-  if (!url.searchParams.has(key)) return undefined;
-  const value = url.searchParams.get(key);
-  return boundedIdentity(value) ? value : false;
 }
 
 function oneEncodedPathComponent(pathname: string): string | undefined {

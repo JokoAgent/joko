@@ -33,3 +33,38 @@ export function taskLinkSourceProfileId(
   const active = matches.find(profile => profile.profileId === activeProfileId);
   return active?.profileId ?? (matches.length === 1 ? matches[0]!.profileId : undefined);
 }
+
+/** Shared public task address. The caller validates the scheme and authority. */
+export function parseTaskLinkTarget(url: URL) {
+  const keys = new Set(["event", "message", "profile", "server"]);
+  for (const [key] of url.searchParams) if (!keys.delete(key)) return;
+  if (!/^\/[^/]+$/u.test(url.pathname)) return;
+  let sessionId: string;
+  try { sessionId = decodeURIComponent(url.pathname.slice(1)); } catch { return; }
+  if (!boundedIdentity(sessionId)) return undefined;
+  const profileId = optionalIdentityQuery(url, "profile");
+  const serverId = optionalIdentityQuery(url, "server");
+  const messageId = optionalIdentityQuery(url, "message");
+  const messageEventId = optionalIdentityQuery(url, "event");
+  if (profileId === false || serverId === false || messageId === false || messageEventId === false
+    || (messageEventId !== undefined && messageId === undefined)) return undefined;
+  return Object.freeze({
+    kind: "session" as const,
+    sessionId,
+    ...(profileId === undefined ? {} : { profileId }),
+    ...(serverId === undefined ? {} : { serverId }),
+    ...(messageId === undefined ? {} : { messageId }),
+    ...(messageEventId === undefined ? {} : { messageEventId })
+  });
+}
+
+function optionalIdentityQuery(url: URL, key: string): string | undefined | false {
+  if (!url.searchParams.has(key)) return undefined;
+  const value = url.searchParams.get(key);
+  return boundedIdentity(value) ? value : false;
+}
+
+function boundedIdentity(value: unknown): value is string {
+  return typeof value === "string" && value.length >= 1 && value.length <= 256 && value.trim() === value
+    && !/[\u0000-\u001f\u007f]/u.test(value);
+}

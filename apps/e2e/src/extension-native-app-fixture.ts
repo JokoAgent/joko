@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { toJsonString } from "@bufbuild/protobuf";
 import { Code, createClient } from "@connectrpc/connect";
 import { createConnectTransport } from "@connectrpc/connect-node";
-import { DeviceKind, InteractionState, McpAppCardSchema, McpAppNativeOperation, McpAppNativeService, McpAppOperation, McpAppService,
+import { buildTaskSettingsLink, DeviceKind, InteractionState, McpAppCardSchema, McpAppNativeOperation, McpAppNativeService, McpAppOperation, McpAppService,
   OperationState, PermissionDecisionKind, RunState } from "@joko/contracts";
 import type { Page } from "playwright-core";
 import { expect } from "vitest";
@@ -25,6 +25,8 @@ const initialize = { id: 1, method: "ui/initialize", params: { appInfo: { name: 
 const viewScript = `
 const post = fields => parent.postMessage({ jsonrpc: "2.0", ...fields }, "*");
 const answer = document.querySelector("output"), button = document.querySelector("button");
+const settings = document.querySelector("#settings");
+settings.onclick = () => post({ id: 2, method: "ui/open-link", params: { url: settings.dataset.url } });
 let worker, features, count = 0;
 async function measure(values) {
   if (!features?.worker || !features.wasm || features.version !== 1) throw Error("Features unavailable");
@@ -63,12 +65,14 @@ async function installMeasurement(root: string, owner: PairedClient) {
   const catalogDirectory = join(root, "local-app-catalog");
   await writeLibraryPackageCatalog(catalogDirectory, { localApp: true });
   const dir = join(catalogDirectory, "packages", "library-surface");
+  const server = (await owner.clients.connection.getServerInfo({})).server!;
+  const link = buildTaskSettingsLink({ page: "import", deviceId: server.serverId });
   const runtime = join(dir, "runtime"), page = join(dir, "measure");
   await Promise.all([mkdir(runtime), mkdir(page)]);
   await Promise.all([
     writeFile(join(runtime, "index.html"), '<script defer src="tool.js"></script>'),
     writeFile(join(runtime, "tool.js"), 'joko.tools.register("measure", async ({ sessionId }) => ({ ok: true, result: { sessionId, left: 19, right: 23 } }));'),
-    writeFile(join(page, "index.html"), '<!doctype html><meta charset="utf-8"><output>Loading</output><button disabled>Add one</button><script defer src="view.js"></script>'),
+    writeFile(join(page, "index.html"), '<!doctype html><meta charset="utf-8"><output>Loading</output><button disabled>Add one</button><button id="settings" data-url="' + link + '">Open import settings</button><script defer src="view.js"></script>'),
     writeFile(join(page, "view.js"), viewScript),
     writeFile(join(page, "add.wasm"), addition)
   ]);
@@ -174,6 +178,21 @@ export async function verifyLocalAppService(externalBrowserExecutable: string) {
     expect(await receive({ method: "ui/notifications/tool-result" })).toMatchObject({
       params: { structuredContent: { sessionId, left: 19, right: 23 } }
     });
+    const url = buildTaskSettingsLink({ page: "import", deviceId: pi.application.serverId });
+    await send({ id: 8, method: "ui/open-link", params: { url } });
+    const action = await waitFor(async () => {
+      const { eventsJson } = await native.operate({ operation: McpAppNativeOperation.POLL, view: channel, after });
+      const events: { seq: number; openLink?: { id: string; url: string } }[] = JSON.parse(eventsJson);
+      if (events.length) after = BigInt(events.at(-1)!.seq);
+      return events.find(event => event.openLink)?.openLink;
+    }, item => !!item, "the original plugin link", 8000);
+    expect(action?.url).toBe(url);
+    const claim = { operation: McpAppNativeOperation.AUTHORIZE_LINK, view: channel, linkId: action!.id, url };
+    await expect(native.operate({ ...claim, url: url + "x" })).rejects.toMatchObject({ code: Code.FailedPrecondition });
+    expect((await native.operate(claim)).linkValidForMs).toBeGreaterThan(0);
+    await expect(native.operate(claim)).rejects.toMatchObject({ code: Code.FailedPrecondition });
+    await native.operate({ operation: McpAppNativeOperation.LINK_RESULT, view: channel, linkId: action!.id, success: true });
+    expect(await receive({ id: 8 })).toMatchObject({ result: {} });
     const read = (assetPath: string, uiOwnerId = view.uiOwnerId) => native.operate({ operation: McpAppNativeOperation.READ_ASSET,
       view: { ...view, viewId: document!.viewId, uiOwnerId }, assetPath });
     const module = await read("add.wasm");
@@ -232,7 +251,9 @@ export async function verifyPackagedLocalApp(profile: string, page: Page, owner:
       await page.evaluate(id => { location.hash = "/tasks/" + encodeURIComponent(id); }, sessionId);
       await page.locator('.timeline[data-timeline-session-id="' + sessionId + '"]').waitFor();
     };
-    await leave();
+    await inner.getByRole("button", { name: "Open import settings" }).click();
+    await page.waitForURL(url => url.hash === "#/settings/import");
+    await outer.waitFor({ state: "detached" });
     await reopen();
     expect(await verifySurface()).not.toBe(surface);
     verifyRequests();

@@ -193,6 +193,17 @@ describe('standard MCP Apps metadata and policy', () => {
     'data:text/html,x',
     'https://user:secret@example.org',
     'not a URL',
+    'joko://task/target',
+    'joko://settings-link/providers?device=computer',
+    'joko://app/#/settings',
+    'joko://pair/somewhere',
+    'joko://task/a?profile=secret',
+    'joko://task/a?event=one',
+    'joko://task/a?server=1&server=2',
+    'joko://task/a?message=%FF',
+    'joko://task/a?message=one#fragment',
+    'joko://settings-link/providers?device=one&action=save',
+    'joko://partner-group/network%3Ajoin%3Aroom?server=node&message=x&sequence=1&thread=x',
   ])('rejects privileged or malformed links: %s', (url) => {
     expect(() => safeAppLink(url)).toThrow('MCP_APP_INVALID_LINK');
   });

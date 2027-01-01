@@ -76,7 +76,7 @@ import {
   MobileExternalIntentFence,
   buildMobileMessageDeepLink,
   buildMobileTaskDeepLink,
-  mobileExtensionCardTaskLink,
+  mobileCardTaskLink,
   executeMobileNativeIntent,
   isMobileIncomingShareUrl,
   installMobileNativeIntentLinking,
@@ -1261,9 +1261,10 @@ export function App() {
       if (!appMountedRef.current || AppState.currentState !== "active" || current.status !== "connected"
         || current.activeProfileId !== state.activeProfileId || current.selectedId !== state.selectedId || current.taskSource?.kind === "joined"
         || current.node?.serverId !== state.node?.serverId || parseTaskSettingsLink(settingsLink)?.deviceId !== current.node?.serverId
-        || client.taskHeaderSourceKey() !== cardSourceKey || client.remoteDesktopTransport()?.ownerKey !== remoteDesktopTransport.ownerKey) return;
+        || client.taskHeaderSourceKey() !== cardSourceKey || client.remoteDesktopTransport()?.ownerKey !== remoteDesktopTransport.ownerKey) return false;
       setRemoteDesktopEntry({ ownerKey: remoteDesktopTransport.ownerKey, returnPage: "task", settingsLink });
       setPage("remote-desktop");
+      return true;
     } } : undefined;
   return (
     <SafeAreaProvider>
@@ -1302,7 +1303,18 @@ export function App() {
         }}
       />
       <MobileTaskActivityProvider client={client} state={state} foreground={foreground && !updates.forced} locale={locale.effectiveLocale} colors={colors} onManage={() => setPage("devices")}>
-      <MobileMcpAppViewsProvider ownerKey={JSON.stringify([state.activeProfileId, state.origin, state.node?.serverId, state.status])} bind={sessionId => client.mcpAppApi(sessionId)}>
+      <MobileMcpAppViewsProvider ownerKey={JSON.stringify([state.activeProfileId, state.origin, state.node?.serverId, state.status])} bind={sessionId => client.mcpAppApi(sessionId)}
+        navigate={(source, value, target) => {
+          const latest = client.state;
+          if (!appMountedRef.current || page !== "task" || !foreground || updates.forced || updates.prompt || AppState.currentState !== "active"
+            || latest.status !== "connected" || latest.selectedId !== source || latest.taskSource?.kind === "joined"
+            || !cardSourceKey || client.taskHeaderSourceKey() !== cardSourceKey || latest.activeProfileId !== state.activeProfileId
+            || !latest.owner?.sessions.some(row => row.sessionId === source)) return false;
+          if (target.kind === "settings") return taskSettings?.open(value) === true;
+          if (target.kind === "groupMessage") return latest.node?.serverId === target.link.serverId && offerNativeUrl(value);
+          const link = mobileCardTaskLink(target, latest.activeProfileId, latest.saved);
+          return link !== undefined && offerNativeUrl(link);
+        }}>
       <MobileExtensionMailReaderProvider ownerKey={JSON.stringify([state.activeProfileId, state.origin, state.node?.serverId, state.status, state.selectedId, page, foreground])}
         sessionId={page === "task" && foreground ? state.selectedId : undefined} bind={sessionId => client.extensionCardApi(sessionId)} colors={{ ...colors, dark }} locale={locale.effectiveLocale}>
       <MobileExtensionCardsProvider ownerKey={JSON.stringify([state.activeProfileId, state.origin, state.node?.serverId, state.status, state.selectedId,
@@ -1312,7 +1324,7 @@ export function App() {
           if (!appMountedRef.current || page !== "task" || !foreground || updates.forced || AppState.currentState !== "active"
             || latest.status !== "connected" || latest.selectedId !== source || latest.taskSource?.kind === "joined"
             || !cardSourceKey || client.taskHeaderSourceKey() !== cardSourceKey || latest.activeProfileId !== state.activeProfileId) return false;
-          const link = mobileExtensionCardTaskLink(target, latest.activeProfileId, latest.saved);
+          const link = mobileCardTaskLink(target, latest.activeProfileId, latest.saved);
           return link !== undefined && offerNativeUrl(link);
         }}>
       <View style={[styles.root, { backgroundColor: colors.background }]}>

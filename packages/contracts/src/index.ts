@@ -109,6 +109,7 @@ export * from "./gen/joko/v1/extension_network_pb.js";
 export * from "./gen/joko/v1/extension_oauth_pb.js";
 export * from "./gen/joko/v1/extension_task_pb.js";
 export * from "./mcp-app-surface.js";
+export * from "./mcp-app-navigation.js";
 export * from "./extension-card-form.js";
 export * from "./extension-card-model.js";
 export * from "./partner-network-html.js";

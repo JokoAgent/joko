@@ -6,6 +6,7 @@ import type { McpAppApi } from "../model.js";
 import { randomUuid } from "../web-crypto.js";
 import { mountBrowserMcpSurface } from "../mcp-app-browser-surface.js";
 import type { Translator } from "./types.js";
+import { TaskAppNavigation } from "./TaskSettingsLink.js";
 import { Button, Spinner } from "./ui.js";
 import { appMaxHeight, AppFrameHeight, forgetOffscreen, keepOffscreen, recalledHeight, rememberHeight, reserveAppFrame } from "./mcp-app-layout.js";
 import "./mcp-app-card.css";
@@ -19,23 +20,35 @@ interface Actions {
   readonly uiOwnerId: string;
   readonly readOnly: boolean;
   readonly local?: boolean;
-  readonly openLink?: (url: string) => Promise<void>;
+  readonly openLink?: (sessionId: string, url: string, t: Translator) => Promise<void>;
 }
 const Context = createContext<Actions>({ ownerKey: "", uiOwnerId: UI_OWNER_ID, readOnly: true });
 function ownerFor(controller: AppController): string {
   return JSON.stringify([controller.state.activeProfile?.id, controller.state.activeProfile?.serverId,
-    controller.state.activeProfile?.origin, controller.state.connectionState, String(controller.state.snapshot.generation)]);
+    controller.state.activeProfile?.origin, controller.state.activeProfile?.deviceId, controller.state.connectionGeneration,
+    controller.state.connectionState, String(controller.state.snapshot.generation)]);
 }
 export function McpAppTimelineProvider({ controller, children }: { readonly controller: AppController; readonly children: ReactNode }) {
   const current = useRef(controller); current.current = controller;
+  const navigate = useContext(TaskAppNavigation);
+  const navigation = useRef(navigate); navigation.current = navigate;
   const ownerKey = ownerFor(controller), readOnly = controller.state.sessionAccess?.role === "guest";
   const local = controller.state.activeProfile?.managedLocal === true;
   const value = useMemo<Actions>(() => ({ ownerKey, uiOwnerId: UI_OWNER_ID, readOnly, local,
     bind: () => readOnly || current.current.state.connectionState !== "connected" || ownerFor(current.current) !== ownerKey
       ? undefined : current.current.mcpAppApi(),
-    openLink: async url => {
-      if (ownerFor(current.current) !== ownerKey) throw new Error("Application connection changed.");
-      await current.current.openHttpLink(url);
+    openLink: async (sessionId, url, t) => {
+      const app = current.current;
+      if (readOnly || ownerFor(app) !== ownerKey || app.state.connectionState !== "connected"
+        || app.state.sessionAccess?.role === "guest" || app.state.taskSource?.kind === "joined") throw new Error("Application connection changed.");
+      if (url.startsWith("joko://")) {
+        if (!navigation.current) throw new Error("MCP_APP_LINK_UNAVAILABLE");
+        await navigation.current(sessionId, url, t);
+      } else {
+        const link = new URL(url);
+        if (!["https:", "http:"].includes(link.protocol) || link.username || link.password) throw new Error("MCP_APP_INVALID_LINK");
+        await app.openHttpLink(url);
+      }
     }
   }), [ownerKey, readOnly, local]);
   return <Context.Provider value={value}>{children}</Context.Provider>;
@@ -220,8 +233,8 @@ function ApplicationCard({ card, locale, t, actions }: { readonly card: Card; re
       if (message.type === "joko:mcp-app-link" && typeof message.id === "string" && typeof message.url === "string") {
         const id = message.id, url = message.url;
         void Promise.resolve().then(() => {
-          if (!inViewport.current || latest.current.actions.openLink === undefined) throw new Error("Link opening is unavailable.");
-          return latest.current.actions.openLink(url);
+          if (disposed || closing || element.ownerDocument.hidden || !inViewport.current || latest.current.actions.openLink === undefined) throw new Error("Link opening is unavailable.");
+          return latest.current.actions.openLink(card.sessionId, url, t);
         }).then(() => {
           if (!disposed && !closing) frame?.contentWindow?.postMessage({ type: "joko:mcp-app-link-result", id, success: true }, "*");
         }, () => { if (!disposed && !closing) frame?.contentWindow?.postMessage({ type: "joko:mcp-app-link-result", id, success: false }, "*"); });
@@ -284,8 +297,8 @@ function ApplicationCard({ card, locale, t, actions }: { readonly card: Card; re
         disposeBrowserSurface = mountBrowserMcpSurface(frame, api.openSurface(document.proxyUrl, browserLifetime.signal), {
           signal: browserLifetime.signal, failed: fail, backgroundRequest: fail, present,
           openLink: async url => {
-            if (disposed || closing || !inViewport.current || latest.current.actions.openLink === undefined) throw new Error("Application connection changed.");
-            await latest.current.actions.openLink(url);
+            if (disposed || closing || element.ownerDocument.hidden || !inViewport.current || latest.current.actions.openLink === undefined) throw new Error("Application connection changed.");
+            await latest.current.actions.openLink(card.sessionId, url, t);
           }
         });
       } else frame.src = document.proxyUrl;

@@ -3,7 +3,7 @@ import { Linking, Platform, StyleSheet, View } from "react-native";
 import { AppState } from "./mobile-app-state";
 import { WebView } from "react-native-webview";
 import { requireNativeViewManager } from "expo-modules-core";
-import { mcpAppFrameUrlAllowed } from "@joko/contracts";
+import { mcpAppFrameUrlAllowed, parseMcpAppNavigation } from "@joko/contracts";
 import native from "../modules/joko-mcp-app-surface/src/JokoMcpAppSurfaceModule";
 import type { MobileMcpAppApi } from "./mobile-mcp-app-api";
 import { MobileMcpAppView } from "./mobile-mcp-app-view";
@@ -17,14 +17,23 @@ const Context = createContext<{ readonly foreground: boolean; readonly ownerKey:
 export const useMobileMcpAppViews = () => useContext(Context);
 
 /** A persistent native host supplies inline slots without recreating the WebView on route unmount. */
-export function MobileMcpAppViewsProvider({ children, ownerKey, bind }: { readonly children: ReactNode; readonly ownerKey: string;
+export function MobileMcpAppViewsProvider({ children, ownerKey, bind, navigate }: { readonly children: ReactNode; readonly ownerKey: string;
+  readonly navigate: (source: string, value: string, target: NonNullable<ReturnType<typeof parseMcpAppNavigation>>) => boolean;
   readonly bind: (sessionId: string) => MobileMcpAppApi | undefined }) {
   const views = useRef(new Set<MobileMcpAppView>()), mounted = useRef(true), source = useRef(bind); source.current = bind;
+  const navigation = useRef(navigate); navigation.current = navigate;
   const [, refresh] = useState(0), [foreground, setForeground] = useState(AppState.currentState === "active");
   const changed = useCallback(() => { if (mounted.current) refresh(n => n + 1); }, []);
   const open = useCallback((sessionId: string, cardId: string, context: Record<string, unknown>) => {
     const api = source.current(sessionId); if (!api || !mobileMcpAppAvailable) return undefined;
     const view = new MobileMcpAppView(api, sessionId, cardId, changed, () => { views.current.delete(view); changed(); }, async url => {
+      if (!mounted.current || AppState.currentState !== "active" || !views.current.has(view)
+        || source.current(sessionId)?.ownerKey !== api.ownerKey) throw new Error("MCP_APP_LINK_UNAVAILABLE");
+      if (url.startsWith("joko://")) {
+        const target = parseMcpAppNavigation(url);
+        if (!target || !navigation.current(sessionId, url, target)) throw new Error("MCP_APP_LINK_UNAVAILABLE");
+        return;
+      }
       const parsed = new URL(url);
       if (!["https:", "http:"].includes(parsed.protocol) || parsed.username || parsed.password) throw new Error("MCP_APP_INVALID_LINK");
       await Linking.openURL(parsed.href);

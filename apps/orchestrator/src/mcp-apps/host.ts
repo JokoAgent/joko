@@ -1,5 +1,6 @@
 import { randomUUID, randomBytes, createHmac } from 'node:crypto';
 import { Buffer } from 'node:buffer';
+import { parseMcpAppNavigation } from '@joko/contracts';
 import { AppBridge, type McpUiHostContext } from '@modelcontextprotocol/ext-apps/app-bridge';
 import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js';
 import {
@@ -608,7 +609,8 @@ export class McpAppsHost {
       };
       bridge.onopenlink = async (params) => {
         await assertCurrent();
-        const url = safeAppLink(params.url);
+        const url = config.transport === 'plugin' && parseMcpAppNavigation(params.url)
+          ? params.url : safeAppLink(params.url);
         if (view.links.size >= 4) throw new Error('MCP_APP_LINK_LIMIT');
         const id = randomUUID();
         const success = await new Promise<boolean>((resolve) => {

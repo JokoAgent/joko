@@ -45,3 +45,29 @@ it("keeps bridge capabilities in the trusted client and fences App messages and 
   expect(post.mock.calls.length).toBe(before);
   expect(invoke.mock.calls.filter(([request]) => request.op === "message")).toHaveLength(1);
 });
+
+it("keeps app presentation separate from host navigation and validates the exact grant and lifetime", async () => {
+  const frame = document.body.appendChild(document.createElement("iframe")), abort = new AbortController();
+  const url = "joko://task/target?message=reply";
+  const present = vi.fn(), openLink = vi.fn(async () => {}), failed = vi.fn();
+  const grants = [{ url: url + "x", validForMs: 3000 }, { url, validForMs: 0 }, { url, validForMs: 30001 }, { url, validForMs: 3000 }];
+  const release = Promise.withResolvers<unknown>();
+  const invoke = vi.fn((request: Parameters<McpAppBrowserSurface["invoke"]>[0]): Promise<unknown> => {
+    if (request.op === "poll") return request.after === 0 ? release.promise : new Promise(() => {});
+    return Promise.resolve(request.op === "open-link" ? grants.shift() : {});
+  });
+  const dispose = mountBrowserMcpSurface(frame, Promise.resolve({ html: "<p>Form</p>", policy: "default-src 'none'", invoke }),
+    { signal: abort.signal, present, openLink, failed });
+  await settle();
+  window.dispatchEvent(new MessageEvent("message", { source: frame.contentWindow, origin: "null", data: {
+    jsonrpc: "2.0", method: "ui/notifications/initialized", type: "joko:mcp-app-link", id: "fake", url
+  } }));
+  expect(present).toHaveBeenCalledExactlyOnceWith({ jsonrpc: "2.0", method: "ui/notifications/initialized", params: undefined });
+  expect(openLink).not.toHaveBeenCalled();
+  release.resolve([1, 2, 3, 4].map(seq => ({ seq, openLink: { id: String(seq), url } })));
+  await vi.waitFor(() => expect(invoke.mock.calls.filter(([request]) => request.op === "link-result").map(([request]) => request))
+    .toEqual([1, 2, 3, 4].map(seq => ({ op: "link-result", linkId: String(seq), success: seq === 4 }))));
+  expect(openLink).toHaveBeenCalledExactlyOnceWith(url);
+  expect(failed).not.toHaveBeenCalled();
+  abort.abort(); dispose();
+});

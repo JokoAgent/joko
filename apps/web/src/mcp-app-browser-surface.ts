@@ -21,7 +21,10 @@ export function mountBrowserMcpSurface(frame: HTMLIFrameElement, opening: Promis
     const value = message as { method?: string; params?: { height?: number; displayMode?: string } };
     if (host && value.method === "ui/resource-teardown") closing = true;
     if (["ui/notifications/initialized", "ui/notifications/size-changed"].includes(value.method ?? "")
-      || host && value.method === "ui/notifications/host-context-changed") options.present(value);
+      || host && value.method === "ui/notifications/host-context-changed") {
+      const notification = { jsonrpc: "2.0", method: value.method, params: value.params };
+      options.present(notification);
+    }
   };
   const onMessage = (event: MessageEvent) => {
     if (!live() || surface === undefined || event.source !== frame.contentWindow || event.origin !== "null") return;
@@ -54,7 +57,8 @@ export function mountBrowserMcpSurface(frame: HTMLIFrameElement, opening: Promis
           let success = false;
           try {
             const grant = await surface.invoke({ op: "open-link", linkId: link.id, url: link.url }) as { validForMs?: number; url?: string };
-            if (live() && typeof grant.validForMs === "number" && performance.now() - start < grant.validForMs && grant.url === link.url) {
+            if (live() && !closing && !frame.ownerDocument.hidden && typeof grant.validForMs === "number"
+              && grant.validForMs <= 30_000 && performance.now() - start < grant.validForMs && grant.url === link.url) {
               await options.openLink(grant.url); success = true;
             }
           } catch { /* The original host receives a failed link receipt. */ }

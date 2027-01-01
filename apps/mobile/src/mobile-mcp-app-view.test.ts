@@ -10,7 +10,7 @@ vi.mock("expo-crypto", () => ({ getRandomBytes: (count: number) => new Uint8Arra
 vi.mock("./mobile-mcp-app-document", () => ({ prepareMcpAppNativeDocument: native.prepare }));
 afterEach(() => { vi.useRealTimers(); vi.clearAllMocks(); });
 const document = create(McpAppNativeDocumentSchema, { viewId: "view", html: "private", csp: "default-src 'none'" });
-function fixture() {
+function fixture(link?: { url: string; validForMs: number }) {
   let complete!: () => void;
   const teardown = new Promise<void>(resolve => { complete = resolve; });
   const metadata = vi.fn(async (request: Parameters<MobileMcpAppApi["metadata"]>[0]) => {
@@ -19,13 +19,36 @@ function fixture() {
   });
   const rpc = vi.fn(async (request: Parameters<MobileMcpAppApi["native"]>[0]) => {
     if (request.operation === McpAppNativeOperation.OPEN) return create(McpAppNativeServiceOperateResponseSchema, { document });
+    if (link && request.operation === McpAppNativeOperation.POLL && request.after === 0n) {
+      return create(McpAppNativeServiceOperateResponseSchema, { eventsJson: JSON.stringify([{ seq: 1, openLink: { id: "action", url: link.url } }]) });
+    }
+    if (link && request.operation === McpAppNativeOperation.AUTHORIZE_LINK) {
+      return create(McpAppNativeServiceOperateResponseSchema, { linkValidForMs: link.validForMs });
+    }
     if (request.operation === McpAppNativeOperation.POLL) return new Promise<ReturnType<typeof create<typeof McpAppNativeServiceOperateResponseSchema>>>(() => {});
     return create(McpAppNativeServiceOperateResponseSchema);
   });
   native.prepare.mockResolvedValue({ resourceUrl: "http://127.0.0.1:1/resource.html", source: { uri: "http://127.0.0.1:2/proxy.html" }, close: native.close });
-  const removed = vi.fn(), view = new MobileMcpAppView({ ownerKey: "owner", metadata, native: rpc }, "task", "card", vi.fn(), removed, vi.fn());
-  return { view, metadata, rpc, removed, complete };
+  const openLink = vi.fn(async (_url: string) => {});
+  const removed = vi.fn(), view = new MobileMcpAppView({ ownerKey: "owner", metadata, native: rpc }, "task", "card", vi.fn(), removed, openLink);
+  return { view, metadata, rpc, removed, complete, openLink };
 }
+it.each([0, 3000, 30001])("claims only a current mobile navigation receipt for the exact task message (%i ms)", async validForMs => {
+  const url = "joko://task/target?server=one&message=reply";
+  const f = fixture({ url, validForMs });
+  try {
+    await f.view.open({ platform: "mobile" });
+    await vi.waitFor(() => expect(f.rpc).toHaveBeenCalledWith(expect.objectContaining({
+      operation: McpAppNativeOperation.LINK_RESULT, linkId: "action", success: validForMs === 3000
+    })));
+    expect(f.rpc).toHaveBeenCalledWith(expect.objectContaining({
+      operation: McpAppNativeOperation.AUTHORIZE_LINK, linkId: "action", url, view: expect.objectContaining({ viewId: "view", sessionId: "task" })
+    }));
+    if (validForMs === 3000) expect(f.openLink).toHaveBeenCalledExactlyOnceWith(url);
+    else expect(f.openLink).not.toHaveBeenCalled();
+  } finally { f.complete(); await f.view.close(); }
+});
+
 it("presents a classified failure without opening a native document or restoring an old page", async () => {
   const f = fixture();
   f.rpc.mockResolvedValueOnce(create(McpAppNativeServiceOperateResponseSchema, { initializeIssue: { category: Category.NETWORK } }));

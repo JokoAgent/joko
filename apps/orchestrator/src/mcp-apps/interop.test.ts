@@ -19,6 +19,7 @@ const cleanup: Array<() => Promise<void>> = [];
 afterEach(async () => { for (const close of cleanup.splice(0).reverse()) await close(); });
 
 class ViewTransport implements Transport {
+  readonly links: { id: string; url: string }[] = [];
   onmessage?: Transport["onmessage"];
   onerror?: Transport["onerror"];
   onclose?: Transport["onclose"];
@@ -34,6 +35,7 @@ class ViewTransport implements Transport {
         const events = await this.host.poll(this.caller, this.sessionId, this.viewId, this.#after);
         for (const event of events) {
           this.#after = event.seq;
+          if (!this.#closed && event.openLink) this.links.push(event.openLink);
           if (!this.#closed && event.message !== undefined) this.onmessage?.(event.message);
         }
       } catch (error) { if (!this.#closed) { this.onerror?.(error as Error); this.#closed = true; this.onclose?.(); } return; }
@@ -116,7 +118,7 @@ async function fixture(shared = false) {
   cleanup.push(async () => { await transport.close(); await app.close(); });
   await app.connect(transport);
   await vi.waitFor(() => expect(inputs).toHaveBeenCalledWith({ arguments: { input: "Whole input" } }));
-  return { app, host, inputs, results, document, authorizeTool, called, sendMessage, model,
+  return { app, host, inputs, results, document, links: transport.links, authorizeTool, called, sendMessage, model,
     complete: async () => host.updateResult("task", "card", { ...record, result: {
       content: [{ type: "text", text: "Public result" }], structuredContent: { value: 7 }, _meta: { privateView: true } } }),
     revoke: () => { allowed = false; }, messageGuard: () => messageGuard,
@@ -127,6 +129,55 @@ async function fixture(shared = false) {
       cards.set(id, { ...record, serverId: id, serverRevision: host.serverRevision(next), connectionId: host.registerConnection(new AppConnection(next)) });
     } };
 }
+
+it("requires a fresh exact view grant for each task, settings or group navigation through the SDK", async () => {
+  const { host, config, replace } = pluginFixture();
+  const caller = "window:desktop:original";
+  const document = await host.open(caller, "task", "card", {}, "open-package", true);
+  const app = new App({ name: "chart", version: "1" }, {}, { autoResize: false });
+  const transport = new ViewTransport(host, document.viewId, caller);
+  cleanup.push(async () => { await transport.close(); await app.close(); });
+  await app.connect(transport);
+  const links = transport.links;
+  for (const url of ["joko://task/target?message=reply&server=computer", "joko://settings-link/providers?device=computer",
+    "joko://partner-group/network%3Ajoin%3Aroom?server=computer&message=reply&sequence=17&thread=root", "https://example.org/help"]) {
+    const pending = app.openLink({ url });
+    await vi.waitFor(() => expect(links).toHaveLength(1));
+    const link = links.shift()!;
+    expect(link.url).toBe(url);
+    const claim = (value: string) => host.authorizeLink(caller, "task", document.viewId, link.id, value);
+    await expect(claim(url + "x")).rejects.toThrow("MCP_APP_INVALID_LINK");
+    await expect(host.authorizeLink("other", "task", document.viewId, link.id, url)).rejects.toThrow();
+    await expect(claim(url)).resolves.toMatchObject({ authorized: true, validForMs: expect.any(Number) });
+    await expect(claim(url)).rejects.toThrow("MCP_APP_LINK_ALREADY_AUTHORIZED");
+    host.linkResult(caller, "task", document.viewId, link.id, true);
+    await expect(pending).resolves.toBeDefined();
+    await expect(claim(url)).rejects.toThrow("MCP_APP_LINK_UNAVAILABLE");
+  }
+  for (const url of ["joko://app/#/settings", "joko://task/other?profile=secret", "joko://task/other?event=one",
+    "joko://task/other?server=1&server=2", "joko://task/a?message=%FF", "joko://task/a?message=one#fragment",
+    "joko://settings-link/providers?device=node&action=save", "joko://partner-group/network%3Ajoin%3Aroom?server=node&message=x&sequence=1&thread=x"]) {
+    await expect(app.openLink({ url })).rejects.toThrow("MCP_APP_INVALID_LINK");
+  }
+  expect(links).toHaveLength(0);
+  const url = "joko://task/another";
+  const failed = app.openLink({ url }).catch(error => error);
+  await vi.waitFor(() => expect(links).toHaveLength(1));
+  replace({ ...config, revision: "replaced" });
+  await expect(host.authorizeLink(caller, "task", document.viewId, links[0]!.id, url)).rejects.toThrow("MCP_APP_SERVER_CHANGED");
+  expect(() => host.linkResult(caller, "task", document.viewId, links[0]!.id, true)).toThrow("MCP_APP_SERVER_CHANGED");
+  await app.close();
+  expect(await failed).toBeInstanceOf(Error);
+});
+
+it("denies public app navigation to an ordinary MCP server with an open view", async () => {
+  const { app, links } = await fixture();
+  for (const url of ["joko://task/target", "joko://settings-link/providers?device=node",
+    "joko://partner-group/network%3Ajoin%3Aroom?server=node&message=reply&sequence=17&thread=root"]) {
+    await expect(app.openLink({ url })).rejects.toThrow("MCP_APP_INVALID_LINK");
+  }
+  expect(links).toHaveLength(0);
+});
 
 it("keeps healthy Apps available when a different server loses its configured credentials", async () => {
   const f = await fixture();

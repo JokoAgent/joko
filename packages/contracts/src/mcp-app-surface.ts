@@ -11,7 +11,7 @@ const links=new Map();
 const state=(message,fromHost=false)=>{
  if(fromHost&&message.method==='ui/resource-teardown')closing=true;
  if(['ui/notifications/initialized','ui/notifications/size-changed','ui/notifications/sandbox-escape'].includes(message.method)||(fromHost&&message.method==='ui/notifications/host-context-changed'))
-  window.parent.postMessage(message,'*');
+  window.parent.postMessage({jsonrpc:'2.0',method:message.method,params:message.params},'*');
 };
 const fail=()=>{if(stopped)return;stopped=true;window.parent.postMessage({jsonrpc:'2.0',method:'ui/notifications/sandbox-failed'},'*');};
 async function invoke(input){
@@ -44,7 +44,7 @@ window.addEventListener('keydown',event=>{
 async function openLink(link){
  const started=performance.now();
  const grant=await invoke({op:'open-link',linkId:link.id,url:link.url});
- if(performance.now()-started>=grant.validForMs)throw new Error('MCP_APP_LINK_EXPIRED');
+ if(grant.url!==link.url||!Number.isFinite(grant.validForMs)||grant.validForMs>30000||performance.now()-started>=grant.validForMs)throw new Error('MCP_APP_LINK_EXPIRED');
  return new Promise(resolve=>{
   const finish=success=>{clearTimeout(timer);links.delete(link.id);resolve(success);};
   const timer=setTimeout(()=>finish(false),Math.max(1,grant.validForMs-(performance.now()-started)));
