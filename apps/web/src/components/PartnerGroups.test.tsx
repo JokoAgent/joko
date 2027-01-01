@@ -2,6 +2,7 @@
 import { create } from "@bufbuild/protobuf";
 import { base64Encode } from "@bufbuild/protobuf/wire";
 import * as wire from "@joko/contracts";
+import { locks } from "node:worker_threads";
 import { act, StrictMode } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -171,6 +172,32 @@ it("identifies a node without group support and rechecks on explicit refresh", a
   expect(f.api.list).toHaveBeenCalledTimes(2);
   expect(host.textContent).toContain(f.group.name);
   expect(host.querySelector('[role="alert"]')).toBeNull();
+});
+
+it("enables collapsed avatars once for a current group pin and respects an explicit opt-out", async () => {
+  const f = fixture();
+  vi.stubGlobal("navigator", Object.create(navigator, { locks: { value: locks } }));
+  const change = vi.fn(), showAll = vi.fn();
+  const render = (owner: string, optOut = false) => act(async () => {
+    const list = { ...DEFAULT_SIDEBAR_PARTNER_LIST, compact: true, ...(optOut ? { collapsedAvatars: false } : {}) };
+    root.render(<SidebarGroupCounts key={owner} expand={showAll}><SidebarPartnerView.Provider value={list}>
+      <SidebarPartnerHeader list={list} t={t} change={change} showAll={showAll} />
+      <PartnerGroupsNavigation controller={f.controller} t={t} onClose={vi.fn()} />
+    </SidebarPartnerView.Provider></SidebarGroupCounts>);
+  });
+  await render("original");
+  expect(change).not.toHaveBeenCalled();
+  await act(async () => {
+    host.querySelector<HTMLButtonElement>('[aria-label="Pin Shared project"]')!.click();
+    await vi.waitFor(() => expect(host.querySelector('[aria-label="Unpin Shared project"]')).not.toBeNull());
+  });
+  expect(change).toHaveBeenCalledExactlyOnceWith({ ...DEFAULT_SIDEBAR_PARTNER_LIST, compact: true, collapsedAvatars: true });
+  change.mockClear();
+  await render("reopened", true);
+  expect(host.querySelector('[aria-label="Unpin Shared project"]')).not.toBeNull();
+  expect(change).not.toHaveBeenCalled();
+  await render("unset");
+  expect(change).toHaveBeenCalledOnce();
 });
 
 it("keeps Partner reply previews in the compact group list, totals ordinary replies once when collapsed and opens the original avatar", async () => {

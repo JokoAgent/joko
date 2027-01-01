@@ -212,7 +212,8 @@ export function SidebarPartners({ controller, navigation, list, change, t, onClo
   };
   const title = t("nav.partners");
   return <section className={`partner-groups-navigation sidebar-partners ${className}`} aria-label={title}>
-      <SidebarPartnerHeader key={owner} list={list} change={change} showAll={showAll} t={t} />
+      <SidebarPartnerHeader key={owner} list={list} change={change} showAll={showAll} t={t}
+        pinnedPartner={entries.some(entry => entry.source.status === "online" && !!entry.row?.pinnedAt)} />
       {(unfolded || list.collapsed || icons ? visible : preview).map(({ key, source, row, profile, local, name }) => <PartnerAvatarProvider key={key} controller={controller}
         sourceKey={source.key} ownerKey={`${owner}:${source.epoch}`}><div data-sidebar-partner-id={row?.id} data-machine-profile={profile.id}>
         <div className="partner-group-pin-row">

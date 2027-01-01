@@ -1791,6 +1791,13 @@ describe("Shared conversation UI receipts", () => {
     await act(async () => { pinBeta.click(); await settle(); });
     expect(names()).toEqual(["Beta Room", "Alpha Room"]);
     expect(view.element.querySelector('button[aria-label="Unpin Beta Room"]')?.getAttribute("aria-pressed")).toBe("true");
+    const change = vi.fn(), showAll = vi.fn();
+    const list = { ...DEFAULT_SIDEBAR_PARTNER_LIST, collapsed: true };
+    await act(async () => view.root.render(<SidebarGroupCounts expand={showAll}><SidebarPartnerView.Provider value={list}>
+      <SidebarPartnerHeader list={list} t={key => key} change={change} showAll={showAll} />
+      <PartnerNetworkNavigation controller={f.controller} onClose={vi.fn()} />
+    </SidebarPartnerView.Provider></SidebarGroupCounts>));
+    expect(change).toHaveBeenCalledExactlyOnceWith({ ...list, collapsedAvatars: true });
   });
   it("binds automatic group assistant replies to the selected thread preference and opens local task history on Web", async () => {
     const f = setup();

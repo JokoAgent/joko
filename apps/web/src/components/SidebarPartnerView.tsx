@@ -7,7 +7,7 @@ import { IconButton } from "./ui.js";
 
 export const SidebarPartnerView = createContext(DEFAULT_SIDEBAR_PARTNER_LIST);
 
-type GroupCount = { name: string; count: bigint };
+type GroupCount = { name: string; count: bigint; pinned: boolean };
 type GroupCounts = Partial<Record<"network" | "local", readonly GroupCount[]>>;
 const GroupTotals = createContext<GroupCounts>({});
 const PublishGroupCounts = createContext<React.Dispatch<React.SetStateAction<GroupCounts>> | undefined>(undefined);
@@ -69,7 +69,7 @@ export function GroupOverflow({ names, label, mentioned, expand }: {
 }
 
 export function partnerListShowsIcons(list: SidebarPartnerList): boolean {
-  return list.icons || (list.collapsed && list.collapsedAvatars);
+  return list.icons || (list.collapsed && list.collapsedAvatars === true);
 }
 
 export function partnerListAttentionOnly(list: SidebarPartnerList): boolean {
@@ -92,7 +92,8 @@ const modes = [
   { key: "compact", label: "partners.compact", Icon: List }
 ] as const;
 
-export function SidebarPartnerHeader({ list, t, change, showAll }: {
+export function SidebarPartnerHeader({ list, t, change, showAll, pinnedPartner }: {
+  pinnedPartner?: boolean;
   list: SidebarPartnerList;
   t: Translator;
   change: (list: SidebarPartnerList) => void;
@@ -100,7 +101,17 @@ export function SidebarPartnerHeader({ list, t, change, showAll }: {
 }): JSX.Element {
   const [menu, setMenu] = useState<{ trigger: HTMLButtonElement; position: { x: number; y: number } }>();
   const { network, local } = useContext(GroupTotals);
-  const ordinary = [...(network ?? []), ...(local ?? [])].filter(row => row.count > 0n);
+  const groups = [...(network ?? []), ...(local ?? [])];
+  const pinned = pinnedPartner || groups.some(row => row.pinned);
+  // This header is keyed by the authenticated owner. An explicit choice, including
+  // turning avatars off, always wins over a later directory refresh or another pin.
+  const initialized = useRef(false);
+  useLayoutEffect(() => {
+    if (!pinned || list.collapsedAvatars !== undefined || initialized.current) return;
+    initialized.current = true;
+    change({ ...list, collapsedAvatars: true });
+  }, [pinned, list, change]);
+  const ordinary = groups.filter(row => row.count > 0n);
   const total = ordinary.reduce((sum, row) => sum + row.count, 0n);
   const summary = [...ordinary.slice(0, 3).map(row => `${row.name} (${row.count})`),
     ...(ordinary.length > 3 ? [`+${ordinary.length - 3}`] : [])].join("\n");
@@ -132,7 +143,7 @@ export function SidebarPartnerHeader({ list, t, change, showAll }: {
         onClick={() => select(key === "icons" ? { icons: true } : { icons: false, compact: key === "compact" })}>
         <Icon aria-hidden="true" />{t(label)}{key === current && <Check aria-hidden="true" />}
       </button>)}
-      {!list.icons && <><div role="separator" /><button type="button" role="menuitemcheckbox" aria-checked={list.collapsedAvatars}
+      {!list.icons && <><div role="separator" /><button type="button" role="menuitemcheckbox" aria-checked={list.collapsedAvatars === true}
         onClick={() => select({ collapsedAvatars: !list.collapsedAvatars })}>
         {list.collapsedAvatars && <Check aria-hidden="true" />}{t("partners.collapsedAvatars")}
       </button></>}

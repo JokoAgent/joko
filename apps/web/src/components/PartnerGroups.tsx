@@ -91,14 +91,16 @@ export function PartnerGroupsNavigation({ controller, t, onClose }: { controller
   const profile = controller.state.activeProfile, pins = useGroupPins(profile);
   useEffect(() => { const abort = new AbortController(); if (view) void controller.listPartners(undefined, abort.signal).then(result => { if (!abort.signal.aborted) setPartners(result.partners); }).catch(() => undefined); return () => abort.abort(); }, [controller, view]);
   const catalog = view ? state.catalog?.groups : undefined;
-  const counts = useMemo(() => (catalog ?? []).map(group => ({ name: group.name, count: group.unreadCount })), [catalog]);
+  const online = state.status === "ready" && controller.state.connectionState === "connected";
+  const counts = useMemo(() => (catalog ?? []).map(group => ({ name: group.name, count: group.unreadCount,
+    pinned: online && pins.has("group:" + group.id) })), [catalog, online, pins]);
   useSidebarGroupCounts("local", counts);
   const route = controller.state.route;
   const active = route.kind === "partners" ? route.groupId : undefined;
   const groups = orderedGroups((catalog ?? []).filter(group => !attentionOnly || group.id === active), pins, group => "group:" + group.id);
   const { strip, limit, expand } = useGroupStrip(icons, groups.length);
   if (!view) return null;
-  const dragProfile = state.status === "ready" && controller.state.connectionState === "connected" ? controller.state.activeProfile : undefined;
+  const dragProfile = online ? profile : undefined;
   return <PartnerAvatarProvider controller={controller} ownerKey={key}><section className={`partner-groups-navigation ${className}`} ref={root} aria-label={m.groups}>
     <header><span>{m.groups}</span><IconButton label={m.create} disabled={state.status !== "ready"} onClick={() => setCreating(true)}><Plus /></IconButton></header>
     <div ref={strip} className="partner-group-strip-rows">

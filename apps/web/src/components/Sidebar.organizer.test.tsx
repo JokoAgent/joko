@@ -266,7 +266,11 @@ describe("Sidebar organizer display controls", () => {
         key: partnerSourceKey(profile), profileId: profile.id, name: profile.name, epoch: 5, status: "online",
         rows: [{ ...partner, pinnedAt: profile.id === peer.id ? 500 : 100 }]
       })) }, readSourcePartnerTasks: vi.fn(), openSourcePartnerTask: vi.fn(), pinSourcePartner, openSourcePartner } as unknown as AppController;
-    const view = await renderSidebar(DEFAULT_UI_PREFERENCES.sidebarDisplayPreferences, vi.fn(), { snapshot, machineControl, partnerController: controller });
+    const changed = vi.fn<(patch: Partial<SidebarOwnerLayout>) => void>();
+    const view = await renderSidebar(DEFAULT_UI_PREFERENCES.sidebarDisplayPreferences, vi.fn(), {
+      snapshot, machineControl, partnerController: controller, onSidebarOwnerLayoutChange: changed
+    });
+    expect(changed).toHaveBeenCalledExactlyOnceWith({ partnerList: { ...DEFAULT_SIDEBAR_PARTNER_LIST, collapsedAvatars: true } });
     const rows = view.container.querySelectorAll<HTMLElement>('[data-sidebar-partner-id="same-partner"]');
     expect(rows).toHaveLength(2); expect(rows[0]!.dataset["machineProfile"]).toBe(peer.id);
     await act(async () => { required(rows[0]!.querySelector("button")).dispatchEvent(new MouseEvent("contextmenu", { bubbles: true })); });

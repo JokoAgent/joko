@@ -125,8 +125,9 @@ export function PartnerNetworkNavigation({ controller, onClose }: { controller: 
   const hidden = error === undefined && rooms?.some(wire.isHiddenPartnerNetworkGroup);
   const counts = useMemo(() => (rooms ?? []).filter(room => !room.removedFromList && room.state === "active").map(room => {
     const indicator = wire.partnerNetworkIndicator(room);
-    return { name: room.name, count: indicator?.kind === "ordinary" ? indicator.count : 0n };
-  }), [rooms]);
+    return { name: room.name, count: indicator?.kind === "ordinary" ? indicator.count : 0n,
+      pinned: !denied && error === undefined && room.availability !== "denied" && pins.has(networkPinId(room)) };
+  }), [rooms, pins, denied, error]);
   useSidebarGroupCounts("network", counts);
   const route = controller.state.route;
   const active = route.kind === "partners" ? route.groupId : undefined;

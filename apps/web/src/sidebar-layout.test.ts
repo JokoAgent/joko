@@ -56,6 +56,18 @@ describe("owner-scoped sidebar layout", () => {
       .toEqual({ lastActivity: "7d", backendId: "all" });
   });
 
+  it("keeps a missing collapsed avatar choice separate from an explicit no for each owner", () => {
+    const list = { compact: true, collapsed: true, icons: false };
+    let layouts = withSidebarOwnerLayout({}, "first", { partnerList: list });
+    layouts = withSidebarOwnerLayout(layouts, "second", { partnerList: { ...list, collapsedAvatars: false } });
+    const restore = normalizeSidebarOwnerLayouts(JSON.parse(JSON.stringify(layouts)));
+    expect(sidebarOwnerLayoutFor(restore, "first").partnerList).toStrictEqual(list);
+    expect(sidebarOwnerLayoutFor(restore, "second").partnerList?.collapsedAvatars).toBe(false);
+    expect(sidebarOwnerLayoutFor(withSidebarOwnerLayout(restore, "first", {
+      partnerList: { ...list, collapsedAvatars: true }
+    }), "first").partnerList?.collapsedAvatars).toBe(true);
+  });
+
   it("restores legacy task filters and merges Inbox changes in their original mode and owner", () => {
     let display = normalizeSidebarDisplayPreferences({ status: "archived", backendId: "pi", lastActivity: "1d" });
     expect(display.listMode).toBe("tasks");

@@ -59,11 +59,11 @@ export interface SidebarPartnerList {
   readonly compact: boolean;
   readonly icons: boolean;
   readonly collapsed: boolean;
-  readonly collapsedAvatars: boolean;
+  readonly collapsedAvatars?: boolean;
 }
 
 export const DEFAULT_SIDEBAR_PARTNER_LIST: SidebarPartnerList = {
-  compact: false, icons: false, collapsed: false, collapsedAvatars: false
+  compact: false, icons: false, collapsed: false
 };
 
 /** Orders and collapse state are data-owner scoped. IDs are opaque service
@@ -316,7 +316,8 @@ export function normalizeSidebarOwnerLayout(value: unknown): SidebarOwnerLayout 
     ...normalizeSidebarListSourceFilters(record),
     ...(list ? { partnerList: {
       compact: list["compact"] === true, icons: list["icons"] === true,
-      collapsed: list["collapsed"] === true, collapsedAvatars: list["collapsedAvatars"] === true
+      collapsed: list["collapsed"] === true,
+      ...(typeof list["collapsedAvatars"] === "boolean" ? { collapsedAvatars: list["collapsedAvatars"] } : {})
     } } : {}),
     ...(inbox !== null && typeof inbox === "object" && !Array.isArray(inbox)
       ? { inboxSourceFilters: normalizeSidebarListSourceFilters(inbox as Record<string, unknown>) } : {}),
