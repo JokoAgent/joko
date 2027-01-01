@@ -23,7 +23,7 @@ export class MobileMcpAppView {
   readonly #cardId: string;
   readonly #changed: () => void;
   readonly #removed: () => void;
-  readonly #openLink: (url: string) => Promise<void>;
+  readonly #openLink: (url: string, authorized: () => boolean) => Promise<void>;
   readonly #listeners = new Set<(state: MobileMcpAppState) => void>();
   #after = 0;
   #ready = false;
@@ -40,7 +40,7 @@ export class MobileMcpAppView {
   disposed = false;
 
   constructor(api: MobileMcpAppApi, sessionId: string, cardId: string, changed: () => void, removed: () => void,
-    openLink: (url: string) => Promise<void>) {
+    openLink: (url: string, authorized: () => boolean) => Promise<void>) {
     this.#api = api; this.#sessionId = sessionId; this.#cardId = cardId;
     this.#changed = changed; this.#removed = removed; this.#openLink = openLink;
   }
@@ -125,9 +125,10 @@ export class MobileMcpAppView {
     try {
       const started = performance.now();
       const grant = await this.#api.native({ view: this.#view(), operation: McpAppNativeOperation.AUTHORIZE_LINK, linkId: link.id, url: link.url });
-      if (this.closing || this.disposed || grant.linkValidForMs <= 0 || grant.linkValidForMs > 30_000
-        || performance.now() - started >= grant.linkValidForMs) throw new Error("MCP_APP_LINK_EXPIRED");
-      await this.#openLink(link.url); success = true;
+      const authorized = () => !this.closing && !this.disposed && grant.linkValidForMs > 0 && grant.linkValidForMs <= 30_000
+        && performance.now() - started < grant.linkValidForMs;
+      if (!authorized()) throw new Error("MCP_APP_LINK_EXPIRED");
+      await this.#openLink(link.url, authorized); success = true;
     } catch { /* The Host receives the failed action and completes its standard RPC. */ }
     if (!this.disposed) await this.#api.native({ view: this.#view(), operation: McpAppNativeOperation.LINK_RESULT, linkId: link.id, success }).catch(() => this.fail());
   }

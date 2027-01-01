@@ -915,8 +915,9 @@ export function App() {
       retireNativeIntentHistory();
       if (nativeIntentConnectingRef.current) client.cancel();
       setNativeIntentRevision((value) => value + 1);
+      return true;
     }
-    return intent !== undefined;
+    return false;
   }, [retireNativeIntentHistory, setPage]);
   const openDerivationOrigin = useCallback(async (authorityKey: string, signal: AbortSignal): Promise<boolean> => {
     const revision = externalNavigationRevisionRef.current;
@@ -1281,26 +1282,28 @@ export function App() {
   const cardSourceKey = page === "task" ? client.taskHeaderSourceKey() : undefined;
   const backLink = page === "task" && taskPath?.previous && !remoteDesktopEntry && foreground && !updates.prompt && !updates.forced
     ? planMobileTaskLink(state, taskPath) : undefined;
-  const visitLink = (link: MobileConversationNavigation): boolean => {
-    if (!cardSourceKey || client.taskHeaderSourceKey() !== cardSourceKey || !taskLocationSelected(client.state, link.source)
-      || !taskLocationAvailable(client.state, link.destination) || AppState.currentState !== "active") return false;
+  const visitLink = (link: MobileConversationNavigation, authorized?: () => boolean): boolean | Promise<boolean> => {
+    const revision = externalNavigationRevisionRef.current;
+    const ready = () => !!cardSourceKey && client.taskHeaderSourceKey() === cardSourceKey && appMountedRef.current
+      && revision === externalNavigationRevisionRef.current && AppState.currentState === "active"
+      && taskLocationSelected(client.state, link.source) && taskLocationAvailable(client.state, link.destination)
+      && (!authorized || authorized());
+    if (!ready()) return false;
     if (link.destination === link.source) return offerNativeUrl(link.url, link);
     const port = taskHomeNavigationRef.current;
     if (!port) return false;
-    const revision = externalNavigationRevisionRef.current;
-    port({ kind: "page", action: () => {
-      if (revision === externalNavigationRevisionRef.current && appMountedRef.current && AppState.currentState === "active"
-        && taskLocationSelected(client.state, link.source) && taskLocationAvailable(client.state, link.destination)) {
-        offerNativeUrl(link.url, link);
-      }
-    } });
-    return true;
+    let accepted = false;
+    const deliver = port({ kind: "conversation", action: () => {
+      accepted = ready() && offerNativeUrl(link.url, link);
+      return accepted;
+    } }, true);
+    return deliver ? deliver().then(() => accepted) : false;
   };
-  const openConversation = (href: string): boolean => {
+  const openConversation = (href: string, authorized?: () => boolean): boolean | Promise<boolean> => {
     const plan = href.startsWith("joko://partner-group/")
       ? planMobileGroupLink(client.state, taskPath, href)
       : planMobileTaskLink(client.state, taskPath, href);
-    return plan !== undefined && visitLink(plan);
+    return plan !== undefined && visitLink(plan, authorized);
   };
   const taskSettings = page === "task" && foreground && !updates.forced && !updates.prompt && !remoteDesktopEntry
     && cardSourceKey && state.node?.serverId && state.status === "connected" && state.taskSource?.kind !== "joined"
@@ -1321,7 +1324,7 @@ export function App() {
       <MobileAdaptiveWindowProvider>
       <MobileNavigationFrame dark={dark} onBack={() => {
         if (!foreground || updates.forced || updates.prompt) return false;
-        if (backLink) return visitLink(backLink);
+        if (backLink) return visitLink(backLink) !== false;
         if (page === "task-sharing") {
           setSharingSessionId(undefined); void client.select().then(() => setPage("settings")); return true;
         }
@@ -1354,16 +1357,16 @@ export function App() {
       />
       <MobileTaskActivityProvider client={client} state={state} foreground={foreground && !updates.forced} locale={locale.effectiveLocale} colors={colors} onManage={() => setPage("devices")}>
       <MobileMcpAppViewsProvider ownerKey={JSON.stringify([state.activeProfileId, state.origin, state.node?.serverId, state.status])} bind={sessionId => client.mcpAppApi(sessionId)}
-        navigate={(source, value, target) => {
+        navigate={(source, value, target, authorized) => {
           const latest = client.state;
           if (!appMountedRef.current || page !== "task" || !foreground || updates.forced || updates.prompt || AppState.currentState !== "active"
             || latest.status !== "connected" || latest.selectedId !== source || latest.taskSource?.kind === "joined"
             || !cardSourceKey || client.taskHeaderSourceKey() !== cardSourceKey || latest.activeProfileId !== state.activeProfileId
             || !latest.owner?.sessions.some(row => row.sessionId === source)) return false;
           if (target.kind === "settings") return taskSettings?.open(value) === true;
-          if (target.kind === "groupMessage") return latest.node?.serverId === target.link.serverId && openConversation(value);
+          if (target.kind === "groupMessage") return latest.node?.serverId === target.link.serverId && openConversation(value, authorized);
           const link = mobileCardTaskLink(target, latest.activeProfileId, latest.saved);
-          return link !== undefined && offerNativeUrl(link);
+          return link !== undefined && openConversation(link, authorized);
         }}>
       <MobileExtensionMailReaderProvider ownerKey={JSON.stringify([state.activeProfileId, state.origin, state.node?.serverId, state.status, state.selectedId, page, foreground])}
         sessionId={page === "task" && foreground ? state.selectedId : undefined} bind={sessionId => client.extensionCardApi(sessionId)} colors={{ ...colors, dark }} locale={locale.effectiveLocale}>
@@ -1700,7 +1703,7 @@ export function App() {
 
 type Colors = { canvas?: string; wallpaper?: MobileWallpaperSurfaces; background: string; surface: string; ink: string; muted: string; border: string; accent: string; negative: string; brandBackground: string; dark: boolean };
 type ScreenProps = { colors: Colors; state: MobileClient["state"]; locale: MobileSupportedLocale };
-export type TaskHomeNavigationPort = (intent: MobileHomeNavigationIntent, deferred?: boolean) => (() => void) | undefined;
+export type TaskHomeNavigationPort = (intent: MobileHomeNavigationIntent, deferred?: boolean) => (() => Promise<void>) | undefined;
 export interface TaskHomeNavigationProps {
   readonly viewState: MobileHomeViewState;
   readonly onViewStateChange: MobileHomeViewChange;
@@ -8974,6 +8977,7 @@ export function TaskScreen({ colors, state, locale, onBack, onTaskLinkBack, onHo
       else if (intent.kind === "incoming-share") { homeNavigation?.onNavigated?.(); (homeNavigation?.onOpenShare ?? onNew)(); }
       else if (intent.kind === "home") { homeNavigation?.onNavigated?.(); onBack(); }
       else if (intent.kind === "menu") (homeNavigation?.onMenu ?? onHome)();
+      else if (intent.kind === "conversation") { if (intent.action()) homeNavigation?.onNavigated?.(); }
       else if (intent.kind === "page") { homeNavigation?.onNavigated?.(); intent.action(); }
       else {
         if (homeLayout.mode === "narrow") onHome();
@@ -8983,7 +8987,7 @@ export function TaskScreen({ colors, state, locale, onBack, onTaskLinkBack, onHo
       }
     }
   };
-  const requestTaskHomeNavigation = (intent: MobileHomeNavigationIntent, modal: boolean, deferred = false): (() => void) | undefined => {
+  const requestTaskHomeNavigation = (intent: MobileHomeNavigationIntent, modal: boolean, deferred = false): (() => Promise<void>) | undefined => {
     if (mobileHomeSourceKey(state) !== mobileHomeSourceKey(client.state) || state.selectedId !== client.state.selectedId) return undefined;
     if (deferred) return taskHomeNavigator.defer(intent);
     taskHomeNavigator.request(intent, modal);

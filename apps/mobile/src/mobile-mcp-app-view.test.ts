@@ -29,7 +29,7 @@ function fixture(link?: { url: string; validForMs: number }) {
     return create(McpAppNativeServiceOperateResponseSchema);
   });
   native.prepare.mockResolvedValue({ resourceUrl: "http://127.0.0.1:1/resource.html", source: { uri: "http://127.0.0.1:2/proxy.html" }, close: native.close });
-  const openLink = vi.fn(async (_url: string) => {});
+  const openLink = vi.fn(async (_url: string, _authorized: () => boolean) => {});
   const removed = vi.fn(), view = new MobileMcpAppView({ ownerKey: "owner", metadata, native: rpc }, "task", "card", vi.fn(), removed, openLink);
   return { view, metadata, rpc, removed, complete, openLink };
 }
@@ -44,9 +44,29 @@ it.each([0, 3000, 30001])("claims only a current mobile navigation receipt for t
     expect(f.rpc).toHaveBeenCalledWith(expect.objectContaining({
       operation: McpAppNativeOperation.AUTHORIZE_LINK, linkId: "action", url, view: expect.objectContaining({ viewId: "view", sessionId: "task" })
     }));
-    if (validForMs === 3000) expect(f.openLink).toHaveBeenCalledExactlyOnceWith(url);
+    if (validForMs === 3000) expect(f.openLink).toHaveBeenCalledExactlyOnceWith(url, expect.any(Function));
     else expect(f.openLink).not.toHaveBeenCalled();
   } finally { f.complete(); await f.view.close(); }
+});
+
+it("refuses a navigation whose original grant expires during a draft save", async () => {
+  const f = fixture({ url: "joko://task/target?server=one", validForMs: 3000 });
+  const now = vi.spyOn(performance, "now").mockReturnValue(400);
+  const open = vi.fn();
+  f.openLink.mockImplementationOnce(async (_url, authorized) => {
+    expect(authorized()).toBe(true);
+    now.mockReturnValue(3400);
+    if (!authorized()) throw new Error("expired");
+    open();
+  });
+  try {
+    await f.view.open({ platform: "mobile" });
+    await vi.waitFor(() => expect(f.rpc).toHaveBeenCalledWith(expect.objectContaining({
+      operation: McpAppNativeOperation.LINK_RESULT, linkId: "action", success: false
+    })));
+    expect(f.openLink).toHaveBeenCalledOnce();
+    expect(open).not.toHaveBeenCalled();
+  } finally { now.mockRestore(); f.complete(); await f.view.close(); }
 });
 
 it("presents a classified failure without opening a native document or restoring an old page", async () => {

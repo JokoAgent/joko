@@ -13,6 +13,7 @@ export type MobileHomeViewChange = (next: MobileHomeViewState, chooseStatus?: bo
 export type MobileHomeNavigationIntent =
   | { readonly kind: "session"; readonly sessionId: string; readonly searchMatch?: MobileHomeSearchMatch }
   | { readonly kind: "new-task" | "incoming-share" | "home" | "menu" | "search" }
+  | { readonly kind: "conversation"; readonly action: () => boolean }
   | { readonly kind: "page"; readonly action: () => void };
 
 export interface MobileTaskHomeNavigationScope {
@@ -79,14 +80,14 @@ export class MobileTaskHomeNavigation {
   }
 
   /** Capture before an enclosing menu starts closing, then deliver after its unmount. */
-  defer(intent: MobileHomeNavigationIntent): (() => void) | undefined {
+  defer(intent: MobileHomeNavigationIntent): (() => Promise<void>) | undefined {
     if (this.busy) return;
     const scope = this.ports.readScope();
     if (!scope) return;
     const pending = { scope, intent };
     this.#pending = pending;
     this.ports.changed?.();
-    return () => { if (this.#pending === pending) void this.#deliver(pending); };
+    return async () => { if (this.#pending === pending) await this.#deliver(pending); };
   }
 
   closed(): void {

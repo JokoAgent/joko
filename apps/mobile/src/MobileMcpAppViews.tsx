@@ -18,7 +18,8 @@ export const useMobileMcpAppViews = () => useContext(Context);
 
 /** A persistent native host supplies inline slots without recreating the WebView on route unmount. */
 export function MobileMcpAppViewsProvider({ children, ownerKey, bind, navigate }: { readonly children: ReactNode; readonly ownerKey: string;
-  readonly navigate: (source: string, value: string, target: NonNullable<ReturnType<typeof parseMcpAppNavigation>>) => boolean;
+  readonly navigate: (source: string, value: string, target: NonNullable<ReturnType<typeof parseMcpAppNavigation>>,
+    authorized: () => boolean) => boolean | Promise<boolean>;
   readonly bind: (sessionId: string) => MobileMcpAppApi | undefined }) {
   const views = useRef(new Set<MobileMcpAppView>()), mounted = useRef(true), source = useRef(bind); source.current = bind;
   const navigation = useRef(navigate); navigation.current = navigate;
@@ -26,12 +27,13 @@ export function MobileMcpAppViewsProvider({ children, ownerKey, bind, navigate }
   const changed = useCallback(() => { if (mounted.current) refresh(n => n + 1); }, []);
   const open = useCallback((sessionId: string, cardId: string, context: Record<string, unknown>) => {
     const api = source.current(sessionId); if (!api || !mobileMcpAppAvailable) return undefined;
-    const view = new MobileMcpAppView(api, sessionId, cardId, changed, () => { views.current.delete(view); changed(); }, async url => {
-      if (!mounted.current || AppState.currentState !== "active" || !views.current.has(view)
-        || source.current(sessionId)?.ownerKey !== api.ownerKey) throw new Error("MCP_APP_LINK_UNAVAILABLE");
+    const view = new MobileMcpAppView(api, sessionId, cardId, changed, () => { views.current.delete(view); changed(); }, async (url, authorized) => {
+      const current = () => authorized() && mounted.current && AppState.currentState === "active" && views.current.has(view)
+        && source.current(sessionId)?.ownerKey === api.ownerKey;
+      if (!current()) throw new Error("MCP_APP_LINK_UNAVAILABLE");
       if (url.startsWith("joko://")) {
         const target = parseMcpAppNavigation(url);
-        if (!target || !navigation.current(sessionId, url, target)) throw new Error("MCP_APP_LINK_UNAVAILABLE");
+        if (!target || !await navigation.current(sessionId, url, target, current)) throw new Error("MCP_APP_LINK_UNAVAILABLE");
         return;
       }
       const parsed = new URL(url);

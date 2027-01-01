@@ -40,7 +40,7 @@ export function MobileConversationLinksProvider({ children, client, state, sourc
   readonly state: MobileState;
   readonly sourceKey: string | undefined;
   readonly locale: MobileSupportedLocale;
-  readonly navigate: (href: string) => boolean;
+  readonly navigate: (href: string) => boolean | Promise<boolean>;
 }) {
   const authority = useMemo(() => ({ active: false }), [sourceKey]);
   useLayoutEffect(() => {
@@ -79,7 +79,7 @@ export function MobileConversationLinksProvider({ children, client, state, sourc
           || latest.activeProfileId !== state.activeProfileId || latest.node?.serverId !== state.node?.serverId
           || latest.selectedId !== state.selectedId || client.taskHeaderSourceKey() !== sourceKey
           || destination(latest, target) !== profile) return;
-        navigate(address);
+        void navigate(address);
       } };
     };
   }, [authority, client, state, sourceKey, locale, navigate]);

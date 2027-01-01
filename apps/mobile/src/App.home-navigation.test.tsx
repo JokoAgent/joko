@@ -159,6 +159,8 @@ let taskNavigationPort: import("./App").TaskHomeNavigationPort | undefined;
 let TaskScreen: typeof import("./App").TaskScreen;
 let App: typeof import("./App").App;
 let ConversationLinks: typeof import("./MobileConversationLinks").MobileConversationLinks;
+type AppLinkProps = ComponentProps<typeof import("./MobileMcpAppViews").MobileMcpAppViewsProvider>;
+let navigateAppLink: AppLinkProps["navigate"];
 let messageActionsProps: ComponentProps<typeof import("./MobileActionSheet").MobileActionSheet> | undefined;
 type TaskProps = ComponentProps<typeof import("./App").TaskScreen>;
 let taskProps: TaskProps;
@@ -387,6 +389,13 @@ beforeAll(async () => {
   } }));
   vi.doMock("./mobile-voice-dictionary-readonly-controller", () => ({ MobileVoiceDictionaryReadOnlyController: class { setSources() {} } }));
   vi.doMock("./MobileLinkspanHost", () => ({ MobileLinkspanHost: () => null }));
+  vi.doMock("./MobileMcpAppViews", async () => {
+    const views = await vi.importActual<typeof import("./MobileMcpAppViews")>("./MobileMcpAppViews");
+    return { ...views, MobileMcpAppViewsProvider: (props: AppLinkProps) => {
+      navigateAppLink = props.navigate;
+      return createElement(views.MobileMcpAppViewsProvider, props);
+    } };
+  });
   vi.doMock("./MobileAndroidUpdateSheet", () => ({ MobileAndroidUpdateSheet: () => null }));
   vi.doMock("./MobileNativeIntentNotice", () => ({ MobileNativeIntentNotice: ({ recovery }: { recovery: string }) =>
     createElement("div", { role: "alert" }, recovery) }));
@@ -3307,6 +3316,18 @@ describe("actual Task Home navigation composition", () => {
     await act(async () => root.render(createElement(App)));
     await press("Open task Alpha");
     const follow = () => press("Follow " + message("markdown.messageLink"));
+    let active = true;
+    let finish!: () => void;
+    draftFlush.mockImplementationOnce(() => new Promise<void>(resolve => { finish = resolve; }));
+    let pending!: boolean | Promise<boolean>;
+    await act(async () => {
+      pending = navigateAppLink("current", url, { kind: "groupMessage", link: { serverId: "node", groupId: "network:join:room",
+        position: { messageId: "reply", sequence: 301n, threadRootId: "thread" } } }, () => active);
+    });
+    expect(pending).toBeInstanceOf(Promise);
+    active = false;
+    await act(async () => { finish(); expect(await pending).toBe(false); });
+    expect(get).not.toHaveBeenCalled();
     draftFlush.mockClear().mockRejectedValueOnce(new Error("Draft storage failed"));
     await follow();
     expect(draftFlush).toHaveBeenCalledWith(expect.objectContaining({ profileId: "profile", sessionId: "current" }));
