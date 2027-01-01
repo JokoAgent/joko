@@ -902,6 +902,19 @@ export interface MobileNewTaskOutboxItem {
 }
 const newTaskAwaitingSession = "The task was created. Its first message is retained until the new task appears in the authoritative snapshot.";
 
+/** Read-only connection probes may ignore cancellation in native transports.
+ * Release the serialized connection attempt without detaching any storage write. */
+async function readWhileConnecting<T>(signal: AbortSignal, read: () => Promise<T>): Promise<T> {
+  signal.throwIfAborted();
+  let stop!: () => void;
+  const cancelled = new Promise<never>((_, reject) => {
+    stop = () => reject(signal.reason);
+    signal.addEventListener("abort", stop, { once: true });
+  });
+  try { return await Promise.race([read(), cancelled]); }
+  finally { signal.removeEventListener("abort", stop); }
+}
+
 // Startup recovery marks an interrupted external effect FAILED without
 // establishing whether the original task or its workspace was created.
 function unknownCreationOutcome(operation: Operation): boolean {
@@ -6942,8 +6955,10 @@ export class MobileClient {
         if (entryOutage !== undefined) throw entryOutage;
         // Public identity proof must precede the protected credential read.
         if (!resolved) await this.storage.loadEndpointTransport?.(profile);
+        if (!this.#connectionAttemptCurrent(generation, controller)) return;
         rememberEndpointTrust(profile);
-        const node = await this.network.inspect(profile.origin, controller.signal);
+        const origin = profile.origin;
+        const node = await readWhileConnecting(controller.signal, () => this.network.inspect(origin, controller.signal));
         if (!this.#connectionAttemptCurrent(generation, controller)) return;
         if (cached) cached = { ...cached, node };
         this.#set({ candidate: { origin: profile.origin, node } });
@@ -7926,11 +7941,11 @@ export class MobileClient {
     signal: AbortSignal, current: () => boolean) {
     // A node can restart between the Owner and Session reads without changing its identity.
     for (let attempt = 0; attempt < 2; attempt++) {
-      const owner = await this.network.readOwner(credential, this.deviceNameSource(), signal);
+      const owner = await readWhileConnecting(signal, () => this.network.readOwner(credential, this.deviceNameSource(), signal));
       if (!current()) return;
       this.#assertOwner(credential, owner, node);
       const selected = owner.snapshot.sessions.some(session => session.sessionId === selection) ? selection : undefined;
-      const detail = selected ? await this.network.readSession(credential, selected, signal) : undefined;
+      const detail = selected ? await readWhileConnecting(signal, () => this.network.readSession(credential, selected, signal)) : undefined;
       if (!current()) return;
       if (!detail || detail.generation === owner.snapshot.generation) return { owner, selected, detail };
     }

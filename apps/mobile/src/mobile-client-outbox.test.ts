@@ -846,6 +846,32 @@ describe("durable ordinary mobile task inputs", () => {
     expect(f.network.submit).not.toHaveBeenCalled();
   });
 
+  it.each(["inspect", "owner", "detail"])("reconnects a saved pairing when a retired %s read ignores cancellation", async phase => {
+    const f = await fixture(), { client } = f.makeClient();
+    await client.start();
+    expect(client.state.status).toBe("offline");
+    const operationId = "resume-after-" + phase;
+    await client.send(plainTextMobileComposerDraft("Queued once"), { operationId });
+    let release: (() => void) | undefined;
+    const block = async () => { await new Promise<void>(resolve => { release = resolve; }); };
+    const { inspect, readOwner, readSession } = f.network;
+    if (phase === "inspect") inspect.mockImplementationOnce(async () => { await block(); return node; });
+    if (phase === "owner") readOwner.mockImplementationOnce(async owner => { await block(); return readOwner(owner); });
+    if (phase === "detail") readSession.mockImplementationOnce(async (owner, id) => { await block(); return readSession(owner, id); });
+    f.online();
+    const retired = client.refresh();
+    try {
+      await vi.waitFor(() => expect(release).toBeTypeOf("function"));
+      expect(client.state.status).toBe("connecting");
+      expect(f.network.submit).not.toHaveBeenCalled();
+      client.setForeground(false);
+      client.setForeground(true);
+      await vi.waitFor(() => expect(client.taskOutboxItems()).toMatchObject([{ operationId, state: "accepted" }]));
+    } finally { release?.(); await retired; }
+    expect(client.state).toMatchObject({ status: "connected", selectedId: "session", activeProfileId: credential.profileId });
+    expect(f.network.submit.mock.calls.map(([, id]) => id)).toEqual([operationId]);
+  });
+
   it.each(["preparation", "confirmation"])("resumes the original queue while a retired %s is still blocked", async phase => {
     const f = await fixture(), { client } = f.makeClient();
     await client.start();

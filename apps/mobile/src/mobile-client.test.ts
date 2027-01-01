@@ -12897,10 +12897,21 @@ describe("native mobile connection and operation ownership", () => {
     await app.start();
     vi.mocked(network.readAround).mockResolvedValueOnce([event("foreign", 7n, "another-session")]);
     await expect(app.around("foreign")).rejects.toThrow(/mismatched/);
+    // Mismatched history starts a fresh authenticated projection. The late
+    // page must belong to that connection before backgrounding can retire it.
+    await vi.waitFor(() => {
+      expect(network.inspect).toHaveBeenCalledTimes(2);
+      expect(app.state.status).toBe("connected");
+      expect(app.state.window).toBeUndefined();
+    });
     let resolve!: (events: Event[]) => void;
     vi.mocked(network.readAround).mockImplementationOnce(() => new Promise((done) => { resolve = done; }));
     const anchor = app.around("e7");
+    expect(network.readAround).toHaveBeenCalledTimes(2);
+    const signal = vi.mocked(network.readAround).mock.calls[1]![3]!;
+    expect(signal.aborted).toBe(false);
     app.setForeground(false);
+    expect(signal.aborted).toBe(true);
     resolve([event("e7", 7n)]);
     await anchor;
     expect(app.state.window).toBeUndefined();
