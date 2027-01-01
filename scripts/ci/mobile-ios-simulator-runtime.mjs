@@ -1064,7 +1064,7 @@ async function runConnectionUiTests(app, metroLocation, expectedSha, expectedHas
         "--last", Math.ceil((end - testStartedAt) / 1000) + "s", "--predicate",
         'subsystem == "app.joko.mobile" AND category == "icon-selection"'], { timeout: 15_000 })
         .then(value => JSON.parse(value)).catch(() => undefined);
-      save("gui-app-icon.json", { available: Array.isArray(logs),
+      save("gui-app-icon-receipt.json", { available: Array.isArray(logs),
         observations: projectIconChanges(logs, { installedExecutable, simulatorUdid: udid, start: testStartedAt, end }) });
     }
     if (verifyWorkspacePdf && summary.devicesAndConfigurations?.some(({ device }) => Number.parseInt(device?.osVersion, 10) >= 26)) {
