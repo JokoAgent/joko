@@ -18901,6 +18901,7 @@ function mapSession(
     ...(session.pairedWorkerOrigin && { pairedWorkerOrigin: { deviceName: session.pairedWorkerOrigin.source?.deviceName ?? "",
       leadTitle: session.pairedWorkerOrigin.source?.leadTitle ?? "", released: session.pairedWorkerOrigin.released } }),
     ...(session.collaborationWorker ? { collaborationWorker: true } : {}),
+    ...(session.activeCollaborationLead ? { activeCollaborationLead: true } : {}),
     ...(session.ordinaryInputRecovery === undefined ? {} : { ordinaryInputRecovery: session.ordinaryInputRecovery }),
     ...(session.pairedCodexReconnect === undefined ? {} : { pairedCodexReconnect: session.pairedCodexReconnect }),
     ...(session.providerReconnect && session.providerReconnect.attempt > 0

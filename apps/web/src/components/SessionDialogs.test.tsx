@@ -10,7 +10,8 @@ import { GetTaskBatchPreviewResponseSchema, ProjectArchiveBlocker } from "@joko/
 import { translate } from "../i18n.js";
 import { reviewTaskBatch, selectTaskBatch } from "../task-batch.js";
 import type { SessionTitleSuggestionView, SessionView } from "../model.js";
-import { ArchiveSessionDialog, DeleteSessionDialog, RenameSessionDialog } from "./SessionDialogs.js";
+import { sameWorktreeRemovalSummary, withActiveLeadWarnings } from "../worktree-removal-preflight.js";
+import { ArchiveSessionDialog, BulkDeleteSessionDialog, DeleteSessionDialog, RenameSessionDialog } from "./SessionDialogs.js";
 
 const roots: Root[] = [];
 
@@ -192,6 +193,25 @@ describe("Session removal dialogs", () => {
       translate("en", "session.archiveGitOperationWarning", { count: 1 }),
       translate("en", "session.archiveDirtyWorktreeWarning", { count: 1 })
     ]);
+  });
+
+  it.each(["single", "bulk"])("warns before deleting a clean task with an active collaboration (%s)", async mode => {
+    const original = session();
+    const another = { ...original, id: "another" };
+    const tasks = mode === "single" ? [original] : [original, another];
+    const summary = { clean: tasks.length, dirty: 0, unknown: 0 };
+    const earlier = withActiveLeadWarnings(summary, tasks, tasks);
+    const lead = { ...original, activeCollaborationLead: true };
+    const preflight = withActiveLeadWarnings(summary, tasks, [lead, another]);
+    expect(sameWorktreeRemovalSummary(earlier, preflight)).toBe(false);
+    expect(preflight.activeLeadSessionIds).toEqual([original.id]);
+    const onDelete = vi.fn();
+    const props = { preflight, t: (key: Parameters<typeof translate>[1], values?: Parameters<typeof translate>[2]) =>
+      translate("en", key, values), onClose: vi.fn(), onDelete };
+    await mount(mode === "single" ? <DeleteSessionDialog session={original} {...props} />
+      : <BulkDeleteSessionDialog sessions={tasks} {...props} />);
+    expect(document.querySelector('[role="alert"]')?.textContent).toContain("Deleting a task does not end its collaboration");
+    expect(onDelete).not.toHaveBeenCalled();
   });
 
   it("shows a dedicated Git operation warning before deletion", async () => {

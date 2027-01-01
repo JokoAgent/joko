@@ -208,6 +208,7 @@ import {
   peerWorktreeArchiveBlocker,
   prefetchWorktreeRemovalPreflight,
   sameWorktreeRemovalSummary,
+  withActiveLeadWarnings,
   summarizeWorktreeRemovalPreflights,
   summarizeSessionArchivePreflights,
   type WorktreeRemovalPreflightSummary
@@ -3372,7 +3373,8 @@ function ApplicationWorkspace({ controller, initialInspectorSubagentFocusRequest
       review
     );
     if (removalRequestGenerationRef.current !== requestGeneration || !current()) return undefined;
-    return preflight;
+    return review === "archive" ? preflight
+      : withActiveLeadWarnings(preflight, sessions, controllerRef.current.state.snapshot.sessions);
   };
   const prefetchRemoval = (session: SessionView): void => {
     const ownerId = removalOwnerId;

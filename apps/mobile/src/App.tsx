@@ -23,6 +23,7 @@ import { useMobileTaskHeaderRole } from "./use-mobile-task-header-role";
 import { mobileTaskHeaderNotice, mobileWorkerSourceLabel } from "./mobile-task-header-notice";
 import { taskActionFeedback } from "./mobile-action-feedback";
 import { archiveMobileSession } from "./mobile-session-archive";
+import { confirmMobileSessionDeletion } from "./mobile-session-deletion";
 import { mobileSideChatCopy } from "./mobile-side-chat";
 import { mobileTaskControlsRegion } from "./mobile-task-controls-region";
 import { useMobileHomeSurfaces } from "./mobile-home-surfaces";
@@ -2215,12 +2216,12 @@ export function SessionsScreen({ colors, state, locale, onNew, onSelect, onMenu,
       runMutation(() => client.setSessionTaskTag(session.sessionId, taskTagId, !attached));
     } else if (action === "pin") togglePin(session);
     else if (action === "archive") toggleArchive(session);
-    else Alert.alert(
-      mobileMessage(locale, "home.deleteTitle", { name: session.displayName || mobileMessage(locale, "home.untitledTask") }),
-      mobileMessage(locale, "home.deleteBody"),
-      [{ text: mobileMessage(locale, "common.cancel"), style: "cancel" },
-        { text: mobileMessage(locale, "common.deleteTask"), style: "destructive", onPress: () => runMutation(() => client.deleteSession(session.sessionId)) }]
-    );
+    else {
+      const occurrence = optionsGenerationRef.current;
+      confirmMobileSessionDeletion(client, session, locale,
+        () => optionsGenerationRef.current === occurrence && taskActionCurrent(),
+        () => runMutation(() => client.deleteSession(session.sessionId)));
+    }
   };
   const scheduleOption = (action: SessionOption): void => {
     if (state.status !== "connected" && (state.status !== "offline" || action !== "copy-link"
@@ -5877,15 +5878,9 @@ export function TaskScreen({ colors, state, locale, onBack, onTaskLinkBack, onHo
   const deleteCurrentTask = (): void => {
     if (!headerSourceKey || !session || !taskMetadataCurrent(headerSourceKey)) return;
     const key = headerSourceKey, sessionId = session.sessionId, occurrence = ++taskMetadataOccurrence.current;
-    Alert.alert(mobileMessage(locale, "home.deleteTitle", { name: session.displayName || mobileMessage(locale, "home.untitledTask") }),
-      mobileMessage(locale, "home.deleteBody"), [
-        { text: mobileMessage(locale, "common.cancel"), style: "cancel", onPress: () => {
-          if (taskMetadataOccurrence.current === occurrence) taskMetadataOccurrence.current++;
-        } },
-        { text: mobileMessage(locale, "common.deleteTask"), style: "destructive", onPress: () => {
-          if (taskMetadataOccurrence.current === occurrence) mutateTaskMetadata(key, () => client.deleteSession(sessionId));
-        } }
-      ], { cancelable: true, onDismiss: () => { if (taskMetadataOccurrence.current === occurrence) taskMetadataOccurrence.current++; } });
+    confirmMobileSessionDeletion(client, session, locale,
+      () => taskMetadataOccurrence.current === occurrence && taskMetadataCurrent(key),
+      () => mutateTaskMetadata(key, () => client.deleteSession(sessionId)));
   };
   const confirmCancelTaskOutbox = (original: MobileTaskOutboxRecord): void => {
     const profileId = client.state.activeProfileId, sessionId = client.state.selectedId;

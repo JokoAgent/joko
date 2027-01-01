@@ -2378,6 +2378,39 @@ describe("actual Home navigation hosts", () => {
     expect(renameSession).toHaveBeenCalledTimes(1);
   });
 
+  it("shows the active lead warning in both task menus and rejects stale or dismissed confirmations", async () => {
+    const setLead = (active: boolean) => {
+      const owner = create(SnapshotSchema, { ...state.owner!, sessions: state.owner!.sessions.map(item =>
+        create(SessionSchema, { ...item, activeCollaborationLead: active && item.sessionId === "current" })) });
+      state = { ...state, owner, detail: owner };
+    };
+    setLead(true);
+    await render({ state });
+    await option(message("common.deleteTask"));
+    const warning = message("home.deleteActiveLead");
+    const destructive = () => (alert.mock.calls.at(-1)![2] as { style?: string; onPress?: () => void }[])
+      .find(action => action.style === "destructive")!.onPress!;
+    expect(alert.mock.calls.at(-1)![1]).toContain(warning);
+    const stale = destructive();
+    setLead(false);
+    await act(async () => stale());
+    expect(deleteSession).not.toHaveBeenCalled();
+    await render({ state });
+    await option(message("common.deleteTask"));
+    expect(alert.mock.calls.at(-1)![1]).toBe(message("home.deleteBody"));
+    const dismissed = destructive();
+    (alert.mock.calls.at(-1)![3] as { onDismiss: () => void }).onDismiss();
+    await act(async () => dismissed());
+    expect(deleteSession).not.toHaveBeenCalled();
+    setLead(true);
+    await renderTask();
+    await act(async () => headerProps.actions.find(action => action.id === "delete")!.onPress());
+    expect(alert.mock.calls.at(-1)![1]).toContain(warning);
+    const approved = destructive();
+    await act(async () => { approved(); approved(); });
+    expect(deleteSession).toHaveBeenCalledExactlyOnceWith("current");
+  });
+
   it("requires exact delete confirmation, preserves cancel, and rejects an old connection's or older occurrence's alert", async () => {
     await renderTask();
     const chooseDelete = async () => act(async () => headerProps.actions.find(action => action.id === "delete")!.onPress());

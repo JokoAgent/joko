@@ -119,6 +119,7 @@ export interface SnapshotProjectorOptions {
   readonly resolvePartnerSnoozeAllowed?: (session: StoredSession) => boolean;
   readonly resolveComposerDraftSync?: (session: StoredSession) => boolean;
   readonly resolveOrdinaryViewedAttention?: (session: StoredSession) => boolean | undefined;
+  readonly includeActiveCollaborationLead?: boolean;
   readonly resolveManualUnreadSupported?: (session: StoredSession) => boolean | undefined;
   readonly resolveOrdinaryInputRecovery?: (session: StoredSession) => boolean | undefined;
   readonly resolvePairedCodexReconnect?: (session: StoredSession) => boolean | undefined;
@@ -164,6 +165,7 @@ export interface SessionProjectionContextOptions {
   readonly partnerSnoozeAllowed?: boolean;
   readonly composerDraftSync?: boolean;
   readonly ordinaryViewedAttention?: boolean;
+  readonly includeActiveCollaborationLead?: boolean;
   readonly manualUnreadSupported?: boolean;
   readonly ordinaryInputRecovery?: boolean;
   readonly pairedCodexReconnect?: boolean;
@@ -237,6 +239,8 @@ export function sessionProjectionContext(
     partnerSnoozeAllowed: options.partnerSnoozeAllowed,
     composerDraftSync: options.composerDraftSync,
     ordinaryViewedAttention: options.ordinaryViewedAttention,
+    ...(options.includeActiveCollaborationLead && store.findActiveCollaborationGoalByLeadSession(session.descriptor.id)
+      ? { activeCollaborationLead: true } : {}),
     manualUnreadSupported: options.manualUnreadSupported,
     ordinaryInputRecovery: options.ordinaryInputRecovery,
     pairedCodexReconnect: options.pairedCodexReconnect,
@@ -725,6 +729,7 @@ export class SnapshotProjector {
         partnerSnoozeAllowed: this.options.resolvePartnerSnoozeAllowed?.(session),
         composerDraftSync: this.options.resolveComposerDraftSync?.(session),
         ordinaryViewedAttention: this.options.resolveOrdinaryViewedAttention?.(session),
+        includeActiveCollaborationLead: this.options.includeActiveCollaborationLead,
         manualUnreadSupported: this.options.resolveManualUnreadSupported?.(session),
         ordinaryInputRecovery: this.options.resolveOrdinaryInputRecovery?.(session),
         pairedCodexReconnect: this.options.resolvePairedCodexReconnect?.(session),

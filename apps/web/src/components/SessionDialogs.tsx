@@ -181,9 +181,14 @@ export function WorktreeRemovalWarnings({ disposition, preflight, t }: {
   readonly preflight?: WorktreeRemovalPreflightSummary;
   readonly t: Translator;
 }): JSX.Element | null {
-  if (preflight === undefined || preflight.dirty === 0 && preflight.unknown === 0) return null;
+  if (preflight === undefined) return null;
+  const leads = disposition === "delete" ? preflight.activeLeadSessionIds?.length ?? 0 : 0;
+  if (!leads && !preflight.dirty && !preflight.unknown) return null;
   const operations = preflight.gitOperationCount ?? 0;
   return <>
+    {leads > 0 && <p className="delete-dialog__worktree-warning" role="alert">{t(
+      "session.deleteActiveLeadWarning", { count: leads }
+    )}</p>}
     {operations > 0 && <p className="delete-dialog__worktree-warning" role="alert">{t(
       disposition === "archive" ? "session.archiveGitOperationWarning" : "session.deleteGitOperationWarning", { count: operations }
     )}</p>}

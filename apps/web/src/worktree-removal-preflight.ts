@@ -19,6 +19,7 @@ export interface WorktreeRemovalPreflightSummary {
   /** Includes checkouts with a pending Git operation. */
   readonly dirty: number;
   readonly gitOperationCount?: number;
+  readonly activeLeadSessionIds?: readonly string[];
   readonly checkoutStates?: Readonly<Record<string, WorktreeRemovalPreflight>>;
   readonly unknown: number;
   readonly activeBoundScheduleCount?: number;
@@ -107,6 +108,16 @@ export async function summarizeWorktreeRemovalPreflights(
   });
 }
 
+export function withActiveLeadWarnings(
+  summary: WorktreeRemovalPreflightSummary,
+  sessions: readonly SessionView[],
+  current: readonly SessionView[]
+): WorktreeRemovalPreflightSummary {
+  const latest = new Map(current.map(task => [task.id, task]));
+  const leads = sessions.filter(task => (latest.get(task.id) ?? task).activeCollaborationLead).map(task => task.id);
+  return Object.freeze({ ...summary, activeLeadSessionIds: Object.freeze([...new Set(leads)].sort()) });
+}
+
 export function sameWorktreeRemovalSummary(
   left: WorktreeRemovalPreflightSummary,
   right: WorktreeRemovalPreflightSummary
@@ -114,6 +125,8 @@ export function sameWorktreeRemovalSummary(
   const previous = left.checkoutStates ?? {};
   const next = right.checkoutStates ?? {};
   return left.clean === right.clean && left.dirty === right.dirty && left.unknown === right.unknown
+    && (left.activeLeadSessionIds?.length ?? 0) === (right.activeLeadSessionIds?.length ?? 0)
+    && (left.activeLeadSessionIds ?? []).every((id, i) => right.activeLeadSessionIds?.[i] === id)
     && (left.gitOperationCount ?? 0) === (right.gitOperationCount ?? 0)
     && Object.keys(previous).length === Object.keys(next).length
     && Object.entries(previous).every(([id, state]) => next[id] === state);

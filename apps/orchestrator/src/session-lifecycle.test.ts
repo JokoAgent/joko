@@ -19,7 +19,7 @@ import {
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { OrchestratorApplication } from "./application.js";
-import { createConnectServices } from "./connect-services.js";
+import { createConnectServices, eventWithServiceCursor, type ConnectServiceDependencies } from "./connect-services.js";
 import { claimHistoryEffect, PeerDeletionAuthority, PeerHistoryAuthority } from "./history-operation-authority.js";
 import { PartnerManager } from "./partner-manager.js";
 import { savePersonalDevelopmentPurpose } from "./personal-development-purpose.js";
@@ -487,6 +487,40 @@ describe("durable task lifecycle cleanup", () => {
     expect(messages()).toEqual([]);
   });
 
+  it("marks the current collaboration lead for deletion without ending the active goal", async () => {
+    const fixture = createFixture();
+    const services = servicesFor(fixture);
+    const sessionId = fixture.sessionId;
+    const detail = async () => (await services.session.getSession(
+      create(contract.GetSessionRequestSchema, { sessionId }), context()
+    )).session;
+    expect((await detail())?.activeCollaborationLead).toBeUndefined();
+    const goal = fixture.store.createCollaborationGoal({
+      id: "goal-before-delete", leadSessionId: sessionId, expectedSessionGeneration: 0,
+      title: "Keep collaboration", objective: "Check independent state", createdAt: 1
+    });
+    expect((await detail())?.activeCollaborationLead).toBe(true);
+    fixture.store.updateSession(sessionId, { title: "Reviewed lead" });
+    const event = fixture.store.listEvents({ sessionId, order: "desc", limit: 1 })[0]!;
+    expect(event.payload.type).toBe("session_changed");
+    const deps = { store: fixture.store, sessionHost: fixture.host } as unknown as ConnectServiceDependencies;
+    const owner = eventWithServiceCursor(event, deps, 1n, "ownerCatalog").payload?.kind;
+    expect(owner).toMatchObject({ case: "sessionChanged", value: { session: { sessionId, activeCollaborationLead: true } } });
+    const shared = eventWithServiceCursor(event, deps, 1n, "sharedTask").payload?.kind;
+    expect(shared).toMatchObject({ case: "sessionChanged", value: { session: { sessionId } } });
+    if (shared?.case !== "sessionChanged") throw new Error("Missing shared session update");
+    expect(shared.value.session?.activeCollaborationLead).toBeUndefined();
+    const list = await services.session.listSessions(create(contract.ListSessionsRequestSchema), context());
+    expect(list.sessions?.find(item => item.sessionId === sessionId)?.activeCollaborationLead).toBe(true);
+    const deleted = await services.operation.submitOperation(
+      deleteRequest(fixture.connection.id, "delete-lead-task", sessionId, false), context()
+    );
+    expect(deleted.operation?.state).toBe(contract.OperationState.SUCCEEDED);
+    expect(fixture.store.getSession(sessionId).descriptor.deletedAt).toBeDefined();
+    expect(fixture.store.findActiveCollaborationGoalByLeadSession(sessionId)).toEqual(goal);
+    expect(fixture.deleteNativeSession).not.toHaveBeenCalled();
+  });
+
   it("refuses ordinary unarchive for archived collaboration Worker sessions while allowing ordinary archived tasks", async () => {
     const fixture = createFixture();
     const services = servicesFor(fixture);
@@ -569,6 +603,7 @@ describe("durable task lifecycle cleanup", () => {
       context()
     );
     expect(activeWorkerDetail.session?.collaborationWorker).toBe(true);
+    expect(activeWorkerDetail.session?.activeCollaborationLead).toBeUndefined();
     const activeListed = await services.session.listSessions(
       create(contract.ListSessionsRequestSchema, { searchQuery: "Worker" }),
       context()

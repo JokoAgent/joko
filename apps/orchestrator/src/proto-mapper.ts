@@ -399,6 +399,7 @@ export interface SessionMappingContext {
   readonly messagingOrigin?: boolean;
   readonly pairedWorkerOrigin?: { readonly source?: import("./paired-worker-binding.js").WorkerSourceLabels; readonly released: boolean };
   readonly collaborationWorker?: boolean;
+  readonly activeCollaborationLead?: boolean;
   readonly sideChatSourceAllowed?: boolean;
   readonly historyForkSourceAllowed?: boolean;
   readonly historyRewindAllowed?: boolean;
@@ -840,6 +841,7 @@ export function toProtoSession(record: StoredSession, context: SessionMappingCon
       source: context.pairedWorkerOrigin.source && message<contract.PairedWorkerSourceLabels>("joko.v1.PairedWorkerSourceLabels", context.pairedWorkerOrigin.source)
     }),
     ...(context.collaborationWorker ? { collaborationWorker: true } : {}),
+    ...(context.activeCollaborationLead ? { activeCollaborationLead: true } : {}),
     modelCatalog: context.modelOptions === undefined ? undefined : message<contract.SessionModelCatalog>("joko.v1.SessionModelCatalog", {
       models: context.modelOptions.map(model => ({ ...toProtoModelDescriptor(session.backendId, model), available: true }))
     }),

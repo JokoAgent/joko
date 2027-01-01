@@ -1175,6 +1175,14 @@ describe("authoritative session context state", () => {
     }
   };
 
+  it("projects the active collaboration lead warning only from the owner's Session", () => {
+    const mapped = mapSnapshot(create(SnapshotSchema, { sessions: [
+      { ...session, activeCollaborationLead: true }, { ...session, sessionId: "ordinary" }
+    ] }));
+    expect(mapped.sessions.find(task => task.id === session.sessionId)?.activeCollaborationLead).toBe(true);
+    expect(mapped.sessions.find(task => task.id === "ordinary")?.activeCollaborationLead).toBeUndefined();
+  });
+
   it("uses only the backend-neutral session state and never infers policy from adapter settings", () => {
     const withContextState = create(SnapshotSchema, {
       sessions: [{ ...session, contextState: { autoCompaction: true, autoRetry: false } }],

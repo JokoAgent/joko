@@ -1704,6 +1704,7 @@ export interface SessionView {
   readonly composerDraftSync?: boolean;
   readonly pairedWorkerOrigin?: { readonly deviceName: string; readonly leadTitle: string; readonly released: boolean };
   readonly collaborationWorker?: boolean;
+  readonly activeCollaborationLead?: boolean;
   readonly sideChatSourceAllowed?: boolean;
   readonly historyForkSourceAllowed?: boolean;
   /** Explicit host authority, never inferred from message deletion or native navigation. */

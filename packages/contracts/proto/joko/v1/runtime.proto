@@ -479,6 +479,8 @@ message Session {
   optional bool paired_codex_reconnect = 52;
   // Current owner-side wait only. Does not grant access to the provider.
   ProviderReconnectProgress provider_reconnect = 53;
+  // Owner-only deletion notice. Does not grant access to the goal or its Workers.
+  optional bool active_collaboration_lead = 54;
 }
 
 message ProviderReconnectProgress {
