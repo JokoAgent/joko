@@ -580,6 +580,7 @@ describe("PartnerService", () => {
     const { partner, owner, caller, service, list, missing, healthy, manifest, held } = await missingManifestFixture();
     const page = await list();
     expect(page.skills.map(skill => skill.id)).toEqual([healthy.id]);
+    expect(page.incomplete).toBe(true);
     expect(page.total).toBe(1);
     expect(page.nextOffset).toBeUndefined();
     expect((await list("Missing")).total).toBe(0);
@@ -589,6 +590,7 @@ describe("PartnerService", () => {
     await expect(owner.readLearningSnapshot(partner.id, new AbortController().signal, () => undefined)).rejects.toThrow();
     expect((await new PartnerSkillsToolProvider(owner).callTool("list_partner_skills", {}, undefined, caller)).isError).toBe(true);
     await rename(held, manifest);
+    expect((await list()).incomplete).toBe(false);
     expect((await list()).skills.map(skill => skill.id)).toEqual([healthy.id, missing.id]);
     await writeFile(manifest, "Locally modified file.");
     await expect(list()).rejects.toMatchObject({ code: Code.Aborted });
@@ -678,6 +680,42 @@ describe("PartnerService", () => {
       pages++; if (page.nextOffset === undefined) break; expect(page.nextOffset).toBeGreaterThan(offset); offset = page.nextOffset;
     } while (pages < 10);
     expect(pages).toBeGreaterThan(1); expect(seen.size).toBe(40);
+  });
+
+  it("binds a personal skill import to the reviewed owner, exact slot and content with the chosen enabled state", async () => {
+    const f = await createFixture(0, true), partner = await f.manager.createPartner(partnerInput(f.partnerStore, "Transfer"));
+    const resources = new PiResourceManager({ store: f.operationalStore, managedRoot: resourcesRoot(f) });
+    await resources.initialize();
+    const owner = new PartnerSkillsManager(f.manager, f.partnerStore, f.operationalStore, resources, new SkillMutationCoordinator());
+    const auth = vi.fn(), service = createPartnerConnectService(f.manager, auth, undefined, undefined, undefined, undefined, owner);
+    const input = create(contract.ImportPartnerSkillRequestSchema, { partnerId: partner.id,
+      expectedPartnerRevision: revision(partner.revision), slug: "reports", name: "Reports",
+      description: "Summarize weekly results", body: "Read the totals.", enabled: false });
+    const send = async (change: Partial<typeof input> = {}) => create(contract.ImportPartnerSkillResponseSchema,
+      await service.importPartnerSkill({ ...input, ...change }, context()));
+    await expect(send({ slug: "../reports" })).rejects.toMatchObject({ code: Code.InvalidArgument });
+    await expect(send({ enabled: undefined })).rejects.toMatchObject({ code: Code.InvalidArgument });
+    await expect(send({ expectedPartnerRevision: revision(partner.revision + 1n) })).rejects.toMatchObject({ code: Code.Aborted });
+    expect((await owner.list(partner.id)).total).toBe(0);
+    const first = (await send()).skill!.summary!;
+    expect(first).toMatchObject({ slug: input.slug, enabled: false });
+    expect(resources.get(first.id).enabled).toBe(false);
+    await expect(send({ enabled: true })).rejects.toMatchObject({ code: Code.Aborted });
+    const destination = create(contract.PartnerSkillDestinationSchema, { skillId: first.id,
+      expectedRevision: first.revision, expectedContentRevision: first.contentRevision });
+    await expect(send({ destination, slug: "different" })).rejects.toMatchObject({ code: Code.Aborted });
+    await expect(send({ destination: { ...destination, expectedContentRevision: "wrong" } })).rejects.toMatchObject({ code: Code.Aborted });
+    auth.mockImplementationOnce(() => { throw new ConnectError("Revoked", Code.Unauthenticated); });
+    await expect(send({ destination, enabled: true })).rejects.toMatchObject({ code: Code.Unauthenticated });
+    expect((await owner.read(partner.id, first.id)).skill.summary).toEqual(first);
+    const edited = (await send({ destination, enabled: true, body: "Read all rows." })).skill!;
+    expect(edited).toMatchObject({ body: "Read all rows.", summary: { id: first.id, enabled: true } });
+    expect(edited.summary!.revision!.value).toBeGreaterThan(first.revision!.value);
+    await expect(send({ destination })).rejects.toMatchObject({ code: Code.Aborted });
+    await send({ destination: { ...destination, expectedRevision: edited.summary!.revision,
+      expectedContentRevision: edited.summary!.contentRevision }, body: edited.body });
+    expect((await owner.read(partner.id, first.id)).skill).toMatchObject({ body: edited.body, summary: { enabled: false } });
+    expect((await owner.list(partner.id)).total).toBe(1);
   });
 
   it("saves and reopens personal skills after rejecting a retired caller and releasing failed staging", async () => {

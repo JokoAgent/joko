@@ -1,24 +1,27 @@
 import type { MessageInitShape } from "@bufbuild/protobuf";
 import type { PartnerSkill, PartnerSkillSummary, PartnerSkillsOwner, ListPartnerSkillsResponse, ReadPartnerSkillResponse,
-  UpdatePartnerSkillResponse, DeletePartnerSkillResponse, UpdatePartnerSkillRequestSchema, DeletePartnerSkillRequestSchema } from "./gen/joko/v1/partner_pb.js";
+  UpdatePartnerSkillResponse, DeletePartnerSkillResponse, UpdatePartnerSkillRequestSchema, DeletePartnerSkillRequestSchema,
+  ImportPartnerSkillRequestSchema, ImportPartnerSkillResponse } from "./gen/joko/v1/partner_pb.js";
 
 export interface PersonalSkillsOwner { readonly partnerId: string; readonly homeTargetId: string; readonly canonicalSessionId: string; readonly revision: bigint; readonly readOnly: boolean }
 export interface PersonalSkillSummary { readonly id: string; readonly slug: string; readonly name: string; readonly description: string; readonly updatedAt: string;
   readonly enabled: boolean; readonly revision: bigint; readonly contentRevision: string }
 export interface PersonalSkillDraft { readonly name: string; readonly description: string; readonly body: string }
 export interface PersonalSkillDetail extends PersonalSkillDraft { readonly owner: PersonalSkillsOwner; readonly summary: PersonalSkillSummary; readonly readOnly: boolean; readonly bodyBytes: bigint }
-export interface PersonalSkillsPage { readonly owner: PersonalSkillsOwner; readonly skills: readonly PersonalSkillSummary[]; readonly total: number; readonly nextOffset?: number }
+export interface PersonalSkillsPage { readonly owner: PersonalSkillsOwner; readonly skills: readonly PersonalSkillSummary[]; readonly total: number; readonly nextOffset?: number; readonly incomplete?: boolean }
 export interface PartnerSkillsApi {
   readonly ownerKey: string;
   list(query: string, offset: number, signal: AbortSignal): Promise<PersonalSkillsPage>;
   read(id: string, signal: AbortSignal): Promise<PersonalSkillDetail | undefined>;
   save(base: PersonalSkillDetail, draft: PersonalSkillDraft, signal: AbortSignal): Promise<PersonalSkillDetail>;
+  importSkill(target: PersonalSkillsOwner, source: PersonalSkillDetail, existing: PersonalSkillSummary | undefined, signal: AbortSignal): Promise<PersonalSkillDetail>;
   remove(base: PersonalSkillDetail, signal: AbortSignal): Promise<void>;
 }
 interface Rpc {
   listPartnerSkills(request: { partnerId: string; query: string; offset: number; limit: number }, options: { signal: AbortSignal }): Promise<ListPartnerSkillsResponse>;
   readPartnerSkill(request: { partnerId: string; skillId: string }, options: { signal: AbortSignal }): Promise<ReadPartnerSkillResponse>;
   updatePartnerSkill(request: MessageInitShape<typeof UpdatePartnerSkillRequestSchema>, options: { signal: AbortSignal }): Promise<UpdatePartnerSkillResponse>;
+  importPartnerSkill(request: MessageInitShape<typeof ImportPartnerSkillRequestSchema>, options: { signal: AbortSignal }): Promise<ImportPartnerSkillResponse>;
   deletePartnerSkill(request: MessageInitShape<typeof DeletePartnerSkillRequestSchema>, options: { signal: AbortSignal }): Promise<DeletePartnerSkillResponse>;
 }
 const revision = (value: bigint | undefined) => value !== undefined && value >= 1n;
@@ -47,7 +50,8 @@ export function createPartnerSkillsApi({ rpc, partnerId, ownerKey, assertCurrent
       const entries = result.skills.map(summary);
       if (new Set(entries.map(item => item.id)).size !== entries.length || result.total < entries.length
         || result.nextOffset !== undefined && (result.nextOffset <= offset || result.nextOffset >= result.total)) throw new Error("Invalid skill page.");
-      return { owner: owner(result.owner, partnerId), skills: entries, total: result.total, ...(result.nextOffset === undefined ? {} : { nextOffset: result.nextOffset }) };
+      return { owner: owner(result.owner, partnerId), skills: entries, total: result.total, ...(result.incomplete && { incomplete: true }),
+        ...(result.nextOffset === undefined ? {} : { nextOffset: result.nextOffset }) };
     },
     read: async (id, signal) => {
       assertCurrent(signal);
@@ -59,6 +63,26 @@ export function createPartnerSkillsApi({ rpc, partnerId, ownerKey, assertCurrent
       const result = await rpc.updatePartnerSkill({ partnerId, skillId: base.summary.id, expectedPartnerRevision: { value: base.owner.revision },
         expectedRevision: { value: base.summary.revision }, expectedContentRevision: base.summary.contentRevision, ...draft }, { signal });
       assertCurrent(signal); return detail(result.skill, owner(result.owner, partnerId), base.summary.id);
+    },
+    importSkill: async (target, source, existing, signal) => {
+      assertCurrent(signal);
+      if (target.partnerId !== partnerId || target.readOnly || source.readOnly || existing && existing.slug !== source.summary.slug
+        || BigInt(new TextEncoder().encode(source.body).length) !== source.bodyBytes) throw new Error("The skill is unavailable.");
+      const { slug, enabled } = source.summary;
+      const result = await rpc.importPartnerSkill({
+        partnerId, expectedPartnerRevision: { value: target.revision }, slug, enabled,
+        name: source.name, description: source.description, body: source.body,
+        ...(existing && { destination: { skillId: existing.id, expectedRevision: { value: existing.revision },
+          expectedContentRevision: existing.contentRevision } })
+      }, { signal });
+      assertCurrent(signal);
+      const updated = detail(result.skill, owner(result.owner, partnerId), existing?.id ?? result.skill?.summary?.id ?? "");
+      if (updated.owner.revision !== target.revision || updated.owner.homeTargetId !== target.homeTargetId
+        || updated.owner.canonicalSessionId !== target.canonicalSessionId || updated.summary.slug !== slug
+        || updated.summary.enabled !== enabled || !same(source, updated) || existing && updated.summary.revision <= existing.revision) {
+        throw new Error("The skill import was not confirmed.");
+      }
+      return updated;
     },
     remove: async (base, signal) => {
       assertCurrent(signal); if (base.owner.partnerId !== partnerId || base.readOnly) throw new Error("Skill owner changed.");

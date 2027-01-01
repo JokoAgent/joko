@@ -175,7 +175,7 @@ export class PartnerSkillsManager {
       if (page.length && bytes + size > 16 * 1024) break;
       page.push(hit); bytes += size;
     }
-    return { owner: scope.owner, skills: page.map(hit => summary(hit.item, hit.file)), total: hits.length,
+    return { owner: scope.owner, skills: page.map(hit => summary(hit.item, hit.file)), total: hits.length, incomplete: omitted.length > 0,
       ...(offset + page.length < hits.length ? { nextOffset: offset + page.length } : {}),
       nativeFiles: page.map(hit => hit.item.resource.enabled ? { filePath: hit.item.relativeFilePath, bodyStartLine: hit.file.bodyStartLine } : {}) };
   }
@@ -301,7 +301,7 @@ export class PartnerSkillsManager {
   }
   async #write(partnerId: string, input: { readonly id?: string; readonly slug: string; readonly name: string; readonly description: string;
     readonly body: string; readonly expectedPartnerRevision?: bigint; readonly expectedRevision?: bigint; readonly expectedContentRevision?: string;
-    readonly expectAbsent?: boolean; readonly requireEnabled?: boolean; readonly deferRefresh?: boolean },
+    readonly expectAbsent?: boolean; readonly requireEnabled?: boolean; readonly deferRefresh?: boolean; readonly importEnabled?: boolean },
     signal?: AbortSignal, assertCaller?: () => void, learningSave?: PartnerLearningSaveCapture) {
     const scope = this.#capture(partnerId, input.expectedPartnerRevision, true, signal, assertCaller);
     const name = field(input.name, 64), description = field(input.description, 280), body = field(input.body, 65_536);
@@ -336,9 +336,10 @@ export class PartnerSkillsManager {
       const changedByConnectionId = "partner-skill-owner";
       prepared = item ? await this.resources.prepareReplaceSkillContent({ resourceId: item.resource.id,
         expectedResourceVersion: item.resource.versionNumber, expectedObservedRevision: item.resource.discoveredRevision,
-        candidateRoot: draft, changedByConnectionId, name: entryName })
+        candidateRoot: draft, changedByConnectionId, name: entryName,
+        ...(input.importEnabled !== undefined && { partnerImport: { partnerId, enabled: input.importEnabled } }) })
         : await this.resources.preparePartnerSkill({ partnerId, backendId, targetId: scope.owner.homeTargetId,
-          slug: input.slug, candidateRoot: draft, changedByConnectionId });
+          slug: input.slug, candidateRoot: draft, changedByConnectionId, enabled: input.importEnabled });
       scope.assertCurrent(); mutationLease.assertActive();
       await this.resources.completePreparedMutation(prepared, finalize => this.store.transaction(store => {
         scope.assertCurrent(); finalize(store);
@@ -357,6 +358,23 @@ export class PartnerSkillsManager {
         finally { mutationLease.release(); }
       }
     }
+  }
+  async importSkill(request: contract.ImportPartnerSkillRequest, signal?: AbortSignal, assertCaller?: () => void) {
+    const partnerRevision = fromProtoRevision(request.expectedPartnerRevision, "expected_partner_revision");
+    const slug = slugOf(request.name, request.slug);
+    if (slug !== request.slug || request.enabled === undefined) return fail("Review the skill name and enabled state.", Code.InvalidArgument);
+    const existing = request.destination;
+    if (existing) {
+      const current = await this.read(request.partnerId, existing.skillId, signal, assertCaller);
+      if (current.skill.readOnly || current.skill.summary?.slug !== slug) return fail("The selected skill changed.", Code.Aborted);
+    }
+    return this.#write(request.partnerId, {
+      slug, name: request.name, description: request.description, body: request.body, importEnabled: request.enabled,
+      expectedPartnerRevision: partnerRevision, ...(existing ? {
+        id: existing.skillId, expectedRevision: fromProtoRevision(existing.expectedRevision, "expected_revision"),
+        expectedContentRevision: existing.expectedContentRevision
+      } : { expectAbsent: true })
+    }, signal, assertCaller);
   }
   async update(request: contract.UpdatePartnerSkillRequest, signal?: AbortSignal, assertCaller?: () => void) {
     const existing = await this.read(request.partnerId, request.skillId, signal, assertCaller);
@@ -489,7 +507,7 @@ export class PartnerSkillsToolProvider implements BridgeToolProvider {
     }
   }
 }
-type SkillMethods = Pick<ServiceImpl<typeof contract.PartnerService>, "listPartnerSkills" | "readPartnerSkill" | "updatePartnerSkill" | "deletePartnerSkill">;
+type SkillMethods = Pick<ServiceImpl<typeof contract.PartnerService>, "listPartnerSkills" | "readPartnerSkill" | "updatePartnerSkill" | "importPartnerSkill" | "deletePartnerSkill">;
 export function createPartnerSkillMethods(manager: PartnerSkillsManager | undefined, authenticate: (context: HandlerContext) => unknown): SkillMethods {
   const run = async <T>(context: HandlerContext, operation: (manager: PartnerSkillsManager, assertCaller: () => void) => Promise<T>): Promise<T> => {
     const assertCaller = () => {
@@ -517,6 +535,7 @@ export function createPartnerSkillMethods(manager: PartnerSkillsManager | undefi
     }),
     readPartnerSkill: (request, context) => run(context, async (owner, assertCaller) => create(contract.ReadPartnerSkillResponseSchema, await owner.read(request.partnerId, request.skillId, context.signal, assertCaller))),
     updatePartnerSkill: (request, context) => run(context, async (owner, assertCaller) => create(contract.UpdatePartnerSkillResponseSchema, await owner.update(request, context.signal, assertCaller))),
+    importPartnerSkill: (request, context) => run(context, async (owner, assertCaller) => create(contract.ImportPartnerSkillResponseSchema, await owner.importSkill(request, context.signal, assertCaller))),
     deletePartnerSkill: (request, context) => run(context, async (owner, assertCaller) => create(contract.DeletePartnerSkillResponseSchema, await owner.remove(request, context.signal, assertCaller)))
   };
 }

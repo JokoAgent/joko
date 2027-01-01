@@ -106,7 +106,7 @@ it.each(["memory", "skills"] as const)("opens the original %s destination after 
   const memoryApi: PartnerMemoryApi = { ownerKey: active.ownerKey, list: vi.fn(async () => ({ owner, groups: [], truncated: false })),
     read: vi.fn(async () => ({ owner })), save: vi.fn(), remove: vi.fn(),
     preferences: vi.fn(async () => ({ owner, enabled: true, userContext: "" })), savePreferences: vi.fn() };
-  const skillApi: PartnerSkillsApi = { ownerKey: active.ownerKey,
+  const skillApi: PartnerSkillsApi = { importSkill: vi.fn(), ownerKey: active.ownerKey,
     list: vi.fn(async () => ({ owner, skills: [], total: 0 })), read: vi.fn(), save: vi.fn(), remove: vi.fn() };
   const memoryFactory = vi.fn((_partner: typeof profilePartner, _ownerKey: string) => new PartnerMemoryEditor(memoryApi, owner));
   const skillsFactory = vi.fn((_partner: typeof profilePartner, _ownerKey: string) => new PartnerSkillsEditor(skillApi, owner));
@@ -403,7 +403,7 @@ describe("MobilePartnerProfileSheet", () => {
       canonicalSessionId: profilePartner.canonicalSessionId!, revision: profilePartner.revision, readOnly: false };
     let entry: PersonalSkillDetail | undefined = { owner, summary: { id: "skill", slug: "report", name: "Reports", description: "Create reports", updatedAt: "2026-10-12", enabled: true,
       revision: 4n, contentRevision: `sha256:${"a".repeat(64)}` }, name: "Reports", description: "Create reports", body: "Use templates.", bodyBytes: 14n, readOnly: false };
-    const api: PartnerSkillsApi = { ownerKey: active.ownerKey, list: vi.fn(async () => ({ owner, skills: entry ? [entry.summary] : [], total: entry ? 1 : 0 })),
+    const api: PartnerSkillsApi = { importSkill: vi.fn(), ownerKey: active.ownerKey, list: vi.fn(async () => ({ owner, skills: entry ? [entry.summary] : [], total: entry ? 1 : 0 })),
       read: vi.fn(async () => entry), save: vi.fn(async (base, draft) => entry = { ...base, ...draft, summary: { ...base.summary, revision: base.summary.revision + 1n } }),
       remove: vi.fn(async () => { entry = undefined; }) };
     let editor!: PartnerSkillsEditor; const factory = vi.fn(() => editor = new PartnerSkillsEditor(api, owner));

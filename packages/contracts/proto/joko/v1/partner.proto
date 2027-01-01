@@ -913,6 +913,8 @@ message ListPartnerSkillsResponse {
   repeated PartnerSkillSummary skills = 2;
   optional uint32 next_offset = 3;
   uint32 total = 4;
+  // A registered entry was unavailable. Never infer removals from this page.
+  bool incomplete = 5;
 }
 message ReadPartnerSkillRequest { string partner_id = 1; string skill_id = 2; }
 message ReadPartnerSkillResponse { PartnerSkillsOwner owner = 1; PartnerSkill skill = 2; }
@@ -927,6 +929,24 @@ message UpdatePartnerSkillRequest {
   string body = 8;
 }
 message UpdatePartnerSkillResponse { PartnerSkillsOwner owner = 1; PartnerSkill skill = 2; }
+// A reviewed manifest, without credentials or auxiliary files. An absent
+// destination means create only. An existing entry must match both revisions.
+message ImportPartnerSkillRequest {
+  string partner_id = 1;
+  Revision expected_partner_revision = 2;
+  string slug = 3;
+  string name = 4;
+  string description = 5;
+  string body = 6;
+  optional bool enabled = 7;
+  PartnerSkillDestination destination = 8;
+}
+message PartnerSkillDestination {
+  string skill_id = 1;
+  Revision expected_revision = 2;
+  string expected_content_revision = 3;
+}
+message ImportPartnerSkillResponse { PartnerSkillsOwner owner = 1; PartnerSkill skill = 2; }
 message DeletePartnerSkillRequest {
   string partner_id = 1;
   string skill_id = 2;

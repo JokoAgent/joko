@@ -445,6 +445,7 @@ service PartnerService {
   rpc ListPartnerSkills(ListPartnerSkillsRequest) returns (ListPartnerSkillsResponse);
   rpc ReadPartnerSkill(ReadPartnerSkillRequest) returns (ReadPartnerSkillResponse);
   rpc UpdatePartnerSkill(UpdatePartnerSkillRequest) returns (UpdatePartnerSkillResponse);
+  rpc ImportPartnerSkill(ImportPartnerSkillRequest) returns (ImportPartnerSkillResponse);
   rpc DeletePartnerSkill(DeletePartnerSkillRequest) returns (DeletePartnerSkillResponse);
   rpc GetPartnerDirectory(GetPartnerDirectoryRequest) returns (GetPartnerDirectoryResponse);
   rpc ListPartners(ListPartnersRequest) returns (ListPartnersResponse);

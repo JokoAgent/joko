@@ -1092,7 +1092,7 @@ test("Partners exposes revision-fenced durable profiles without private home or 
     "listPartnerTodos", "updatePartnerTodo",
     "listPartnerMemories", "readPartnerMemory", "updatePartnerMemory", "deletePartnerMemory", "getPartnerMemoryPreferences", "updatePartnerMemoryPreferences",
     "getPartnerConnections", "updatePartnerConnections",
-    "listPartnerSkills", "readPartnerSkill", "updatePartnerSkill", "deletePartnerSkill",
+    "listPartnerSkills", "readPartnerSkill", "updatePartnerSkill", "importPartnerSkill", "deletePartnerSkill",
     "getPartnerDirectory",
     "listPartners",
     "getPartner",
@@ -1161,6 +1161,11 @@ test("Partners exposes revision-fenced durable profiles without private home or 
   assert.equal(field(contract.SetPartnerHiddenRequestSchema, "hidden").proto.proto3Optional, true);
   assert.deepEqual([...fieldNames(contract.SetPartnerHiddenResponseSchema)], ["partner", "directory"]);
   assert.equal(field(contract.PartnerProfileSchema, "hidden_at").message.typeName, "google.protobuf.Timestamp");
+  assert.deepEqual([...fieldNames(contract.ImportPartnerSkillRequestSchema)], ["partner_id", "expected_partner_revision",
+    "slug", "name", "description", "body", "enabled", "destination"]);
+  assert.equal(field(contract.ImportPartnerSkillRequestSchema, "enabled").proto.proto3Optional, true);
+  assert.deepEqual([...fieldNames(contract.PartnerSkillDestinationSchema)], ["skill_id", "expected_revision", "expected_content_revision"]);
+  assert.equal(field(contract.ListPartnerSkillsResponseSchema, "incomplete").number, 5);
   assert.equal(field(contract.PartnerProfileSchema, "canonical_session_id").proto.proto3Optional, true);
   assert.equal(field(contract.CreatePartnerRequestSchema, "request_id").number, 3);
   assert.equal(roundTrip(contract.CreatePartnerRequestSchema, { requestId: "creation-request-contract" }).requestId, "creation-request-contract");

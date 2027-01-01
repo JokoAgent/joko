@@ -6427,7 +6427,7 @@ describe("mobile Partner private authority", () => {
       canonicalSessionId: profilePartner.canonicalSessionId, revision: { value: profilePartner.revision } } });
     let finish!: () => void; const gate = new Promise<void>(resolve => { finish = resolve; });
     const rpc: Parameters<typeof createPartnerSkillsApi>[0]["rpc"] = { listPartnerSkills: vi.fn(async () => { await gate; return response; }),
-      readPartnerSkill: vi.fn(async () => create(ReadPartnerSkillResponseSchema)), updatePartnerSkill: vi.fn(async () => create(UpdatePartnerSkillResponseSchema)),
+      importPartnerSkill: vi.fn(), readPartnerSkill: vi.fn(async () => create(ReadPartnerSkillResponseSchema)), updatePartnerSkill: vi.fn(async () => create(UpdatePartnerSkillResponseSchema)),
       deletePartnerSkill: vi.fn(async () => create(DeletePartnerSkillResponseSchema)) };
     network.partnerSkillsApi = vi.fn((_credential, partnerId, ownerKey, assertCurrent) => createPartnerSkillsApi({ rpc, partnerId, ownerKey, assertCurrent }));
     const app = client(network, memoryStorage(credential).storage); await app.start(); await app.select("session");

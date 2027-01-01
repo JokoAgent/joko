@@ -269,7 +269,7 @@ describe("PartnersPage", () => {
     const factory = vi.fn((_id: string, ownerKey: string) => ({ ...api, ownerKey }));
     let personal: PersonalSkillDetail | undefined = { owner, summary: { id: "personal-report", slug: "report", name: "Learned report", description: "Weekly", enabled: true,
       updatedAt: "", revision: 2n, contentRevision: "sha256:" + "a".repeat(64) }, name: "Learned report", description: "Weekly", body: "Original instructions", bodyBytes: 21n, readOnly: false };
-    const skills: PartnerSkillsApi = { ownerKey: "", list: vi.fn(), read: vi.fn(async id => id === "personal-report" ? personal : undefined),
+    const skills: PartnerSkillsApi = { importSkill: vi.fn(), ownerKey: "", list: vi.fn(), read: vi.fn(async id => id === "personal-report" ? personal : undefined),
       save: vi.fn(async (base, draft) => personal = { ...base, ...draft, summary: { ...base.summary, revision: base.summary.revision + 1n } }),
       remove: vi.fn(async () => { personal = undefined; }) };
     const skillFactory = vi.fn((_id: string, ownerKey: string) => ({ ...skills, ownerKey }));

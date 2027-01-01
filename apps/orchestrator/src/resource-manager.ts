@@ -605,6 +605,7 @@ export interface PreparePiSkillContentInput {
   readonly candidateRoot: string;
   readonly changedByConnectionId: string;
   readonly name?: string;
+  readonly partnerImport?: { readonly partnerId: string; readonly enabled: boolean };
 }
 
 export interface PiSkillContentMutationResult {
@@ -1036,7 +1037,7 @@ export class PiResourceManager {
 
   /** A new private project Skill uses the same durable publication/recovery boundary as content edits. */
   async preparePartnerSkill(input: { readonly partnerId: string; readonly backendId: string; readonly targetId: string;
-    readonly slug: string; readonly candidateRoot: string; readonly changedByConnectionId: string }): Promise<PreparedPiResourceMutation<PiResourceDescriptor>> {
+    readonly slug: string; readonly candidateRoot: string; readonly changedByConnectionId: string; readonly enabled?: boolean }): Promise<PreparedPiResourceMutation<PiResourceDescriptor>> {
     this.#assertInitialized();
     const slug = portableSkillName(input.slug), partnerId = nonBlank(input.partnerId, "Partner ID");
     const workspaceRoot = this.#assertTrustedProjectTarget(input.backendId, input.targetId);
@@ -1054,7 +1055,8 @@ export class PiResourceManager {
     const planned = this.#planLocalDiscovery({ id, backendId: input.backendId, targetId: input.targetId,
       kind: "skill", scope: "project", name: slug, workspaceRoot, source: { kind: "local", path: destination } }, id,
       { kind: "local", path: destination }, { ...inspection, canonicalPath: destination }, compatibility, workspaceRoot);
-    const next: StoredResource = { ...planned.entry.next, partnerSkill: { partnerId, slug }, state: "approved", enabled: true,
+    const enabled = input.enabled ?? true;
+    const next: StoredResource = { ...planned.entry.next, partnerSkill: { partnerId, slug }, state: enabled ? "approved" : "disabled", enabled,
       approvedAt: this.#now(), approvedByConnectionId: nonBlank(input.changedByConnectionId, "Changing connection ID") };
     const transactionRoot = join(parent, PROJECT_SKILL_TRANSACTION_DIRECTORY);
     await mkdir(transactionRoot, { recursive: true, mode: 0o700 });
@@ -1139,6 +1141,11 @@ export class PiResourceManager {
     });
     if (!compatibility.canToggle) throw new Error("Skill candidate does not contain usable runtime content.");
 
+    if (input.partnerImport && (!isDirectProjectResource(current)
+      || (current.partnerSkill?.partnerId ?? current.importedSkill?.partnerId) !== input.partnerImport.partnerId
+      || current.requiresExtensionApproval || current.extensionContentFingerprint !== undefined)) {
+      throw new Error("This Skill cannot be replaced by a Partner settings import.");
+    }
     if (isDirectProjectResource(current)) {
       return this.#prepareProjectSkillContentMutation(
         current,
@@ -1147,7 +1154,8 @@ export class PiResourceManager {
         candidateInspection,
         compatibility,
         requestedName,
-        changedByConnectionId
+        changedByConnectionId,
+        input.partnerImport?.enabled
       );
     }
     if (current.installedPath === undefined) throw new Error("Global Skill content is not installed.");
@@ -4105,7 +4113,8 @@ export class PiResourceManager {
     candidateInspection: ResourceInspection,
     compatibility: PiPackageInspection,
     requestedName: string,
-    changedByConnectionId: string
+    changedByConnectionId: string,
+    partnerEnabled?: boolean
   ): Promise<PreparedPiResourceMutation<PiSkillContentMutationResult>> {
     const workspaceRoot = this.#assertTrustedProjectTarget(current.backendId, current.targetId, current.workspaceRoot);
     const targetId = current.targetId!;
@@ -4123,7 +4132,7 @@ export class PiResourceManager {
     const destination = renaming ? join(parent, requestedName) : current.canonicalPath;
     if (renaming && await optionalLstat(destination) !== undefined) throw new Error("A Skill with that name already exists in this scope.");
     const { pendingUpdate: _pendingUpdate, error: _error, ...base } = current;
-    const nextState = current.state === "disabled" ? "disabled" : "approved";
+    const nextState = (partnerEnabled ?? current.state !== "disabled") ? "approved" : "disabled";
     let entries: readonly PreparedCatalogEntry[];
     let result: PiSkillContentMutationResult;
     let committed: StoredResource;
@@ -4169,7 +4178,7 @@ export class PiResourceManager {
         discoveredRevision: candidateInspection.revision,
         ...compatibilityFields(compatibility, false),
         state: nextState,
-        enabled: current.enabled,
+        enabled: partnerEnabled ?? current.enabled,
         approvedAt: this.#now(),
         approvedByConnectionId: changedByConnectionId,
         versionNumber: (BigInt(current.versionNumber) + 1n).toString(10),
