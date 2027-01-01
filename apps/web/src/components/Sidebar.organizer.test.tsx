@@ -338,6 +338,15 @@ describe("Sidebar organizer display controls", () => {
     expect(rows).toHaveLength(2); expect(rows[0]!.dataset["machineProfile"]).toBe(peer.id);
     await act(async () => { required(rows[0]!.querySelector("button")).dispatchEvent(new MouseEvent("contextmenu", { bubbles: true })); });
     const button = required(rows[0]!.querySelector("button"));
+    const scroller = required(button.closest<HTMLElement>(".sidebar__sessions"));
+    // A scroll queued before the right click arrives after the popup has focused.
+    const menu = required(document.querySelector('[role="menu"]'));
+    await act(async () => { scroller.dispatchEvent(new Event("scroll")); });
+    expect(document.querySelector('[role="menu"]')).toBe(menu);
+    scroller.scrollTop += 20;
+    await act(async () => { scroller.dispatchEvent(new Event("scroll")); });
+    expect(document.querySelector('[role="menu"]')).toBeNull();
+    await act(async () => { button.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true })); });
     if (desktop) {
       const open = required(document.querySelector<HTMLButtonElement>('[role="menuitem"]'));
       expect(open.textContent).toContain("session.openNewWindow");

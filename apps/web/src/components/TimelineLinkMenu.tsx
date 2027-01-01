@@ -38,7 +38,20 @@ export function TimelineLinkMenu({ trigger, position, label, onClose, children }
       if (!menu.contains(event.target as Node)) closeRef.current(false);
     };
     const dismiss = (): void => closeRef.current(false);
-    const scroll = (event: Event): void => { if (!menu.contains(event.target as Node)) dismiss(); };
+    // A scroll that brought the trigger into view can be dispatched after
+    // contextmenu. Only keep that receipt when the original offsets still match.
+    const offsets = new Map<EventTarget, { left: number; top: number }>();
+    for (let element = trigger.parentElement; element; element = element.parentElement) {
+      offsets.set(element, { left: element.scrollLeft, top: element.scrollTop });
+    }
+    const scroll = (event: Event): void => {
+      const target = event.target;
+      if (target instanceof ownerWindow.Node && menu.contains(target)) return;
+      const before = target && offsets.get(target);
+      if (before && target instanceof ownerWindow.Element && target.contains(trigger) && trigger.isConnected
+        && target.scrollTop === before.top && target.scrollLeft === before.left) return;
+      dismiss();
+    };
     const key = (event: KeyboardEvent): void => {
       if (event.defaultPrevented || event.isComposing || !menu.contains(ownerDocument.activeElement)) return;
       if (event.key === "Escape" || event.key === "Tab") {
