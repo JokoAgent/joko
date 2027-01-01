@@ -1456,6 +1456,13 @@ describe("mounted Extension Library main-view bridge", () => {
       await control.click();
       await waitFor(() => inline.textContent(), text => text === source, "the original composer view");
       const editor = composer.locator(".composer-rich-editor__content[contenteditable=true]");
+      const approvalTraffic: string[] = [];
+      page.on("response", response => {
+        if (response.url().endsWith("/CallExtensionComposerProvider")) approvalTraffic.push("response-" + response.status());
+      });
+      page.on("requestfailed", request => {
+        if (request.url().endsWith("/CallExtensionComposerProvider")) approvalTraffic.push("aborted");
+      });
       await editor.click();
       await page.keyboard.insertText("/preview");
       const approved = await approval(source);
@@ -1466,7 +1473,17 @@ describe("mounted Extension Library main-view bridge", () => {
       await allow.click();
       expect((await decision(approved, InteractionState.RESOLVED)).interaction?.resolution?.decision)
         .toMatchObject({ case: "permission", value: { decision: PermissionDecisionKind.ALLOW_ONCE } });
-      await composer.getByText("Preview plugin note", { exact: true }).click();
+      try {
+        await composer.getByText("Preview plugin note", { exact: true }).click();
+      } catch (cause) {
+        const state = await page.evaluate(() => ({
+          pending: !!document.querySelector(".session-composer-layer[hidden]"),
+          typed: !!document.querySelector("[data-composer-typed-command-palette]"),
+          originalDraft: document.querySelector(".composer-rich-editor__content")?.textContent === "/preview",
+          editorFocused: !!document.activeElement?.closest(".composer-rich-editor")
+        }));
+        throw new Error("Missing approved completion " + JSON.stringify({ ...state, approvalTraffic }), { cause });
+      }
       await waitFor(() => editor.textContent(), text => text === "Note selected", "the approved completion in the original task");
       expect(await body.textContent()).toBe("assistant:" + answer);
       await editor.focus();
