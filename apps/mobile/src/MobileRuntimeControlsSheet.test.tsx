@@ -88,7 +88,7 @@ vi.mock("./MobileKeyboardAvoidingView", async () => {
 
 import { MobileRuntimeControlsSheet } from "./MobileRuntimeControlsSheet";
 import { MobileNewTaskModelSelector } from "./MobileNewTaskModelSelector";
-import { MobileTaskModelGroupPicker } from "./MobileTaskModelGroupPicker";
+import { MobileTaskModelGroupPicker, useNewTaskGroupDisclosure } from "./MobileTaskModelGroupPicker";
 
 const colors = {
   background: "#fff",
@@ -233,6 +233,42 @@ it("keeps the original model for the failed model switch displayed in the task s
 });
 
 describe("MobileRuntimeControlsSheet model favorites", () => {
+  it("keeps the original new-task group expanded after a favorite reconnect and retires the old menu and catalog", async () => {
+    const select = vi.fn(), save = vi.fn(async () => true);
+    const catalog = vi.fn(async () => ({ revision: "5", groups: [{ id: "work", name: "Phone review" }] }));
+    function Form({ owner, generation, epoch }: { owner?: string; generation: bigint; epoch: number }) {
+      const disclosure = useNewTaskGroupDisclosure(owner, generation, !owner);
+      const transport = owner ? { ownerKey: owner + epoch, list: catalog,
+        favorites: { ids: epoch === 1 ? [] : ["work"], revision: BigInt(epoch), save } } : undefined;
+      return createElement(MobileNewTaskModelSelector, {
+        key: owner ?? "retired", models: controls.models, favorites: undefined, colors, locale: "en", disabled: false,
+        onSelect: select, group: { transport, disclosure, onSelect: select }
+      });
+    }
+    const show = async (owner: string | undefined, epoch: number, generation = 1n) => {
+      await act(async () => root.render(createElement(Form, { owner, epoch, generation })));
+    };
+    await show("original", 1);
+    await clickText("Model group ·");
+    await click("Add favorite · Phone review");
+    await act(async () => { button("Phone review").dispatchEvent(new MouseEvent("contextmenu", { bubbles: true })); });
+    const stale = modelAlert.mock.lastCall![2][1]!;
+    await show(undefined, 2);
+    expect(host.textContent).not.toContain("Phone review");
+    await show("original", 2);
+    expect(catalog).toHaveBeenCalledTimes(2);
+    expect(button("Use a specific model")).toBeTruthy();
+    expect(button("Remove favorite · Phone review")).toBeTruthy();
+    await act(async () => { stale.onPress(); });
+    expect(save).toHaveBeenCalledExactlyOnceWith({ groupId: "work", revision: "5" }, true);
+    await show("other", 3);
+    expect(host.textContent).not.toContain("Phone review");
+    await clickText("Model group ·");
+    expect(button("Phone review")).toBeTruthy();
+    await show("other", 4, 2n);
+    expect(host.textContent).not.toContain("Phone review");
+    expect(select).not.toHaveBeenCalled();
+  });
   it("retires the original owner group quota on time and sends only the selected group revision", async () => {
     vi.useFakeTimers();
     const select = vi.fn(), quota = create(TaskModelGroupQuotaSchema, { groupId: "work", accountCount: 2, measuredCount: 2, calibratedCount: 2,

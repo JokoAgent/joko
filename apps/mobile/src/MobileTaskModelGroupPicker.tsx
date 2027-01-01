@@ -10,8 +10,20 @@ import { MobileFavoriteModelRow } from "./MobileFavoriteModelRow";
 export interface MobileTaskGroupSelection {
   catalog?: MobileTaskModelGroupCatalog;
   transport?: MobileGroupCatalogTransport;
+  disclosure?: ReturnType<typeof useNewTaskGroupDisclosure>;
   value?: string;
   onSelect(choice: MobileTaskModelGroupChoice | undefined): void;
+}
+
+// Keep only the form disclosure across a reconnect. The picker still retires
+// its catalog, menu callbacks and save token on every transport change.
+export function useNewTaskGroupDisclosure(authority: string | undefined, generation: bigint | undefined, connecting: boolean) {
+  const [expanded, setExpanded] = useState<string>();
+  const scope = authority && generation !== undefined ? JSON.stringify([authority, String(generation)]) : undefined;
+  useLayoutEffect(() => {
+    if (!connecting && expanded && expanded !== scope) setExpanded(undefined);
+  }, [scope, expanded, connecting]);
+  return { open: scope !== undefined && expanded === scope, setOpen: (open: boolean) => setExpanded(open ? scope : undefined) };
 }
 
 interface PickerProps {
@@ -27,13 +39,15 @@ export function MobileTaskModelGroupPicker(props: MobileTaskGroupSelection & Pic
 /** One owner and one catalog for the group chooser, model search and favorites. */
 export function useMobileTaskGroupPicker(selection: MobileTaskGroupSelection | undefined, { colors, locale, disabled }: PickerProps) {
   const { catalog, transport, value } = selection ?? {};
-  const [open, setOpen] = useState(false);
+  const [localOpen, setLocalOpen] = useState(false);
+  const open = selection?.disclosure?.open ?? localOpen;
+  const setOpen = selection?.disclosure?.setOpen ?? setLocalOpen;
   const [loaded, setLoaded] = useState<{ key: string; catalog?: MobileTaskModelGroupCatalog }>();
   const key = transport?.ownerKey;
   const [saving, setSaving] = useState(false), [failed, setFailed] = useState(false);
   const request = useRef<symbol | undefined>(undefined);
   useLayoutEffect(() => {
-    setOpen(false);
+    setLocalOpen(false);
     setLoaded(undefined);
     setSaving(false);
     setFailed(false);

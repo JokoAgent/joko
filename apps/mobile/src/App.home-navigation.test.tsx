@@ -221,6 +221,7 @@ const client = new Proxy({
   watchPairedDraftPresence,
   newTaskNativeSessionBrowser,
   newTaskModels: () => empty,
+  newTaskModelFavoriteOwner: (targetId: string) => state.status === "connected" ? "node/" + targetId : undefined,
   taskModelGroupTransport,
   refreshNewTaskGroupMedia: async () => {},
   restoreNewTaskModel: async (targetId: string) => targetId,
@@ -1838,6 +1839,36 @@ it.each([
   expect(button(send).disabled).toBe(false);
   expect(button(goal).disabled).toBe(false);
   expect(createNewTask).not.toHaveBeenCalled();
+});
+
+it("keeps the original new-task group options in view through a same-project favorite refresh", async () => {
+  prepareWorktreeProject();
+  newTaskDrafts.save({ profileId: "profile" }, { targetId: "project", name: "Review", input: plainTextMobileComposerDraft("Read this") });
+  await newTaskDrafts.flush({ profileId: "profile" });
+  const save = vi.fn(async () => true);
+  let saved = false;
+  taskModelGroupTransport.mockImplementation(targetId => targetId === "project" && state.status === "connected" ? {
+    ownerKey: saved ? "second" : "first", list: async () => ({ revision: "12", groups: [{ id: "writers", name: "Writers" }] }),
+    favorites: { ids: saved ? ["writers"] : [], revision: saved ? 2n : 1n, save }, preview: async () => undefined
+  } : undefined);
+  const show = async () => act(async () => root.render(createElement(NewTaskScreen, {
+    colors, state, locale: "en", onBack, onCreated: onNew, onImportedExistingTask() {}, showIncomingShareEmpty: false
+  })));
+  await show();
+  const label = message("models.group") + " · " + message("models.exact");
+  await press(label);
+  await press(message("controls.addFavorite") + " · Writers");
+  expect(save).toHaveBeenCalledExactlyOnceWith({ groupId: "writers", revision: "12" }, true);
+  state = { ...state, status: "connecting" };
+  await show();
+  expect(host.textContent).not.toContain("Writers");
+  saved = true;
+  state = { ...state, status: "connected" };
+  await show();
+  expect(button(label)).toBeTruthy();
+  expect(button(message("models.exact"))).toBeTruthy();
+  expect(button(message("controls.removeFavorite") + " · Writers")).toBeTruthy();
+  expect(save).toHaveBeenCalledTimes(1);
 });
 
 it.each([false, true])("restores and submits the Worktree branch with a selected model group (%s) and clears project choices on change", async withGroup => {

@@ -299,6 +299,7 @@ import { MobilePhoneDiagnosticsCard } from "./MobilePhoneDiagnosticsCard";
 import { MobileInputHandoffTasks } from "./MobileInputHandoffTasks";
 import { MobileRuntimeControlsSheet } from "./MobileRuntimeControlsSheet";
 import { MobileNewTaskModelSelector } from "./MobileNewTaskModelSelector";
+import { useNewTaskGroupDisclosure } from "./MobileTaskModelGroupPicker";
 import { MobilePluginGroupContinuation } from "./MobilePluginGroupContinuation";
 import { MobileNewTaskWorktree } from "./MobileNewTaskWorktree";
 import { mobileCheckoutRequiresDirectory } from "./mobile-checkout-reservation";
@@ -3492,6 +3493,7 @@ export function NewTaskScreen({ colors, state, locale, onBack, onCreated, onImpo
     return () => controller.abort();
   }, [restoringMode, ownerReady, modeRequest, projectMode?.ownerKey, worktreeOwnerKey]);
   const favoriteOwner = ownerReady && targetAvailable ? client.newTaskModelFavoriteOwner?.(draft.targetId) : undefined;
+  const groupDisclosure = useNewTaskGroupDisclosure(groupCatalog && favoriteOwner, state.owner?.generation, state.status === "connecting");
   const collaborationForm = client.newTaskCollaborationDraft?.(draft.collaboration);
   const incomingShareBatch = incomingShareState.batch;
   const existingShareDestination = incomingShareBatch?.status === "ready"
@@ -5277,7 +5279,7 @@ export function NewTaskScreen({ colors, state, locale, onBack, onCreated, onImpo
     </View>
     {ownerReady && targetAvailable && client.newTaskModels && <MobileNewTaskModelSelector key={favoriteOwner ?? draft.targetId}
       models={client.newTaskModels(draft.targetId)}
-      group={{ transport: groupCatalog, value: draft.taskModelGroup?.groupId,
+      group={{ transport: groupCatalog, disclosure: groupDisclosure, value: draft.taskModelGroup?.groupId,
         onSelect: choice => { if (state.node?.serverId) patchDraft({ taskModelGroup: choice && { ...choice, targetId: draft.targetId, serverId: state.node.serverId } }); } }}
       providerUsageTransport={client.newTaskProviderUsageTransport?.(draft.targetId)}
       value={client.newTaskModelSelection(draft.targetId)} favorites={state.owner?.settings?.modelFavorites}
