@@ -1065,6 +1065,7 @@ function fakeNetwork(): MobileNetwork {
     getPartnerPrivateThread: vi.fn(async () => { throw new Error("No private thread fixture was configured."); }),
     markPartnerPrivateThreadRead: vi.fn(async () => { throw new Error("No private read fixture was configured."); }),
     getMobilePushCapability: vi.fn(async () => ({ supported: true })),
+    readMobileNotification: vi.fn(async () => undefined),
     registerMobilePush: vi.fn(async (_credential, input) => ({
       registrationId: input.ticket.registrationId,
       connectionId: credential.connectionId,
@@ -7450,6 +7451,32 @@ it("lets the authorized Android home widgets read the current paired node and re
 });
 
 describe("native mobile push authority", () => {
+  it("keeps the original Android inbox on backgrounding and fences a pending read when its owner goes away", async () => {
+    const network = fakeNetwork(), app = client(network, memoryStorage(credential).storage);
+    await app.start();
+    const owner = app.mobilePushAuthority()!;
+    const inbox = app.openAndroidNotificationInbox(owner, "original-registration", "channel");
+    const controller = new AbortController();
+    app.setForeground(false);
+    expect(inbox.current()).toBe(true);
+    await expect(inbox.read("previous", controller.signal)).resolves.toBeUndefined();
+    expect(network.readMobileNotification).toHaveBeenCalledExactlyOnceWith(credential, {
+      registrationId: "original-registration", channelToken: "channel", acknowledgedDeliveryId: "previous"
+    }, controller.signal);
+    let finish!: () => void;
+    network.readMobileNotification = vi.fn(async () => {
+      await new Promise<void>(resolve => { finish = resolve; });
+      return undefined;
+    });
+    const read = inbox.read("", controller.signal);
+    app.dispose();
+    finish();
+    await expect(read).rejects.toThrow("owner changed");
+    expect(inbox.current()).toBe(false);
+    await expect(inbox.read("", controller.signal)).rejects.toThrow("owner changed");
+    expect(network.readMobileNotification).toHaveBeenCalledTimes(1);
+  });
+
   it("binds registration to the exact current iOS profile, Connection, Device revision, and late-response fence", async () => {
     const iosDevice = create(DeviceSchema, { ...device, platform: "ios" });
     const iosSnapshot = create(SnapshotSchema, { ...snapshot, devices: [iosDevice] });
