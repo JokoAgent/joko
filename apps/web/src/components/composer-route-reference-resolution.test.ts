@@ -5,6 +5,8 @@ import Paragraph from "@tiptap/extension-paragraph";
 import Text from "@tiptap/extension-text";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AppController } from "../controller.js";
+import { readReferencedMessage, referencedTimelineText } from "../referenced-message.js";
+import { SELECTION_QUOTE_BLOCK_MARKER_LINE } from "../selection-quote.js";
 import { resolveComposerRouteReferenceFromRuntime } from "./composer-route-reference-runtime.js";
 import { ComposerRouteReferenceNode, type ComposerRouteReferenceAttrs } from "./ComposerRouteReferenceNode.js";
 import {
@@ -98,6 +100,26 @@ describe("composer route reference resolution", () => {
     await vi.waitFor(() => expect(firstAttrs(instance).display).toBe("Project Alpha"));
     expect(firstAttrs(instance).serialized).toBe(href);
   });
+});
+
+it("keeps private quote markers and completion metadata out of labels without rewriting semantic reference text", async () => {
+  const target = { sessionId: "task", messageId: "m", eventId: "e" };
+  const text = SELECTION_QUOTE_BLOCK_MARKER_LINE + "\r\n> Selected words\r\nMy answer";
+  const row = { id: "m", sourceEventId: "e", sequence: 3n, createdAt: 1, kind: "user" as const, text, quotesEncoded: true };
+  expect(referencedTimelineText([row], target, "label")).toBe("> Selected words\nMy answer");
+  expect(referencedTimelineText([{ ...row, quotesEncoded: false }], target, "label")).toBe(text);
+  expect(referencedTimelineText([row], target, "body")).toBe(text);
+  const assistant = { ...row, kind: "assistant" as const, text: 'Result\n{"goal_status":"completed"}' };
+  const reader = { loadSessionTimelineAround: vi.fn(async () => [assistant]), getSessionTree: vi.fn() };
+  await expect(readReferencedMessage(reader, target, "label")).resolves.toBe("Result");
+  await expect(readReferencedMessage(reader, target, "body")).resolves.toBe(assistant.text);
+  expect(reader.getSessionTree).not.toHaveBeenCalled();
+  const native = { sessionId: target.sessionId, messageId: target.messageId };
+  reader.getSessionTree.mockResolvedValue({ roots: [{ id: "m", kind: "message", role: "assistant", text: assistant.text, children: [] }] });
+  await expect(readReferencedMessage(reader, native, "label")).resolves.toBe("Result");
+  await expect(readReferencedMessage(reader, native, "body")).resolves.toBe(assistant.text);
+  reader.getSessionTree.mockResolvedValue({ roots: [{ id: "m", kind: "message", role: "user", text, children: [] }] });
+  await expect(readReferencedMessage(reader, native, "label")).resolves.toBe(text);
 });
 
 it("requires both message and event on the original connection even when a native entry or another event matches", async () => {

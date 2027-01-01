@@ -1,6 +1,8 @@
 import { richAnswerText } from "@joko/contracts";
 import type { NativeSessionTreeNodeView, OperationApi, TimelineItemView } from "./model.js";
+import { stripObjectiveVerdict } from "./objective-verdict.js";
 import { isInternalContinuationTimelineItem } from "./runtime-recovery.js";
+import { visibleSelectionQuoteMessageText } from "./selection-quote.js";
 
 export interface ReferencedMessage {
   readonly sessionId: string;
@@ -21,7 +23,7 @@ export async function readReferencedMessage(
     }
     if (target.messageId !== undefined) {
       const tree = await reader.getSessionTree(target.sessionId);
-      return referencedNativeMessageText(tree.roots, target.messageId);
+      return referencedNativeMessageText(tree.roots, target.messageId, mode);
     }
   } catch {
     // The address stays usable when a historical message cannot be read.
@@ -41,25 +43,32 @@ export function referencedTimelineText(
     && (target.eventId === undefined || item.sourceEventId === target.eventId));
   if (matches.length !== 1) return null;
   const item = matches[0]!;
-  const text = item.text?.trim() ?? "";
-  if (mode === "body") return text || null;
-  if (item.kind === "assistant") return richAnswerText(text).trim() || null;
-  return text || item.attachments?.map(file => file.fileName || file.title).filter(Boolean).join(" · ") || null;
+  const text = item.text ?? "";
+  if (mode === "body") return text.trim() || null;
+  if (item.kind === "assistant") return assistantLabel(text);
+  return visibleSelectionQuoteMessageText(text, item.quotesEncoded === true).trim()
+    || item.attachments?.map(file => file.fileName || file.title).filter(Boolean).join(" · ") || null;
+}
+
+function assistantLabel(text: string): string | null {
+  return richAnswerText(stripObjectiveVerdict(text)).trim() || null;
 }
 
 function referencedNativeMessageText(
   roots: readonly NativeSessionTreeNodeView[],
-  messageId: string
+  messageId: string,
+  mode: "body" | "label"
 ): string | null {
   const queue = [...roots];
-  let found: string | undefined;
+  let found: NativeSessionTreeNodeView | undefined;
   while (queue.length > 0) {
     const node = queue.shift()!;
     if (node.id === messageId && node.kind === "message" && (node.role === "user" || node.role === "assistant")) {
       if (found !== undefined) return null;
-      found = node.text.trim();
+      found = node;
     }
     queue.unshift(...node.children);
   }
-  return found || null;
+  if (mode === "label" && found?.role === "assistant") return assistantLabel(found.text);
+  return found?.text.trim() || null;
 }
