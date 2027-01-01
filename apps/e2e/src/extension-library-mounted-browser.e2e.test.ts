@@ -1362,6 +1362,8 @@ describe("mounted Extension Library main-view bridge", () => {
       const page = await browser.newPage({ locale: "en-US", viewport: { width: 1440, height: 900 }, reducedMotion: "reduce" });
       page.setDefaultTimeout(13_000);
       await pairLibraryBrowser(page, pi, "#/tasks/" + source);
+      const originalSelector = `main[data-input-session-id="${source}"]`;
+      const originalTask = page.locator(originalSelector);
       const timeline = page.locator(".timeline-shell");
       await timeline.getByText(answer, { exact: true }).waitFor();
       const display = timeline.locator("select.extension-host-display");
@@ -1369,21 +1371,30 @@ describe("mounted Extension Library main-view bridge", () => {
       const selectSnippet = async () => {
         // The stream restores its scroll position and installs selection handlers
         // after mounting. A later scroll correctly dismisses the quote toolbar.
-        const reply = timeline.locator(".timeline[data-joko-selection-quote-context] .message-assistant__body");
-        await reply.evaluate(body => body.ownerDocument.fonts.ready.then(() => undefined));
+        const selector = originalSelector + " .timeline-shell .timeline[data-joko-selection-quote-context] .message-assistant__body";
+        const reply = page.locator(selector);
+        await page.evaluate(() => document.fonts.ready.then(() => undefined));
         await reply.click({ trial: true });
-        expect(await reply.evaluate((body, text) => {
+        // After navigation the virtual row can be replaced between resolving a
+        // Playwright element handle and using it. Resolve and select in one turn.
+        expect(await page.evaluate(({ selector, answer, text }) => {
+          const replies = document.querySelectorAll(selector);
+          const body = replies[0];
+          if (replies.length !== 1 || !body?.isConnected || body.textContent !== answer) {
+            throw new Error("Missing the unique original Pi reply in the current task.");
+          }
           const node = document.createTreeWalker(body, NodeFilter.SHOW_TEXT).nextNode()!;
           const left = node.textContent!.indexOf(text);
           const range = document.createRange();
           range.setStart(node, left);
           range.setEnd(node, left + text.length);
+          if (!range.getBoundingClientRect().width) throw new Error("Original Pi reply is not rendered.");
           const selection = window.getSelection()!;
           selection.removeAllRanges();
           selection.addRange(range);
           body.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
           return selection.toString();
-        }, " Pi plugin ")).toBe(" Pi plugin ");
+        }, { selector, answer, text: " Pi plugin " })).toBe(" Pi plugin ");
       };
       await selectSnippet();
       const inspect = page.getByRole("button", { name: "Inspect selected reply" });
@@ -1491,7 +1502,6 @@ describe("mounted Extension Library main-view bridge", () => {
       expect(await composer.getByText("Processed.txt", { exact: true }).count()).toBe(0);
       expect(pi.application.store.listRuns({ sessionId: alternate })).toHaveLength(0);
       await page.goto(pi.baseUrl + "/#/tasks/" + source);
-      const originalTask = page.locator(`main[data-input-session-id="${source}"]`);
       await originalTask.locator(".session-header").getByRole("button", { name: "Original Pi answer", exact: true }).waitFor();
       await originalTask.locator(".timeline-shell").getByText(answer, { exact: true }).waitFor();
       expect(await display.count()).toBe(0);
