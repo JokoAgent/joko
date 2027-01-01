@@ -2197,6 +2197,94 @@ describe("Built-in conversation authority and execution", () => {
     expect(reader()).toEqual(before);
   });
 
+  it("edits group history in place, keeping original attachments, quote, floor and readers without restarting settled work", async () => {
+    const f = await fixture(), { host, foreign, joined, room } = f;
+    await f.network.tick(); await finished(f);
+    const target = { roomId: room.id, joinId: joined.joinId };
+    const quote = host.send(create(contract.SendPartnerNetworkRequestSchema,
+      { roomId: room.id, operationId: "quote", text: "Question", mentions: [joined.selfId] }), host.selfId);
+    const file = await upload(f, new TextEncoder().encode("kept"), "text/plain", "kept.txt");
+    const excerpts = [{ author: "Original", text: "Quoted words" }];
+    const post = create(contract.SendPartnerNetworkRequestSchema, { ...target, operationId: "before-edit",
+      threadRootId: quote.id, quoteId: quote.id, mentions: [host.selfId], text: contract.formatGroupQuotes(excerpts, "First"), attachments: [file] });
+    const row = await foreign.send(post, authority());
+    const read = () => foreign.snapshot(create(contract.GetPartnerNetworkRequestSchema, { ...target, threadRootId: quote.id }), authority());
+    const page = await read(), original = page.messages.find(m => m.id === row.id)!;
+    expect(original).toMatchObject({ canEdit: true, revision: 1, editWork: "" });
+    const request = contract.partnerNetworkEditRequest(page.room!, original, " Second ", "apply-edit")!;
+    expect((await f.owner.getPartnerNetwork({ roomId: room.id, threadRootId: quote.id })).snapshot!.messages.find(m => m.id === row.id)?.canEdit).toBe(false);
+    await expect(f.owner.managePartnerNetwork({ ...request, joinId: "" })).rejects.toMatchObject({ code: Code.PermissionDenied });
+    const manage = (body: contract.PartnerNetworkEditRequest) => foreign.manage(create(contract.ManagePartnerNetworkRequestSchema, body), authority());
+    const jobs = host.storage.executions(room.id), seq = host.storage.get(room.id).latestSequence;
+    const updated = await manage(request);
+    expect((await manage(request)).revision).toBe(updated.revision);
+    const same = { ...request, operationId: "same" };
+    expect((await manage(same)).revision).toBe(updated.revision);
+    const stale = contract.partnerNetworkEditRequest(page.room!, original, "Outdated", "stale")!;
+    await expect(manage(stale)).rejects.toMatchObject({ code: Code.Aborted });
+    const current = await read(), message = current.messages.find(m => m.id === row.id)!;
+    expect(message).toMatchObject({ id: row.id, sequence: original.sequence, revision: 2, quoteId: quote.id, threadRootId: quote.id,
+      text: contract.formatGroupQuotes(excerpts, "Second"), attachments: [{ id: file.id }], createdAtMs: original.createdAtMs });
+    expect(current.room!.readerRevision).toEqual(page.room!.readerRevision);
+    expect((await foreign.send(post, authority())).text).toBe(message.text);
+    await manage(contract.partnerNetworkEditRequest(current.room!, message, "", "remove-caption")!);
+    expect(contract.parseGroupQuotes((await read()).messages.find(m => m.id === row.id)!.text)).toEqual({ quotes: excerpts, body: "" });
+    expect(host.storage.executions(room.id)).toEqual(jobs);
+    expect(host.storage.get(room.id).latestSequence).toBe(seq);
+  }, 30_000);
+
+  it("restarts only active group history work once and fences both the old lease and altered Home claims after a lost edit receipt", async () => {
+    const f = await fixture(), { host, foreign, joined, room } = f;
+    await f.network.tick(); await finished(f);
+    const target = { roomId: room.id, joinId: joined.joinId };
+    const enrolled = await foreign.manage(create(contract.ManagePartnerNetworkRequestSchema, { ...target, operationId: "enroll-editor",
+      expectedRevision: BigInt(host.storage.get(room.id).revision), action: "add-partner", actorId: f.partner.id }), authority());
+    const companion = enrolled.members.find(member => member.kind === "partner" && member.ownerId === joined.selfId)!;
+    const row = await foreign.send(create(contract.SendPartnerNetworkRequestSchema, { ...target,
+      operationId: "await-reply", text: "Explain the first version", mentions: [companion.id] }), authority());
+    const original = await foreign.claim(joined.joinId, companion.id);
+    expect(original.execution?.sourceMessageId).toBe(row.id);
+    const page = await foreign.snapshot(create(contract.GetPartnerNetworkRequestSchema, target), authority());
+    const message = page.messages.find(m => m.id === row.id)!;
+    expect(message.editWork).toBe("restart");
+    const edit = (body: string, operationId: string) => create(contract.ManagePartnerNetworkRequestSchema,
+      contract.partnerNetworkEditRequest(page.room!, message, body, operationId)!);
+    await foreign.manage(edit(message.text, "unchanged"), authority());
+    const running = create(contract.GetPartnerNetworkExecutionRequestSchema, { roomId: room.id, executionId: original.execution!.id, lease: original.execution!.lease });
+    expect((await foreign.readExecution(joined.joinId, running)).execution?.id).toBe(original.execution!.id);
+    const change = edit("Use the latest version", "restart");
+    const manage = host.manage.bind(host);
+    vi.spyOn(host, "manage").mockImplementationOnce(async (...args) => {
+      await manage(...args);
+      throw new ConnectError("Lost edit receipt", Code.Unavailable);
+    });
+    await expect(foreign.manage(change, authority())).rejects.toMatchObject({ code: Code.Unavailable });
+    await foreign.close();
+    const restarted = new PartnerNetworkHome(f.foreignOptions);
+    await restarted.initialize(); cleanups.push(() => restarted.close());
+    await restarted.manage(change, authority());
+    await restarted.manage(change, authority());
+    const claim = await restarted.claim(joined.joinId, companion.id);
+    expect(claim.execution).toMatchObject({ sourceMessageId: row.id, accessMode: "owner" });
+    expect(claim.execution!.id).not.toBe(original.execution!.id);
+    expect(claim.execution!.homeRequestReceipt).not.toBe(original.execution!.homeRequestReceipt);
+    expect(host.storage.executions(room.id).filter(job => job.sourceMessageId === row.id).map(job => job.status).sort()).toEqual(["cancelled", "running"]);
+    const source = claim.snapshot!.messages.find(m => m.id === row.id)!;
+    expect(source).toMatchObject({ revision: 2, text: "Use the latest version" });
+    const inputs = new HomeNetworkInputs(f.store, { id: joined.joinId, roomId: room.id, serverId: room.hostServerId, memberId: joined.selfId });
+    expect(() => inputs.check(original.execution!, original.snapshot!)).toThrow(ConnectError);
+    expect(() => inputs.check(claim.execution!, claim.snapshot!)).not.toThrow();
+    for (const change of [{ revision: 1 }, { text: "Peer replacement" }, { quoteId: "another" }, { attachments: [create(contract.PartnerNetworkAttachmentSchema, { id: "injected" })] }]) {
+      expect(() => inputs.check(claim.execution!, create(contract.PartnerNetworkSnapshotSchema,
+        { messages: [{ ...source, ...change }] }))).toThrow(ConnectError);
+    }
+    const refreshed = await restarted.snapshot(create(contract.GetPartnerNetworkRequestSchema, target), authority());
+    const stop = contract.partnerNetworkEditRequest(refreshed.room!, refreshed.messages.find(m => m.id === row.id)!, "Final text", "stop-only")!;
+    stop.messageTarget.edit.rerunIfActive = false;
+    await restarted.manage(create(contract.ManagePartnerNetworkRequestSchema, stop), authority());
+    expect(host.storage.executions(room.id).filter(job => job.sourceMessageId === row.id).map(job => job.status)).toEqual(["cancelled", "cancelled"]);
+  }, 30_000);
+
   it("deletes group history under the original author and current role, retaining read-only replies but no old bytes", async () => {
     const f = await fixture(), { host, foreign, joined, room } = f;
     await f.network.tick(); await finished(f);

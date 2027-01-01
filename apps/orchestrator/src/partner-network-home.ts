@@ -288,7 +288,7 @@ export class PartnerNetworkHome {
     await this.#save(); this.#check(auth);
     if (row.status !== "joined" || row.room !== stored) throw new ConnectError("Refresh this conversation.", Code.Aborted);
     const inputs = new HomeNetworkInputs(this.options.store, row);
-    for (const message of snapshot.messages) if (message.deleted) inputs.withdraw(message.id);
+    for (const message of snapshot.messages) inputs.observe(message);
     return create(contract.PartnerNetworkSnapshotSchema, { ...snapshot, room: this.#public(row) });
   }
   async failures(request: contract.ReadPartnerNetworkFailuresRequest, auth: PartnerNetworkAuthority): Promise<contract.ReadPartnerNetworkFailuresResponse> {
@@ -370,7 +370,8 @@ export class PartnerNetworkHome {
     this.#check(auth);
     const submit = () => this.#client(row, auth, request.action === "remove-list").client.managePartnerNetwork(
       { ...request, $typeName: undefined, ...(partner ? { partner } : {}) }, { signal: auth.signal });
-    const result = await (request.action === "continue" ? new HomeNetworkInputs(this.options.store, row).submit(request, submit) : submit());
+    const inputs = new HomeNetworkInputs(this.options.store, row);
+    const result = await (request.action === "continue" || request.action === "edit-message" ? inputs.submit(request, submit) : submit());
     this.#check(auth);
     if (!result.room) throw invalid(); this.#validateRoom(result.room, row);
     if (restoring) {
@@ -383,7 +384,9 @@ export class PartnerNetworkHome {
       }
     }
     if (request.action === "delete-message" && request.messageTarget) {
-      new HomeNetworkInputs(this.options.store, row).withdraw(request.messageTarget.messageId);
+      inputs.withdraw(request.messageTarget.messageId);
+    } else if (request.action === "edit-message" && request.messageTarget?.edit) {
+      inputs.advance(request.messageTarget.messageId, request.messageTarget.expectedRevision + 1, request.messageTarget.edit.text.trim(), true);
     }
     // A replayed mutation receipt may precede a later list change. Never persist it over the newer directory.
     if (contract.olderPartnerRoom(result.room, this.#public(row))) return this.#public(row);

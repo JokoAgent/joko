@@ -135,6 +135,18 @@ export function partnerNetworkCanDelete(room: NetworkRoom, actor: NetworkActor, 
     && mayRemoveAuthor(room, actor, message);
 }
 
+export function partnerNetworkCanEdit(room: NetworkRoom, actor: NetworkActor, message: NetworkMessage, root?: NetworkMessage) {
+  return actor.id === message.authorId && (!message.kind || message.kind === "message")
+    && !message.planId && !message.task && !message.threadShareId && !message.attachmentLinks?.length
+    && partnerNetworkCanDelete(room, actor, message, root);
+}
+
+export function partnerNetworkEditWork(message: NetworkMessage, jobs: readonly NetworkExecution[], hasOpenPlan: boolean) {
+  const active = jobs.filter(job => job.sourceMessageId === message.id && (job.status === "queued" || job.status === "running"));
+  if (!active.length) return "";
+  return hasOpenPlan || active.some(job => job.planId || job.requesterId !== message.authorId) ? "stop" : "restart";
+}
+
 export function partnerNetworkCanRenameTopic(room: NetworkRoom, actor: NetworkActor, message: NetworkMessage): boolean {
   // Locking stops replies. It does not remove control over the root's title.
   return room.state === "active" && actor.kind === "human" && actor.state === "joined"
@@ -461,15 +473,18 @@ export class PartnerNetworkStore {
   manage(input: { operationId: string; roomId: string; actorId: string; expectedRevision: number; action: string; targetId: string; value: string; throughSequence: number;
     partner?: { id: string; name: string; description: string }; threadRootId?: string; following?: boolean;
     guestRequests?: NetworkGuestRequests; avatar?: PartnerGroupAvatarAsset | null; profile?: Pick<NetworkRoom, "name" | "topic" | "description">;
-    messageTarget?: { messageId: string; expectedRevision: number } }): NetworkRoom {
+    messageTarget?: { messageId: string; expectedRevision: number; edit?: { text: string; rerunIfActive: boolean } } }): NetworkRoom {
     const current = this.get(input.roomId), restoring = input.action === "restore-list";
     const actor = this.member(current, input.actorId, input.action !== "remove-list");
     const { avatar, ...body } = input;
-    if (input.action === "delete-message") {
-      if (!input.messageTarget || input.targetId || input.value || input.throughSequence || input.threadRootId
+    if (input.action === "delete-message" || input.action === "edit-message") {
+      if (!input.messageTarget || (input.action === "edit-message") !== !!input.messageTarget.edit
+        || !input.messageTarget.expectedRevision || input.targetId || input.value || input.throughSequence || input.threadRootId
         || input.following !== undefined || input.partner || input.guestRequests) throw new PartnerNetworkStoreError("invalid");
       // A receipt still requires the current authority over the original author.
-      if (!mayRemoveAuthor(current, actor, this.message(current.id, input.messageTarget.messageId))) throw new PartnerNetworkStoreError("denied");
+      const source = this.message(current.id, input.messageTarget.messageId);
+      if (input.messageTarget.edit ? !partnerNetworkCanEdit(current, actor, source, source.threadRootId ? this.message(current.id, source.threadRootId) : undefined)
+        : !mayRemoveAuthor(current, actor, source)) throw new PartnerNetworkStoreError("denied");
     } else if (input.messageTarget) throw new PartnerNetworkStoreError("invalid");
     if (input.action === "update-profile") {
       this.#admin(actor);
@@ -512,6 +527,19 @@ export class PartnerNetworkStore {
         // A visible message acknowledges only this reader. Keep the revision
         // that was just displayed for a simultaneous topic or settings edit.
         return actor.readerRevision === previous ? room : this.#put("host", `room:${room.id}`, room);
+      }
+      // Only a concurrent change to the original message invalidates a text draft.
+      if (input.action === "edit-message") {
+        const { messageId, expectedRevision, edit } = input.messageTarget!;
+        const message = this.message(room.id, messageId);
+        if (!edit || !partnerNetworkCanEdit(room, actor, message, message.threadRootId ? this.message(room.id, message.threadRootId) : undefined)) {
+          throw new PartnerNetworkStoreError("denied");
+        }
+        const text = networkText(edit.text, 65_536, !!message.attachments.length);
+        if (message.revision >= expectedRevision && message.text === text) return room;
+        if (message.revision !== expectedRevision) throw new PartnerNetworkStoreError("changed");
+        this.#editMessage(room, actor, message, text, input.operationId, edit.rerunIfActive);
+        return this.#save(room);
       }
       this.#revision(room, input.expectedRevision);
       if (["archive", "restore", "dissolve", "remove-member", "set-role", "member-invites", "member-partners", "reply-mode", "speaking-mode", "organizer"].includes(input.action)) this.#admin(actor);
@@ -886,11 +914,7 @@ export class PartnerNetworkStore {
         if ((!direct && !automatic) || input.assistantReplyInThread !== !!message.replyInThread) throw new PartnerNetworkStoreError("changed");
         // Each sender has an independent serialized task. A later sender must
         // neither cancel another Home's work nor be able to claim its lease.
-        const roundId = "assistant:" + message.id;
-        const job: NetworkExecution = { id: networkRoundJobId(roundId, 0, assistant.id), roomId: room.id, actorId: assistant.id,
-          requesterId: actor.id, sourceMessageId: message.id, accessMode: "owner", accessRevision: assistant.accessRevision,
-          status: "queued", lease: 0, leaseExpiresAt: 0, failureCode: "", roundId, ordinal: 0, kind: "reply" };
-        this.#put(room.id, "execution:" + job.id, job);
+        this.#queueAssistant(room, actor, assistant, message, "assistant:" + message.id);
       }
       // An implicit request in assistant mode never fans out to other companions.
       if (room.assistantEnabled && automatic && !input.forcePlan || assistant && !input.mentionAllPartners
@@ -905,6 +929,12 @@ export class PartnerNetworkStore {
       }
       this.#save(room); return sent;
     });
+  }
+  #queueAssistant(room: NetworkRoom, actor: NetworkActor, assistant: NetworkActor, message: NetworkMessage, roundId: string) {
+    const job: NetworkExecution = { id: networkRoundJobId(roundId, 0, assistant.id), roomId: room.id, actorId: assistant.id,
+      requesterId: actor.id, sourceMessageId: message.id, accessMode: "owner", accessRevision: assistant.accessRevision,
+      status: "queued", lease: 0, leaseExpiresAt: 0, failureCode: "", roundId, ordinal: 0, kind: "reply" };
+    this.#put(room.id, "execution:" + job.id, job);
   }
   #singleSpeakerSend(room: NetworkRoom, requester: NetworkActor, message: NetworkMessage): void {
     const eligible = this.plans.eligible(room, requester.id), explicit = message.mentions.length > 0;
@@ -1032,6 +1062,26 @@ export class PartnerNetworkStore {
     const source = this.messages(roomId).findLast(message => !message.deleted && (!message.kind || message.kind === "message") && networkReplyThread(message) === threadRootId && room.members.some(actor => actor.kind === "human" && actor.id === message.authorId));
     const root = threadRootId ? this.message(roomId, threadRootId) : undefined;
     return !!source && !root?.deleted && !root?.locked && this.rounds.canContinue(roomId, source.id);
+  }
+  #editMessage(room: NetworkRoom, actor: NetworkActor, message: NetworkMessage, text: string, operationId: string, rerun: boolean) {
+    const active = this.executions(room.id).filter(job => job.sourceMessageId === message.id && (job.status === "queued" || job.status === "running"));
+    const restart = rerun && partnerNetworkEditWork(message, active, !!this.plans.current(room.id)) === "restart";
+    const receipt = networkInputReceipt(room.id, actor.id, operationId);
+    this.rounds.stopRoom(room.id, [message.id]);
+    for (const job of active) this.#end(job, "cancelled");
+    message.text = text;
+    message.revision++;
+    message.requestReceipt = receipt;
+    this.#put(room.id, "message:" + message.id, message);
+    if (!restart) return;
+
+    const assistant = groupAssistant(room, actor.id);
+    if (assistant && active.some(job => job.actorId === assistant.id && job.accessRevision === assistant.accessRevision)) {
+      this.#queueAssistant(room, actor, assistant, message, "assistant:" + receipt);
+    }
+    const others = active.filter(job => job.actorId !== NETWORK_ASSISTANT_ID);
+    if (others.length) this.#queue(room, actor.id, message, "edited:" + receipt,
+      this.rounds.continuation(room.id, message.id) ?? others.map(job => job.actorId));
   }
   #stopSource(roomId: string, message: NetworkMessage) {
     const ids = new Set([message.id]);

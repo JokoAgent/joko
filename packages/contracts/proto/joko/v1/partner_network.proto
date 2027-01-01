@@ -124,6 +124,9 @@ message PartnerNetworkMessage {
   // Content revision and deletion authority for the requesting member.
   uint32 revision = 29;
   bool can_delete = 30;
+  bool can_edit = 31;
+  // Empty for settled messages. Active work will restart or only stop.
+  string edit_work = 32;
 }
 message PartnerNetworkThreadReceipt {
   bool created_thread = 1;
@@ -405,9 +408,14 @@ message SendPartnerNetworkRequest {
   bool share_to_main = 17;
 }
 message SendPartnerNetworkResponse { PartnerNetworkMessage message = 1; }
+message PartnerNetworkMessageEdit {
+  string text = 1;
+  bool rerun_if_active = 2;
+}
 message PartnerNetworkMessageTarget {
   string message_id = 1;
   uint32 expected_revision = 2;
+  PartnerNetworkMessageEdit edit = 3;
 }
 message PartnerNetworkRoomProfile {
   string name = 1;
@@ -434,7 +442,7 @@ message ManagePartnerNetworkRequest {
   PartnerNetworkGuestRequests guest_requests = 13;
   PartnerGroupAvatarSelection avatar_selection = 14;
   PartnerNetworkRoomProfile profile = 15;
-  // delete-message applies to one reviewed message in this room.
+  // delete-message or edit-message applies to one reviewed message in this room.
   PartnerNetworkMessageTarget message_target = 16;
 }
 message ManagePartnerNetworkResponse { PartnerNetworkRoom room = 1; }
@@ -574,7 +582,7 @@ message PartnerNetworkGuestServiceManagePartnerNetworkRequest {
   PartnerNetworkGuestRequests guest_requests = 13;
   PartnerGroupAvatarSelection avatar_selection = 14;
   PartnerNetworkRoomProfile profile = 15;
-  // delete-message applies to one reviewed message in this room.
+  // delete-message or edit-message applies to one reviewed message in this room.
   PartnerNetworkMessageTarget message_target = 16;
 }
 message PartnerNetworkGuestServiceManagePartnerNetworkResponse { PartnerNetworkRoom room = 1; }

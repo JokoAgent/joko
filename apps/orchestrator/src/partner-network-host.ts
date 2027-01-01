@@ -5,7 +5,7 @@ import { create } from "@bufbuild/protobuf";
 import { Code, ConnectError } from "@connectrpc/connect";
 import * as contract from "@joko/contracts";
 import { NETWORK_ASSISTANT_ID, PartnerNetworkStore, PartnerNetworkStoreError, networkNextMessageAt, networkReplyThread, publicGroupLinkIdentity, networkHash, networkHumanId, networkIdentity, networkText, partnerNetworkCanRequestReply,
-  partnerNetworkIdleGuestRepliesPaused, partnerNetworkCanRenameTopic, partnerNetworkCanDelete,
+  partnerNetworkIdleGuestRepliesPaused, partnerNetworkCanRenameTopic, partnerNetworkCanDelete, partnerNetworkCanEdit, partnerNetworkEditWork,
   type NetworkRoom, type NetworkActor, type NetworkMessage, type NetworkExecution, type NetworkLink, type NetworkAttachment, type NetworkTaskCard, type NetworkPlan } from "@joko/store";
 import type { ArtifactStore } from "./artifact-store.js";
 import { networkFailureReadKey, pendingNetworkFailures, readCurrentPartnerNetworkFailures } from "./partner-network-failure-reader.js";
@@ -232,6 +232,8 @@ export class PartnerNetworkHost {
   }
   #messageProjector(room: NetworkRoom, available: readonly NetworkMessage[], reader: NetworkActor) {
     const readerId = reader.id, byId = new Map(available.map(message => [message.id, message]));
+    const active = this.storage.executions(room.id).filter(job => job.status === "queued" || job.status === "running");
+    const hasPlan = !!this.storage.plans.current(room.id);
     const threads = new Map<string, { count: number; latest: NetworkMessage }>();
     for (const reply of available) {
       if (!reply.threadRootId || reply.deleted) continue;
@@ -241,7 +243,10 @@ export class PartnerNetworkHost {
     return (message: NetworkMessage) => {
       const value = networkMessage(message, readerId), thread = threads.get(message.id);
       value.canRenameTopic = partnerNetworkCanRenameTopic(room, reader, message);
-      value.canDelete = partnerNetworkCanDelete(room, reader, message, byId.get(message.threadRootId));
+      const root = byId.get(message.threadRootId);
+      value.canDelete = partnerNetworkCanDelete(room, reader, message, root);
+      value.canEdit = partnerNetworkCanEdit(room, reader, message, root);
+      if (value.canEdit) value.editWork = partnerNetworkEditWork(message, active, hasPlan);
       if (!message.threadRootId && thread) {
         const { latest, count } = thread;
         value.threadPreview = create(contract.PartnerNetworkThreadPreviewSchema, {
@@ -272,8 +277,20 @@ export class PartnerNetworkHost {
     return this.storage.readAvatar(request.roomId, actorId, request.sha256, request.actorId);
   }
   async manage(request: contract.ManagePartnerNetworkRequest, actorId: string, local: boolean, assertCurrent = () => {}): Promise<contract.PartnerNetworkRoom> {
-    if ((request.action === "delete-message") !== !!request.messageTarget || request.messageTarget && (request.partner
-      || !request.messageTarget.messageId || !request.messageTarget.expectedRevision)) throw new PartnerNetworkStoreError("invalid");
+    const target = request.messageTarget;
+    if (["delete-message", "edit-message"].includes(request.action) !== !!target || !!target?.edit !== (request.action === "edit-message")
+      || target && (request.partner || !target.messageId || !target.expectedRevision)) throw new PartnerNetworkStoreError("invalid");
+    let edit;
+    if (target?.edit) {
+      const { room, actor } = this.storage.assertJoined(request.roomId, actorId);
+      const message = this.storage.message(room.id, target.messageId);
+      if (!partnerNetworkCanEdit(room, actor, message, message.threadRootId ? this.storage.message(room.id, message.threadRootId) : undefined)) {
+        throw new PartnerNetworkStoreError("denied");
+      }
+      const text = contract.partnerNetworkEditedText(message, target.edit.text);
+      if (text === undefined) throw new PartnerNetworkStoreError("invalid");
+      edit = { text, rerunIfActive: target.edit.rerunIfActive };
+    }
     if ((request.action === "update-profile") !== !!request.profile || request.profile && request.partner) throw new PartnerNetworkStoreError("invalid");
     if (request.action === "rename-topic" && request.partner) throw new PartnerNetworkStoreError("invalid");
     if (request.guestRequests !== undefined && request.action !== "set-guest-requests") throw new PartnerNetworkStoreError("invalid");
@@ -303,7 +320,7 @@ export class PartnerNetworkHost {
     return this.#room(this.storage.manage({ operationId: request.operationId, roomId: request.roomId, actorId, expectedRevision: networkInteger(request.expectedRevision),
       action: request.action, targetId: request.actorId, value: request.value, throughSequence: networkInteger(request.throughSequence), threadRootId: request.threadRootId,
       ...(request.profile && { profile: { name: request.profile.name, topic: request.profile.topic, description: request.profile.description } }),
-      ...(request.messageTarget && { messageTarget: { messageId: request.messageTarget.messageId, expectedRevision: request.messageTarget.expectedRevision } }),
+      ...(target && { messageTarget: { messageId: target.messageId, expectedRevision: target.expectedRevision, edit } }),
       ...(request.following !== undefined ? { following: request.following } : {}), ...(partner ? { partner } : {}), ...(avatar !== undefined ? { avatar } : {}),
       ...(request.guestRequests === undefined ? {} : { guestRequests: { trustedOnly: request.guestRequests.trustedOnly,
         trustedMemberIds: request.guestRequests.trustedMemberIds, allowGuestMemory: request.guestRequests.allowGuestMemory,

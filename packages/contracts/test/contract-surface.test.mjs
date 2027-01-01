@@ -1906,6 +1906,36 @@ test("local model migration distinguishes absent, explicitly empty and localized
   assert.deepEqual(roundTrip({ values }).descriptions.values, values);
 });
 
+test("group editing preserves quotes and files and binds a retry to the reviewed guest lane", () => {
+  const room = create(contract.PartnerNetworkRoomSchema, { id: "original", joinId: "member", selfId: "owner",
+    revision: 8n, availability: "available", state: "active", members: [{ id: "owner", kind: "human", state: "joined" }] });
+  const quotes = [{ author: "Peer", text: "Only a quote" }];
+  const message = create(contract.PartnerNetworkMessageSchema, { id: "source", authorId: room.selfId, revision: 3, canEdit: true,
+    text: contract.formatGroupQuotes(quotes, "First"), editWork: "restart" });
+  assert.equal(contract.partnerNetworkEditedText(message, ""), undefined);
+  assert.equal(contract.partnerNetworkEditedText(message, "a".repeat(8001)), undefined);
+  assert.equal(contract.partnerNetworkEditedText(message, contract.formatGroupQuotes(quotes, "Added quote")), undefined);
+  assert.equal(contract.partnerNetworkEditedText(message, "a".repeat(8000)), contract.formatGroupQuotes(quotes, "a".repeat(8000)));
+  const withFile = { ...message, attachments: [{ id: "kept" }] };
+  assert.equal(contract.partnerNetworkEditedText(withFile, ""), contract.formatGroupQuotes(quotes, ""));
+  assert.equal(contract.partnerNetworkEditedText({ ...message, attachments: Array(31).fill({ id: "file" }) }, "too many"), undefined);
+  const draft = { ...contract.startPartnerNetworkTextDraft(room, message), text: " Second " };
+  const request = contract.submitPartnerNetworkTextDraft(room, message, draft, "save");
+  const remote = fromBinary(contract.PartnerNetworkGuestServiceManagePartnerNetworkRequestSchema,
+    toBinary(contract.ManagePartnerNetworkRequestSchema, create(contract.ManagePartnerNetworkRequestSchema, request)));
+  assert.equal(remote.action, "edit-message");
+  assert.equal(remote.messageTarget.expectedRevision, 3);
+  assert.equal(remote.messageTarget.edit.text, "Second");
+  assert.equal(remote.messageTarget.edit.rerunIfActive, true);
+  assert.equal(contract.submitPartnerNetworkTextDraft({ ...room, revision: 12n }, message, { ...draft, attempt: request }, "repeat"), request);
+  for (const change of [{ selfId: "other" }, { joinId: "other" }, { hostServerId: "other" }, { state: "archived" }]) {
+    assert.equal(contract.currentPartnerNetworkTextDraft(draft, { ...room, ...change }, [message]), undefined);
+  }
+  for (const change of [{ deleted: true }, { canEdit: false }, { authorId: "other" }]) {
+    assert.equal(contract.partnerNetworkEditRequest(room, { ...message, ...change }, "Change", "edit"), undefined);
+  }
+});
+
 test("group deletion preserves the exact room and message revisions on the guest wire", () => {
   const room = create(contract.PartnerNetworkRoomSchema, { id: "original", joinId: "member", selfId: "owner",
     revision: 8n, availability: "available", state: "active", members: [{ id: "owner", kind: "human", state: "joined" }] });

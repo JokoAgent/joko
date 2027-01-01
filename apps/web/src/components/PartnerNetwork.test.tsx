@@ -1015,6 +1015,47 @@ describe("Shared conversation UI receipts", () => {
   const issuedLink = (expiresAtMs = 0n) => create(wire.InvitePartnerNetworkResponseSchema, {
     invitation: "joko://conversation/join#issued", link: { id: "original", roomId: room.id, state: "active", reusable: true, expiresAtMs }
   });
+  it("edits group history with an explicit conflict decision and one stable retry on the reviewed revision", async () => {
+    const f = setup(), original = create(wire.PartnerNetworkMessageSchema, { id: "original", text: "First", sequence: 1n,
+      authorId: room.selfId, canEdit: true, revision: 1, editWork: "restart" });
+    f.rows.push(original);
+    const writes: MessageInitShape<typeof wire.ManagePartnerNetworkRequestSchema>[] = [];
+    f.api.managePartnerNetwork.mockImplementation(async request => {
+      if (request.action === "edit-message") {
+        writes.push(request);
+        if (writes.length === 1) {
+          Object.assign(original, { text: "Another device", revision: 2 });
+          throw new ConnectError("Revision changed", Code.Aborted);
+        }
+        if (writes.length === 2) throw new ConnectError("Lost", Code.Unavailable);
+        Object.assign(original, { text: request.messageTarget!.edit!.text, revision: 3 });
+      }
+      return create(wire.ManagePartnerNetworkResponseSchema, { room });
+    });
+    const view = await mount(<PartnerNetworkPage controller={f.controller} route="network:host:room" t={t} onOpenNavigation={() => {}} />);
+    const field = () => view.element.querySelector<HTMLTextAreaElement>('textarea[aria-label="Edit message"]')!;
+    const press = async (label: string) => act(async () => { button(label).click(); await settle(); });
+    await press("Edit message");
+    expect(view.element.textContent).toContain("Saving will stop the current reply and start a new one.");
+    expect(button("Save").disabled).toBe(true);
+    await fill(field(), "My draft");
+    await press("Save");
+    expect(field().value).toBe("My draft");
+    expect(view.element.textContent).toContain("Another device");
+    expect(button("Load latest text")).toBeTruthy();
+    await press("Overwrite with my edit");
+    expect(field().value).toBe("My draft");
+    await press("Overwrite with my edit");
+    expect(writes).toHaveLength(3);
+    expect(writes[0]!.messageTarget?.expectedRevision).toBe(1);
+    expect(writes[1]!.messageTarget).toMatchObject({ messageId: original.id, expectedRevision: 2, edit: { text: "My draft", rerunIfActive: true } });
+    expect(writes[1]!.operationId).not.toBe(writes[0]!.operationId);
+    expect(writes[2]).toEqual(writes[1]);
+    expect(field()).toBeNull();
+    expect(view.element.textContent).toContain("Edited");
+    expect(f.api.sendPartnerNetwork).not.toHaveBeenCalled();
+  });
+
   it("confirms deletion of the reviewed group message and opens its preserved read-only replies", async () => {
     const f = setup(), confirm = vi.spyOn(window, "confirm").mockReturnValueOnce(false).mockReturnValueOnce(true);
     const original = create(wire.PartnerNetworkMessageSchema, { id: "original", text: "Withdraw me", sequence: 1n, authorId: "human",

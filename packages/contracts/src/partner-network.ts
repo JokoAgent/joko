@@ -3,7 +3,7 @@ import { PartnerNetworkRoomSchema, type InvitePartnerNetworkRequest, type Invite
   type ManagePartnerNetworkRequest, type SendPartnerNetworkRequest, type PartnerNetworkActor, type PartnerNetworkMessage, type PartnerNetworkRoom } from "./gen/joko/v1/partner_network_pb.js";
 import type { PartnerNetworkPlan } from "./gen/joko/v1/partner_network_plan_pb.js";
 import { partnerNetworkFailureMessage } from "./partner-network-failure.js";
-import { groupMessageCopyText } from "./partner-group-quotes.js";
+import { formatGroupQuotes, groupMessageCopyText, parseGroupQuotes } from "./partner-group-quotes.js";
 
 /** Compare two projections of the same membership. Cursor updates do not change the room revision. */
 export function olderPartnerRoom(candidate: PartnerNetworkRoom, current: PartnerNetworkRoom): boolean {
@@ -115,6 +115,58 @@ export function partnerNetworkDeletion(room: PartnerNetworkRoom, message: Partne
     messageTarget: { messageId: message.id, expectedRevision: message.revision } };
 }
 export type PartnerNetworkDeletion = NonNullable<ReturnType<typeof partnerNetworkDeletion>>;
+
+/** Edits replace only the author's words. Quotes and files come from the stored message. */
+export function partnerNetworkEditedText(message: Pick<PartnerNetworkMessage, "text"> & { attachments: readonly { id: string }[] }, next: string) {
+  const { quotes } = parseGroupQuotes(message.text), body = next.trim();
+  if (next.length > 8_000 || !body && !message.attachments.length || parseGroupQuotes(body).quotes.length
+    || quotes.length + message.attachments.length + Number(!!body) > 32) return;
+  const text = formatGroupQuotes(quotes, body);
+  if (new TextEncoder().encode(JSON.stringify([text, message.attachments.map(item => item.id)])).length > 64 * 1024) return;
+  return text;
+}
+
+export function partnerNetworkEditRequest(room: PartnerNetworkRoom, message: PartnerNetworkMessage, text: string, operationId: string) {
+  if (!message.canEdit || message.deleted || !message.revision || room.availability !== "available" || room.state !== "active"
+    || message.authorId !== room.selfId || !room.members.some(actor => actor.id === room.selfId && actor.kind === "human" && actor.state === "joined")
+    || partnerNetworkEditedText(message, text) === undefined) return;
+  return { action: "edit-message" as const, roomId: room.id, joinId: room.joinId, expectedRevision: room.revision, operationId,
+    messageTarget: { messageId: message.id, expectedRevision: message.revision, edit: { text: text.trim(), rerunIfActive: message.editWork !== "stop" } } };
+}
+export type PartnerNetworkEditRequest = NonNullable<ReturnType<typeof partnerNetworkEditRequest>>;
+
+export interface PartnerNetworkTextDraft {
+  readonly roomId: string; readonly hostServerId: string; readonly selfId: string; readonly joinId: string;
+  readonly id: string; readonly revision: number; readonly text: string;
+  readonly attempt?: PartnerNetworkEditRequest;
+}
+
+export function startPartnerNetworkTextDraft(room: PartnerNetworkRoom, message: PartnerNetworkMessage): PartnerNetworkTextDraft {
+  return { roomId: room.id, hostServerId: room.hostServerId, selfId: room.selfId, joinId: room.joinId,
+    id: message.id, revision: message.revision, text: parseGroupQuotes(message.text).body };
+}
+
+export function currentPartnerNetworkTextDraft(draft: PartnerNetworkTextDraft | undefined, room: PartnerNetworkRoom | undefined,
+  messages: readonly PartnerNetworkMessage[]) {
+  if (!draft || !room || draft.roomId !== room.id || draft.hostServerId !== room.hostServerId || draft.joinId !== room.joinId
+    || draft.selfId !== room.selfId || room.state !== "active" || room.availability !== "available") return;
+  const message = messages.find(row => row.id === draft.id);
+  if (!message?.canEdit || message.deleted || message.authorId !== room.selfId || message.revision < draft.revision) return;
+  const latest = parseGroupQuotes(message.text).body;
+  const conflict = message.revision > draft.revision;
+  if (conflict && draft.attempt && message.revision > draft.attempt.messageTarget.expectedRevision && latest === draft.attempt.messageTarget.edit.text) return;
+  const canSave = draft.text.trim() !== latest.trim() && partnerNetworkEditedText(message, draft.text) !== undefined;
+  return { draft, latest, conflict, canSave };
+}
+
+export function submitPartnerNetworkTextDraft(room: PartnerNetworkRoom, message: PartnerNetworkMessage, draft: PartnerNetworkTextDraft,
+  operationId: string) {
+  if (!currentPartnerNetworkTextDraft(draft, room, [message])?.canSave) return;
+  if (draft.attempt?.messageTarget.expectedRevision === message.revision && draft.attempt.messageTarget.edit.text === draft.text.trim()) {
+    return draft.attempt;
+  }
+  return partnerNetworkEditRequest(room, message, draft.text, operationId);
+}
 
 export type PartnerNetworkProfileFields = Pick<PartnerNetworkRoom, "name" | "topic" | "description">;
 export interface PartnerNetworkProfileEdit {
@@ -351,6 +403,8 @@ export function partnerNetworkMessages(locale: string) {
     reviewHomeAccess: "确认本机授权", reviewHomeNotice: "本机尚未确认该伙伴的群授权。请核对访客权限、信任成员和记忆设置，确认后伙伴才能在这里执行。", reviewHomePrompt: "允许伙伴按当前显示的权限和记忆设置在此群执行？",
     allPartners: "所有伙伴", allowMentionAllPartners: "允许点名所有伙伴", partnerBroadcastDisabled: "群主尚未允许点名所有伙伴。",
     queue: "发言队列", talkTurn: "说说看法", speaking: "正在说", spoken: "说完了", queueCount: "共 {count} 位", collapse: "收起", nextSpeaker: "继续", endQueue: "结束", stopAll: "全部停止", notesForSpeaker: "补充会交给正在发言的伙伴", follow: "关注", following: "已关注", newReplies: "{count} 条新回复", mentionedYou: "@你", threadUpdates: "话题有新回复", threadList: "本群话题", otherThreads: "其他话题", newRepliesDivider: "新回复", resizeThread: "调整话题面板宽度",
+    editMessage: "编辑消息", edited: "已编辑", reloadMessage: "载入最新内容", overwriteMessage: "用我的修改覆盖",
+    editConflict: "消息已在别处修改。最新内容如下", editRestart: "保存后会停止当前回复，按新内容重新回复。", editStop: "保存后会停止当前回复。",
     deleteMessage: "删除消息", deleteQuestion: "删除这条消息后，群内所有人都将无法再查看其内容。",
     deleteTopicQuestion: "删除原消息后，已有回复将保留为只读记录。此操作无法撤销。",
     messageDeleted: "消息已删除", deletedThread: "原消息已删除，已有回复仅供查看。",
@@ -396,6 +450,8 @@ export function partnerNetworkMessages(locale: string) {
     reviewHomeAccess: "Confirm access on Home", reviewHomeNotice: "Home needs confirmation before this companion can run here. Review guest access, trusted members and memory sharing.", reviewHomePrompt: "Let the companion run here with the displayed guest access and memory settings?",
     allPartners: "All companions", allowMentionAllPartners: "Allow mentioning all companions", partnerBroadcastDisabled: "The group owner has not enabled mentions for all companions.",
     queue: "Speaking queue", talkTurn: "Share your view", speaking: "Speaking", spoken: "Finished", queueCount: "{count} speakers", collapse: "Collapse", nextSpeaker: "Continue", endQueue: "End", stopAll: "Stop all", notesForSpeaker: "Notes go to the companion who is speaking", follow: "Follow", following: "Following", newReplies: "{count} new replies", mentionedYou: "@you", threadUpdates: "New thread replies", threadList: "Threads in this group", otherThreads: "Other threads", newRepliesDivider: "New replies", resizeThread: "Resize thread panel",
+    editMessage: "Edit message", edited: "Edited", reloadMessage: "Load latest text", overwriteMessage: "Overwrite with my edit",
+    editConflict: "This message changed elsewhere. Latest text", editRestart: "Saving will stop the current reply and start a new one.", editStop: "Saving will stop the current reply.",
     deleteMessage: "Delete message", deleteQuestion: "Delete this message for everyone in the group?",
     deleteTopicQuestion: "Delete the original message? Existing replies will remain read-only. This cannot be undone.",
     messageDeleted: "Message deleted", deletedThread: "The original message was deleted. Existing replies are read-only.",

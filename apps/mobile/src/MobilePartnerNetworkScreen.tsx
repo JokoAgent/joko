@@ -230,6 +230,9 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
   const deletedThread = !!thread && messages.some(row => row.id === thread && row.deleted);
   const room = denied ? undefined : snapshot?.room ?? selected, self = room?.members.find(actor => actor.id === room.selfId), admin = self?.state === "joined" && ["owner", "admin"].includes(self.role), canSend = self?.state === "joined" && room?.state === "active" && !!snapshot && !deletedThread;
   const target = room ? { roomId: room.id, joinId: room.joinId } : undefined;
+  const [textDraft, setTextDraft] = useState<contract.PartnerNetworkTextDraft>();
+  const textEdit = !roomSignal.aborted ? contract.currentPartnerNetworkTextDraft(textDraft, room, messages) : undefined;
+  useEffect(() => { if (textDraft && !textEdit) setTextDraft(undefined); }, [textDraft, textEdit]);
   const [topicEdit, setTopicEdit] = useState<contract.PartnerNetworkTopicRename>();
   const [profileDraft, setProfileDraft] = useState<contract.PartnerNetworkProfileEdit>();
   const profileEdit = members ? contract.currentPartnerNetworkProfileEdit(profileDraft, room) : undefined;
@@ -243,7 +246,7 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
   const rename = foreground && !roomSignal.aborted ? contract.currentPartnerNetworkTopicRename(topicEdit, room, messages) : undefined;
   const renamedTitle = contract.partnerNetworkTopicTitle(rename?.draft ?? "");
   useEffect(() => { if (topicEdit && !rename) setTopicEdit(undefined); }, [topicEdit, rename]);
-  useEffect(() => { setTopicEdit(undefined); }, [roomSignal]);
+  useEffect(() => { setTopicEdit(undefined); setTextDraft(undefined); }, [roomSignal]);
   const [, refreshReactions] = useState(0), [reactionPicker, setReactionPicker] = useState("");
   const recentScope = api?.ownerKey.replace(/:\d+$/u, "");
   const pins = useMobileGroupPins(storage, recentScope);
@@ -482,7 +485,7 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
     if (!snapshot && !denied) refresh();
     return () => scope.abort();
   }, [api?.ownerKey, roomSignal, foreground, Boolean(selected), selectedPollingStopped]);
-  const action = async (command: string | contract.PartnerNetworkDeletion, actorId = "", value = "", guestRequests?: Omit<contract.PartnerNetworkGuestRequests, "$typeName">,
+  const action = async (command: string | contract.PartnerNetworkDeletion | contract.PartnerNetworkEditRequest, actorId = "", value = "", guestRequests?: Omit<contract.PartnerNetworkGuestRequests, "$typeName">,
     avatar?: { value: contract.PartnerGroupAvatarSelection["value"]; signal: AbortSignal }) => {
     if (!api || !target || !room || busy || roomSignal.aborted) return;
     const type = typeof command === "string" ? command : command.action;
@@ -498,6 +501,7 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
       avatarSelection: avatar ? { value: avatar.value } : undefined, ...(["continue", "stop"].includes(type) ? { threadRootId: thread } : {}),
       ...(edit ? { threadRootId: edit.threadRootId, operationId: edit.operationId, expectedRevision: edit.expectedRevision, value: renamedTitle } : {}) }, { signal });
       if (!roomSignal.aborted && response.room) {
+        if (type === "edit-message") setTextDraft(current => current?.attempt === command ? undefined : current);
         if (profileChange) setProfileDraft(current => current === profileChange ? undefined : current);
         if (edit) setTopicEdit(undefined);
         if (["leave", "remove-list", "archive", "dissolve"].includes(type)) {
@@ -515,6 +519,7 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
       if (avatar) throw reason;
       if (!signal.aborted) {
         if (edit && contract.partnerMutationWasRejected(reason)) setTopicEdit(undefined);
+        if (type === "edit-message" && contract.partnerMutationWasRejected(reason)) await load();
         setError(failure(reason));
       }
     } finally { if (!roomSignal.aborted) setBusy(false); }
@@ -1064,6 +1069,22 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
           ? <Pressable accessibilityRole="button" accessibilityLabel={`@${item.authorName}`} style={styles.touchTarget} onLongPress={() => pickMention(item.authorId, m.everyone, true)}
               accessibilityActions={[{ name: "activate", label: `@${item.authorName}` }]} onAccessibilityAction={event => { if (event.nativeEvent.actionName === "activate") pickMention(item.authorId, m.everyone, true); }}>
               <Text style={[styles.author, { color: colors.muted }]}>{item.authorName}</Text></Pressable> : <Text style={[styles.author, { color: colors.muted }]}>{item.authorName}</Text>)}
+          {(item.revision > 1 || (item.sharedReply?.revision ?? 0) > 1) && <Text style={{ color: colors.muted }}>{m.edited}</Text>}
+          {room && foreground && canSend && textEdit?.draft.id === item.id && <>
+            <TextInput autoFocus multiline accessibilityLabel={m.editMessage} value={textEdit.draft.text} editable={!busy} maxLength={8000}
+              onChangeText={text => setTextDraft({ ...textEdit.draft, text, attempt: undefined })}
+              style={[styles.input, { color: colors.ink, borderColor: colors.border }]} />
+            {textEdit.conflict && <Text accessibilityRole="alert" style={{ color: colors.ink }}>{m.editConflict}{"\n"}{textEdit.latest}</Text>}
+            {!!item.editWork && <Text style={{ color: colors.muted }}>{item.editWork === "restart" ? m.editRestart : m.editStop}</Text>}
+            <View style={styles.actions}>
+              {textEdit.conflict && button(m.reloadMessage, () => setTextDraft(contract.startPartnerNetworkTextDraft(room, item)), busy)}
+              {button(textEdit.conflict ? m.overwriteMessage : m.save, () => {
+                const attempt = contract.submitPartnerNetworkTextDraft(room, item, textEdit.draft, randomUUID());
+                if (attempt) { setTextDraft({ ...textEdit.draft, attempt }); void action(attempt); }
+              }, busy || !textEdit.canSave)}
+              {button(m.cancel, () => setTextDraft(undefined), busy)}
+            </View>
+          </>}
           {!!item.topicTitle && <Text style={{ color: colors.ink, fontWeight: "600" }}>{item.topicTitle}</Text>}
           {item.locked && <Text style={{ color: colors.muted }}>{m.topicLocked}</Text>}
           {room && contract.canLockPartnerNetworkTopic(room, item) && button(item.locked ? m.unlockTopic : m.lockTopic,
@@ -1111,6 +1132,8 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
               accessibilityLabel={row.emoji + " " + row.actorIds.length} accessibilityState={{ selected: row.actorIds.includes(room!.selfId), disabled: !canSend }}
               disabled={!canSend} onPress={() => { void react(item, row.emoji); }} style={[styles.button, { borderColor: colors.border }]}>
               <Text style={{ color: colors.ink }}>{row.emoji} {row.actorIds.length}</Text></Pressable>)}
+              {room && foreground && canSend && item.canEdit && !textEdit && button(m.editMessage,
+                () => setTextDraft(contract.startPartnerNetworkTextDraft(room, item)), busy)}
               {room && foreground && canSend && item.canDelete && button(m.deleteMessage, () => {
                 const request = contract.partnerNetworkDeletion(room, item);
                 if (request) Alert.alert(m.deleteMessage, item.threadPreview || item.topicRoot ? m.deleteTopicQuestion : m.deleteQuestion,

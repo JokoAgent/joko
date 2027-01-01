@@ -706,6 +706,67 @@ describe("mounted Partner collaboration product chain", () => {
     ]);
   });
 
+  mountedIt("edits group history across devices and reopens the original deleted discussion as read-only", { timeout: 90_000 }, async () => {
+    fixture = await RealPiSystemFixture.start({ webDirectory: requiredEnvironment("JOKO_MOUNTED_WEB_DIR"), enableInternalServer: true });
+    const owner = (await fixture.pair("Message owner")).clients.partnerNetwork;
+    const room = required((await owner.createPartnerNetwork({ operationId: crypto.randomUUID(),
+      name: "Discussion review", displayName: "Owner" })).room, "group");
+    const roomId = room.id;
+    const source = required((await owner.sendPartnerNetwork({ operationId: crypto.randomUUID(), roomId, text: "First proposal" })).message, "source");
+    const answer = required((await owner.sendPartnerNetwork({ operationId: crypto.randomUUID(), roomId,
+      threadRootId: source.id, text: "Keep these notes" })).message, "reply");
+    browser = await chromium.launch({ executablePath: requiredEnvironment("JOKO_BROWSER_EXECUTABLE"), headless: true });
+    const page = await browser.newPage({ locale: "en-US" });
+    const writes: { action: string; roomId: string; operationId: string }[] = [];
+    page.on("request", request => {
+      if (request.method() !== "POST" || !request.url().endsWith("/ManagePartnerNetwork")) return;
+      const row = fromBinary(ManagePartnerNetworkRequestSchema, request.postDataBuffer()!);
+      if (row.action === "edit-message" || row.action === "delete-message") writes.push(row);
+    });
+    await pairPartnerBrowser(page, fixture, "Editing a proposal");
+    await page.locator(".partner-network-section .partner-group-directory-row").filter({ hasText: room.name }).click();
+    const card = page.locator("article.partner-group-message").filter({ hasText: "First proposal" });
+    await card.getByRole("button", { name: "Edit message", exact: true }).click();
+    const editor = page.getByRole("textbox", { name: "Edit message", exact: true });
+    await editor.fill("Unsaved proposal");
+    const live = required((await owner.getPartnerNetwork({ roomId })).snapshot?.room, "current room");
+    await owner.managePartnerNetwork({ roomId, action: "edit-message", operationId: crypto.randomUUID(), expectedRevision: live.revision,
+      messageTarget: { messageId: source.id, expectedRevision: 1, edit: { text: "Reviewed on another device" } } });
+    const reload = page.getByRole("button", { name: "Load latest text", exact: true });
+    await reload.waitFor();
+    expect(await editor.inputValue()).toBe("Unsaved proposal");
+    expect(writes).toEqual([]);
+    await reload.click();
+    expect(await editor.inputValue()).toBe("Reviewed on another device");
+    await editor.fill("Agreed proposal");
+    await page.getByRole("button", { name: "Save", exact: true }).click();
+    const adjusted = page.locator("article.partner-group-message").filter({ hasText: "Agreed proposal" });
+    await adjusted.getByText("Edited", { exact: true }).waitFor();
+    const prompt = page.waitForEvent("dialog");
+    const clicked = adjusted.getByRole("button", { name: "Delete message", exact: true }).click();
+    const dialog = await prompt;
+    const warning = dialog.message();
+    await dialog.accept(); await clicked;
+    expect(warning).toContain("read-only");
+    const deleted = page.locator(".partner-group-divider").filter({ hasText: /^Message deleted\s*1 Thread$/u });
+    await deleted.waitFor();
+    await deleted.getByRole("button", { name: "1 Thread", exact: true }).click();
+    const pane = page.locator(".partner-network-thread");
+    await pane.getByText("Keep these notes", { exact: true }).waitFor();
+    expect(await pane.getByRole("button", { name: "Send", exact: true }).isDisabled()).toBe(true);
+    expect(await pane.getByRole("button", { name: "Edit message", exact: true }).count()).toBe(0);
+    expect(writes).toMatchObject([
+      { action: "edit-message", roomId, messageTarget: { messageId: source.id, expectedRevision: 2, edit: { text: "Agreed proposal" } } },
+      { action: "delete-message", roomId, messageTarget: { messageId: source.id, expectedRevision: 3 } }
+    ]);
+    const result = required((await owner.getPartnerNetwork({ roomId, threadRootId: source.id })).snapshot, "read-only thread");
+    expect(result.messages).toMatchObject([
+      { id: source.id, sequence: source.sequence, deleted: true, revision: 4, text: "" },
+      { id: answer.id, text: "Keep these notes", canEdit: false, canDelete: false }
+    ]);
+    expect(result.canContinue).toBe(false);
+  });
+
   mountedIt("keeps the original group profile revision until the owner reviews concurrent changes and saves once", { timeout: 90_000 }, async () => {
     fixture = await RealPiSystemFixture.start({ webDirectory: requiredEnvironment("JOKO_MOUNTED_WEB_DIR"), enableInternalServer: true });
     const owner = (await fixture.pair("Profile owner")).clients.partnerNetwork;

@@ -1159,6 +1159,25 @@ it("keeps the room author's long-press mention reachable with a 44-point target"
   await click("Send");
   expect(f.send.mock.calls[0]?.[0].mentions).toEqual(["partner"]);
 });
+it("edits group history without replacing quotes or sending another message", async () => {
+  const f = fixture();
+  f.room.availability = "available";
+  f.rows.push(create(contract.PartnerNetworkMessageSchema, { id: "source", authorId: f.room.selfId, revision: 2,
+    text: contract.formatGroupQuotes([{ author: "Guest", text: "Keep it" }], "Caption"), sequence: 1n, canEdit: true, editWork: "stop" }));
+  await mount(f); await click("Shared room"); await click("Edit message");
+  const field = () => document.querySelector<HTMLInputElement>('input[aria-label="Edit message"]');
+  expect(field()?.value).toBe("Caption");
+  expect(document.body.textContent).toContain("Saving will stop the current reply.");
+  await fill("Skipped", "Edit message"); await click("Cancel");
+  await click("Edit message");
+  expect(field()?.value).toBe("Caption");
+  await fill("Updated", "Edit message"); await click("Save");
+  expect(f.manage).toHaveBeenCalledWith(expect.objectContaining({ action: "edit-message", roomId: "room",
+    messageTarget: { messageId: "source", expectedRevision: 2, edit: { text: "Updated", rerunIfActive: false } } }), expect.anything());
+  expect(field()).toBeNull();
+  expect(f.send).not.toHaveBeenCalled();
+});
+
 it("deletes only the reviewed group message after explicit native confirmation", async () => {
   const f = fixture();
   f.room.availability = "available";
