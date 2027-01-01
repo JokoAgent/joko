@@ -784,11 +784,16 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
       ?? api.managePartnerNetwork({ ...target, operationId, action: "mark-read", threadRootId: thread, throughSequence: through }, { signal: roomSignal });
     void saved.catch(() => { if (!roomSignal.aborted && lastRead.current.get(thread) === through) lastRead.current.delete(thread); });
   };
+  const [, updateReaders] = useState(0);
+  const readers = useMemo(() => api && new contract.PartnerMessageReaders(api, roomSignal, () => updateReaders(n => n + 1)),
+    [api?.ownerKey, roomSignal]);
+  const receiptMessage = foreground ? readers?.current(room, messages) : undefined;
+  useEffect(() => readers?.sync(room, receiptMessage), [readers, room, receiptMessage]);
   const [, updateMentions] = useState(0);
   const refreshMentions = useRef(load); refreshMentions.current = load;
   const inbox = useMemo(() => api && new contract.PartnerMentionInbox(api, roomSignal, randomUUID, () => updateMentions(n => n + 1),
     () => { void refreshMentions.current(); }), [api?.ownerKey, roomSignal]);
-  const timelineAvailable = foreground && !selectedPollingStopped && !members && !image && !threadList && !inbox?.open;
+  const timelineAvailable = foreground && !selectedPollingStopped && !members && !image && !threadList && !inbox?.open && !receiptMessage;
   const alerts = timelineAvailable
     ? (snapshot?.room?.pendingFailures ?? []).filter(row => !thread || row.threadRootId === thread) : [];
   const failureListVisible = failureList && alerts.length > 0;
@@ -980,6 +985,25 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
     {error || !api ? <Text accessibilityRole="alert" style={[styles.notice, readingSurface, { color: colors.negative }]}>{error ?? m.unavailable}</Text>
       : <ActivityIndicator color={colors.accent} />}
   </View>;
+  const readersView = room && readers && receiptMessage ?
+      <SafeAreaView style={[styles.screen, { backgroundColor: colors.background }]}>
+        <View style={styles.header}>
+          {button(m.close, () => readers.close())}
+          <Text accessibilityRole="header" style={[styles.title, { color: colors.ink }]}>{m.messageReaders}</Text>
+          {(readers.failed || readers.result) && button(readers.failed ? m.retry : m.refresh, () => void readers.show(room, receiptMessage))}
+        </View>
+        <ScrollView contentContainerStyle={styles.timeline}>
+          {readers.failed ? <Text accessibilityRole="alert" style={{ color: colors.negative }}>{m.unavailable}</Text>
+            : !readers.result ? <ActivityIndicator accessibilityLabel={m.loading} />
+            : !readers.result.listed ? <Text style={{ color: colors.muted }}>
+              {m.readersTotal.replace("{read}", String(readers.result.readCount)).replace("{total}", String(readers.result.eligibleCount))}</Text>
+            : !readers.result.readCount ? <Text style={{ color: colors.muted }}>{m.noReaders}</Text>
+            : readers.result.readers.map(row => <View key={row.actorId} style={[styles.row, { borderColor: colors.border }]}>
+              <Text style={{ color: colors.ink }}>{row.name}{row.formerMember && ` · ${m.formerReader}`}</Text>
+              <Text style={{ color: colors.muted }}>{new Date(Number(row.readAtMs)).toLocaleString(locale)}</Text>
+            </View>)}
+        </ScrollView>
+      </SafeAreaView> : undefined;
   const originalMention = typeof inbox?.original === "object" ? inbox.original : undefined;
   const mentionView = room && inbox?.open && foreground ?
       <SafeAreaView style={[styles.screen, { backgroundColor: colors.background }]}>
@@ -1217,6 +1241,8 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
               accessibilityLabel={row.emoji + " " + row.actorIds.length} accessibilityState={{ selected: row.actorIds.includes(room!.selfId), disabled: !canSend }}
               disabled={!canSend} onPress={() => { void react(item, row.emoji); }} style={[styles.button, { borderColor: colors.border }]}>
               <Text style={{ color: colors.ink }}>{row.emoji} {row.actorIds.length}</Text></Pressable>)}
+              {room && foreground && readers && contract.canViewPartnerReaders(room, item)
+                && button(item.readByOthers ? m.readReceipt : m.sentReceipt, () => void readers.show(room, item))}
               {room && foreground && canSend && item.canEdit && !textEdit && button(m.editMessage,
                 () => setTextDraft(contract.startPartnerNetworkTextDraft(room, item)), busy)}
               {room && foreground && canSend && item.canDelete && button(m.deleteMessage, () => {
@@ -1343,11 +1369,12 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
         </ScrollView>
       </SafeAreaView>
     </Modal>
-    <Modal visible={members && !!room || !!mentionView} animationType="slide" onRequestClose={() => {
-      if (inbox?.original) inbox.backToList();
+    <Modal visible={members && !!room || !!mentionView || !!readersView} animationType="slide" onRequestClose={() => {
+      if (readers?.open) readers.close();
+      else if (inbox?.original) inbox.backToList();
       else if (inbox?.open) inbox.close();
       else setMembers(false);
-    }}>{mentionView ?? <SafeAreaView style={[styles.screen, { backgroundColor: colors.background }]}><MobileKeyboardAvoidingView style={styles.screen} keyboard={keyboard} consumedBottomInset={bottom} behavior="padding"><View style={styles.header}>{button(m.back, () => setMembers(false))}<Text style={[styles.title, { color: colors.ink }]}>{m.settings}</Text></View><ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.timeline}>
+    }}>{readersView ?? mentionView ?? <SafeAreaView style={[styles.screen, { backgroundColor: colors.background }]}><MobileKeyboardAvoidingView style={styles.screen} keyboard={keyboard} consumedBottomInset={bottom} behavior="padding"><View style={styles.header}>{button(m.back, () => setMembers(false))}<Text style={[styles.title, { color: colors.ink }]}>{m.settings}</Text></View><ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={styles.timeline}>
       {members && room && inbox && snapshot?.personalMentions && button(m.mentionHistory, () => { setMembers(false); void inbox.show(room, true); })}
       {members && admin && !denied && room?.state === "active" && room.supportsGroupAvatar && <MobilePartnerGroupAvatarSettings key={JSON.stringify([federatedPartnerNetworkPinId(room), room.selfId])}
         m={contract.partnerGroupMessages(locale)} colors={colors} busy={busy || !foreground || !api} revision={room.revision} avatar={room.avatarSha256} picture={picture(room)}

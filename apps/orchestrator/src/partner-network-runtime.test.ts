@@ -2197,6 +2197,65 @@ describe("Built-in conversation authority and execution", () => {
     expect(reader()).toEqual(before);
   });
 
+  it("limits group history message readers to the current author and the exact main or thread receipt", async () => {
+    const f = await fixture(), { owner, host, foreign, joined, room } = f;
+    await f.network.tick(); await finished(f);
+    const roomId = room.id, target = { roomId, joinId: joined.joinId };
+    const send = (text: string, threadRootId = "") => host.send(create(contract.SendPartnerNetworkRequestSchema,
+      { roomId, operationId: crypto.randomUUID(), text, threadRootId, mentions: [joined.selfId] }), host.selfId);
+    const root = send("Main"), reply = send("Reply", root.id), last = send("Later");
+    const readers = async (readersMessageId: string) => (await owner.getPartnerNetwork({ roomId, readersMessageId })).snapshot!;
+    const read = async (threadRootId = "") => (await owner.getPartnerNetwork({ roomId, threadRootId })).snapshot!;
+    const mark = (throughSequence: bigint, threadRootId = "", following?: boolean) =>
+      foreign.manage(create(contract.ManagePartnerNetworkRequestSchema, { ...target, operationId: crypto.randomUUID(),
+        action: following === undefined ? "mark-read" : "follow-thread", threadRootId, throughSequence, following }), authority());
+    expect((await read()).messages.find(m => m.id === root.id)?.readByOthers).toBe(false);
+    const guest = await foreign.snapshot(create(contract.GetPartnerNetworkRequestSchema, target), authority());
+    expect(guest.messages.find(m => m.id === root.id)?.readByOthers).toBeUndefined();
+    await expect(foreign.snapshot(create(contract.GetPartnerNetworkRequestSchema, { ...target, readersMessageId: root.id }), authority()))
+      .rejects.toMatchObject({ code: Code.PermissionDenied });
+    await expect(owner.getPartnerNetwork({ roomId, readersMessageId: root.id, mentionQuery: {} })).rejects.toMatchObject({ code: Code.InvalidArgument });
+    await mark(reply.sequence, root.id, true);
+    await foreign.manage(create(contract.ManagePartnerNetworkRequestSchema, { ...target, operationId: "only-mention",
+      action: "mark-mentions-read", seenMentions: [{ messageId: reply.id, revision: 1 }] }), authority());
+    expect((await readers(reply.id)).messageReaders?.readCount).toBe(0);
+    const original = host.storage.get(roomId).revision;
+    await mark(root.sequence);
+    const first = await readers(root.id);
+    expect(first).toMatchObject({ messages: [], messageReaders: { messageId: root.id, eligibleCount: 2, readCount: 1, listed: true,
+      readers: [{ actorId: joined.selfId, name: "Guest", formerMember: false }] } });
+    expect(first.messageReaders!.readers[0]!.readAtMs).toBeGreaterThan(0n);
+    expect((await read()).messages.filter(m => [root.id, last.id].includes(m.id)).map(m => m.readByOthers)).toEqual([true, false]);
+    await mark(last.sequence);
+    expect((await readers(root.id)).messageReaders).toEqual(first.messageReaders);
+    expect((await readers(reply.id)).messageReaders?.readCount).toBe(0);
+    await mark(reply.sequence, root.id);
+    expect((await read(root.id)).messages.find(m => m.id === reply.id)?.readByOthers).toBe(true);
+    expect(host.storage.get(roomId).revision).toBe(original);
+    await f.manage("remove-member", joined.selfId);
+    expect((await readers(reply.id)).messageReaders?.readers).toMatchObject([{ actorId: joined.selfId, name: "Guest", formerMember: true }]);
+    await owner.managePartnerNetwork({ action: "delete-message", roomId, operationId: "delete-read",
+      expectedRevision: BigInt(host.storage.get(roomId).revision), messageTarget: { messageId: reply.id, expectedRevision: 1 } });
+    await expect(readers(reply.id)).rejects.toMatchObject({ code: Code.PermissionDenied });
+    expect((await read(root.id)).messages.find(m => m.id === reply.id)?.readByOthers).toBeUndefined();
+  }, 30_000);
+
+  it("returns group history message readers to the joined Home after an actual partner turn, never for a queue entry", async () => {
+    const f = await fixture(), { foreign, joined, room } = f;
+    await f.network.tick(); await finished(f);
+    const message = await f.foreignSend("Read this source");
+    const query = () => foreign.snapshot(create(contract.GetPartnerNetworkRequestSchema,
+      { roomId: room.id, joinId: joined.joinId, readersMessageId: message.id }), authority());
+    expect((await query()).messageReaders?.readCount).toBe(0);
+    await f.network.tick(); await finished(f);
+    expect((await query()).messageReaders).toMatchObject({ readCount: 1, readers: [
+      { actorId: room.members.find(member => member.kind === "partner")!.id, formerMember: false }
+    ] });
+    await expect(f.owner.getPartnerNetwork({ roomId: room.id, readersMessageId: message.id })).rejects.toMatchObject({ code: Code.PermissionDenied });
+    await f.manage("remove-member", joined.selfId);
+    await expect(query()).rejects.toBeDefined();
+  }, 30_000);
+
   it("keeps personal group history mentions separate across readers, threads, broadcasts and pending revisions", async () => {
     const f = await fixture(), { host, foreign, joined, room } = f;
     await f.network.tick(); await finished(f);

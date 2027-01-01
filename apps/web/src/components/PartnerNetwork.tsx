@@ -882,13 +882,18 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
   const failureLabel = wire.partnerFailureLabel(alerts.length, locale, singleEntry && {
     actor: singleEntry.actor, scope: singleFailure?.threadRootId ? singleEntry.scope : undefined
   });
+  const [, updateReaders] = useState(0);
+  const readers = useMemo(() => new wire.PartnerMessageReaders(api, lifetime.current.signal, () => updateReaders(n => n + 1)),
+    [api, draftScope, thread]);
+  const receiptMessage = readers.current(room, messages);
+  useEffect(() => readers.sync(room, receiptMessage), [readers, room, receiptMessage]);
   const [, updateMentions] = useState(0);
   const refreshMentions = useRef(read); refreshMentions.current = read;
   const inbox = useMemo(() => new wire.PartnerMentionInbox(api, lifetime.current.signal, randomUuid, () => updateMentions(n => n + 1),
     () => { void refreshMentions.current(); }), [api, draftScope, thread]);
   useEffect(() => {
     const timeline = list.current;
-    if (!room || !hasTimelineViewport(timeline) || settings || threadList || failureListVisible || inbox.open || shareMode
+    if (!room || !hasTimelineViewport(timeline) || settings || threadList || failureListVisible || inbox.open || receiptMessage || shareMode
       || !messages.some(row => row.unreadMention && row.threadRootId === thread)) return;
     const exposure = new wire.PartnerMentionExposure();
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -915,7 +920,7 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
     timeline.addEventListener("scroll", sample);
     const stop = observePartnerTimelineExposure(timeline, sample);
     return () => { clearTimeout(timer); sizes?.disconnect(); stop(); timeline.removeEventListener("scroll", sample); };
-  }, [inbox, inbox.open, room, messages, thread, settings, threadList, failureListVisible, shareMode]);
+  }, [inbox, inbox.open, receiptMessage, room, messages, thread, settings, threadList, failureListVisible, shareMode]);
   const markFailures = async (rows: wire.PartnerNetworkFailurePointer[]) => {
     const signal = lifetime.current.signal;
     if (!room || signal.aborted) return;
@@ -969,6 +974,22 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
   </header>
     {error && <p className="partner-group-error" role="alert">{error}<Button onClick={() => { void read(); }}>{m.refresh}</Button></p>}
     {room && inbox.readFailed && !inbox.open && <p role="alert">{m.mentionReadFailed}<Button onClick={() => void inbox.retry(room)}>{m.retry}</Button></p>}
+    {room && receiptMessage && <Modal open showClose closeLabel={m.close} title={m.messageReaders} onClose={() => readers.close()}>
+      <div className="partner-group-form" data-rendered-share-exclude="">
+        {readers.failed ? <p role="alert">{m.unavailable}</p>
+          : !readers.result ? <p role="status">{m.loading}</p>
+          : !readers.result.listed ? <p>{m.readersTotal.replace("{read}", String(readers.result.readCount)).replace("{total}", String(readers.result.eligibleCount))}</p>
+          : !readers.result.readCount ? <p>{m.noReaders}</p>
+          : readers.result.readers.map(row => <div key={row.actorId} className="partner-network-reader">
+            {!row.formerMember && <MemberPhoto api={api} room={room} id={row.actorId} />}
+            <span>{row.name}{row.formerMember && ` · ${m.formerReader}`}</span>
+            <time>{new Date(Number(row.readAtMs)).toLocaleString(controller.state.effectiveLocale)}</time>
+          </div>)}
+        {(readers.failed || readers.result) && <Button tone="ghost" onClick={() => void readers.show(room, receiptMessage)}>
+          {readers.failed ? m.retry : m.refresh}
+        </Button>}
+      </div>
+    </Modal>}
     {room && inbox.open && <Modal open showClose closeLabel={m.close} title={m.personalMentions} onClose={() => inbox.close()}>
       <div className="partner-group-form">
         <Button tone="ghost" disabled={inbox.loading} onClick={() => void inbox.show(room, !inbox.history)}>
@@ -1063,6 +1084,8 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
         <div className="partner-network-message-actions" data-rendered-share-exclude="">
           {room && <CopyGroupMessage text={wire.partnerNetworkMessageCopyText(room, message)} locale={controller.state.effectiveLocale} />}
           <Button tone="ghost" onClick={() => setSharing(previous => ({ ...previous, [thread]: [message.id] }))}>{m.share}</Button>{!topic.post && (!thread || room?.supportsTopicReplyRules) && <Button tone="ghost" disabled={!allowed || busy || topic.blocked || message.deleted} onClick={() => quoteMessage(message)}>{m.quote}</Button>}<Button tone="ghost" onClick={() => setThread(message.threadRootId || message.id)}>{m.thread}</Button>
+          {room && wire.canViewPartnerReaders(room, message) && <Button tone="ghost"
+            onClick={() => void readers.show(room, message)}>{message.readByOthers ? m.readReceipt : m.sentReceipt}</Button>}
           {room && allowed && message.canEdit && !textEdit && <Button tone="ghost" disabled={busy}
             onClick={() => setTextDraft(wire.startPartnerNetworkTextDraft(room, message))}>{m.editMessage}</Button>}
           {room && allowed && message.canDelete && <Button tone="ghost" disabled={busy} onClick={() => {

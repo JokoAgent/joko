@@ -1906,6 +1906,45 @@ test("local model migration distinguishes absent, explicitly empty and localized
   assert.deepEqual(roundTrip({ values }).descriptions.values, values);
 });
 
+test("message readers keep the current author and reject leaked lists, stale rooms and late confirmations", async () => {
+  const room = create(contract.PartnerNetworkRoomSchema, { id: "original", joinId: "joined", selfId: "sender",
+    hostServerId: "host", availability: "available", state: "active", revision: 3n, members: [{ id: "sender", kind: "human", state: "joined" }] });
+  const own = create(contract.PartnerNetworkMessageSchema, { id: "question", authorId: "sender", readByOthers: false });
+  const query = create(contract.GetPartnerNetworkRequestSchema, { roomId: "original", joinId: "joined", readersMessageId: own.id });
+  assert.equal(fromBinary(contract.PartnerNetworkGuestServiceGetPartnerNetworkRequestSchema,
+    toBinary(contract.GetPartnerNetworkRequestSchema, query)).readersMessageId, own.id);
+  const bytes = toBinary(contract.PartnerNetworkMessageSchema, own);
+  assert.equal(fromBinary(contract.PartnerNetworkMessageSchema, bytes).readByOthers, false);
+  assert.equal(contract.canViewPartnerReaders(room, own), true);
+  for (const change of [{ deleted: true }, { authorId: "other" }, { kind: "thread-share" }, { readByOthers: undefined }]) {
+    assert.equal(contract.canViewPartnerReaders(room, { ...own, ...change }), false);
+  }
+  let settle;
+  const controller = new AbortController();
+  const panel = new contract.PartnerMessageReaders({ getPartnerNetwork(request) {
+    assert.deepEqual(request, { roomId: "original", joinId: "joined", readersMessageId: own.id });
+    return new Promise(resolve => { settle = resolve; });
+  } }, controller.signal, () => {});
+  const counts = { messageId: own.id, readCount: 37, eligibleCount: 180, listed: false };
+  const response = (messageReaders, current = room) => ({ snapshot: create(contract.PartnerNetworkSnapshotSchema, { room: current, messageReaders }) });
+  for (const bad of [response({ ...counts, readers: [{ actorId: "peer" }] }), response({ ...counts, messageId: "other" }),
+    response(counts, { ...room, joinId: "replacement" }), response(counts, { ...room, revision: 2n })]) {
+    const reply = panel.show(room, own);
+    settle(bad); await reply;
+    assert.equal(panel.failed, true);
+    assert.equal(panel.result, undefined);
+  }
+  const delayed = panel.show(room, own), previous = settle;
+  const active = panel.show(room, own);
+  settle(response(counts)); await active;
+  previous(response({ ...counts, readCount: 0 })); await delayed;
+  assert.equal(panel.result.readCount, 37);
+  assert.equal(panel.current(room, [own]), own);
+  panel.sync(room, panel.current(room, [{ ...own, deleted: true }]));
+  assert.equal(panel.open, false);
+  assert.equal(panel.result, undefined);
+});
+
 test("personal mentions require one continuous visible interval and retain an exact guest read batch on lost confirmation", async () => {
   const room = create(contract.PartnerNetworkRoomSchema, { id: "original", joinId: "joined", selfId: "reader",
     hostServerId: "host", availability: "available", state: "active", members: [{ id: "reader", kind: "human", state: "joined" }] });

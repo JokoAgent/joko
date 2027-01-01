@@ -130,6 +130,7 @@ export * from "./partner-network-hidden.js";
 export * from "./partner-network-entry-journal.js";
 export * from "./partner-network-mentions.js";
 export * from "./partner-network-personal-mentions.js";
+export * from "./partner-network-readers.js";
 export * from "./partner-network-reactions.js";
 export * from "./partner-network-outbox.js";
 export * from "./partner-network-failure-projection.js";

@@ -128,6 +128,8 @@ message PartnerNetworkMessage {
   // Empty for settled messages. Active work will restart or only stop.
   string edit_work = 32;
   bool unread_mention = 33;
+  // Only for the original human author of a live ordinary message.
+  optional bool read_by_others = 34;
 }
 message PartnerNetworkThreadReceipt {
   bool created_thread = 1;
@@ -228,6 +230,22 @@ message PartnerNetworkSnapshot {
   map<string, string> assistant_reply_sources = 16;
   PartnerNetworkHistoryPage history = 17;
   PartnerNetworkMentionPage personal_mentions = 18;
+  PartnerNetworkMessageReaders message_readers = 19;
+}
+
+message PartnerNetworkMessageReader {
+  string actor_id = 1;
+  string name = 2;
+  uint64 read_at_ms = 3;
+  bool former_member = 4;
+}
+
+message PartnerNetworkMessageReaders {
+  string message_id = 1;
+  uint32 eligible_count = 2;
+  uint32 read_count = 3;
+  bool listed = 4;
+  repeated PartnerNetworkMessageReader readers = 5;
 }
 
 message PartnerNetworkMention {
@@ -383,6 +401,7 @@ message GetPartnerNetworkRequest {
   optional uint64 after_sequence = 6;
   PartnerNetworkHistoryQuery history = 7;
   PartnerNetworkMentionQuery mention_query = 8;
+  string readers_message_id = 9;
 }
 // Resolved by the requesting Home only. Never part of a shared room snapshot.
 message PartnerNetworkLocalTask {
@@ -569,6 +588,7 @@ message PartnerNetworkGuestServiceGetPartnerNetworkRequest {
   optional uint64 after_sequence = 6;
   PartnerNetworkHistoryQuery history = 7;
   PartnerNetworkMentionQuery mention_query = 8;
+  string readers_message_id = 9;
 }
 message PartnerNetworkGuestServiceGetPartnerNetworkResponse { PartnerNetworkSnapshot snapshot = 1; }
 message PartnerNetworkGuestServiceReadPartnerNetworkFailuresRequest { string room_id = 1; string join_id = 2; repeated string source_message_ids = 3; }

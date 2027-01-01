@@ -730,6 +730,15 @@ describe("mounted Partner collaboration product chain", () => {
       });
       await pairPartnerBrowser(page, fixture, "Original reader");
       await page.locator(".partner-network-section .partner-group-directory-row").filter({ hasText: room.name }).click();
+      const original = page.locator(".partner-network-main article").filter({ hasText: "Friday proposal" });
+      await original.getByRole("button", { name: "Sent", exact: true }).click();
+      const readers = page.getByRole("dialog", { name: "Read by", exact: true });
+      await readers.getByText("No one has read this yet", { exact: true }).waitFor();
+      await guest.managePartnerNetwork({ roomId, joinId: joined.joinId, operationId: crypto.randomUUID(),
+        action: "mark-read", throughSequence: root.sequence });
+      await readers.getByText("Visitor", { exact: true }).waitFor();
+      await readers.getByRole("button", { name: "Close", exact: true }).click();
+      await original.getByRole("button", { name: "Read", exact: true }).waitFor();
       const entry = page.getByRole("button", { name: "Mentions of me", exact: true });
       await entry.click();
       const modal = page.getByRole("dialog", { name: "Mentions of me", exact: true });

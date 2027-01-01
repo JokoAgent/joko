@@ -1192,6 +1192,27 @@ it("acknowledges personal mentions only after the actual mobile cell stays 60 pe
   } finally { vi.useRealTimers(); }
 });
 
+it("keeps mobile message readers on the exact message and distinguishes sent from a restricted list", async () => {
+  const f = fixture();
+  f.room.availability = "available";
+  const getPartnerNetwork = vi.fn(async (request: MessageInitShape<typeof contract.GetPartnerNetworkRequestSchema>) =>
+    create(contract.GetPartnerNetworkResponseSchema, { snapshot: request.readersMessageId ? { room: f.room, messageReaders:
+      request.readersMessageId === "q" ? { messageId: "q", eligibleCount: 2, listed: true }
+        : { messageId: "r", eligibleCount: 180, listed: false, readCount: 37 } }
+      : { room: f.room, messages: [
+        { id: "q", sequence: 1n, authorId: "owner", text: "First", readByOthers: false },
+        { id: "r", sequence: 2n, authorId: "owner", text: "Second", readByOthers: true }
+      ] } }));
+  await mount(f, { ...f.api, getPartnerNetwork });
+  await click("Shared room"); await click("Sent");
+  expect(document.body.textContent).toContain("No one has read this yet");
+  await click("Close"); await click("Read");
+  expect(document.body.textContent).toContain("37 of 180 have read this");
+  expect(getPartnerNetwork).toHaveBeenCalledWith({ roomId: "room", joinId: "", readersMessageId: "r" }, expect.anything());
+  await click("Close");
+  expect(document.body.textContent).toContain("Second");
+});
+
 it("reads personal mentions separately on mobile and checks the original offscreen reply without leaving the current timeline", async () => {
   const f = fixture();
   f.room.availability = "available";

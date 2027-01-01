@@ -189,6 +189,13 @@ export class PartnerNetworkHost {
   }
   snapshot(request: contract.GetPartnerNetworkRequest, actorId: string): contract.PartnerNetworkSnapshot {
     const { room, actor } = this.storage.assertJoined(request.roomId, actorId), before = networkInteger(request.beforeSequence);
+    if (request.readersMessageId) {
+      if (before || request.afterSequence !== undefined || request.fromUnread || request.threadRootId || request.history || request.mentionQuery) {
+        throw new PartnerNetworkStoreError("invalid");
+      }
+      const messageReaders = this.storage.messageReaders(room.id, actor.id, request.readersMessageId);
+      return create(contract.PartnerNetworkSnapshotSchema, { room: this.#room(room, actorId), messageReaders });
+    }
     if (request.mentionQuery) {
       if (before || request.afterSequence !== undefined || request.fromUnread || request.threadRootId || request.history) {
         throw new PartnerNetworkStoreError("invalid");
@@ -267,6 +274,7 @@ export class PartnerNetworkHost {
     }
     return (message: NetworkMessage) => {
       const value = networkMessage(message, readerId), thread = threads.get(message.id);
+      if (personal) value.readByOthers = this.storage.readByOthers(room, reader, message);
       value.unreadMention = !message.deleted && personal?.get(message.id) === true;
       value.canRenameTopic = partnerNetworkCanRenameTopic(room, reader, message);
       const root = byId.get(message.threadRootId);

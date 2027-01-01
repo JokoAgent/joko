@@ -1015,6 +1015,28 @@ describe("Shared conversation UI receipts", () => {
   const issuedLink = (expiresAtMs = 0n) => create(wire.InvitePartnerNetworkResponseSchema, {
     invitation: "joko://conversation/join#issued", link: { id: "original", roomId: room.id, state: "active", reusable: true, expiresAtMs }
   });
+  it("opens message readers for the author's own message, retries a failed query and keeps the original timeline", async () => {
+    const f = setup();
+    let fail = true;
+    f.api.getPartnerNetwork.mockImplementation(async request => {
+      if (request.readersMessageId && fail) { fail = false; throw new Error("offline"); }
+      return create(wire.GetPartnerNetworkResponseSchema, { snapshot: request.readersMessageId ? { room, messageReaders: {
+        messageId: request.readersMessageId, eligibleCount: 2, readCount: 1, listed: true,
+        readers: [{ actorId: "other", name: "Quinn", readAtMs: 10000n, formerMember: true }]
+      } } : { room, messages: [
+        { id: "q", authorId: "human", text: "My question", sequence: 1n, readByOthers: true },
+        { id: "foreign", authorId: "partner", text: "Foreign answer", sequence: 2n, readByOthers: true }
+      ] } });
+    });
+    const view = await mount(<PartnerNetworkPage controller={f.controller} route="network:host:room" t={t} onOpenNavigation={() => {}} />);
+    expect([...view.element.querySelectorAll("button")].filter(node => node.textContent === "Read")).toHaveLength(1);
+    await act(async () => { button("Read").click(); await settle(); });
+    await act(async () => { button("Retry", document.querySelector('[role="dialog"]')!).click(); await settle(); });
+    expect(document.querySelector('[role="dialog"]')?.textContent).toContain("Quinn · Former member");
+    expect(f.api.getPartnerNetwork).toHaveBeenCalledWith({ roomId: "room", joinId: "", readersMessageId: "q" }, expect.anything());
+    expect(view.element.textContent).toContain("Foreign answer");
+  });
+
   it("opens personal mentions without marking the list read and locates the original older reply", async () => {
     const f = setup(), mention = { messageId: "answer", threadRootId: "original", text: "Earlier reply", sequence: 311n,
       authorName: "Peer", unread: true, revision: 2 };
