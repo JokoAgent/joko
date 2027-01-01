@@ -1016,13 +1016,23 @@ const GROUP_MESSAGES = nestedTool("read_group_messages", "history",
     items: { type: "string", minLength: 1, maxLength: 256 } } }, ["message_ids"]), true);
 
 const groupAddress = { group_id: { type: "string" }, join_id: { type: "string" } };
+const groupPost = { ...groupAddress, text: { type: "string", minLength: 1, maxLength: 8_000 },
+  mention_actor_ids: { type: "array", items: { type: "string" }, uniqueItems: true, maxItems: 100 },
+  idempotency_key: { type: "string" } };
 const OWNER_GROUP_TOOLS = [
   ...groupHistoryTools,
+  nestedTool("reply_group_thread", "handoff",
+    "Only at the user's explicit request, reply as the joined human. Target a main message to start a thread or any reply in it. A share error means the reply was posted. Do not send it again.",
+    objectSchema({ ...groupPost, target_message_id: { type: "string" }, also_share_to_main: { type: "boolean" } },
+      ["group_id", "target_message_id", "text"]), false),
+  nestedTool("set_group_reaction", "handoff",
+    "Only at the user's explicit request, set or remove the joined human's own reaction on an exact group message or reply.",
+    objectSchema({ ...groupAddress, message_id: { type: "string" }, emoji: { type: "string", minLength: 1, maxLength: 128 },
+      present: { type: "boolean" } }, ["group_id", "message_id", "emoji", "present"]), false),
   nestedTool("send_group_message", "handoff",
     "Only at the user's explicit request, send as the joined human to the exact group from list_groups. Never resend a sent question. For follow_replies=true, finish this turn without polling. Replies to that question return to this task for up to three days and five deliveries.",
-    objectSchema({ ...groupAddress, text: { type: "string", minLength: 1, maxLength: 8_000 }, quote_message_id: { type: "string" },
-      mention_actor_ids: { type: "array", items: { type: "string" }, uniqueItems: true, maxItems: 100 }, mention_all: { type: "boolean" },
-      follow_replies: { type: "boolean" }, idempotency_key: { type: "string" } }, ["group_id", "text"]), false)
+    objectSchema({ ...groupPost, quote_message_id: { type: "string" }, mention_all: { type: "boolean" },
+      follow_replies: { type: "boolean" } }, ["group_id", "text"]), false)
 ];
 
 const BRIDGE_TOOLS: readonly McpToolDescriptor[] = Object.freeze([
@@ -1040,7 +1050,7 @@ const BRIDGE_TOOLS: readonly McpToolDescriptor[] = Object.freeze([
   {
     serverId: SESSION_HELPER_TOOL_PROVIDER_ID,
     name: CALL_TOOL_NAME,
-    nativeRootActions: ["hibernate_task_worktree", "fork_session", "rewind_session", "delete_session", "reply_group_thread", "control_session", "set_session_runtime",
+    nativeRootActions: ["hibernate_task_worktree", "fork_session", "rewind_session", "delete_session", "control_session", "set_session_runtime",
       ...OWNER_GROUP_TOOLS.map(tool => tool.name),
       "rename_project", "remove_project", "create_project", "get_project_info", "get_project_icon", "update_project_info", ...HELPER_SETTINGS_ACTIONS,
       ...HELPER_PROVIDER_TOOLS.map(tool => tool.name)],
@@ -2035,27 +2045,30 @@ export class SessionHelperToolBridgeProvider implements BridgeToolProvider {
       case "list_tasks": return this.#listTasks(input, caller, context, signal);
       case "list_sessions": return this.#listSessions(input, caller, context, signal);
       case "list_session_queue": return this.#listSessionQueue(input, caller, context, signal);
-      case "reply_group_thread": {
-        assertKeys(input, ["group_id", "target_message_id", "as_teammate", "mention_actor_ids", "text"]);
-        const reply = this.#taskGroupReplies?.capture(context);
-        if (!reply || caller.planMode) throw new SessionHelperError("PERMISSION_DENIED", "The original group thread is unavailable.");
-        return reply(input, signal);
-      }
+      case "reply_group_thread":
+      case "set_group_reaction":
       case "get_group":
       case "search_group_messages":
       case "list_group_threads":
       case "list_groups":
       case "send_group_message":
       case "read_group_messages": {
+        const reply = name === "reply_group_thread" && this.#taskGroupReplies?.capture(context);
+        if (reply) {
+          assertKeys(input, ["group_id", "target_message_id", "as_teammate", "mention_actor_ids", "text"]);
+          if (caller.planMode) throw new SessionHelperError("PERMISSION_DENIED", "The original group thread is unavailable.");
+          return reply(input, signal);
+        }
         const read = name === "read_group_messages" && this.#groupReader(context);
         if (read) {
           assertKeys(input, ["message_ids"]);
           return read(requiredIdArray(input["message_ids"], "message_ids", 4), signal);
         }
-        if (name === "send_group_message") assertKeys(input,
-          ["group_id", "join_id", "text", "quote_message_id", "mention_actor_ids", "mention_all", "idempotency_key", "follow_replies"]);
+        const tool = OWNER_GROUP_TOOLS.find(item => item.name === name);
+        if (!tool) throw new SessionHelperError("UNKNOWN_TOOL", "The group tool is unavailable.");
+        if (!tool.readOnly) assertKeys(input, Object.keys(tool.inputSchema["properties"] as Record<string, unknown>));
         if (!this.#taskConversations) throw new SessionHelperError("PERMISSION_DENIED", "The current task cannot access groups.");
-        const owner = this.#taskControlOwner(caller, context, signal, name !== "send_group_message");
+        const owner = this.#taskControlOwner(caller, context, signal, tool.readOnly);
         const assertCurrent = () => { owner.assertCurrent(); this.#assertLocalControlTarget(owner.host, caller.id); };
         assertCurrent();
         return this.#taskConversations.run(name, input, { sessionId: caller.id, requestIdentity: context.requestIdentity,

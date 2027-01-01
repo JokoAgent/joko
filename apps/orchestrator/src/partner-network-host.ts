@@ -245,6 +245,8 @@ export class PartnerNetworkHost {
   send(request: contract.SendPartnerNetworkRequest, actorId: string): contract.PartnerNetworkMessage {
     return networkMessage(this.storage.send({ operationId: request.operationId, roomId: request.roomId, actorId, text: request.text,
       mentions: request.mentions, mentionAll: request.mentionAll, threadRootId: request.threadRootId, quoteId: request.quoteId, forcePlan: request.forcePlan,
+      ...(request.replyTargetId ? { replyTargetId: request.replyTargetId } : {}),
+      ...(request.shareToMain ? { shareToMain: true } : {}),
       ...(request.mentionAllPartners ? { mentionAllPartners: true } : {}),
       ...(request.assistantRevision !== undefined ? { assistantRevision: request.assistantRevision, ...(request.assistantReplyInThread !== undefined ? { assistantReplyInThread: request.assistantReplyInThread } : {}) } : {}),
       ...(request.topicPost !== undefined ? { topicPost: request.topicPost } : {}),

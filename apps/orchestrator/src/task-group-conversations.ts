@@ -1,16 +1,18 @@
 import { create } from "@bufbuild/protobuf";
-import { GetPartnerNetworkRequestSchema, SendPartnerNetworkRequestSchema, type PartnerNetworkHistoryQuery, type PartnerNetworkMessage,
+import { GetPartnerNetworkRequestSchema, PartnerNetworkHistoryQuerySchema, ReactPartnerNetworkRequestSchema,
+  SendPartnerNetworkRequestSchema, type PartnerNetworkHistoryQuery, type PartnerNetworkMessage,
   type PartnerNetworkRoom, type PartnerNetworkSnapshot } from "@joko/contracts";
 import type { SessionDescriptor, TaskMessageOrigin } from "@joko/core";
 import { networkHash, NETWORK_ASSISTANT_ID, type ConnectionRecord, type OperationalStore } from "@joko/store";
 import type { PartnerNetworkHost } from "./partner-network-host.js";
 import type { PartnerNetworkHome } from "./partner-network-home.js";
 import type { SessionHost } from "./session-host.js";
-import { readTaskGroupHistory, type GroupHistoryTool } from "./task-group-history.js";
+import { readTaskGroupHistory, resolveTaskGroup, type GroupHistoryTool } from "./task-group-history.js";
 import { SessionHelperError } from "./session-helper-error.js";
 
-type Directory = { host: Pick<PartnerNetworkHost, "list" | "send" | "snapshot">;
-  home: Pick<PartnerNetworkHome, "directory" | "send" | "snapshot"> };
+type Directory = { host: Pick<PartnerNetworkHost, "list" | "send" | "snapshot" | "react">;
+  home: Pick<PartnerNetworkHome, "directory" | "send" | "snapshot" | "react"> };
+type GroupWriteTool = "send_group_message" | "reply_group_thread" | "set_group_reaction";
 type Queue = Pick<SessionHost, "isOwnerInboxToolTask" | "enqueueServiceInput" | "isSessionActive" | "resume">;
 type Room = Pick<PartnerNetworkRoom, "hostServerId" | "id" | "joinId" | "selfId">;
 type Pending = { operation: string; source: TaskMessageOrigin; text: string; main: string; thread: string; checked: string };
@@ -98,9 +100,9 @@ export class TaskGroupConversations {
     return { room: snapshot.room, history: snapshot.history };
   }
 
-  async run(name: GroupHistoryTool | "send_group_message", args: Readonly<Record<string, unknown>>, owner: Access) {
+  async run(name: GroupHistoryTool | GroupWriteTool, args: Readonly<Record<string, unknown>>, owner: Access) {
     owner.signal.throwIfAborted(); owner.assertCurrent();
-    if (name !== "send_group_message") {
+    if (name !== "send_group_message" && name !== "reply_group_thread" && name !== "set_group_reaction") {
       const queried = new Set<PartnerNetworkRoom>();
       const result = await readTaskGroupHistory(name, args, this.#rooms(true), (room, history) => {
         queried.add(room);
@@ -115,26 +117,63 @@ export class TaskGroupConversations {
       }
       return result;
     }
-    const rooms = this.#rooms();
-    const [room, duplicate] = rooms.filter(row => row.id === args["group_id"]
-      && (args["join_id"] === undefined || row.joinId === args["join_id"]));
-    if (!room || duplicate) throw unavailable();
+    const selector = args["group_id"], join = args["join_id"];
+    if (typeof selector !== "string" || !selector.trim() || selector.length > 256
+      || join !== undefined && typeof join !== "string" || !owner.requestIdentity) throw invalid();
+    const room = resolveTaskGroup(this.#rooms(), selector.trim(), join);
     const guard = () => { owner.signal.throwIfAborted(); owner.assertCurrent(); this.#current(room); };
+    const auth = { signal: owner.signal, deviceId: owner.connection.deviceId, assertCurrent: guard };
+    const session = this.store.getSession(owner.sessionId).descriptor;
+    const key = networkHash([session.id, session.createdAt, roomKey(room),
+      args["idempotency_key"] === undefined ? owner.requestIdentity : identity(args["idempotency_key"])]);
+    const network = this.network();
+    if (!network) throw unavailable();
+    if (name === "set_group_reaction") {
+      const emoji = args["emoji"], present = args["present"], messageId = identity(args["message_id"]);
+      if (typeof emoji !== "string" || !emoji.trim() || emoji.trim().length > 128 || typeof present !== "boolean") throw invalid();
+      const request = create(ReactPartnerNetworkRequestSchema, { operationId: "group-reaction-" + key,
+        roomId: room.id, joinId: room.joinId, messageId, emoji: emoji.trim(), add: present });
+      guard();
+      const result = room.joinId ? await network.home.react(request, auth) : network.host.react(request, room.selfId);
+      guard();
+      if (result.id !== messageId || result.deleted || result.reactions.some(row =>
+        row.emoji === request.emoji && row.actorIds.includes(room.selfId)) !== present) throw unavailable();
+      return { group_id: room.id, message_id: messageId, actor_id: room.selfId, emoji: request.emoji, present };
+    }
     const text = args["text"], mentions = args["mention_actor_ids"] === undefined ? [] : args["mention_actor_ids"], follow = args["follow_replies"];
     if (typeof text !== "string" || !text.trim() || text.length > 8_000 || !Array.isArray(mentions)
       || mentions.length > 100 || new Set(mentions).size !== mentions.length || mentions.some(id => !room.members.some(actor =>
         actor.id === id && actor.state === "joined")) || args["mention_all"] !== undefined && typeof args["mention_all"] !== "boolean"
-      || follow !== undefined && typeof follow !== "boolean" || !owner.requestIdentity) throw invalid();
-    const session = this.store.getSession(owner.sessionId).descriptor;
-    const operationId = "group-question-" + networkHash([session.id, session.createdAt, roomKey(room),
-      args["idempotency_key"] === undefined ? owner.requestIdentity : identity(args["idempotency_key"])]);
+      || follow !== undefined && typeof follow !== "boolean") throw invalid();
+    if (name === "reply_group_thread") {
+      const target = identity(args["target_message_id"]), share = args["also_share_to_main"];
+      if (share !== undefined && typeof share !== "boolean") throw invalid();
+      const { history } = await this.#history(room, create(PartnerNetworkHistoryQuerySchema, {
+        selection: { case: "window", value: { messageIds: [target], limit: 1 } }
+      }), owner);
+      const row = history.entries[0]?.message;
+      if (!row || row.id !== target || row.kind === "member-joined" || history.entries.length !== 1) throw unavailable();
+      const threadRootId = row.threadRootId || target;
+      const request = create(SendPartnerNetworkRequestSchema, { roomId: room.id, joinId: room.joinId,
+        operationId: "group-thread-" + key, text, mentions, threadRootId, replyTargetId: target, shareToMain: share === true });
+      guard();
+      const sent = room.joinId ? await network.home.send(request, auth) : network.host.send(request, room.selfId);
+      guard();
+      const receipt = sent.threadReceipt;
+      if (!receipt || !sent.id || sent.authorId !== room.selfId || sent.threadRootId !== threadRootId || sent.sequence <= 0n
+        || share && !!receipt.sharedMessageId === !!receipt.shareError) throw unavailable();
+      return { group_id: room.id, group_name: room.name, thread_root_id: threadRootId, message_id: sent.id,
+        seq: String(sent.sequence), author_actor_id: sent.authorId, created_new_thread: receipt.createdThread,
+        ...(share ? { shared_to_main: !!receipt.sharedMessageId, shared_main_message_id: receipt.sharedMessageId || null,
+          ...(receipt.shareError ? { share_error: { code: receipt.shareError, retryable: false } } : {}) } : {}) };
+    }
+    const operationId = "group-question-" + key;
     const request = create(SendPartnerNetworkRequestSchema, { roomId: room.id, joinId: room.joinId, operationId,
       text, mentions, mentionAll: args["mention_all"] === true,
       quoteId: args["quote_message_id"] === undefined ? "" : identity(args["quote_message_id"]) });
-    const network = this.network();
-    if (!network || follow && (!this.queue() || this.#live().length >= maxRecords)) throw unavailable();
+    if (follow && (!this.queue() || this.#live().length >= maxRecords)) throw unavailable();
     guard();
-    const sent = room.joinId ? await network.home.send(request, { signal: owner.signal, deviceId: owner.connection.deviceId, assertCurrent: guard })
+    const sent = room.joinId ? await network.home.send(request, auth)
       : network.host.send(request, room.selfId);
     if (!sent.id || sent.authorId !== room.selfId || sent.threadRootId || sent.sequence <= 0n) throw unavailable();
     const receipt = { group_id: room.id, message_id: sent.id, seq: String(sent.sequence), author_actor_id: sent.authorId };

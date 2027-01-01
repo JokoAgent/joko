@@ -150,8 +150,10 @@ export const INDEPENDENT_CONTROLS: readonly Control[] = [
     "Manage members, roles, notifications and task sharing on the original group or task.",
     "群设置 群聊设置 群成员 群分工 共享权限 group sharing", "Groups, Settings > Task sharing"),
   surface("groups.messages", "groups-and-sharing", "Group messages",
-    "Read the messages available to this task. Local owners can find groups and members, search messages, read threads, ask a group and follow its replies.",
-    "群消息 群聊消息 群成员 搜索 话题 提问 跟进回复 group messages search threads", "Groups", { names: ["list_groups", "get_group", "read_group_messages", "list_group_threads", "search_group_messages", "send_group_message"] }),
+    "Read the messages available to this task. Local owners can find members, search, follow replies, post in a thread and set their own reactions.",
+    "群消息 群聊消息 群成员 搜索 话题 提问 跟进回复 表情 group messages search threads reactions", "Groups", {
+      names: ["list_groups", "get_group", "read_group_messages", "list_group_threads", "search_group_messages", "send_group_message", "reply_group_thread", "set_group_reaction"]
+    }),
   surface("tools.builtins", "tools-and-extensions", "Built-in tool defaults",
     "Review the document, SSH and collaboration tools available to new tasks.",
     "内置工具 文档 协作 远程主机 ssh docs collab", "Settings > Tools", settings("builtinTools")),

@@ -1925,6 +1925,20 @@ test("owner and guest history queries preserve zero cursors, media absence and s
   assert.deepEqual(fromBinary(snapshot, toBinary(snapshot, original)), original);
 });
 
+test("a group thread request retains its exact floor and its original share outcome across both services", () => {
+  const owner = contract.SendPartnerNetworkRequestSchema;
+  const guest = contract.PartnerNetworkGuestServiceSendPartnerNetworkRequestSchema;
+  const input = { roomId: "room", threadRootId: "root", replyTargetId: "floor", shareToMain: true };
+  const request = fromBinary(guest, toBinary(owner, create(owner, input)));
+  for (const [field, value] of Object.entries(input)) assert.equal(request[field], value);
+  const message = contract.PartnerNetworkMessageSchema;
+  for (const threadReceipt of [undefined, { createdThread: false }, { createdThread: true, sharedMessageId: "card" },
+    { createdThread: false, shareError: "THREAD_SHARE_FORBIDDEN" }]) {
+    const sent = create(message, { id: "reply", threadReceipt });
+    assert.deepEqual(fromBinary(message, toBinary(message, sent)), sent);
+  }
+});
+
 test("group assistant reply sources preserve the exact reply and question IDs on the wire", () => {
   const schema = contract.PartnerNetworkSnapshotSchema;
   assert.equal(schema.fields.find(field => field.name === "assistant_reply_sources")?.number, 16);

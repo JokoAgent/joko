@@ -982,6 +982,16 @@ describe("Built-in conversation authority and execution", () => {
     await set("0");
     await send("again");
     expect(f.host.storage.messages(roomId).filter(row => row.text === "reply")).toHaveLength(1);
+    await set("10");
+    now += 10_000;
+    const share = () => f.foreign.send(create(contract.SendPartnerNetworkRequestSchema, { ...target,
+      operationId: "share-interval", text: "One reply", threadRootId: first.id, replyTargetId: first.id, shareToMain: true }), authority());
+    const sent = await share();
+    expect(sent.threadReceipt).toMatchObject({ createdThread: false, shareError: "MESSAGE_INTERVAL", sharedMessageId: "" });
+    now += 10_000;
+    expect(await share()).toEqual(sent);
+    expect(f.host.storage.messages(roomId).filter(row => row.text === "One reply")).toHaveLength(1);
+    expect(f.host.storage.messages(roomId).some(row => row.threadShareId === sent.id)).toBe(false);
   });
 
   it("pins a public group address to its original Host and retires requests when it is republished", async () => {
@@ -2230,9 +2240,32 @@ describe("Built-in conversation authority and execution", () => {
       .toMatchObject({ data: { messages: [{ id: root }] } });
     expect((await call("read_group_messages", { group_id: room.id })).structuredContent)
       .toMatchObject({ data: { messages: expect.arrayContaining([expect.objectContaining({ id: root, text: question.text })]) } });
+    const request = { group_id: room.id, target_message_id: root, text: "One more detail", also_share_to_main: true };
+    for (const name of ["reply_group_thread", "set_group_reaction"]) {
+      expect((await provider.callTool("list_tools", { name }, undefined, context)).structuredContent)
+        .toMatchObject({ data: { tool: { name, read_only: false } } });
+    }
+    expect((await call("reply_group_thread", { ...request, as_teammate: true })).isError).toBe(true);
+    expect((await provider.callTool("call_tool", { name: "reply_group_thread", args: request }, undefined,
+      { ...context, assertNativeRoot: undefined })).isError).toBe(true);
+    const posted = await call("reply_group_thread", request);
+    expect(posted.structuredContent).toMatchObject({ ok: true, data: { author_actor_id: host.selfId, thread_root_id: root,
+      created_new_thread: true, shared_to_main: true, shared_main_message_id: expect.any(String) } });
+    expect((await call("reply_group_thread", request)).structuredContent).toEqual(posted.structuredContent);
+    expect((await call("reply_group_thread", { ...request, also_share_to_main: false })).isError).toBe(true);
+    const rows = host.storage.messages(room.id);
+    const detail = rows.find(row => row.text === request.text)!;
+    expect(rows.filter(row => row.threadRootId === root)).toHaveLength(1);
+    expect(rows.filter(row => row.threadShareId === detail.id)).toHaveLength(1);
+    const reaction = { group_id: room.id, message_id: detail.id, emoji: "👍", present: true };
+    expect((await call("set_group_reaction", { ...reaction, as_teammate: true })).isError).toBe(true);
+    expect((await call("set_group_reaction", reaction)).structuredContent)
+      .toMatchObject({ ok: true, data: { actor_id: host.selfId, present: true } });
     finish();
     await vi.waitFor(() => expect(store.getQueueItem(item.id).state).toBe("completed"));
     expect((await call("send_group_message", question)).isError).toBe(true);
+    expect((await call("reply_group_thread", request)).isError).toBe(true);
+    expect((await call("set_group_reaction", reaction)).isError).toBe(true);
     const reply = (text: string, threadRootId = "", quoteId = "") => f.foreign.send(create(contract.SendPartnerNetworkRequestSchema,
       { operationId: crypto.randomUUID(), roomId: room.id, joinId: f.joined.joinId, text, threadRootId, quoteId }), authority());
     const refresh = () => make().refresh(host.list(), new AbortController().signal);
@@ -2272,6 +2305,55 @@ describe("Built-in conversation authority and execution", () => {
     for (let index = 0; index < 5; index++) { await reply("Answer " + index, root); await refresh(); }
     expect(delivered()).toHaveLength(5);
     expect(delivered().every(row => !/Answer [34]/u.test(row.body.text))).toBe(true);
+  }, 30_000);
+
+  it("writes group history from the joined Home to the exact floor, shares once and preserves other actors' reactions", async () => {
+    const f = await fixture(), { store, sessions, host, foreign, joined, room, adapter } = f;
+    const targetId = "group-reply", connection = f.paired.connection;
+    await sessions.registerTarget({ id: targetId, backendId: adapter.id, displayName: "Project", workspaceRoot: f.root, managed: true, trusted: true });
+    const { providerId, modelId } = profile.models[0]!;
+    const { sessionId } = (await sessions.createSession({ operationId: "reply-owner", targetId, title: "Owner",
+      connection, providerId, modelId, permissionMode: "ask", planMode: false, fastMode: false })).value;
+    const groups = new TaskGroupConversations(store, () => ({ host, home: foreign }), () => sessions);
+    const caller = () => ({ sessionId, connection, requestIdentity: crypto.randomUUID(), assertCurrent() {}, signal: new AbortController().signal });
+    const address = { group_id: room.id, join_id: joined.joinId };
+    const root = host.send(create(contract.SendPartnerNetworkRequestSchema, { roomId: room.id, operationId: "new-topic", text: "Subject" }), host.selfId);
+    const floor = host.send(create(contract.SendPartnerNetworkRequestSchema, { roomId: room.id, operationId: "first-reply",
+      threadRootId: root.id, text: "First" }), host.selfId);
+    const request = { ...address, target_message_id: floor.id, text: "Second", idempotency_key: "joined-reply",
+      mention_actor_ids: [host.selfId], also_share_to_main: true };
+    const receipt = await groups.run("reply_group_thread", request, caller());
+    expect(receipt).toMatchObject({ thread_root_id: root.id, author_actor_id: joined.selfId, created_new_thread: false, shared_to_main: true });
+    if (!("shared_main_message_id" in receipt) || !receipt.shared_main_message_id) throw new Error("Missing shared message");
+    const rows = host.storage.messages(room.id);
+    expect(rows.filter(row => row.text === "Second")).toMatchObject([{ id: receipt.message_id, threadRootId: root.id,
+      authorId: joined.selfId, mentions: [host.selfId] }]);
+    expect(rows.find(row => row.id === receipt.shared_main_message_id)).toMatchObject({ kind: "thread-share", threadShareId: receipt.message_id });
+    expect(await groups.run("reply_group_thread", request, caller())).toEqual(receipt);
+    await expect(groups.run("reply_group_thread", { ...request, target_message_id: root.id }, caller())).rejects.toThrow();
+    await expect(foreign.send(create(contract.SendPartnerNetworkRequestSchema, { operationId: "wrong-root",
+      roomId: room.id, joinId: joined.joinId, text: "Wrong", threadRootId: root.id, replyTargetId: receipt.shared_main_message_id }), authority()))
+      .rejects.toThrow();
+    expect(host.storage.messages(room.id)).toEqual(rows);
+    const emoji = "👀";
+    host.react(create(contract.ReactPartnerNetworkRequestSchema, { roomId: room.id, operationId: "host-reaction",
+      messageId: floor.id, emoji, add: true }), host.selfId);
+    for (const present of [true, true, false, false]) {
+      expect(await groups.run("set_group_reaction", { ...address, message_id: floor.id, emoji, present }, caller()))
+        .toMatchObject({ actor_id: joined.selfId, message_id: floor.id, present });
+      expect(host.storage.message(room.id, floor.id).reactions).toEqual([{ emoji, actorIds: present ? [host.selfId, joined.selfId] : [host.selfId] }]);
+    }
+    await f.manage("chat-mode", "", "topic");
+    const restricted = { ...request, idempotency_key: "no-share", text: "In thread only" };
+    const partial = await groups.run("reply_group_thread", restricted, caller());
+    expect(partial).toMatchObject({ thread_root_id: root.id, shared_to_main: false, shared_main_message_id: null,
+      share_error: { code: "THREAD_SHARE_FORBIDDEN", retryable: false } });
+    expect(await groups.run("reply_group_thread", restricted, caller())).toEqual(partial);
+    expect(host.storage.messages(room.id).filter(row => row.text === restricted.text)).toHaveLength(1);
+    expect(host.storage.messages(room.id).filter(row => row.kind === "thread-share")).toHaveLength(1);
+    await f.manage("remove-member", joined.selfId);
+    await expect(groups.run("reply_group_thread", request, caller())).rejects.toThrow();
+    await expect(groups.run("set_group_reaction", { ...address, message_id: floor.id, emoji, present: true }, caller())).rejects.toThrow();
   }, 30_000);
 
   it("resolves a joined Home group reply follow without borrowing the host identity and stops on original device revocation", async () => {

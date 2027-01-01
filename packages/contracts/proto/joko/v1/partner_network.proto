@@ -119,6 +119,13 @@ message PartnerNetworkMessage {
   bool reply_in_thread = 26;
   // The host grants this reader permission to retitle this exact root.
   bool can_rename_topic = 27;
+  // Returned only on the originating send operation and its exact replays.
+  PartnerNetworkThreadReceipt thread_receipt = 28;
+}
+message PartnerNetworkThreadReceipt {
+  bool created_thread = 1;
+  string shared_message_id = 2;
+  string share_error = 3;
 }
 message PartnerNetworkRoom {
   string id = 1;
@@ -387,6 +394,9 @@ message SendPartnerNetworkRequest {
   // Only the sending Home can authorize a group assistant turn.
   optional uint32 assistant_revision = 14;
   optional bool assistant_reply_in_thread = 15;
+  // The host must verify this exact message still belongs to thread_root_id.
+  string reply_target_id = 16;
+  bool share_to_main = 17;
 }
 message SendPartnerNetworkResponse { PartnerNetworkMessage message = 1; }
 message ManagePartnerNetworkRequest {
@@ -502,6 +512,8 @@ message PartnerNetworkGuestServiceSendPartnerNetworkRequest {
   // Only the sending Home can authorize a group assistant turn.
   optional uint32 assistant_revision = 14;
   optional bool assistant_reply_in_thread = 15;
+  string reply_target_id = 16;
+  bool share_to_main = 17;
 }
 message PartnerNetworkGuestServiceSendPartnerNetworkResponse { PartnerNetworkMessage message = 1; }
 message PartnerNetworkGuestServiceManagePartnerNetworkRequest {

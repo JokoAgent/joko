@@ -738,7 +738,10 @@ export class PartnerNetworkStore {
     for (const actor of room.members) if (actor.kind === "human" && actor.state === "joined" && actor.id !== value.authorId) actor.unreadSequence = value.sequence;
     this.#put(room.id, `message:${value.id}`, value); return value;
   }
-  send(input: { operationId: string; roomId: string; actorId: string; text: string; mentions: readonly string[]; mentionAll: boolean; mentionAllPartners?: boolean; threadRootId: string; quoteId: string; attachments: readonly NetworkAttachment[]; forcePlan?: boolean; topicTitle?: string; topicPost?: boolean; assistantRevision?: number; assistantReplyInThread?: boolean }): NetworkMessage {
+  send(input: { operationId: string; roomId: string; actorId: string; text: string; mentions: readonly string[]; mentionAll: boolean; mentionAllPartners?: boolean; threadRootId: string; quoteId: string; attachments: readonly NetworkAttachment[]; forcePlan?: boolean; topicTitle?: string; topicPost?: boolean; assistantRevision?: number; assistantReplyInThread?: boolean;
+    replyTargetId?: string; shareToMain?: boolean }): NetworkMessage & {
+      threadReceipt?: { createdThread: boolean; sharedMessageId?: string; shareError?: string }
+    } {
     this.assertJoined(input.roomId, input.actorId);
     return this.operation(input.roomId, input.actorId, input.operationId, input, () => {
       const { room, actor } = this.assertJoined(input.roomId, input.actorId); this.#active(room);
@@ -752,6 +755,14 @@ export class PartnerNetworkStore {
       if (input.mentionAllPartners && !room.allowMentionAllPartners) throw new PartnerNetworkStoreError("invalid", "Mentioning all companions is disabled in this group.");
       const root = input.threadRootId ? this.message(room.id, input.threadRootId) : undefined;
       if (root && (root.deleted || root.threadRootId || input.forcePlan)) throw new PartnerNetworkStoreError("invalid");
+      if (input.shareToMain && !input.replyTargetId) throw new PartnerNetworkStoreError("invalid");
+      let createdThread: boolean | undefined;
+      if (input.replyTargetId) {
+        const target = this.message(room.id, input.replyTargetId);
+        if (!root || target.deleted || [target, root].some(row => row.kind === "member-joined" || row.kind === "capability-notice")
+          || (target.threadRootId || target.id) !== root.id) throw new PartnerNetworkStoreError("changed");
+        createdThread = !target.threadRootId && !this.messages(room.id).some(row => !row.deleted && row.threadRootId === root.id);
+      }
       const topicRoot = room.chatMode === "topic" && !root;
       if (input.topicPost !== undefined && input.topicPost !== topicRoot) throw new PartnerNetworkStoreError("changed");
       if (root?.locked || topicRoot && room.topicPostPermission === "managers" && actor.role === "member") throw new PartnerNetworkStoreError("denied");
@@ -777,6 +788,10 @@ export class PartnerNetworkStore {
         requestReceipt: networkInputReceipt(room.id, actor.id, input.operationId),
         ...(!root && !topicRoot && room.replyInThread && !input.forcePlan ? { replyInThread: true } : {}),
         ...(topicRoot ? { topicRoot: true, ...(title ? { topicTitle: title } : {}) } : {}) });
+      // The reply and the optional main card have one original receipt. A
+      // forbidden card cannot roll back a posted reply or cause a retry.
+      const sent = createdThread === undefined ? message : { ...message, threadReceipt: { createdThread,
+        ...(input.shareToMain ? this.#sharePostedReply(room, actor, message.id) : {}) } };
       for (const companion of joined) if (companion.kind === "partner" && companion.ownerId === actor.id) delete companion.guestReplyCount;
       const specific = named.some(id => id !== actor.id && joined.some(member => member.id === id && member.kind === "partner"));
       const directed = named.length > 0 || broadcast;
@@ -796,7 +811,7 @@ export class PartnerNetworkStore {
       // An implicit request in assistant mode never fans out to other companions.
       if (room.assistantEnabled && automatic && !input.forcePlan || assistant && !input.mentionAllPartners
         && !named.some(id => id !== assistant.id && joined.some(member => member.id === id && member.kind === "partner"))) {
-        this.#save(room); return message;
+        this.#save(room); return sent;
       }
       if (room.singleSpeaker) {
         if (mayReply) this.#singleSpeakerSend(room, actor, message);
@@ -804,7 +819,7 @@ export class PartnerNetworkStore {
         && (networkReplyThread(message) || !this.plans.onSend(room, actor, message, { force: input.forcePlan === true, specific, directed }))) {
         this.#cancel(room.id, undefined, false, networkReplyThread(message)); this.#queue(room, actor.id, message, message.id);
       }
-      this.#save(room); return message;
+      this.#save(room); return sent;
     });
   }
   #singleSpeakerSend(room: NetworkRoom, requester: NetworkActor, message: NetworkMessage): void {
@@ -875,13 +890,21 @@ export class PartnerNetworkStore {
       this.#save(room); return message;
     });
   }
+  #sharePostedReply(room: NetworkRoom, actor: NetworkActor, replyId: string) {
+    if (room.chatMode === "topic") return { shareError: "THREAD_SHARE_FORBIDDEN" };
+    if (networkNextMessageAt(room, actor) > this.now()) return { shareError: "MESSAGE_INTERVAL" };
+    return { sharedMessageId: this.#appendThreadShare(room, actor, replyId).id };
+  }
+  #appendThreadShare(room: NetworkRoom, actor: NetworkActor, replyId: string) {
+    return this.#append(room, { authorId: actor.id, authorName: actor.nickname || actor.name, text: "",
+      mentions: [], threadRootId: "", quoteId: "", attachments: [], kind: "thread-share", threadShareId: replyId });
+  }
   shareThread(input: { roomId: string; ownerId: string; operationId: string; sourceId: string }): NetworkRoom {
     this.assertJoined(input.roomId, input.ownerId);
     return this.operation(input.roomId, input.ownerId, input.operationId, input, () => {
       const { room, actor } = this.assertJoined(input.roomId, input.ownerId); this.#active(room); const reply = this.message(room.id, input.sourceId);
       if (room.chatMode === "topic" || reply.deleted || !reply.threadRootId || this.message(room.id, reply.threadRootId).deleted) throw new PartnerNetworkStoreError("denied");
-      this.#append(room, { authorId: actor.id, authorName: actor.nickname || actor.name, text: "",
-        mentions: [], threadRootId: "", quoteId: "", attachments: [], kind: "thread-share", threadShareId: reply.id });
+      this.#appendThreadShare(room, actor, reply.id);
       return this.#save(room);
     });
   }
@@ -889,7 +912,8 @@ export class PartnerNetworkStore {
     this.assertJoined(input.roomId, input.actorId);
     return this.operation(input.roomId, input.actorId, input.operationId, input, () => {
       const { room, actor } = this.assertJoined(input.roomId, input.actorId); this.#active(room); const message = this.message(room.id, input.messageId);
-      if (message.deleted) throw new PartnerNetworkStoreError("not_found"); const emoji = networkText(input.emoji, 32); let reaction = message.reactions.find(row => row.emoji === emoji);
+      if (message.deleted || message.threadRootId && this.message(room.id, message.threadRootId).deleted) throw new PartnerNetworkStoreError("not_found");
+      const emoji = networkText(input.emoji, 128); let reaction = message.reactions.find(row => row.emoji === emoji);
       if (!reaction) { reaction = { emoji, actorIds: [] }; message.reactions.push(reaction); }
       reaction.actorIds = reaction.actorIds.filter(id => id !== actor.id); if (input.add) reaction.actorIds.push(actor.id);
       message.reactions = message.reactions.filter(row => row.actorIds.length); this.#put(room.id, `message:${message.id}`, message); this.#save(room); return message;
