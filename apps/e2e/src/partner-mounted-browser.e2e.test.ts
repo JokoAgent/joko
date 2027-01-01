@@ -594,11 +594,12 @@ describe("mounted Partner collaboration product chain", () => {
     await sendPartnerPrompt(node, owner, partner.canonicalSessionId,
       "Check our group Launch. Post as yourself, reply to your own thread, share the reply to the group, star it and read it back.");
     expect(results).toMatchObject([
-      { ok: true, data: { group_id, members: expect.arrayContaining([expect.objectContaining({ id: actor.id })]) } },
+      { ok: true, data: { group_id, members: expect.arrayContaining([expect.objectContaining({ actor_id: actor.id, is_owned: true, partner_id: partner.partnerId })]) } },
       { ok: true, data: { author_actor_id: actor.id, message_id: expect.any(String) } },
       { ok: true, data: { author_actor_id: actor.id, thread_root_id: results[1]?.data?.message_id, shared_to_main: true } },
       { ok: true, data: { actor_id: actor.id, message_id: results[2]?.data?.message_id, present: true } },
-      { ok: true, data: { messages: [{ id: results[2]?.data?.message_id, text: reply, reactions: [{ emoji: "⭐", count: 1 }] }] } }
+      { ok: true, data: { messages: [{ id: results[2]?.data?.message_id, text: reply, author_actor_id: actor.id,
+        author_partner_id: partner.partnerId, author_kind: "partner", reactions: [{ emoji: "⭐", count: 1, actor_ids: [actor.id] }] }] } }
     ]);
     const root = required(results[1]?.data?.message_id, "original question");
     const main = (await api.getPartnerNetwork({ roomId: room.id })).snapshot!.messages;

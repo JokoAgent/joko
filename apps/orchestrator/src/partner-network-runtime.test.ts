@@ -2196,6 +2196,49 @@ describe("Built-in conversation authority and execution", () => {
     expect(reader()).toEqual(before);
   });
 
+  it("projects group history from the reader's Home with live authors, media and withdrawn thread shares", async () => {
+    const f = await fixture(), { store, host, foreign, joined, room, partner } = f;
+    const groups = new TaskGroupConversations(store, () => ({ host, home: foreign }), () => f.sessions);
+    const owner = { sessionId: "reader", connection: f.paired.connection, assertCurrent() {}, signal: new AbortController().signal };
+    const address = { group_id: room.id, join_id: joined.joinId };
+    const remote = await foreign.manage(create(contract.ManagePartnerNetworkRequestSchema, { roomId: room.id,
+      joinId: joined.joinId, action: "add-partner", actorId: partner.id, operationId: "duplicate-name",
+      expectedRevision: BigInt(host.storage.get(room.id).revision) }), authority());
+    const mine = remote.members.find(row => row.kind === "partner" && row.ownerId === joined.selfId)!;
+    const theirs = remote.members.find(row => row.kind === "partner" && row.ownerId === host.selfId)!;
+    await f.manage("nickname", theirs.id, "Reviewer");
+    const result = await groups.run("get_group", address, owner);
+    if (!("members" in result)) throw new Error("Missing group members");
+    expect(result.members).toEqual(expect.arrayContaining([
+      expect.objectContaining({ actor_id: mine.id, partner_id: partner.id, raw_name: "Nova", name: "Nova (Guest)", is_owned: true }),
+      expect.objectContaining({ actor_id: theirs.id, raw_name: "Nova", nickname: "Reviewer", name: "Reviewer (Owner)", is_owned: false }),
+      expect.objectContaining({ actor_id: joined.selfId, kind: "human", is_self: true })
+    ]));
+    expect(JSON.stringify(result.members.find(row => row.actor_id === theirs.id))).not.toContain(partner.id);
+    const file = await upload(f, new TextEncoder().encode("untrusted file"), "text/plain", "ticket.txt");
+    const root = await f.foreignSend("Review ticket", [file]);
+    const reply = host.send(create(contract.SendPartnerNetworkRequestSchema, { roomId: room.id, operationId: "review-reply",
+      threadRootId: root.id, text: "Withdraw this detail" }), host.selfId);
+    host.react(create(contract.ReactPartnerNetworkRequestSchema, { roomId: room.id, operationId: "review-reaction",
+      messageId: reply.id, emoji: "⭐", add: true }), host.selfId);
+    await f.manage("share-thread", "", reply.id);
+    const shared = host.storage.messages(room.id).find(row => row.threadShareId === reply.id)!;
+    const read = () => groups.run("read_group_messages", { ...address, message_ids: [root.id, reply.id, shared.id] }, owner);
+    expect(await read()).toMatchObject({ messages: [
+      { id: root.id, reply_count: 1, author_actor_id: joined.selfId, is_self: true, attachments: [{ media_id: file.id, name: file.name }] },
+      { id: reply.id, author_actor_id: host.selfId, author_kind: "human", is_self: false,
+        reactions: [{ emoji: "⭐", count: 1, actor_ids: [host.selfId] }] },
+      { id: shared.id, shared_thread_reply: { message_id: reply.id, thread_root_id: root.id } }
+    ] });
+    const search = await groups.run("search_group_messages", { ...address, has_media: true, query: "ticket" }, owner);
+    expect(search).toMatchObject({ hits: [{ message: { id: root.id, group_id: room.id, author_name: "Guest", reply_count: 1 } }] });
+    store.setSetting("service", "partner-network.v1:" + room.id, "message:" + reply.id, { ...host.storage.message(room.id, reply.id), deleted: true });
+    const withdrawn = await read();
+    expect(withdrawn).toMatchObject({ messages: [{ id: root.id, reply_count: 0 }, { id: shared.id, text: "" }] });
+    expect(JSON.stringify(withdrawn)).not.toContain(reply.id);
+    expect(JSON.stringify(withdrawn)).not.toContain("Withdraw this detail");
+  }, 30_000);
+
   it("merges group history search pages by membership and returns only same-lane neighbors with the original permissions", async () => {
     const f = await fixture(), { host, home, room, joined, foreign, store } = f;
     const groups = new TaskGroupConversations(store, () => ({ host, home }), () => f.sessions);
@@ -2215,7 +2258,7 @@ describe("Built-in conversation authority and execution", () => {
     const otherHit = send(other.id, "Launch blue balloons");
     const filters = { group_id: room.id, query: "LAUNCH blue", mentions_me: true, author: "Guest",
       scope: "threads", has_media: false, thread_root_id: root.id, from: new Date(Number(hit.createdAtMs)).toISOString(), context_radius: 1 };
-    expect(await search(filters)).toMatchObject({ hits: [{ message: { id: hit.id, speaker_id: joined.selfId },
+    expect(await search(filters)).toMatchObject({ hits: [{ message: { id: hit.id, author_actor_id: joined.selfId },
       before: [{ id: earlier.id }], after: [{ id: later.id }] }] });
     for (const mismatch of [{ scope: "main" }, { has_media: true }, { mentions_actor_id: joined.selfId },
       { from: new Date(Number(hit.createdAtMs) + 1).toISOString() }, { author: "Owner" }]) {

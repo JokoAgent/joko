@@ -111,12 +111,17 @@ export class TaskGroupConversations {
     const snapshot = room.joinId ? await network.home.snapshot(request, { signal: owner.signal, assertCurrent })
       : network.host.snapshot(request, room.selfId);
     assertCurrent();
+    const visible = (message: PartnerNetworkMessage) => !message.deleted
+      && (!message.threadPreview || !message.threadRootId && message.threadPreview.rootId === message.id)
+      && (!message.sharedReply || message.kind === "thread-share" && !message.sharedReply.deleted
+        && message.sharedReply.id === message.threadShareId && !!message.sharedReply.threadRootId);
     if (!snapshot.room || !matches(snapshot.room, room) || !snapshot.history || !joined(snapshot.room)
-      || snapshot.history.threadRoot?.deleted || snapshot.history.entries.some(row => !row.message || row.message.deleted
-        || row.quote && (row.quote.deleted || row.quote.id !== row.message.quoteId)
-        || row.context.some(context => context.deleted || context.threadRootId !== row.message!.threadRootId)
-        || history.selection.case === "threads" && (!row.latestReply || row.latestReply.deleted
-          || row.latestReply.threadRootId !== row.message.id))) throw unavailable();
+      || snapshot.history.threadRoot && !visible(snapshot.history.threadRoot)
+      || snapshot.history.entries.some(row => !row.message || !visible(row.message)
+        || row.quote && (!visible(row.quote) || row.quote.id !== row.message.quoteId || row.quote.threadRootId !== row.message.threadRootId)
+        || row.context.some(context => !visible(context) || context.threadRootId !== row.message!.threadRootId)
+        || history.selection.case === "threads" && (!row.latestReply || !visible(row.latestReply)
+          || row.latestReply.threadRootId !== row.message.id || row.replyCount !== row.message.threadPreview?.replyCount))) throw unavailable();
     return { room: snapshot.room, history: snapshot.history };
   }
 
