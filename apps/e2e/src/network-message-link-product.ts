@@ -28,7 +28,7 @@ export async function publishGroupLink(manager: PairedClient, serverId: string) 
     providerId: REAL_PI_PROVIDER_ID, modelId: REAL_PI_MODEL_ID
   })));
   const address = "joko://task/" + encodeURIComponent(task) + "?server=" + encodeURIComponent(serverId);
-  await send(source.id, "[Open the report task](" + address + ")");
+  await send(source.id, "[Open the report task](" + address + ") and " + address);
   return { target, source, answer, href, task, address };
 }
 
@@ -43,6 +43,9 @@ export async function followGroupLink(page: Page, fixture: Awaited<ReturnType<ty
   const taskLink = original.getByRole("button", { name: "Open the report task", exact: true });
   await taskLink.waitFor();
   expect(await taskLink.getAttribute("title")).toBe(fixture.address);
+  const rawTask = original.getByRole("button", { name: "Original report task", exact: true });
+  await rawTask.waitFor({ timeout: 10_000 });
+  expect(await rawTask.getAttribute("title")).toBe(fixture.address);
   const menu = page.getByRole("menu", { name: "Open link", exact: true });
   await taskLink.click({ button: "right" });
   await menu.waitFor({ timeout: 5_000 });

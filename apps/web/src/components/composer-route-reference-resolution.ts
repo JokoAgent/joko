@@ -116,7 +116,8 @@ export function shortComposerReferenceId(value: string): string {
 export function summarizeComposerMessageReference(value: string): string {
   const collapsed = value.replace(/\s+/gu, " ").trim();
   if (collapsed.length <= COMPOSER_MESSAGE_REFERENCE_LABEL_LIMIT) return collapsed;
-  return `${collapsed.slice(0, COMPOSER_MESSAGE_REFERENCE_LABEL_LIMIT - 1)}…`;
+  const end = COMPOSER_MESSAGE_REFERENCE_LABEL_LIMIT - 1;
+  return collapsed.slice(0, /[\uD800-\uDBFF]/u.test(collapsed[end - 1]!) ? end - 1 : end) + "…";
 }
 
 export function boundComposerMessageReference(value: string): { readonly text: string; readonly truncated: boolean } {

@@ -117,6 +117,32 @@ it("adopts the original node, revalidates its Partner and commits an explicit Pa
   expect(window.location.hash).toContain("partner=same-partner"); expect(view.app()!.state.activeProfile?.id).toBe(second.id);
   expect(view.reads.filter(value => value === "active:node-b")).toHaveLength(1);
 });
+it("reads a message caption from the live node only and rejects a replaced stream before and after the read", async () => {
+  const view = await mount(false, undefined, second, undefined, false, true);
+  await vi.waitFor(() => expect(view.app()!.state.machinePresenceByProfile[second.id]).toBe("online"));
+  const initial = view.app()!, epoch = initial.state.remoteMachineSnapshots![second.id]!.epoch;
+  const target = { sessionId: "same-independent", messageId: "reply", eventId: "sent" };
+  const row = { id: "reply", kind: "assistant", sourceEventId: "sent", text: "On the second computer" };
+  view.around.mockResolvedValue([row]);
+  const read = () => initial.readRemoteMessageLabel!(second.id, epoch, target);
+  await expect(read()).resolves.toBe(row.text);
+  expect(view.around).toHaveBeenCalledExactlyOnceWith(second.id, "same-independent", "sent", 160);
+  await expect(initial.readRemoteMessageLabel!(second.id, epoch, { ...target, eventId: "other" })).resolves.toBeNull();
+  let release!: () => void;
+  view.around.mockReturnValueOnce(new Promise(resolve => { release = () => resolve([row]); }));
+  const late = read();
+  await act(async () => {
+    view.remoteStreams.get(second.id)!(undefined);
+    view.remoteStreams.get(second.id)!(ownerSnapshot(second));
+    await settle();
+  });
+  release();
+  await expect(late).resolves.toBeNull();
+  await expect(read()).resolves.toBeNull();
+  expect(view.around).toHaveBeenCalledTimes(3);
+  expect(view.app()!.state.activeProfile?.id).toBe(first.id);
+});
+
 it("keeps a split Partner on its live machine and draft partition and retires it on stream replacement", async () => {
   const view = await mount(false, undefined, second, undefined, false, true);
   await vi.waitFor(() => expect(view.app()!.state.remoteMachineSnapshots?.[second.id]).toBeDefined());
@@ -354,6 +380,7 @@ async function mount(drift = false, initializationState?: "pending" | "error", r
   const taskReads: string[] = [];
   const network = vi.fn<(owner: ConnectionProfile, active: boolean) => unknown>();
   const linkReads = vi.fn();
+  const around = vi.fn();
   const readDraft = vi.fn(async () => undefined);
   const remoteStreams = new Map<string, (snapshot: AppSnapshot | undefined) => void>();
   vi.mocked(probeOrchestratorOrigin).mockImplementation(async origin => {
@@ -378,6 +405,7 @@ async function mount(drift = false, initializationState?: "pending" | "error", r
         callbacks.onLiveSnapshot(snapshot);
       }
     }, disconnect: () => undefined,
+      loadSessionTimelineAround: (sessionId: string, eventId: string, limit: number) => around(value.id, sessionId, eventId, limit),
       taskSharingApi: () => undefined,
       inputHandoffApi: () => undefined, providerSharingApi: () => undefined, partnerNetworkApi: () => network(value, active), partnerIdentityApi: () => undefined, providerGroupSettingsApi: () => undefined,
       partnerAutonomyApi: (ownerKey: string) => ({ readChannel: async (selection: PartnerChannelSelection) =>
@@ -416,7 +444,7 @@ async function mount(drift = false, initializationState?: "pending" | "error", r
   await vi.waitFor(() => expect(app?.state.ready).toBe(true));
   await act(async () => { await app!.connect(first); await settle(); });
   await vi.waitFor(() => expect(app?.state.connectionState).toBe("connected"));
-  return { app: () => app, reads, network, linkReads, taskReads, readDraft, remoteStreams };
+  return { app: () => app, reads, network, linkReads, taskReads, readDraft, remoteStreams, around };
 }
 function partner(owner: ConnectionProfile): PartnerProfileView { return { id: "same-partner", revision: 1n, profileVersion: 1n, displayName: "Partner", description: "", avatar: "mint-crane", identitySource: "private identity", templateId: "general", lifecycle: "active", initializationState: "ready", invitationStage: "ready", homeTargetId: "home-" + owner.serverId, canonicalSessionId: "session-" + owner.serverId,
   capabilities: { permissionMode: "ask", planMode: false, modelChain: [] }, usesDirectoryDefaults: true, createdAt: 1, updatedAt: 1,

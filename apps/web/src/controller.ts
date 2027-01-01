@@ -148,6 +148,7 @@ import { bindTaskInputRecovery, offlineTaskInputSessionKey, replayOfflineTaskInp
 import { offlineCreationTargetKey, offlineDialogueBackendKey, offlineDialogueDestination, queuedCreationDraft, queuedTaskCreationView, replayQueuedTaskCreations, type QueuedTaskCreationPresentation, type QueuedTaskCreationView } from "./offline-task-creation.js";
 import type { DelayedNewSessionDraft } from "./new-session-flow.js";
 import { sessionDraftSurface } from "./session-draft-surface.js";
+import { readReferencedMessage, type ReferencedMessage } from "./referenced-message.js";
 import { isSessionApplicationWindow, openSessionWindowFallback, validSessionWindowId } from "./session-window-navigation.js";
 import { networkLinkRoute } from "./network-message-link.js";
 import { partnerApplicationWindowIdentity, partnerWindowMatchesProfile } from "./partner-window-navigation.js";
@@ -473,6 +474,7 @@ export interface AppController extends OperationApi {
   readonly multiDeviceSchedules?: MultiDeviceScheduleApi;
   openConversationLink?(value: string, newWindow: boolean, signal?: AbortSignal): Promise<void>;
   openMachineSession(profileId: string, sessionId: string, messageTarget?: MachineSessionMessageTarget): Promise<void>;
+  readRemoteMessageLabel?(profileId: string, epoch: number, target: ReferencedMessage): Promise<string | null>;
   readRemoteSession?(profileId: string, sessionId: string, signal?: AbortSignal): Promise<SessionView | undefined>;
   renameRemoteSession?(profileId: string, sessionId: string, name: string): Promise<void>;
   markRemoteSessionUnread?(profileId: string, session: SessionView): Promise<void>;
@@ -5998,6 +6000,13 @@ export function useAppController(pane?: RemotePartnerPaneInput): AppController {
     openMachineSchedules,
     multiDeviceSchedules,
     openMachineSession,
+    readRemoteMessageLabel: async (profileId, epoch, target) => {
+      if (paneRef.current || state.sessionAccess || state.taskSource?.kind === "joined" || !state.ready) return null;
+      const { remoteGateway, liveEpoch, isCurrent } = requireRemoteMachineGateway(profileId, target.sessionId);
+      if (epoch !== liveEpoch) return null;
+      const label = await readReferencedMessage(remoteGateway, target, "label");
+      return isCurrent() ? label : null;
+    },
     openConversationLink: async (value, newWindow, signal) => {
       const unavailable = () => new Error(translate(resolveLocalePreference(preferencesRef.current.locale, systemLocale), "timeline.referenceUnavailable"));
       const target = parseConversationLink(value);

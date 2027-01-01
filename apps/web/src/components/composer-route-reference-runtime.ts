@@ -1,7 +1,6 @@
 import { parseConversationLink } from "@joko/contracts";
 import type { AppController } from "../controller.js";
-import type { NativeSessionTreeNodeView, TimelineItemView } from "../model.js";
-import { isInternalContinuationTimelineItem } from "../runtime-recovery.js";
+import { readReferencedMessage, referencedTimelineText } from "../referenced-message.js";
 import type { ComposerRouteReferenceResolutionTarget } from "./composer-route-reference-resolution.js";
 
 /** Resolve chips from the freshest owner snapshot, then use bounded read APIs for history. */
@@ -41,54 +40,8 @@ export async function resolveComposerRouteReferenceFromRuntime(
         && row.backendId === backendId && row.targetId === targetId);
   };
 
-  const cached = referencedTimelineText(snapshot.timelineBySession.get(target.sessionId) ?? [], target);
+  const cached = referencedTimelineText(snapshot.timelineBySession.get(target.sessionId) ?? [], target, "body");
   if (cached !== null) return cached;
-  if (target.eventId !== undefined) {
-    try {
-      const around = await controller.loadSessionTimelineAround(target.sessionId, target.eventId, 160);
-      return current() ? referencedTimelineText(around, target) : null;
-    } catch {
-      return null;
-    }
-  }
-  if (target.messageId !== undefined) {
-    try {
-      const tree = await controller.getSessionTree(target.sessionId);
-      return current() ? referencedNativeMessageText(tree.roots, target.messageId) : null;
-    } catch {
-      // Keep the stable deep link when its semantic body is unavailable.
-    }
-  }
-  return null;
-}
-
-export function referencedTimelineText(
-  items: readonly TimelineItemView[],
-  target: Extract<ComposerRouteReferenceResolutionTarget, { readonly kind: "message" }>
-): string | null {
-  if (target.messageId === undefined && target.eventId === undefined) return null;
-  const matches = items.filter(item => (item.kind === "user" || item.kind === "assistant")
-    && !isInternalContinuationTimelineItem(item) && !item.streaming
-    && (target.messageId === undefined || item.id === target.messageId || (target.eventId === undefined && item.nativeEntryId === target.messageId))
-    && (target.eventId === undefined || item.sourceEventId === target.eventId));
-  if (matches.length !== 1) return null;
-  const item = matches[0]!;
-  return item.text?.trim() || null;
-}
-
-export function referencedNativeMessageText(
-  roots: readonly NativeSessionTreeNodeView[],
-  messageId: string
-): string | null {
-  const queue = [...roots];
-  let found: string | undefined;
-  while (queue.length > 0) {
-    const node = queue.shift()!;
-    if (node.id === messageId && node.kind === "message" && (node.role === "user" || node.role === "assistant")) {
-      if (found !== undefined) return null;
-      found = node.text.trim();
-    }
-    queue.unshift(...node.children);
-  }
-  return found || null;
+  const body = await readReferencedMessage(controller, target, "body");
+  return current() ? body : null;
 }

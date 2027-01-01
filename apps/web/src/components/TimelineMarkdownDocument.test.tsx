@@ -21,7 +21,7 @@ it.each([
 ])("keeps literal and authored conversation links out of code, images and wrong generation tasks (%s)", async href => {
   const session = { id: "original", generation: 1n };
   const open = vi.fn(async () => {});
-  const state = { ready: true, connectionState: "connected", connectionGeneration: 3, activeProfile: {
+  const state = { ready: true, connectionState: "connected", connectionGeneration: 3, profiles: [{ id: "profile", serverId: "server-1", deviceId: "device" }], activeProfile: {
     id: "profile", serverId: "server-1", deviceId: "device", managedLocal: true
   }, route: { kind: "session", sessionId: session.id }, snapshot: { sessions: [session] } };
   const controller = { state, openConversationLink: open } as unknown as AppController;
@@ -33,7 +33,9 @@ it.each([
     </TaskSettingsLinkProvider>));
   await render();
   const buttons = () => Array.from(host.querySelectorAll<HTMLButtonElement>(".timeline-reference-chip"));
-  expect(buttons().map(button => button.textContent)).toEqual(["Original reply", href, href, "Thread"]);
+  const label = href.startsWith("joko://task/") ? "Message" : href;
+  expect(buttons().map(button => button.textContent)).toEqual(["Original reply", label, label, "Thread"]);
+  expect(buttons().map(button => button.title)).toEqual([href, href, href, href]);
   expect(host.querySelector('[src^="joko:"], [href^="joko:"]')).toBeNull();
   await act(async () => buttons()[0]!.click());
   await act(async () => { buttons()[1]!.dispatchEvent(new MouseEvent("auxclick", { bubbles: true, button: 1 })); });
@@ -42,6 +44,69 @@ it.each([
   expect(open.mock.calls).toEqual([[href, false], [href, true], [href, true], [href, true]]);
   await render(2n);
   expect(buttons().every(button => button.disabled)).toBe(true);
+});
+
+it("labels bare links from the exact live computer, retaining authored labels and ignoring unrelated messages", async () => {
+  const session = { id: "current", generation: 1n };
+  const here = { id: "local", serverId: "one", deviceId: "d1" };
+  const there = { id: "remote", serverId: "two", deviceId: "d2" };
+  const other = { id: "report", generation: 2n, name: "Local title" };
+  const row = { id: "m", sourceEventId: "sent", kind: "user", text: "  Summary\n    for today " };
+  const remote = { profile: there, epoch: 3, snapshot: { sessions: [{ ...other, name: "Remote title" }],
+    timelineBySession: new Map([["report", [{ ...row, text: "", attachments: [{ fileName: "a.pdf" }, { title: "b.txt" }] }]]]) } };
+  const state = { ready: true, connectionState: "connected", connectionGeneration: 3, profiles: [here, there], activeProfile: here, route: { kind: "session", sessionId: session.id },
+    snapshot: { sessions: [session, other], timelineBySession: new Map([["report", [row]]]) },
+    machinePresenceByProfile: { remote: "online" }, remoteMachineSnapshots: { remote } };
+  const around = vi.fn(async () => [row]);
+  const controller = { state, openConversationLink: vi.fn(), loadSessionTimelineAround: around } as unknown as AppController;
+  const t: Translator = key => translate("en", key);
+  const href = "joko://task/report", anchor = "&message=m&event=sent";
+  const render = async () => act(async () => root.render(
+    <TaskSettingsLinkProvider controller={controller} session={session} blocked={false}>
+      <StreamingMarkdown streaming={false} text={[
+        href, href + "?server=two", href + "?server=one" + anchor, href + "?profile=remote" + anchor,
+        href + "?server=two&profile=local", href + "?server=two&message=m&event=other",
+        "[Written title](" + href + "?server=one&message=offline&event=e)"
+      ].join(" and ")} t={t} />
+    </TaskSettingsLinkProvider>));
+  const labels = () => [...host.querySelectorAll(".timeline-reference-chip span")].map(node => node.textContent);
+  await render();
+  expect(labels()).toEqual(["Local title", "Remote title", "Summary for today", "a.pdf · b.txt", "Task", "Message", "Written title"]);
+  remote.profile = { ...there, deviceId: "retired" };
+  state.snapshot.sessions.push({ ...other });
+  await render();
+  expect(labels()).toEqual(["Task", "Task", "Message", "Message", "Task", "Message", "Written title"]);
+  expect(around).not.toHaveBeenCalled();
+});
+
+it("discards late history labels when the linked task is replaced and caps exact event summaries", async () => {
+  const session = { id: "current", generation: 1n };
+  const profile = { id: "local", serverId: "one", deviceId: "d1" };
+  const other = { id: "target", name: "Report", generation: 2n };
+  const state = { ready: true, connectionState: "connected", connectionGeneration: 3, profiles: [profile], activeProfile: profile, route: { kind: "session", sessionId: session.id },
+    snapshot: { sessions: [session, other], timelineBySession: new Map() } };
+  const row = { id: "m", sourceEventId: "e", kind: "assistant", text: "Private" };
+  let release!: (items: typeof row[]) => void;
+  const history = new Promise<typeof row[]>(resolve => { release = resolve; });
+  const around = vi.fn().mockReturnValueOnce(history).mockResolvedValue([{ ...row, text: "A".repeat(238) + "🌕bc" }]);
+  const controller = { state, openConversationLink: vi.fn(), loadSessionTimelineAround: around } as unknown as AppController;
+  const t: Translator = key => translate("en", key);
+  const href = "joko://task/target?server=one&message=m&event=e";
+  const render = async (blocked = false) => act(async () => root.render(
+    <TaskSettingsLinkProvider controller={controller} session={session} blocked={blocked}>
+      <SentMessageReferenceText text={href} actions={{ ownerKey: "test", sessionId: session.id, t }} />
+    </TaskSettingsLinkProvider>));
+  const label = () => host.querySelector(".timeline-reference-chip span")?.textContent;
+  await render();
+  expect(around).toHaveBeenCalledExactlyOnceWith("target", "e", 160);
+  expect(label()).toBe("Message");
+  state.snapshot.sessions[1] = { ...other, generation: 3n };
+  await render();
+  await act(async () => release([row]));
+  expect(label()).toBe("A".repeat(238) + "…");
+  await render(true);
+  expect(label()).toBe("Message");
+  expect(around).toHaveBeenCalledTimes(2);
 });
 
 it("offers the exact task message in the current window, a separate window and the source clipboard", async () => {
