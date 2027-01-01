@@ -605,6 +605,17 @@ describe("mounted Partner collaboration product chain", () => {
       await reply.getByText("From group Review room · Visitor", { exact: true }).waitFor();
       expect(await reply.locator("button.message-user__participant").count()).toBe(0);
       await timeline.getByText("Received the group reply.", { exact: true }).waitFor();
+      await partner.click({ button: "right" });
+      await page.getByRole("menuitem", { name: "Delete", exact: true }).click();
+      const review = page.getByRole("dialog", { name: "Delete Sasha?", exact: true });
+      await review.waitFor();
+      const remove = review.getByRole("button", { name: "Delete", exact: true });
+      expect(await remove.isDisabled()).toBe(true);
+      await review.getByRole("textbox").fill("Sasha");
+      await review.locator("button:enabled").filter({ hasText: /^Delete$/u }).waitFor();
+      await review.getByRole("button", { name: "Cancel", exact: true }).click();
+      await review.waitFor({ state: "detached" });
+      expect((await profile()).canonicalSessionId).toBe(sasha.canonicalSessionId);
     } finally { await guest.close({ removeRoot: true }); }
   });
 

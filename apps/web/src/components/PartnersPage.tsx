@@ -118,9 +118,11 @@ export function PartnersPage({ controller, snapshot, focusPartnerId, preparation
   const rootRef = useRef<HTMLElement>(null);
   const preparation = preparationProp === true || controller.state.route?.kind === "partners" && controller.state.route.preparation === true;
   const requestedSourceProfile = controller.state.route?.kind === "partners" ? controller.state.route.profileId : undefined;
+  const deletion = controller.state.route?.kind === "partners" ? controller.state.route.deletion : undefined;
   const ownerKey = JSON.stringify([controller.state.activeProfile?.serverId, controller.state.activeProfile?.id,
     controller.state.activeProfile?.origin, controller.state.activeProfile?.deviceId, controller.state.connectionGeneration,
-    controller.state.connectionState, snapshot.generation.toString(), requestedSourceProfile, focusPartnerId, preparation]);
+    controller.state.connectionState, snapshot.generation.toString(), requestedSourceProfile, focusPartnerId, preparation,
+    deletion?.sourceKey, deletion?.partnerId, deletion?.revision]);
   const foreground = usePartnerDocumentForeground();
   const ownerRef = useRef(ownerKey);
   ownerRef.current = ownerKey;
@@ -268,6 +270,11 @@ export function PartnersPage({ controller, snapshot, focusPartnerId, preparation
   };
 
   const catalogCurrent = catalogOwnerRef.current === ownerKey;
+  const deletionTarget = deletion && catalogCurrent && controller.state.connectionState === "connected"
+    && controller.state.activeProfile && partnerSourceKey(controller.state.activeProfile) === deletion.sourceKey
+    && controller.state.connectionGeneration === deletion.connectionGeneration && snapshot.generation.toString() === deletion.serviceGeneration
+    ? catalog?.partners.find(item => item.id === deletion.partnerId && item.revision.toString() === deletion.revision
+      && item.displayName === deletion.name && item.lifecycle === "active" && item.initializationState === "ready") : undefined;
   const selected = !preparation && catalogCurrent && (requestedSourceProfile === undefined || requestedSourceProfile === controller.state.activeProfile?.id)
     ? catalog?.partners.find((partner) => partner.id === focusPartnerId) : undefined;
   const visible = catalogCurrent ? catalog?.partners.filter((partner) => showArchived ? partner.lifecycle === "archived" : ["active", "paused"].includes(partner.lifecycle)) ?? [] : [];
@@ -296,9 +303,14 @@ export function PartnersPage({ controller, snapshot, focusPartnerId, preparation
     {importOwner === ownerKey && creationCatalogCurrent && <PartnerImportDialog key={`import:${ownerKey}`} controller={controller} ownerKey={ownerKey}
       foreground={foreground && controller.state.connectionState === "connected"} t={t} onClose={() => { setImportOwner(undefined); load(); }}
       onCreated={result => { if (ownerRef.current === ownerKey && result.canonicalSessionId) { setImportOwner(undefined); load(); controller.navigate({ kind: "session", sessionId: result.canonicalSessionId }); } }} />}
+    {deletion && catalogCurrent && !deletionTarget && <p className="partner-page-error" role="alert">{t("partners.actionFailed")}
+      <Button onClick={() => controller.navigate({ kind: "partners" }, { replace: true })}>{t("common.close")}</Button></p>}
     <PartnerDeletionPanel key={`deletion:${ownerKey}`} controller={controller} ownerKey={ownerKey} foreground={foreground}
-      partner={deleteOwnerRef.current === ownerKey ? deletePartner : undefined} pending={catalogOwnerRef.current === ownerKey ? catalog?.pendingDeletions ?? [] : []}
-      t={t} onClose={() => setDeletePartner(undefined)}
+      partner={deletionTarget ?? (deleteOwnerRef.current === ownerKey ? deletePartner : undefined)} pending={catalogOwnerRef.current === ownerKey ? catalog?.pendingDeletions ?? [] : []}
+      t={t} onClose={() => {
+        setDeletePartner(undefined);
+        if (deletion) controller.navigate({ kind: "partners" }, { replace: true });
+      }}
       onChanged={() => { setReload((value) => value + 1); if (focusPartnerId) controller.navigate({ kind: "partners" }); }} />
     <PartnerRestartPanel key={`restart:${ownerKey}`} controller={controller} ownerKey={ownerKey} foreground={foreground}
       partner={restartOwnerRef.current === ownerKey ? restartPartner : undefined} pending={catalogOwnerRef.current === ownerKey ? catalog?.pendingRestarts ?? [] : []}

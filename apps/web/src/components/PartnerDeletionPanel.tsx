@@ -98,7 +98,9 @@ export function PartnerDeletionPanel({ controller, ownerKey, foreground, partner
     </section>}
     <Modal danger open={partner !== undefined} title={t("partners.deleteTitle", { name: partner?.displayName ?? "" })}
       description={t("partners.deleteBody")} size="small" onClose={busy ? () => undefined : onClose}>
-      <div className="partner-delete-dialog"><p>{t("partners.deleteWarning")}</p>
+      <div className="partner-delete-dialog">
+        {controller.state.activeProfile && <strong>{controller.state.activeProfile.name}</strong>}
+        <p>{t("partners.deleteWarning")}</p>
         {error && <p role="alert">{error}</p>}<label className="field"><span>{t("partners.typeName", { name: partner?.displayName ?? "" })}</span>
           <input autoComplete="off" value={confirmation} disabled={busy || records.size > 0} onChange={(event) => setConfirmation(event.target.value)} /></label>
         <div className="modal__actions"><Button onClick={onClose} disabled={busy}>{t("common.cancel")}</Button>

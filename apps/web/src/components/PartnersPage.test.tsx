@@ -705,6 +705,28 @@ describe("PartnersPage", () => {
     await act(async () => { button(view.host, "partners.retireRestart").click(); await settle(); });
     expect(retire).toHaveBeenCalledOnce(); expect(localStorage.length).toBe(0); expect(restart).toHaveBeenCalledOnce();
   });
+  it.each(["current", "different source", "reconnected", "edited"] as const)("checks the sidebar deletion review against the active Partner and connection (%s)", async mode => {
+    const base = controller(), active = base.state.activeProfile!, selected = partner();
+    const sourceKey = JSON.stringify([active.serverId, active.id, active.deviceId, active.origin]);
+    const deletion = { sourceKey: mode === "different source" ? "another" : sourceKey, partnerId: selected.id, name: selected.displayName,
+      revision: mode === "edited" ? "1" : String(selected.revision), connectionGeneration: mode === "reconnected" ? 0 : 1,
+      serviceGeneration: String(base.state.snapshot.generation) };
+    const remove = vi.fn();
+    const view = await mount({ partners: [selected], controllerOverrides: { deletePartner: remove,
+      state: { ...base.state, route: { kind: "partners", deletion } } } });
+    const dialog = document.querySelector<HTMLElement>('[role="dialog"]');
+    if (mode === "current") {
+      expect(dialog?.textContent).toContain(active.name);
+      expect(button(required(dialog), "common.delete").disabled).toBe(true);
+      await act(async () => button(required(dialog), "common.cancel").click());
+      expect(view.navigate).toHaveBeenCalledWith({ kind: "partners" }, { replace: true });
+    } else {
+      expect(dialog).toBeNull();
+      expect(view.host.textContent).toContain("partners.actionFailed");
+    }
+    expect(remove).not.toHaveBeenCalled();
+  });
+
   it("persists a body-free intent before confirmed deletion and refreshes after real completion", async () => {
     const selected = partner(); let removed = false;
     const deletion = vi.fn(async (id: string, partnerId: string) => {

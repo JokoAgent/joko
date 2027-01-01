@@ -1,4 +1,4 @@
-import { ChevronDown, ChevronRight, EyeOff, MessageSquare, Pin, Users } from "lucide-react";
+import { ChevronDown, ChevronRight, EyeOff, MessageSquare, Pin, Trash2, Users } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type JSX, type ReactNode } from "react";
 import { confirmPartnerGlanceTask, partnerAutonomyMessages, partnerTaskGroups, readPartnerGlance, readPartnerTaskRows,
   samePartnerGlanceTask, type PartnerGlanceRow, type PartnerTaskMember } from "@joko/contracts";
@@ -221,7 +221,12 @@ export function SidebarPartners({ controller, navigation, list, change, t, onClo
             actions={source.status === "online" ? [{ label: t("partners.hide"), icon: <EyeOff aria-hidden="true" />, run: () => {
               setFailure(undefined);
               void navigation.visibility.change(source, row, true).catch(() => setFailure({ owner, entryKey: key }));
-            } }] : undefined}
+            } }, ...(controller.openSourcePartner ? [{ label: t("common.delete"), icon: <Trash2 aria-hidden="true" />, run: () => {
+              setFailure(undefined);
+              void controller.openSourcePartner!(source.key, row.id, {
+                kind: "delete", epoch: source.epoch, revision: row.revision, name: row.displayName
+              }).then(onClose).catch(() => setFailure({ owner, entryKey: key }));
+            } }] : [])] : undefined}
             title={icons ? [name, ...(!local ? [source.name] : []), row.latestReplyPreview].filter(Boolean).join(" · ") : undefined}
             onPin={source.status === "online" && controller.pinSourcePartner ? () => {
               setFailure(undefined);

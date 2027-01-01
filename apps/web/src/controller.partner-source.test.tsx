@@ -28,6 +28,27 @@ it("adopts the original node, revalidates its Partner and commits an explicit Pa
   expect(window.location.hash).toContain("partner=same-partner"); expect(view.app()!.state.activeProfile?.id).toBe(second.id);
   expect(view.reads.filter(value => value === "active:node-b")).toHaveLength(1);
 });
+it("carries a deletion review only from the displayed paired source into its authenticated connection", async () => {
+  const view = await mount();
+  await act(async () => { view.app()!.navigate({ kind: "projects" }); await settle(); });
+  await vi.waitFor(() => expect(window.location.hash).toBe("#/projects"));
+  const key = partnerSourceKey(second);
+  await act(async () => { await view.app()!.refreshPartnerSource!(key); });
+  const source = view.app()!.state.partnerSources!.find(item => item.key === key)!;
+  const review = { kind: "delete", epoch: source.epoch, revision: 1n, name: "Partner" } as const;
+  await act(async () => {
+    await expect(view.app()!.openSourcePartner!(key, "same-partner", { ...review, epoch: source.epoch + 1 })).rejects.toThrow();
+    await expect(view.app()!.openSourcePartner!(key, "same-partner", { ...review, revision: 2n })).rejects.toThrow();
+    await view.app()!.openSourcePartner!(key, "same-partner", review);
+    await settle();
+  });
+  await vi.waitFor(() => expect(view.app()!.state.route.kind).toBe("partners"));
+  const state = view.app()!.state;
+  expect(state.activeProfile?.id).toBe(second.id);
+  expect(state.route).toEqual({ kind: "partners", deletion: { partnerId: "same-partner", sourceKey: key,
+    connectionGeneration: state.connectionGeneration, serviceGeneration: String(state.snapshot.generation), revision: "1", name: "Partner" } });
+  expect(window.location.hash).toBe("#/partners");
+});
 it("rejects a canonical relationship that changes after node adoption without routing to the ordinary task", async () => {
   const view = await mount(true);
   await act(async () => { await expect(view.app()!.openSourcePartner!(partnerSourceKey(second), "same-partner", "session")).rejects.toThrow("canonical task or home changed"); });
