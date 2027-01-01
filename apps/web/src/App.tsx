@@ -1498,6 +1498,11 @@ function ApplicationWorkspace({ controller, initialInspectorSubagentFocusRequest
     setFocusedSplitSessionId(activeSession.id);
   }, [activeSession, commitSessionSplitLayout, directedBackgroundTask, focusedSplitSessionId, sessionSplitLayout, state.route.kind]);
   useEffect(() => {
+    const failed = () => setLayoutNotice(t("split.openFailed"));
+    window.addEventListener("joko:partner-window-open-failed", failed);
+    return () => window.removeEventListener("joko:partner-window-open-failed", failed);
+  }, [t]);
+  useEffect(() => {
     if (layoutNotice === undefined) return;
     const timer = window.setTimeout(() => setLayoutNotice(undefined), 4_000);
     return () => window.clearTimeout(timer);

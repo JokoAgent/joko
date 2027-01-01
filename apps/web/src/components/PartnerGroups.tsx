@@ -7,7 +7,7 @@ import { findPartnerGroupMentionQuery, insertPartnerGroupMention } from "@joko/c
 import { createPartnerMemberSearch } from "@joko/contracts";
 import * as pinyinSearch from "pinyin-pro";
 import type { AppController } from "../controller.js";
-import { partnerConversationDragProps } from "../partner-window-navigation.js";
+import { partnerConversationButton } from "../partner-window-navigation.js";
 import { observePartnerTimelineExposure, partnerTimelineExposed } from "../partner-group-visibility.js";
 import { GroupPinButton, orderedGroups, setGroupPinned, useGroupPins } from "./PartnerGroupPins.js";
 import type { ArtifactView, AttachmentDraft, PartnerProfileView } from "../model.js";
@@ -107,8 +107,8 @@ export function PartnerGroupsNavigation({ controller, t, onClose, children }: {
       node: <PartnerAvatarProvider controller={controller} ownerKey={key}>
         <div className="partner-group-pin-row"><button type="button"
           title={icons ? group.name : undefined} aria-current={active === group.id ? "page" : undefined} className={`partner-group-directory-row${active === group.id ? " is-active" : ""}`}
-          {...partnerConversationDragProps(dragProfile, "group", group.id, group.name, t("session.openNewWindow"))}
-          onClick={() => { controller.navigate({ kind: "partners", groupId: group.id }); onClose(); }}><AvatarPile group={group} partners={partners} api={view.api} />
+          {...partnerConversationButton(dragProfile, "group", group.id, group.name, t("session.openNewWindow"),
+            () => { controller.navigate({ kind: "partners", groupId: group.id }); onClose(); }).props}><AvatarPile group={group} partners={partners} api={view.api} />
           <span className={icons ? "sr-only" : undefined}><strong>{group.name}</strong><small>{group.speakers.length ? m.replying : group.openPlan ? m.plan : group.lastMessage?.content || group.members.map(member => member.name).join(" · ")}</small></span>{!icons && <GroupReplyCount count={group.unreadCount} label={m.unread} />}</button>
           <GroupPinButton profile={profile} id={id} name={group.name} pinned={pins.has(id)} locale={controller.state.effectiveLocale} /></div>
       </PartnerAvatarProvider>
@@ -134,8 +134,8 @@ export function PartnerGroupsSection({ controller, partners, t }: { controller: 
     {state.error && <p role="alert">{state.unsupported ? m.unsupported : state.error}<Button onClick={() => view.setActive(true)}>{m.refresh}</Button></p>}
     {state.status === "loading" && <Spinner />}
     <div className="partner-group-directory">{state.catalog?.groups.map(group => <button type="button" key={group.id} className="partner-group-directory-row"
-      {...partnerConversationDragProps(dragProfile, "group", group.id, group.name, t("session.openNewWindow"))}
-      onClick={() => controller.navigate({ kind: "partners", groupId: group.id })}>
+      {...partnerConversationButton(dragProfile, "group", group.id, group.name, t("session.openNewWindow"),
+        () => controller.navigate({ kind: "partners", groupId: group.id })).props}>
       <AvatarPile group={group} partners={partners} api={view.api} /><span><strong>{group.name}</strong><small>{group.speakers.length ? m.replying : group.openPlan ? m.plan : group.lastMessage?.content || group.members.map(member => member.name).join(" · ")}</small></span>
       <GroupReplyCount count={group.unreadCount} label={m.unread} />
     </button>)}</div>

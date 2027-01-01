@@ -1,5 +1,7 @@
 import {
+  isDesktopPartnerWindowOwner,
   isDesktopSessionWindowOwner,
+  type DesktopPartnerWindowOwner,
   type DesktopSessionWindowOwner
 } from "./channels.js";
 
@@ -52,6 +54,18 @@ export class SessionWindowRegistry<W extends { readonly id: number; readonly web
     if (this.#contents.get(record.contents) === record) this.#contents.delete(record.contents);
   }
   clear(): void { for (const record of this.#windows.values()) this.#instances.delete(record.window); this.#windows.clear(); this.#contents.clear(); }
+}
+
+/** A Partner window is bound to the exact node as well as the profile. */
+export function partnerWindowOwnerMayRequest(
+  task: DesktopSessionWindowOwner | undefined,
+  partner: DesktopPartnerWindowOwner | undefined,
+  requested: DesktopPartnerWindowOwner
+): boolean {
+  return isDesktopPartnerWindowOwner(requested)
+    && (task === undefined || (isDesktopSessionWindowOwner(task) && requested.profileId === task.profileId))
+    && (partner === undefined || (isDesktopPartnerWindowOwner(partner)
+      && requested.profileId === partner.profileId && requested.serverId === partner.serverId));
 }
 
 /** A child Task window may only create another window on its bound profile. */

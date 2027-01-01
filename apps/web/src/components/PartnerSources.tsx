@@ -2,7 +2,7 @@ import { Bot, CircleAlert, MessageSquare, Pencil, Pin, PinOff, RefreshCcw } from
 import { useRef, useState, type JSX } from "react";
 import type { AppController } from "../controller.js";
 import { partnerSourceKey, type PartnerSourceView } from "../partner-sources.js";
-import { partnerConversationDragProps } from "../partner-window-navigation.js";
+import { partnerConversationButton } from "../partner-window-navigation.js";
 import { PartnerAvatar, PartnerAvatarProvider } from "./PartnerAvatar.js";
 import type { Translator } from "./types.js";
 import { Button, IconButton, Pill, Spinner } from "./ui.js";
@@ -50,9 +50,8 @@ function PartnerSourceSection({ controller, source, t }: { readonly controller: 
           {row.initializationState !== "ready" && <Button disabled={source.status !== "online" || pending !== undefined}
           onClick={() => void open(row.id, "preparation")}><RefreshCcw aria-hidden="true" />{pending === row.id ? t("common.working") : t("partners.source.continuePreparation")}</Button>}
           <Button disabled={source.status !== "online" || pending !== undefined || row.initializationState !== "ready" || row.lifecycle !== "active"}
-          {...partnerConversationDragProps(pending === undefined && row.initializationState === "ready" && row.lifecycle === "active" ? dragProfile : undefined,
-            "private", row.id, row.displayName, t("session.openNewWindow"))}
-          onClick={() => void open(row.id, "session")}><MessageSquare aria-hidden="true" />{pending === row.id ? t("common.working") : t("partners.openTask")}</Button>
+          {...partnerConversationButton(pending === undefined && row.initializationState === "ready" && row.lifecycle === "active" ? dragProfile : undefined,
+            "private", row.id, row.displayName, t("session.openNewWindow"), () => void open(row.id, "session")).props}><MessageSquare aria-hidden="true" />{pending === row.id ? t("common.working") : t("partners.openTask")}</Button>
           <Button disabled={source.status !== "online" || pending !== undefined || row.initializationState !== "ready" || row.lifecycle === "archived"}
             onClick={() => void open(row.id, "settings")}><Pencil aria-hidden="true" />{t("common.edit")}</Button></footer>
       </article>)}{rows.length === 0 && source.status !== "loading" && <div className="partner-empty"><Bot aria-hidden="true" /><h3>{t("partners.empty")}</h3><p>{source.status === "online" ? t("partners.source.empty") : t("partners.source.unavailable")}</p></div>}</div>

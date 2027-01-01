@@ -671,6 +671,7 @@ interface JokoDesktopApi {
       readonly messageEventId?: string;
       readonly messageId?: string;
     }>;
+    openPartner(owner: JokoDesktopPartnerWindowOwner): Promise<{ readonly opened: true }>;
     getPartnerOwner?(): Promise<JokoDesktopPartnerWindowOwner>;
     beginDragPreview(request: JokoDesktopSessionDragPreviewRequest): Promise<boolean>;
     endDragPreview(gestureId: string): Promise<boolean>;

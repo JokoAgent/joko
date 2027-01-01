@@ -253,7 +253,11 @@ describe("Sidebar organizer display controls", () => {
     expect(view.container.querySelectorAll('[data-session-id="assistant-work"]')).toHaveLength(1);
   });
 
-  it("pins the original Partner from its context menu and orders a newer peer ahead of the same local ID", async () => {
+  it.each([false, true])("pins the original Partner and activates the newer peer ahead of the same local ID (desktop %s)", async desktop => {
+    const openPartner = vi.fn().mockResolvedValue({ opened: true });
+    if (desktop) Object.defineProperty(window, "jokoDesktop", { configurable: true, value: {
+      capabilities: ["session.windows"], platform: "win32", sessionWindows: { openPartner }
+    } });
     const active = activeProfileMachineControl("local");
     const peer = { id: "peer", deviceId: "peer-device", serverId: "peer-node", name: "Studio", origin: "https://studio.example" };
     const machineControl = { ...active, profiles: [...active.profiles, peer], presenceByProfile: { local: "current", peer: "online" } as const };
@@ -274,11 +278,31 @@ describe("Sidebar organizer display controls", () => {
     const rows = view.container.querySelectorAll<HTMLElement>('[data-sidebar-partner-id="same-partner"]');
     expect(rows).toHaveLength(2); expect(rows[0]!.dataset["machineProfile"]).toBe(peer.id);
     await act(async () => { required(rows[0]!.querySelector("button")).dispatchEvent(new MouseEvent("contextmenu", { bubbles: true })); });
-    const unpin = required(document.querySelector<HTMLButtonElement>('[role="menuitem"]'));
+    const button = required(rows[0]!.querySelector("button"));
+    if (desktop) {
+      const open = required(document.querySelector<HTMLButtonElement>('[role="menuitem"]'));
+      expect(open.textContent).toContain("session.openNewWindow");
+      await act(async () => open.click());
+      const owner = { kind: "private", profileId: peer.id, serverId: peer.serverId, conversationId: partner.id };
+      expect(openPartner).toHaveBeenCalledExactlyOnceWith(owner);
+      await act(async () => {
+        for (const [type, buttonId] of [["mousedown", 1], ["auxclick", 1], ["click", 0]] as const) {
+          expect(button.dispatchEvent(new MouseEvent(type, { bubbles: true, cancelable: true, button: buttonId, ctrlKey: !buttonId }))).toBe(false);
+        }
+        button.dispatchEvent(new MouseEvent("auxclick", { bubbles: true, button: 2 }));
+      });
+      expect(openPartner.mock.calls).toEqual([[owner], [owner], [owner]]);
+      await act(async () => { button.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true })); });
+    }
+    const unpin = required(Array.from(document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'))
+      .find(item => item.textContent?.includes("partnerGroup.unpin")) ?? null);
     expect(unpin.textContent).toContain("partnerGroup.unpin");
     await act(async () => unpin.click());
     expect(pinSourcePartner).toHaveBeenCalledExactlyOnceWith(partnerSourceKey(peer), 5, { ...partner, pinnedAt: 500 });
     expect(openSourcePartner).not.toHaveBeenCalled();
+    await act(async () => { button.dispatchEvent(new MouseEvent("click", { bubbles: true, ctrlKey: true, shiftKey: desktop })); });
+    expect(openSourcePartner).toHaveBeenCalledExactlyOnceWith(partnerSourceKey(peer), partner.id, "session");
+    expect(openPartner).toHaveBeenCalledTimes(desktop ? 3 : 0);
   });
 
   it("keeps a second node's displayed Partner task and duplicate suppression bound to its original profile", async () => {

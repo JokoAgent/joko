@@ -133,6 +133,7 @@ const DESKTOP_CHANNELS = {
   windowClose: "joko:window:close",
   sessionWindowOpen: "joko:session-window:open",
   sessionWindowGetOwner: "joko:session-window:owner:get",
+  partnerWindowOpen: "joko:partner-window:open",
   partnerWindowGetOwner: "joko:partner-window:owner:get",
   extensionWindowOpen: "joko:extension-window:open",
   extensionLibraryPickLocation: "joko:extension-library:pick-location",
@@ -799,6 +800,12 @@ const desktopApi = Object.freeze({
     },
     getOwner: (): Promise<DesktopSessionWindowContext> =>
       ipcRenderer.invoke(DESKTOP_CHANNELS.sessionWindowGetOwner).then(parseDesktopSessionWindowContext),
+    openPartner: (owner: DesktopPartnerWindowOwner): Promise<DesktopSessionWindowOpenResult> => {
+      if (!isDesktopPartnerWindowOwner(owner)) return Promise.reject(new TypeError("Partner window owner is invalid."));
+      return ipcRenderer.invoke(DESKTOP_CHANNELS.partnerWindowOpen, {
+        kind: owner.kind, profileId: owner.profileId, serverId: owner.serverId, conversationId: owner.conversationId
+      }).then(parseDesktopSessionWindowOpenResult);
+    },
     getPartnerOwner: (): Promise<DesktopPartnerWindowOwner> =>
       ipcRenderer.invoke(DESKTOP_CHANNELS.partnerWindowGetOwner).then((owner: unknown) => {
         if (!isDesktopPartnerWindowOwner(owner)) throw new TypeError("Partner window owner is invalid.");

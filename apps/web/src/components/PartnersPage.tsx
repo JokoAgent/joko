@@ -34,7 +34,7 @@ import { PartnerResumeDialog } from "./PartnerResumeDialog.js";
 import { PartnerRoutineDialog } from "./PartnerRoutineDialog.js";
 import { PartnerNetworkSection } from "./PartnerNetwork.js";
 import { PartnerGroupsSection } from "./PartnerGroups.js";
-import { partnerConversationDragProps } from "../partner-window-navigation.js";
+import { partnerConversationButton } from "../partner-window-navigation.js";
 import { PartnerIdentityDirectory } from "./PartnerIdentityDirectory.js";
 import { PartnerImportDialog } from "./PartnerImportDialog.js";
 import { PartnerDiscoveryDialog, partnerDiscoveryTitle } from "./PartnerDiscoveryDialog.js";
@@ -438,9 +438,9 @@ function PartnerCard({ partner, controller, snapshot, workingOwner, pending, pre
     <footer>
       {partner.lifecycle !== "archived" && <IconButton label={t(partner.pinnedAt ? "partnerGroup.unpin" : "partnerGroup.pin", { name: partner.displayName })}
         disabled={pending || !workingOwner} aria-pressed={!!partner.pinnedAt} onClick={onPin}>{partner.pinnedAt ? <PinOff /> : <Pin />}</IconButton>}
-      {partner.lifecycle === "active" && partner.initializationState === "ready" && <Button onClick={onOpen}
-        {...partnerConversationDragProps(workingOwner && partner.canonicalSessionId ? controller.state.activeProfile : undefined,
-          "private", partner.id, partner.displayName, t("session.openNewWindow"))}><MessageSquare aria-hidden="true" />{t("partners.openTask")}</Button>}
+      {partner.lifecycle === "active" && partner.initializationState === "ready" && <Button
+        {...partnerConversationButton(workingOwner && partner.canonicalSessionId ? controller.state.activeProfile : undefined,
+          "private", partner.id, partner.displayName, t("session.openNewWindow"), onOpen).props}><MessageSquare aria-hidden="true" />{t("partners.openTask")}</Button>}
       {missingModel && <Button tone="primary" onClick={onEdit}><Pencil aria-hidden="true" />{t("partners.configureModel")}</Button>}
       {partner.initializationState === "error" && !missingModel && <Button onClick={onRetry} disabled={pending}><RotateCcw aria-hidden="true" />{pending ? t("common.working") : t("common.retry")}</Button>}
       {!missingModel && <Button onClick={onEdit} disabled={preparationTarget && partner.capabilities.modelChain.length > 0}><Pencil aria-hidden="true" />{t("common.edit")}</Button>}

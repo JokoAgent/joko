@@ -137,6 +137,29 @@ describe("Shared conversation UI receipts", () => {
     expect(f.api.managePartnerNetwork).not.toHaveBeenCalled();
   });
 
+  it("keeps the original node and full shared route on middle click, including a failed open", async () => {
+    const f = setup(), onClose = vi.fn(), failed = vi.fn();
+    const openPartner = vi.fn().mockRejectedValueOnce(new Error("unavailable")).mockResolvedValue({ opened: true });
+    vi.stubGlobal("jokoDesktop", { platform: "linux", capabilities: ["session.windows"], sessionWindows: { openPartner } });
+    Object.assign(f.controller.state, { connectionState: "connected" });
+    const view = await mount(<PartnerNetworkNavigation controller={f.controller} onClose={onClose}>
+      <SidebarConversationList t={t} />
+    </PartnerNetworkNavigation>);
+    window.addEventListener("joko:partner-window-open-failed", failed);
+    try {
+      const row = view.element.querySelector<HTMLButtonElement>(".partner-group-directory-row")!;
+      for (let i = 0; i < 2; i++) await act(async () => {
+        row.dispatchEvent(new MouseEvent("auxclick", { bubbles: true, button: 1 }));
+      });
+      const owner = { kind: "group", profileId: f.controller.state.activeProfile!.id,
+        serverId: "authority", conversationId: wire.networkGroupRoute(room) };
+      expect(openPartner.mock.calls).toEqual([[owner], [owner]]);
+      expect(failed).toHaveBeenCalledOnce();
+      expect(f.controller.navigate).not.toHaveBeenCalled();
+      expect(onClose).not.toHaveBeenCalled();
+    } finally { window.removeEventListener("joko:partner-window-open-failed", failed); }
+  });
+
   it.each([true, false])("limits group icon overflow to personal mentions (mentioned = %s)", async mentioned => {
     const f = setup(), expand = vi.fn();
     const rooms = ["First", "Second", "Third"].map((name, index) => ({ ...room, id: name, name, unreadCount: BigInt(index + 1),

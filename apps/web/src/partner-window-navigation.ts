@@ -1,7 +1,7 @@
-import type { DragEvent } from "react";
+import type { ButtonHTMLAttributes } from "react";
 import type { ConnectionProfile } from "./model.js";
 import { cancelSessionWindowDragPreview, sessionWindowDragPreviewAvailable, startSessionWindowDragPreview } from "./session-window-drag-preview.js";
-import { validSessionWindowId } from "./session-window-navigation.js";
+import { isSidebarNewWindowActivation, preventMiddleClickAutoscroll, validSessionWindowId } from "./session-window-navigation.js";
 
 export function partnerApplicationWindowIdentity(location: Pick<Location, "search">): JokoDesktopPartnerWindowOwner | undefined {
   const query = new URLSearchParams(location.search);
@@ -17,17 +17,43 @@ export function partnerWindowMatchesProfile(owner: JokoDesktopPartnerWindowOwner
   return profile?.id === owner.profileId && profile.serverId === owner.serverId;
 }
 
-export function partnerConversationDragProps<E extends HTMLElement>(
+export function partnerConversationButton(
   profile: Pick<ConnectionProfile, "id" | "serverId"> | undefined,
   kind: JokoDesktopPartnerWindowOwner["kind"],
   conversationId: string,
   label: string,
-  hint: string
-): { draggable?: true; onDragStart?: (event: DragEvent<E>) => void } {
-  if (profile === undefined || typeof window === "undefined" || window.jokoDesktop?.sessionWindows?.getPartnerOwner === undefined
-    || !sessionWindowDragPreviewAvailable(window)) return {};
+  hint: string,
+  activate: () => void
+): { props: ButtonHTMLAttributes<HTMLButtonElement>; openWindow?: () => void } {
+  const desktop = typeof window === "undefined" ? undefined : window.jokoDesktop;
+  if (!profile || !validSessionWindowId(profile.id) || !validSessionWindowId(profile.serverId) || !validSessionWindowId(conversationId)
+    || !desktop?.capabilities.includes("session.windows") || !desktop.sessionWindows?.openPartner) {
+    return { props: { onClick: activate } };
+  }
   const partnerWindow = { kind, profileId: profile.id, serverId: profile.serverId, conversationId };
-  return {
+  const openWindow = () => {
+    void desktop.sessionWindows.openPartner(partnerWindow).catch(() => {
+      window.dispatchEvent(new Event("joko:partner-window-open-failed"));
+    });
+  };
+  const props: ButtonHTMLAttributes<HTMLButtonElement> = {
+    onMouseDown: preventMiddleClickAutoscroll,
+    onClick: event => {
+      if (!isSidebarNewWindowActivation(event, desktop.platform)) return activate();
+      event.preventDefault();
+      event.stopPropagation();
+      openWindow();
+    },
+    onAuxClick: event => {
+      if (event.button !== 1) return;
+      event.preventDefault();
+      event.stopPropagation();
+      openWindow();
+    }
+  };
+  if (!sessionWindowDragPreviewAvailable(window)) return { props, openWindow };
+  return { openWindow, props: {
+    ...props,
     draggable: true,
     onDragStart: (event) => {
       const ownerWindow = event.currentTarget.ownerDocument.defaultView;
@@ -47,5 +73,5 @@ export function partnerConversationDragProps<E extends HTMLElement>(
       }
       event.stopPropagation();
     }
-  };
+  } };
 }

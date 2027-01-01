@@ -12,7 +12,7 @@ import type { AppController } from "../controller.js";
 import { translate } from "../i18n.js";
 import { withLocalReceiptLock } from "../local-state.js";
 import { GroupPinButton, orderedGroups, setGroupPinned, useGroupPins } from "./PartnerGroupPins.js";
-import { partnerConversationDragProps } from "../partner-window-navigation.js";
+import { partnerConversationButton } from "../partner-window-navigation.js";
 import { networkNoticeMatches } from "../partner-network-notifications.js";
 import type { PartnerNetworkApi } from "../partner-network-api.js";
 import { showPartnerNetworkHtml } from "../partner-network-html-preview.js";
@@ -139,8 +139,9 @@ export function PartnerNetworkNavigation({ controller, onClose, children }: {
       node: <div className="partner-group-pin-row"><button type="button" title={icons ? room.name : undefined}
         aria-current={active === partnerNetworkRoute(room) ? "page" : undefined}
         className={`partner-group-directory-row${active === partnerNetworkRoute(room) ? " is-active" : ""}`}
-        {...partnerConversationDragProps(profile, "group", partnerNetworkRoute(room), room.name, dragHint)}
-        onClick={() => { controller.navigate({ kind: "partners", groupId: partnerNetworkRoute(room) }); onClose(); }}>
+        {...partnerConversationButton(error === undefined && room.availability !== "denied" ? profile : undefined,
+          "group", partnerNetworkRoute(room), room.name, dragHint,
+          () => { controller.navigate({ kind: "partners", groupId: partnerNetworkRoute(room) }); onClose(); }).props}>
         <NetworkAvatar api={api} room={room} /><span className={icons ? "sr-only" : undefined}><strong>{room.name}</strong><small>{room.availability === "denied" ? m.denied : room.members.filter(member => member.state === "joined").map(member => wire.partnerNetworkActorName(member, room)).join(" · ")}</small></span>
         <NetworkIndicator room={room} m={m} icons={icons} /></button>
         <GroupPinButton profile={profile} id={id} name={room.name} pinned={pins.has(id)} locale={controller.state.effectiveLocale} /></div>
@@ -185,8 +186,9 @@ export function PartnerNetworkSection({ controller, partners }: { controller: Ap
     {rooms?.length === 0 && !directory.rooms?.some(wire.partnerNetworkApplication) && <p>{m.empty}</p>}
     <div className="partner-group-directory">{rooms?.map(room => <div className="partner-group-pin-row" key={networkPinId(room)}>
       <button type="button" className="partner-group-directory-row"
-        {...partnerConversationDragProps(room.state === "active" ? profile : undefined, "group", partnerNetworkRoute(room), room.name, dragHint)}
-        onClick={() => controller.navigate({ kind: "partners", groupId: partnerNetworkRoute(room) })}>
+        {...partnerConversationButton(room.state === "active" && room.availability !== "denied" ? profile : undefined,
+          "group", partnerNetworkRoute(room), room.name, dragHint,
+          () => controller.navigate({ kind: "partners", groupId: partnerNetworkRoute(room) })).props}>
         <NetworkAvatar api={api} room={room} /><span><strong>{room.name}</strong><small>{room.availability === "denied" ? m.denied : room.state === "archived" ? m.archived : room.state === "dissolved" ? m.dissolved : room.members.filter(member => member.state === "joined").map(member => wire.partnerNetworkActorName(member, room)).join(" · ")}</small></span><NetworkIndicator room={room} m={m} /></button>
       {(room.state === "active" || pins.has(networkPinId(room))) && (
         <GroupPinButton profile={pinProfile} id={networkPinId(room)} name={room.name} pinned={pins.has(networkPinId(room))} locale={controller.state.effectiveLocale} />

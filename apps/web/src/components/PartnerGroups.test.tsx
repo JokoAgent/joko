@@ -176,6 +176,26 @@ it("identifies a node without group support and rechecks on explicit refresh", a
   expect(host.querySelector('[role="alert"]')).toBeNull();
 });
 
+it("opens a group by Command-click on macOS and leaves plain activation in the current window", async () => {
+  const f = fixture(), onClose = vi.fn(), openPartner = vi.fn().mockResolvedValue({ opened: true });
+  vi.stubGlobal("jokoDesktop", { platform: "darwin", capabilities: ["session.windows"], sessionWindows: { openPartner } });
+  await act(async () => {
+    root.render(<PartnerGroupsNavigation controller={f.controller} t={t} onClose={onClose}>
+      <SidebarConversationList t={t} />
+    </PartnerGroupsNavigation>);
+    await settle();
+  });
+  const row = host.querySelector<HTMLButtonElement>(".partner-group-directory-row")!;
+  await act(async () => { row.dispatchEvent(new MouseEvent("click", { bubbles: true, metaKey: true })); });
+  expect(openPartner).toHaveBeenCalledExactlyOnceWith({ kind: "group", profileId: "profile-one",
+    serverId: "node-one", conversationId: f.group.id });
+  expect(f.controller.navigate).not.toHaveBeenCalled();
+  expect(onClose).not.toHaveBeenCalled();
+  await act(async () => row.click());
+  expect(f.controller.navigate).toHaveBeenCalledExactlyOnceWith({ kind: "partners", groupId: f.group.id });
+  expect(onClose).toHaveBeenCalledOnce();
+});
+
 it("enables collapsed avatars once for a current group pin and respects an explicit opt-out", async () => {
   const f = fixture();
   vi.stubGlobal("navigator", Object.create(navigator, { locks: { value: locks } }));

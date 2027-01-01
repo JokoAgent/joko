@@ -150,6 +150,7 @@ import {
 } from "./session-window-drop.js";
 import {
   SessionWindowRegistry,
+  partnerWindowOwnerMayRequest,
   sessionWindowOwnerMayRequest
 } from "./session-window-owner.js";
 import { conversationWindowInitialBounds } from "./session-window-geometry.js";
@@ -4821,6 +4822,19 @@ async function verifyPackagedSmokePartnerWindowDrag(source: BrowserWindow, partn
       throw new Error("Packaged Partner drop did not reuse the exact conversation window.");
     }
     recordPackagedSmokeProgress("partner_drag_owner_reused");
+    window.hide();
+    const opened = await source.webContents.executeJavaScript(
+      `window.jokoDesktop.sessionWindows.openPartner(${JSON.stringify(partnerWindow)}).then(value => value.opened)`, true
+    );
+    if (opened !== true || partnerWindows.size !== initial + 1 || partnerWindows.get(window.webContents)?.window !== window) {
+      throw new Error("Packaged Partner activation did not reuse the original conversation window.");
+    }
+    await waitForPackagedSmokeInspectorCondition(() => window.isVisible(), "Partner direct activation");
+    const refused = await window.webContents.executeJavaScript(
+      `window.jokoDesktop.sessionWindows.openPartner(${JSON.stringify({ ...partnerWindow, serverId: partnerWindow.serverId + "-other" })}).then(() => false, () => true)`, true
+    );
+    if (refused !== true || partnerWindows.size !== initial + 1) throw new Error("Packaged Partner activation crossed its bound node.");
+    recordPackagedSmokeProgress("partner_activation_owner_reused");
   } finally {
     if (!window.isDestroyed()) window.destroy();
   }
@@ -10123,6 +10137,19 @@ function registerIpc(): void {
     }
     return context;
   });
+  ipcMain.handle(DESKTOP_CHANNELS.partnerWindowOpen, async (event, ...parameters: unknown[]) => {
+    assertTrustedIpcSender(event);
+    if (parameters.length !== 1 || !isDesktopPartnerWindowOwner(parameters[0])) {
+      throw new TypeError("Partner window open requires one bounded conversation identity.");
+    }
+    const source = trustedApplicationWindowForContents(event.sender);
+    const owner = parameters[0];
+    if (source === undefined || source === runtimeProcessMonitorWindow
+      || !partnerWindowOwnerMayRequest(sessionWindows.ownerForContents(event.sender), partnerWindows.get(event.sender)?.owner, owner)) {
+      throw new Error("Partner window open requires an application window on its bound node.");
+    }
+    return openConversationApplicationWindow({ partnerWindow: owner }, source);
+  });
   ipcMain.handle(DESKTOP_CHANNELS.partnerWindowGetOwner, (event, ...parameters: unknown[]) => {
     assertTrustedIpcSender(event);
     const binding = partnerWindows.get(event.sender);
@@ -10272,9 +10299,7 @@ function registerIpc(): void {
     const senderOwner = sessionWindows.ownerForContents(event.sender);
     const partnerOwner = partnerWindows.get(event.sender)?.owner;
     if ("partnerWindow" in request) {
-      if ((senderOwner !== undefined && request.partnerWindow.profileId !== senderOwner.profileId)
-        || (partnerOwner !== undefined && (request.partnerWindow.profileId !== partnerOwner.profileId
-          || request.partnerWindow.serverId !== partnerOwner.serverId))) {
+      if (!partnerWindowOwnerMayRequest(senderOwner, partnerOwner, request.partnerWindow)) {
         throw new Error("Conversation drag preview cannot cross its bound profile.");
       }
     } else if (

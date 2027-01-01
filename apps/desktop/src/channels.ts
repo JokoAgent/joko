@@ -20,6 +20,7 @@ export const DESKTOP_CHANNELS = {
   localAgentsRevoke: "joko:local-agents:revoke",
   sessionWindowOpen: "joko:session-window:open",
   sessionWindowGetOwner: "joko:session-window:owner:get",
+  partnerWindowOpen: "joko:partner-window:open",
   partnerWindowGetOwner: "joko:partner-window:owner:get",
   extensionWindowOpen: "joko:extension-window:open",
   extensionLibraryPickLocation: "joko:extension-library:pick-location",

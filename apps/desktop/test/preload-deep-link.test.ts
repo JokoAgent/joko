@@ -211,6 +211,7 @@ interface OpenWithApi {
 
 interface TaskWindowApi {
   open(owner: unknown): Promise<{ readonly opened: true }>;
+  openPartner(owner: unknown): Promise<{ readonly opened: true }>;
   getOwner(): Promise<DesktopSessionWindowContext>;
   beginDragPreview(request: unknown): Promise<boolean>;
   openIfDroppedOutside(gestureId: string): Promise<{ readonly opened: boolean }>;
@@ -553,6 +554,23 @@ describe("Task window preload context and opening receipts", () => {
     loaded.invoke.mockResolvedValueOnce(value);
     await expect(bridge.getOwner()).rejects.toThrow("Task window context result is invalid");
     expect(isDesktopSessionWindowContext(value)).toBe(false);
+  });
+  it("opens only the exact Partner conversation without exposing a task draft slot", async () => {
+    const loaded = loadPreload(""), bridge = loaded.exposed["sessionWindows"] as TaskWindowApi;
+    const owner = { kind: "group", profileId: "profile", serverId: "node", conversationId: "room" };
+    loaded.invoke.mockResolvedValueOnce({ opened: true });
+    const result = await bridge.openPartner(owner);
+    expect(result).toEqual({ opened: true });
+    expect(Object.isFrozen(result)).toBe(true);
+    expect(loaded.invoke).toHaveBeenLastCalledWith(DESKTOP_CHANNELS.partnerWindowOpen, owner);
+    loaded.invoke.mockResolvedValueOnce({ opened: true, draftSlot: 1 });
+    await expect(bridge.openPartner({ ...owner, kind: "private" })).rejects.toThrow("window result is invalid");
+    loaded.invoke.mockClear();
+    for (const invalid of [{ ...owner, serverId: "" }, { ...owner, kind: "session" },
+      { ...owner, conversationId: "x".repeat(257) }, { ...owner, draftSlot: 0 }]) {
+      await expect(bridge.openPartner(invalid)).rejects.toThrow("Partner window owner is invalid");
+    }
+    expect(loaded.invoke).not.toHaveBeenCalled();
   });
   it("returns only frozen boolean drop receipts", async () => {
     const loaded = loadPreload(""), bridge = loaded.exposed["sessionWindows"] as TaskWindowApi;

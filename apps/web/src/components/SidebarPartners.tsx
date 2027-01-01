@@ -1,4 +1,4 @@
-import { ChevronDown, ChevronRight, MessageSquare, Pin, PinOff, Users } from "lucide-react";
+import { ChevronDown, ChevronRight, ExternalLink, MessageSquare, Pin, PinOff, Users } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type JSX, type ReactNode } from "react";
 import { confirmPartnerGlanceTask, partnerAutonomyMessages, partnerTaskGroups, readPartnerGlance, readPartnerTaskRows,
   samePartnerGlanceTask, type PartnerGlanceRow, type PartnerTaskMember } from "@joko/contracts";
@@ -11,7 +11,8 @@ import { useTaskSnoozeClock } from "../use-task-snooze-clock.js";
 import { webPartnerTasks } from "../task-inbox-sources.js";
 import { matchesPartnerSourceTask, partnerSourceKey, type PartnerSourceTaskView } from "../partner-sources.js";
 import { PartnerChannelDetail } from "./PartnerChannelDetail.js";
-import { partnerConversationDragProps } from "../partner-window-navigation.js";
+import { sidebarNewWindowShortcutLabel } from "../session-window-navigation.js";
+import { partnerConversationButton } from "../partner-window-navigation.js";
 import { PartnerAvatar, PartnerAvatarProvider } from "./PartnerAvatar.js";
 import { partnerListAttentionOnly, partnerListShowsIcons, SidebarConversationList, SidebarPartnerHeader, useGroupListView, useSidebarGroupsPresent } from "./SidebarPartnerView.js";
 import type { Translator } from "./types.js";
@@ -206,6 +207,8 @@ export function SidebarPartners({ controller, navigation, list, change, t, onClo
     catch { setFailure({ owner, entryKey }); }
   };
   const partners = visible.map(({ key, source, row, profile, local, name }) => {
+    const button = row && partnerConversationButton(source.status === "online" ? profile : undefined, "private",
+      row.id, row.displayName, t("session.openNewWindow"), () => void openPartner(source.key, row.id, key));
     const status = row && source.attention?.get(row.id);
     const attention = status && t(status === "waiting" ? "workbench.state.waiting" : "partners.state.error");
     const unread = row && row.unreadReplyCount > 0 ? t("partners.unreadReplies", { count: row.unreadReplyCount }) : undefined;
@@ -217,16 +220,15 @@ export function SidebarPartners({ controller, navigation, list, change, t, onClo
         <div className="partner-group-pin-row">
           {row ? <button type="button" className={`partner-group-directory-row${active?.key === key ? " is-active" : ""}`}
             title={icons ? [name, ...(!local ? [source.name] : []), row.latestReplyPreview].filter(Boolean).join(" · ") : undefined}
-            {...partnerConversationDragProps(profile, "private", row.id, row.displayName, t("session.openNewWindow"))}
-            aria-current={active?.key === key ? "page" : undefined} aria-haspopup={controller.pinSourcePartner ? "menu" : undefined}
+            {...button?.props}
+            aria-current={active?.key === key ? "page" : undefined} aria-haspopup={controller.pinSourcePartner || button?.openWindow ? "menu" : undefined}
             onContextMenu={event => {
-              if (!controller.pinSourcePartner || source.status !== "online") return;
+              if ((!controller.pinSourcePartner && !button?.openWindow) || source.status !== "online") return;
               event.preventDefault(); event.stopPropagation();
               const trigger = event.currentTarget, rect = trigger.getBoundingClientRect();
               setMenu({ owner, key, revision: row.revision, pinnedAt: row.pinnedAt, trigger,
                 position: event.clientX || event.clientY ? { x: event.clientX, y: event.clientY } : { x: rect.left, y: rect.bottom } });
-            }}
-            onClick={() => void openPartner(source.key, row.id, key)}><PartnerAvatar closeUp preset={row.avatar} partner={row} />
+            }}><PartnerAvatar closeUp preset={row.avatar} partner={row} />
             <span className={icons ? "sr-only" : undefined}><strong>{row.displayName}{!local && <small> · {source.name}</small>}</strong>
               {row.latestReplyPreview && <small>{row.latestReplyPreview}</small>}</span>
             {!!row.pinnedAt && <Pin className="sidebar-partner-pin" aria-label={t("partnerGroup.unpin", { name })} />}
@@ -242,12 +244,16 @@ export function SidebarPartners({ controller, navigation, list, change, t, onClo
             aria-expanded={selected?.key === key} onClick={() => navigation.toggle(key)}>{selected?.key === key ? <ChevronDown aria-hidden="true" /> : <ChevronRight aria-hidden="true" />}</IconButton>}
         </div>
         {menu?.owner === owner && menu.key === key && row && menu.revision === row.revision && menu.pinnedAt === row.pinnedAt
-          && controller.pinSourcePartner && <TimelineLinkMenu trigger={menu.trigger} position={menu.position} label={name} onClose={closeMenu}>
-            <button type="button" role="menuitem" disabled={source.status !== "online"} onClick={() => {
+          && (controller.pinSourcePartner || button?.openWindow) && <TimelineLinkMenu trigger={menu.trigger} position={menu.position} label={name} onClose={closeMenu}>
+            {button?.openWindow && <button type="button" role="menuitem" onClick={() => {
+              closeMenu(true); button.openWindow?.();
+            }}><ExternalLink aria-hidden="true" />{t("session.openNewWindow")}
+              <kbd>{sidebarNewWindowShortcutLabel(undefined, t)}</kbd></button>}
+            {controller.pinSourcePartner && <button type="button" role="menuitem" disabled={source.status !== "online"} onClick={() => {
               closeMenu(true); setFailure(undefined);
               void controller.pinSourcePartner!(source.key, source.epoch, row).catch(() => setFailure({ owner, entryKey: key }));
             }}>{row.pinnedAt ? <PinOff aria-hidden="true" /> : <Pin aria-hidden="true" />}
-              {t(row.pinnedAt ? "partnerGroup.unpin" : "partnerGroup.pin", { name })}</button>
+              {t(row.pinnedAt ? "partnerGroup.unpin" : "partnerGroup.pin", { name })}</button>}
           </TimelineLinkMenu>}
         {failure?.owner === owner && failure.entryKey === key && <p role="alert">{t("partners.actionFailed")}</p>}
         {selected?.key === key && <div className="sidebar-partner-tasks">

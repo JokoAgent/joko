@@ -2,10 +2,24 @@ import { describe, expect, it } from "vitest";
 
 import {
   SessionWindowRegistry,
+  partnerWindowOwnerMayRequest,
   sessionWindowOwnerMayRequest
 } from "../src/session-window-owner.js";
 
 describe("task application-window owner", () => {
+  it("restricts Partner opens and drops to the sender's profile and bound node", () => {
+    const owner = { kind: "private", profileId: "work", serverId: "original", conversationId: "pat" } as const;
+    const group = { ...owner, kind: "group", conversationId: "team" } as const;
+    const task = { profileId: "work", sessionId: "main" };
+    expect(partnerWindowOwnerMayRequest(undefined, undefined, owner)).toBe(true);
+    expect(partnerWindowOwnerMayRequest(task, undefined, group)).toBe(true);
+    expect(partnerWindowOwnerMayRequest(undefined, owner, group)).toBe(true);
+    expect(partnerWindowOwnerMayRequest(task, undefined, { ...owner, profileId: "other" })).toBe(false);
+    expect(partnerWindowOwnerMayRequest(undefined, owner, { ...group, serverId: "replaced" })).toBe(false);
+    expect(partnerWindowOwnerMayRequest(undefined, owner, { ...group, profileId: "other" })).toBe(false);
+    expect(partnerWindowOwnerMayRequest(undefined, undefined, { ...group, conversationId: "" })).toBe(false);
+  });
+
   it("registers independent native instances of the same task without an artificial count limit", () => {
     const registry = new SessionWindowRegistry<ReturnType<typeof nativeWindow>, object>();
     const owner = { profileId: "profile-a", sessionId: "task-one" };
