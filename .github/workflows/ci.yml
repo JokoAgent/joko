@@ -2368,11 +2368,21 @@ jobs:
           if-no-files-found: error
           retention-days: 3
 
-      - name: Verify mounted Pi navigation, Partner, region capture and task copy (Linux)
+      - name: Verify mounted Partner collaboration and ownership (Linux)
         if: ${{ matrix.workload == 'browser-regressions' && !cancelled() && steps.source_check.outcome == 'success' && steps.chromium_sandbox.outcome == 'success' && runner.os == 'Linux' }}
         timeout-minutes: 18
         shell: bash
-        run: xvfb-run --auto-servernum --server-args="-screen 0 1280x1024x24" pnpm --filter @joko/e2e exec vitest run --config vitest.config.ts --reporter=verbose src/real-pi-message-navigation-mounted-browser.e2e.test.ts src/partner-mounted-browser.e2e.test.ts src/partner-groups-mounted.e2e.test.ts src/region-capture-mounted.e2e.test.ts src/task-copy.e2e.test.ts 2>&1 | tee "$RUNNER_TEMP/joko-ci-logs/browser-navigation-copy.log"
+        run: xvfb-run --auto-servernum --server-args="-screen 0 1280x1024x24" pnpm --filter @joko/e2e exec vitest run --config vitest.config.ts --reporter=verbose src/partner-mounted-browser.e2e.test.ts 2>&1 | tee "$RUNNER_TEMP/joko-ci-logs/browser-partner-collaboration.log"
+        env:
+          JOKO_GROUP_EVIDENCE_DIR: ${{ runner.temp }}/joko-ci-logs/group-screens
+          XDG_SESSION_TYPE: x11
+          WAYLAND_DISPLAY: ""
+
+      - name: Verify mounted Pi navigation, groups, region capture and task copy (Linux)
+        if: ${{ matrix.workload == 'browser-regressions' && !cancelled() && steps.source_check.outcome == 'success' && steps.chromium_sandbox.outcome == 'success' && runner.os == 'Linux' }}
+        timeout-minutes: 18
+        shell: bash
+        run: xvfb-run --auto-servernum --server-args="-screen 0 1280x1024x24" pnpm --filter @joko/e2e exec vitest run --config vitest.config.ts --reporter=verbose src/real-pi-message-navigation-mounted-browser.e2e.test.ts src/partner-groups-mounted.e2e.test.ts src/region-capture-mounted.e2e.test.ts src/task-copy.e2e.test.ts 2>&1 | tee "$RUNNER_TEMP/joko-ci-logs/browser-navigation-copy.log"
         env:
           JOKO_GROUP_EVIDENCE_DIR: ${{ runner.temp }}/joko-ci-logs/group-screens
           XDG_SESSION_TYPE: x11
@@ -2467,6 +2477,7 @@ jobs:
           path: |
             ${{ runner.temp }}/joko-ci-logs/browser-regressions.log
             ${{ runner.temp }}/joko-ci-logs/browser-navigation-copy.log
+            ${{ runner.temp }}/joko-ci-logs/browser-partner-collaboration.log
             ${{ runner.temp }}/joko-ci-logs/group-screens/
             ${{ runner.temp }}/joko-ci-logs/worktree-profiles/
             ${{ runner.temp }}/joko-ci-logs/browser-native-routes.log
