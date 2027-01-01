@@ -71,6 +71,10 @@ it.each([false, true])("adopts only the selected destination and rechecks the ot
   const signal = new AbortController().signal;
   await act(async () => {
     await expect(app.readPartnerTransfer!(intent, signal)).resolves.toMatchObject({ homeTargetId: "home-" + origin.serverId });
+    await expect(app.readPartnerTransferSkills!(intent, signal)).resolves.toMatchObject({
+      owner: { homeTargetId: "home-" + origin.serverId, canonicalSessionId: intent.sessionId }, items: [] });
+    await expect(app.readPartnerTransferSkills!({ ...intent, sessionId: "changed" }, signal)).rejects.toThrow("changed");
+    await expect(app.readPartnerTransferSkills!({ ...intent, targetKey: sourceKey }, signal)).rejects.toThrow("changed");
     await expect(app.readPartnerTransfer!({ ...intent, revision: "2" }, signal)).rejects.toThrow("changed");
     await expect(app.readPartnerTransfer!({ ...intent, targetKey: sourceKey }, signal)).rejects.toThrow("changed");
   });
@@ -233,6 +237,10 @@ async function mount(drift = false, initializationState?: "pending" | "error", r
             displayName: "IM", backendId: "pi", pinned: true, activityAt: { seconds: 1n }, sessionRevision: { value: 1n } } }));
         return create(GetPartnerGlanceResponseSchema, { partnerId: "same-partner", partnerRevision: { value: revision }, rows });
       } }),
+      partnerSkillsApi: (partnerId: string) => ({
+        list: async () => ({ skills: [], total: 0, owner: { partnerId, revision: 1n, readOnly: false,
+          homeTargetId: "home-" + value.serverId, canonicalSessionId: "session-" + value.serverId } })
+      }),
       refresh: async () => callbacks.onSnapshot?.(snapshot), listPartners: async () => ({ partners: [currentProfile()], taskGroups: [assistantTask(value).group],
         directory: { revision: 1n, templates: [], activeCount: 1, archivedCount: 0, errorCount: 0, updatedAt: 1 } }),
       getPartner: async () => { reads.push((active ? "active:" : "source:") + value.serverId); return { ...currentProfile(), ...(drift && active && value.id === second.id ? preparing ? { homeTargetId: "changed-home" } : { canonicalSessionId: "changed" } : {}) }; },

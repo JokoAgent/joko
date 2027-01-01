@@ -85,6 +85,7 @@ import { NativeArtifactFileActionsMenu } from "./NativeFileCopyMenu.js";
 import { formatPartnerDuration, partnerDelegationActive } from "./PartnerDelegationInlineCard.js";
 import { Button, CheckboxControl, IconButton, Modal, Pill, SelectControl, Spinner, cx, formatBytes } from "./ui.js";
 import type { Translator } from "./types.js";
+import { PartnerSkillTransferReview } from "./PartnerSkillTransferReview.js";
 import { SavedModelGroupSelect } from "./SavedModelGroupSelect.js";
 import "./partners-page.css";
 
@@ -367,7 +368,7 @@ export function PartnersPage({ controller, snapshot, focusPartnerId, preparation
           onResume={() => { resumeOwnerRef.current = ownerKey; setResumePartner(partner); }}
         />)}{visible.length === 0 && <div className="partner-empty"><Bot aria-hidden="true" /><h2>{showArchived ? t("partners.noArchived") : t("partners.empty")}</h2><p>{t("partners.emptyBody")}</p>{!showArchived && <Button tone="primary" onClick={() => setCreating(true)}>{t("partners.invite")}</Button>}</div>}</section>}
     <PartnerSources controller={controller} archived={showArchived} t={t} />
-    {catalog && transfer && <PartnerTransferDialog key={`transfer:${ownerKey}`} selection={transfer}
+    {catalog && transfer && <PartnerTransferDialog key={JSON.stringify([ownerKey, transfer])} selection={transfer}
       partners={catalog.partners} directory={catalog.directory} controller={controller} snapshot={snapshot} ownerKey={ownerKey} t={t}
       onClose={() => controller.navigate({ kind: "partners" }, { replace: true })}
       onSaved={result => {
@@ -589,14 +590,20 @@ function PartnerTransferDialog({ selection, partners, directory, controller, sna
   };
   if (draft && !failed && from && to) return <PartnerInviteDialog open copy={draft} validateTransfer={verify}
     nearby={partners.flatMap(p => typeof p.avatar === "string" ? [p.avatar] : [])} directory={directory}
-    controller={controller} snapshot={snapshot} ownerKey={ownerKey} t={t} onClose={onClose} onCreated={finish} />;
+    controller={controller} snapshot={snapshot} ownerKey={ownerKey} t={t} onClose={onClose} onCreated={(result, recovered) => {
+      if (!recovered) { finish(result); return; }
+      onSaved(result);
+      controller.navigate({ kind: "partners", partnerId: result.partner.id }, { replace: true });
+    }} />;
   const choices = partners.filter(row => row.lifecycle === "active" && row.initializationState === "ready");
   return <Modal open showClose closeLabel={t("common.close")} title={t("partners.transferReview")} onClose={busy ? () => undefined : onClose}>
     <div className="partner-group-form">
       {from && to && <strong>{selection.name} · {from.name} → {to.name}</strong>}
       {failed || !from || !to ? <p role="alert">{t(unconfirmed ? "partners.transferUnknown" : "partners.transferChanged")}</p>
         : saved ? <><p role="status">{t("partners.transferSaved", { name: to.name })} · {saved.displayName}</p>
-          <Button onClick={() => controller.navigate({ kind: "partners", partnerId: saved.id }, { replace: true })}>{t("common.edit")}</Button></>
+          {saved.initializationState === "ready" && <PartnerSkillTransferReview controller={controller} selection={selection} target={saved}
+            ownerKey={ownerKey} updating={target?.id === saved.id} busy={busy} onBusy={setBusy} t={t} />}
+          <Button disabled={busy} onClick={() => controller.navigate({ kind: "partners", partnerId: saved.id }, { replace: true })}>{t("common.edit")}</Button></>
         : !profile ? <Spinner /> : <>
           <p>{t("partners.transferScope")}</p>
           <details><summary>{t("partners.identity")}</summary><p>{profile.description}</p><pre>{profile.identitySource}</pre></details>
@@ -663,7 +670,7 @@ function PartnerInviteDialog({ open, copy, validateTransfer, nearby, directory, 
   readonly t: Translator;
   readonly onClose: () => void;
   readonly nearby: readonly string[];
-  readonly onCreated: (result: PartnerMutationView) => void;
+  readonly onCreated: (result: PartnerMutationView, recovered?: boolean) => void;
 }): JSX.Element {
   const initial = (): PartnerDraftView => copy ?? inviteDraft(directory, snapshot, nearby);
   const [draft, setDraft] = useState<PartnerDraftView>(initial);
@@ -809,7 +816,7 @@ function PartnerInviteDialog({ open, copy, validateTransfer, nearby, directory, 
       if (result.partner.lifecycle !== "active") { setResolution("retired"); return; }
       store.resolve(requestId);
       setReceipts(store.list());
-      onCreated(result);
+      onCreated(result, true);
     } catch (caught) {
       if (!action.current()) return;
       if (caught instanceof ConnectError && caught.code === Code.NotFound) setResolution("absent");
@@ -828,7 +835,7 @@ function PartnerInviteDialog({ open, copy, validateTransfer, nearby, directory, 
       if (retired.partner?.lifecycle === "active") {
         store.resolve(requestId);
         setReceipts(store.list());
-        onCreated({ partner: retired.partner, directory: retired.directory });
+        onCreated({ partner: retired.partner, directory: retired.directory }, true);
         return;
       }
       const fresh = await controller.getPartnerDirectory(action.signal);

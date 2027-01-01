@@ -466,6 +466,7 @@ export interface AppController extends OperationApi {
   pinSourcePartner?(sourceKey: string, epoch: number, partner: import("./partner-sources.js").PartnerSourceRow): Promise<void>;
   refreshPartnerSource?(sourceKey: string): Promise<void>;
   openSourcePartner?(sourceKey: string, partnerId: string, destination: PartnerDestination): Promise<void>;
+  readPartnerTransferSkills?(selection: PartnerTransferSelection, signal: AbortSignal): Promise<import("./partner-skill-transfer.js").TransferSkills>;
   readPartnerTransfer?(selection: PartnerTransferSelection, signal: AbortSignal): Promise<PartnerProfileView>;
   readSourcePartnerTasks?(sourceKey: string, partnerId: string, revision: bigint, signal: AbortSignal, assistant?: PartnerTaskGroup): Promise<PartnerSourceTaskView>;
   openSourcePartnerTask?(sourceKey: string, partnerId: string, revision: bigint, row: PartnerGlanceRow, signal: AbortSignal): Promise<void>;
@@ -5696,6 +5697,29 @@ export function useAppController(): AppController {
     };
   }, [machineCacheRevoked, refreshMachines, taskGateway]);
 
+  const transferChecks = useCallback((selection: PartnerTransferSelection, signal: AbortSignal) => {
+    const check = () => {
+      signal.throwIfAborted();
+      const active = activeProfileRef.current;
+      if (document.visibilityState === "hidden" || !active || partnerSourceKey(active) !== selection.targetKey
+        || gatewayGenerationRef.current !== selection.connectionGeneration || connectionStateRef.current !== "connected"
+        || String(snapshotRef.current.generation) !== selection.serviceGeneration
+        || !profilesRef.current.some(item => item.serverId !== active.serverId && partnerSourceKey(item) === selection.sourceKey)) {
+        throw new Error("The selected computers changed.");
+      }
+      validatePartnerSourceOwner(active, snapshotRef.current);
+    };
+    const verify = (result: import("./partner-sources.js").PartnerSourceResolution) => {
+      check();
+      if (result.partner.revision.toString() !== selection.revision || result.partner.displayName !== selection.name
+        || result.partner.homeTargetId !== selection.homeTargetId || result.link.sessionId !== selection.sessionId) {
+        throw new Error("The selected Partner changed. Refresh the directory.");
+      }
+    };
+    check();
+    return { check, verify };
+  }, []);
+
   return useMemo<AppController>(() => ({
     deviceAuthorization,
     serverAccess: () => {
@@ -5869,25 +5893,16 @@ export function useAppController(): AppController {
     memoryTidy,
     openSourcePartner,
     readPartnerTransfer: async (selection, signal) => {
-      const check = () => {
-        signal.throwIfAborted();
-        const active = activeProfileRef.current;
-        if (document.visibilityState === "hidden" || !active || partnerSourceKey(active) !== selection.targetKey
-          || gatewayGenerationRef.current !== selection.connectionGeneration || connectionStateRef.current !== "connected"
-          || String(snapshotRef.current.generation) !== selection.serviceGeneration
-          || !profilesRef.current.some(item => item.serverId !== active.serverId && partnerSourceKey(item) === selection.sourceKey)) {
-          throw new Error("The selected computers changed.");
-        }
-        validatePartnerSourceOwner(active, snapshotRef.current);
-      };
-      check();
+      const { verify } = transferChecks(selection, signal);
       const result = await partnerDirectoryRef.current!.resolve(selection.sourceKey, selection.partnerId, signal);
-      check();
-      if (result.partner.revision.toString() !== selection.revision || result.partner.displayName !== selection.name
-        || result.partner.homeTargetId !== selection.homeTargetId || result.link.sessionId !== selection.sessionId) {
-        throw new Error("The selected Partner changed. Refresh the directory.");
-      }
+      verify(result);
       return result.partner;
+    },
+    readPartnerTransferSkills: async (selection, signal) => {
+      const { check, verify } = transferChecks(selection, signal);
+      const skills = await partnerDirectoryRef.current!.readSkills(selection.sourceKey, selection.partnerId, signal, verify);
+      check();
+      return skills;
     },
     pinSourcePartner: (key, epoch, partner) => partnerDirectoryRef.current!.pin(key, epoch, partner),
     refreshPartnerSource: (sourceKey) => partnerDirectoryRef.current!.refresh(sourceKey),

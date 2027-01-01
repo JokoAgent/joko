@@ -870,7 +870,7 @@ describe("PartnersPage", () => {
     expect(localStorage.length).toBe(0);
   });
 
-  it.each(["create", "update", "source changed", "target changed", "unknown"] as const)("reviews the original cross-computer Partner profile and retains destination permissions (%s)", async mode => {
+  it.each(["create", "update", "source changed", "target changed", "unknown", "prior receipt"] as const)("reviews the original cross-computer Partner profile and retains destination permissions (%s)", async mode => {
     const base = controller(), active = base.state.activeProfile!;
     const peer = { ...active, id: "peer", serverId: "studio", name: "Studio" };
     const key = (node: typeof active) => JSON.stringify([node.serverId, node.id, node.deviceId, node.origin]);
@@ -887,14 +887,43 @@ describe("PartnersPage", () => {
       directory: directory() }));
     if (mode === "unknown") updatePartner.mockRejectedValueOnce(new Error("Lost response"));
     const createPartner = vi.fn(async () => ({ partner: partner({ id: "copy", displayName: "Aster-2" }), directory: directory() }));
+    const skillOwner = (row: PartnerProfileView) => ({ partnerId: row.id, homeTargetId: row.homeTargetId, revision: row.revision,
+      canonicalSessionId: row.canonicalSessionId!, readOnly: false });
+    const destination = mode === "create" ? partner({ id: "copy" }) : { ...target, revision: 21n };
+    const remoteSkill = { owner: skillOwner(source), summary: { id: "original", slug: "report", name: "Report", description: "Weekly",
+      enabled: false, updatedAt: "", revision: 1n, contentRevision: "digest" }, name: "Report", description: "Weekly",
+      body: "Read this", bodyBytes: 9n, readOnly: false };
+    const localSkill = { ...remoteSkill, owner: skillOwner(destination), summary: { ...remoteSkill.summary, slug: "local", id: "local-id" } };
+    const readPartnerTransferSkills = vi.fn(async () => ({ owner: remoteSkill.owner, incomplete: false,
+      items: [{ summary: remoteSkill.summary, detail: remoteSkill }] }));
+    const skills: PartnerSkillsApi = { ownerKey: "here", importSkill: vi.fn(), save: vi.fn(), remove: vi.fn(),
+      list: async () => ({ owner: localSkill.owner, skills: [localSkill.summary], total: 1 }), read: async () => localSkill };
+    if (mode === "prior receipt") {
+      const previous = await mount({ partners: [], createPartner: vi.fn(async () => { throw new Error("Unconfirmed"); }) });
+      await fillInvite("Earlier request");
+      await act(async () => { button(required(document.querySelector<HTMLElement>('[role="dialog"]')), "partners.invite").click(); await settle(); });
+      await act(async () => previous.root.unmount());
+      roots.splice(roots.indexOf(previous.root), 1);
+    }
     const view = await mount({ partners: [target], updatePartner, createPartner,
       getPartner: vi.fn(async () => mode === "target changed" ? { ...target, revision: 21n } : target),
-      controllerOverrides: { readPartnerTransfer, state: { ...base.state, profiles: [active, peer], route: { kind: "partners", rosterSelection } } } });
+      controllerOverrides: { readPartnerTransfer, readPartnerTransferSkills, partnerSkillsApi: () => skills,
+        getPartnerCreation: vi.fn(async () => ({ partner: partner({ id: "earlier" }), directory: directory() })),
+        state: { ...base.state, profiles: [active, peer], route: { kind: "partners", rosterSelection } } } });
     const modal = () => required(document.querySelector<HTMLElement>('[role="dialog"]'));
     expect(modal().textContent).toContain("Studio → Work node");
     expect(modal().textContent).toContain(source.identitySource);
     expect(createPartner).not.toHaveBeenCalled();
     expect(updatePartner).not.toHaveBeenCalled();
+    if (mode === "prior receipt") {
+      await act(async () => { button(modal(), "partners.transferNew").click(); await settle(); });
+      await act(async () => { button(modal(), "partners.creationCheck").click(); await settle(); });
+      expect(view.navigate).toHaveBeenCalledWith({ kind: "partners", partnerId: "earlier" }, { replace: true });
+      expect(modal().textContent).not.toContain("partners.skillTransferReview");
+      expect(readPartnerTransferSkills).not.toHaveBeenCalled();
+      expect(createPartner).not.toHaveBeenCalled();
+      return;
+    }
     if (mode === "create") {
       await act(async () => { button(modal(), "partners.transferNew").click(); await settle(); });
       await act(async () => { button(modal(), "partners.invite").click(); await settle(); });
@@ -918,6 +947,28 @@ describe("PartnersPage", () => {
     }
     expect(readPartnerTransfer).toHaveBeenCalledTimes(2);
     expect(modal().textContent).toContain(mode === "unknown" ? "partners.transferUnknown" : mode.endsWith("changed") ? "partners.transferChanged" : "partners.transferSaved");
+    expect(readPartnerTransferSkills).not.toHaveBeenCalled();
+    if (mode === "create" || mode === "update") {
+      await act(async () => { button(modal(), "partners.skillTransferReview").click(); await settle(); });
+      expect(modal().textContent).toContain(remoteSkill.body);
+      expect(modal().textContent).toContain("common.off");
+      const checkbox = modal().querySelector<HTMLButtonElement>('[role="checkbox"]');
+      if (mode === "update") {
+        expect(checkbox?.getAttribute("aria-checked")).toBe("false");
+        await act(async () => checkbox!.click());
+      } else expect(checkbox).toBeNull();
+      const confirm = vi.spyOn(window, "confirm").mockReturnValueOnce(false).mockReturnValueOnce(true);
+      await act(async () => button(modal(), "partners.skillTransferApply").click());
+      expect(skills.importSkill).not.toHaveBeenCalled();
+      expect(skills.remove).not.toHaveBeenCalled();
+      await act(async () => { button(modal(), "partners.skillTransferApply").click(); await settle(); });
+      expect(confirm.mock.calls.at(-1)?.[0]).toContain(destination.id);
+      confirm.mockRestore();
+      expect(skills.importSkill).toHaveBeenCalledExactlyOnceWith(localSkill.owner, remoteSkill, undefined, expect.any(AbortSignal));
+      if (mode === "update") expect(skills.remove).toHaveBeenCalledExactlyOnceWith(localSkill, expect.any(AbortSignal));
+      else expect(skills.remove).not.toHaveBeenCalled();
+      expect(modal().textContent).toContain("partners.skillTransferConfirmed");
+    }
     expect(view.navigate).not.toHaveBeenCalled();
   });
 

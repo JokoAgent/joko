@@ -4,6 +4,7 @@ import { readPartnerGlance, samePartnerTaskGroup, type PartnerAutonomyApi, type 
 import type { AppSnapshot, ConnectionProfile, PartnerListView, PartnerProfileView, PartnerSessionView, SessionView } from "./model.js";
 import type { OrchestratorGateway, GatewayCallbacks } from "./gateway.js";
 import type { PartnerAvatarView } from "./partner-avatar.js";
+import { readTransferSkills } from "./partner-skill-transfer.js";
 
 export type PartnerSourceStatus = "loading" | "online" | "offline" | "readFailed" | "accessDenied" | "identityMismatch";
 export interface PartnerSourceRow {
@@ -244,6 +245,16 @@ export class PartnerSourceDirectory {
     return flight;
   }
   async resolve(key: string, partnerId: string, signal: AbortSignal): Promise<PartnerSourceResolution> {
+    return this.#withSession(key, partnerId, signal, async resolution => resolution);
+  }
+  async readSkills(key: string, partnerId: string, signal: AbortSignal, verify: (value: PartnerSourceResolution) => void) {
+    return this.#withSession(key, partnerId, signal, async (resolution, gateway, combined) => {
+      verify(resolution);
+      return readTransferSkills(gateway.partnerSkillsApi(partnerId, key), resolution.partner, combined);
+    });
+  }
+  async #withSession<T>(key: string, partnerId: string, signal: AbortSignal,
+    read: (value: PartnerSourceResolution, gateway: OrchestratorGateway, combined: AbortSignal) => Promise<T>): Promise<T> {
     await this.refresh(key);
     signal.throwIfAborted();
     const source = this.#sources.get(key);
@@ -256,7 +267,10 @@ export class PartnerSourceDirectory {
       const resolution = await resolvePartnerSourceSession(source.gateway, partnerId, () => source.snapshot, combined, () => this.#assertOwner(source, epoch));
       if (!current()) throw new Error("The Partner source changed while opening it.");
       validatePartnerSourceOwner(source.profile, source.snapshot!);
-      return resolution;
+      const value = await read(resolution, source.gateway, combined);
+      combined.throwIfAborted();
+      this.#assertOwner(source, epoch);
+      return value;
     } finally { finish(); }
   }
   async resolvePreparationProfile(key: string, partnerId: string, signal: AbortSignal): Promise<PartnerProfileView> {
