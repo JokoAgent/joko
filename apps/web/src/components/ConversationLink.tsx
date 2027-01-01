@@ -23,6 +23,13 @@ export function ConversationLinks({ controller, sourceKey, children }: {
   </ConversationLinkContext.Provider>;
 }
 
+export function useConversationServerId(sessionId: string): string | undefined {
+  const state = useContext(ConversationLinkContext)?.controller.state;
+  if (!state?.ready || state.connectionState !== "connected" || state.taskSource?.kind === "joined" || state.sessionAccess
+    || state.snapshot.sessions.filter(row => row.id === sessionId).length !== 1) return;
+  return state.activeProfile?.serverId;
+}
+
 function HistoryLabel({ read, placeholder }: { read: () => Promise<string | null>; placeholder: string }) {
   const [label, setLabel] = useState<string>();
   // The key changes with the address, source connection and target generation.

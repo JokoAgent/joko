@@ -84,3 +84,35 @@ export function parseConversationLink(value: unknown) {
     .some(field => field && /[\p{Cc}\uFFFD]/u.test(field))) return;
   return task;
 }
+
+/** Public addresses use the node identity. A saved profile belongs to one installation. */
+export function buildPublicTaskLink(input: {
+  readonly sessionId: string;
+  readonly serverId?: string;
+  readonly messageId?: string;
+  readonly messageEventId?: string;
+}): string {
+  if (!boundedIdentity(input.sessionId)
+    || (input.serverId !== undefined && !boundedIdentity(input.serverId))
+    || (input.messageId !== undefined && !boundedIdentity(input.messageId))
+    || (input.messageEventId !== undefined && !boundedIdentity(input.messageEventId))
+    || (input.messageEventId !== undefined && input.messageId === undefined)) {
+    throw new Error("A public Joko task link requires bounded task and message identities.");
+  }
+  const query = input.messageId === undefined
+    ? ""
+    : `?message=${encodeURIComponent(input.messageId)}${input.messageEventId === undefined
+      ? "" : `&event=${encodeURIComponent(input.messageEventId)}`}`;
+  const source = input.serverId === undefined ? "" : `${query === "" ? "?" : "&"}server=${encodeURIComponent(input.serverId)}`;
+  const value = `joko://task/${encodeURIComponent(input.sessionId)}${query}${source}`;
+  const parsed = parseConversationLink(value);
+  if (parsed?.kind !== "session"
+    || parsed.sessionId !== input.sessionId
+    || parsed.profileId !== undefined
+    || parsed.serverId !== input.serverId
+    || parsed.messageId !== input.messageId
+    || parsed.messageEventId !== input.messageEventId) {
+    throw new Error("The public Joko task link exceeds its canonical handoff boundary.");
+  }
+  return value;
+}

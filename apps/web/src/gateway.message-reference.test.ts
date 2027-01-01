@@ -1,17 +1,28 @@
 import { create } from "@bufbuild/protobuf";
 import type { Transport } from "@connectrpc/connect";
-import { GetSnapshotResponseSchema, OperationState, SnapshotSchema, SubmitOperationResponseSchema } from "@joko/contracts";
+import { DeviceKind, GetConnectionResponseSchema, GetDeviceResponseSchema, GetSnapshotResponseSchema, OperationState, SnapshotSchema, SubmitOperationResponseSchema } from "@joko/contracts";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createOrchestratorGateway } from "./gateway.js";
 
 describe("structured message-reference gateway wiring", () => {
   afterEach(() => vi.unstubAllGlobals());
 
-  it("accepts a chip-only draft and emits its canonical link as a real text input part", async () => {
-    vi.stubGlobal("window", { location: { href: "https://joko.test/app?profile=local#/tasks/current" } });
+  it.each([false, true])("sends a chip-only draft as a canonical text link (desktop=%s)", async (desktop) => {
+    vi.stubGlobal("window", {
+      location: { href: desktop
+        ? "joko://app/index.html?sessionWindow=1&bootSession=private#/tasks/current"
+        : "https://joko.test/app?profile=local#/tasks/current" },
+      ...(desktop ? { jokoDesktop: { capabilities: ["navigation.deepLinks"], appInfo: { get: async () => ({ defaultDeviceName: "Desktop" }) } } } : {})
+    });
     const payloads: any[] = [];
     const transport = {
       unary: vi.fn(async (method: any, _signal: unknown, _timeout: unknown, _headers: unknown, input: any) => {
+        if (method.localName === "getConnection") return response(method, create(GetConnectionResponseSchema, {
+          connection: { connectionId: "connection-message", deviceId: "device-test" }
+        }));
+        if (method.localName === "getDevice") return response(method, create(GetDeviceResponseSchema, {
+          device: { deviceId: "device-test", kind: DeviceKind.DESKTOP }
+        }));
         if (method.localName === "getSnapshot") {
           return response(method, create(GetSnapshotResponseSchema, {
             snapshot: create(SnapshotSchema, { generation: 1n, resumeCursor: { generation: 1n, sequence: 0n } })
@@ -48,7 +59,9 @@ describe("structured message-reference gateway wiring", () => {
     expect(payloads[0]?.value.input.parts.map((part: any) => ({ content: part.content }))).toEqual([{
       content: {
         case: "text",
-        value: "https://joko.test/app?profile=local#/tasks/task%2Fone?event=event%2F9&message=entry%3A42"
+        value: desktop
+          ? "joko://task/task%2Fone?message=entry%3A42&event=event%2F9&server=server-test"
+          : "https://joko.test/app?profile=local#/tasks/task%2Fone?event=event%2F9&message=entry%3A42"
       }
     }]);
     await gateway.send("session-current", {

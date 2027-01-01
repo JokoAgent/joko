@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { desktopSessionTaskLink, isSessionApplicationWindow, sessionTaskLink, validSessionWindowId } from "./session-window-navigation.js";
+import { buildPublicTaskLink } from "@joko/contracts";
+import { isSessionApplicationWindow, sessionTaskLink, validSessionWindowId } from "./session-window-navigation.js";
 
 describe("session window navigation", () => {
   it("copies only the current entry and safe task hash", () => {
@@ -8,8 +9,8 @@ describe("session window navigation", () => {
   });
 
   it("builds a Joko-owned Desktop task handoff without the app resource origin", () => {
-    expect(desktopSessionTaskLink("task / one", "machine / one"))
-      .toBe("joko://task/task%20%2F%20one?profile=machine+%2F+one");
+    expect(buildPublicTaskLink({ sessionId: "task / one", serverId: "machine / one" }))
+      .toBe("joko://task/task%20%2F%20one?server=machine%20%2F%20one");
   });
 
   it("bounds identities before native or browser window dispatch", () => {

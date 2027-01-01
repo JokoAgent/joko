@@ -9,8 +9,8 @@ import { remoteMachineProfileKey } from "../machine-federation.js";
 import { DEFAULT_SIDEBAR_OWNER_LAYOUT } from "../sidebar-layout.js";
 import { SESSION_SPLIT_DRAG_TYPE } from "./SessionSplitView.js";
 import { SESSION_LINK_DRAG_MIME } from "./composer-internal-drop.js";
+import { buildPublicTaskLink } from "@joko/contracts";
 import {
-  desktopSessionTaskLink,
   isSidebarNewWindowActivation,
   isSidebarPrimaryModifier,
   preventMiddleClickAutoscroll,
@@ -818,11 +818,11 @@ describe("Sidebar search syntax and result interactions", () => {
       messageEventId: "ev-42",
       messageId: "item-42"
     })).toBe("http://127.0.0.1:4318/#/tasks/session-a?event=ev-42&message=item-42&profile=remote-east");
-    expect(desktopSessionTaskLink("session-a", "remote-east", {
+    expect(buildPublicTaskLink({ sessionId: "session-a", serverId: "node-east",
       messageEventId: "ev-42",
       messageId: "item-42"
-    })).toBe("joko://task/session-a?event=ev-42&message=item-42&profile=remote-east");
-    expect(() => desktopSessionTaskLink("session-a", undefined, { messageEventId: " bad " })).toThrow();
+    })).toBe("joko://task/session-a?message=item-42&event=ev-42&server=node-east");
+    expect(() => buildPublicTaskLink({ sessionId: "session-a", messageEventId: " bad " })).toThrow();
   });
 
   it("toggles Keywords mode without mutating the input text, strips + on Any, skips hybrid on explicit queries, and renders PinnedSearchChip", async () => {

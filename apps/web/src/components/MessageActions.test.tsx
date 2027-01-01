@@ -4,6 +4,8 @@ import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MessageActions, sessionMessageDeepLink } from "./Timeline.js";
+import { ConversationLinks } from "./ConversationLink.js";
+import type { AppController } from "../controller.js";
 import type { Translator } from "./types.js";
 import type { BrowserActionContext } from "../browser-action.js";
 
@@ -28,9 +30,33 @@ afterEach(async () => {
   if (clipboardDescriptor === undefined) Reflect.deleteProperty(navigator, "clipboard");
   else Object.defineProperty(navigator, "clipboard", clipboardDescriptor);
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
 });
 
 describe("message clipboard actions", () => {
+  it("copies the public message and original node without the Desktop entry, profile or window bootstrap", async () => {
+    const writeText = vi.fn(async () => {});
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+    vi.stubGlobal("jokoDesktop", { capabilities: ["navigation.deepLinks"] });
+    const profile = { id: "desktop-only", serverId: "original / node", deviceId: "private" };
+    const state = { activeProfile: profile, profiles: [profile], connectionState: "connected", ready: true,
+      snapshot: { sessions: [{ id: "task", generation: 1n }] } };
+    const controller = { state, openConversationLink: vi.fn() } as unknown as AppController;
+    const { host, render } = mount();
+    const copy = async () => act(async () => host.querySelector<HTMLButtonElement>('[role="menuitem"]')!.click());
+    await act(async () => render(<ConversationLinks controller={controller} sourceKey="owner">{actions()}</ConversationLinks>));
+    await copy();
+    expect(writeText).toHaveBeenCalledExactlyOnceWith("joko://task/task?message=message&event=event&server=original%20%2F%20node");
+    await act(async () => render(<ConversationLinks controller={undefined} sourceKey="blocked">{actions()}</ConversationLinks>));
+    await copy();
+    expect(writeText).toHaveBeenCalledTimes(1);
+    expect(host.querySelector('[role="alert"]')?.textContent).toBe("timeline.linkCopyFailed");
+    vi.stubGlobal("jokoDesktop", { capabilities: [] });
+    await act(async () => render(<ConversationLinks controller={controller} sourceKey="owner">{actions()}</ConversationLinks>));
+    await copy();
+    expect(writeText).toHaveBeenCalledTimes(1);
+  });
+
   it("reports failure, retries and copies the canonical message link while restoring menu focus", async () => {
     const first = deferred();
     const writeText = vi.fn<(value: string) => Promise<void>>().mockImplementationOnce(() => first.promise).mockResolvedValue(undefined);

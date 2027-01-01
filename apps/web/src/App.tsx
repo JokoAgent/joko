@@ -3,7 +3,7 @@ import { parseDeviceLink, parseDeviceAuthorizationReview, type DeviceAuthorizati
 import { DeviceAuthorizationReview } from './components/DeviceAuthorizationReview.js';
 import type { CSSProperties, JSX, KeyboardEvent as ReactKeyboardEvent, PointerEvent as ReactPointerEvent } from "react";
 import { AlertTriangle, ArrowLeft, ArrowRight, Bell, CircleAlert, CirclePlus, Info, Menu, RefreshCcw, ServerCrash, Sparkles, X } from "lucide-react";
-import { localizeWorktreeRestoreMessage, taskSnoozeDeadline, type TaskSnoozeChoice } from "@joko/contracts";
+import { buildPublicTaskLink, localizeWorktreeRestoreMessage, taskSnoozeDeadline, type TaskSnoozeChoice } from "@joko/contracts";
 import { appRouteHash, extensionBackgroundTaskForRoute, useAppController } from "./controller.js";
 import { useAppDefaultModelBridge } from "./app-default-model-bridge.js";
 import { useRemoteSettingsNavigation } from "./use-remote-settings-navigation.js";
@@ -163,7 +163,7 @@ import {
   type SessionSplitLayout,
   type SessionSplitSide
 } from "./session-split-layout.js";
-import { desktopSessionTaskLink, isSessionApplicationWindow, openSessionWindowFallback, sessionTaskLink, type SessionWindowMessageAnchor } from "./session-window-navigation.js";
+import { isSessionApplicationWindow, openSessionWindowFallback, sessionTaskLink, type SessionWindowMessageAnchor } from "./session-window-navigation.js";
 import { partnerSourceKey } from "./partner-sources.js";
 import { usePartnerSplitDrop } from "./partner-split-drag.js";
 import { partnerApplicationWindowIdentity, partnerWindowMatchesProfile } from "./partner-window-navigation.js";
@@ -3530,10 +3530,16 @@ function ApplicationWorkspace({ controller, initialInspectorSubagentFocusRequest
     try {
       const native = window.jokoDesktop?.capabilities?.includes("navigation.deepLinks") === true;
       // Only the existing Web button may use a browser URL, never a Desktop command.
-      if (commandFocus && !native) return report(false);
-      const link = native
-        ? desktopSessionTaskLink(session.id, targetProfileId)
-        : sessionTaskLink(window.location, session.id, targetProfileId);
+      if ((commandFocus || window.jokoDesktop) && !native) return report(false);
+      let link: string;
+      if (native) {
+        const owners = state.profiles.filter(profile => profile.id === targetProfileId);
+        const source = owners.length === 1 ? owners[0] : undefined;
+        const live = controllerRef.current.state.profiles.filter(profile => profile.id === targetProfileId);
+        if (!source?.serverId || live.length !== 1 || live[0]!.serverId !== source.serverId
+          || live[0]!.deviceId !== source.deviceId) return report(false);
+        link = buildPublicTaskLink({ sessionId: session.id, serverId: source.serverId });
+      } else link = sessionTaskLink(window.location, session.id, targetProfileId);
       const clipboard = navigator.clipboard;
       if (typeof clipboard?.writeText !== "function") return report(false);
       void clipboard.writeText(link).then(() => report(true), () => report(false));

@@ -297,7 +297,7 @@ describe("Desktop system handoff App boundary", () => {
       await showCommands();
       const row = command()!;
       await act(async () => { row.click(); row.click(); });
-      const link = "joko://task/task-b?profile=profile-a";
+      const link = "joko://task/task-b?server=task-window-shortcut-test";
       expect(clipboard.writeText).toHaveBeenCalledExactlyOnceWith(link);
       expect(notice()).toContain("Task link copied.");
 

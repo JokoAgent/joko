@@ -16,8 +16,13 @@ describe("structured message references", () => {
     expect(messageMentionWireText(messageMention, "https://joko.test/app?profile=local#/tasks/old")).toBe(
       "https://joko.test/app?profile=local#/tasks/task%2Fone?event=event%2F9&message=entry%3A42"
     );
-    expect(sessionMessageDeepLink("task-one", "message-one", undefined, "joko://app/index.html#/tasks/old")).toBe(
-      "joko://app/index.html#/tasks/task-one?message=message-one"
+    const desktop = "joko://app/index.html?sessionWindow=1&bootSession=private#/tasks/old";
+    expect(() => sessionMessageDeepLink("task-one", "message-one", undefined, desktop)).toThrow();
+    expect(sessionMessageDeepLink("task-one", "message-one", undefined, desktop, "server")).toBe(
+      "joko://task/task-one?message=message-one&server=server"
+    );
+    expect(messageMentionWireText(messageMention, desktop, "server")).toBe(
+      "joko://task/task%2Fone?message=entry%3A42&event=event%2F9&server=server"
     );
     expect(sessionMessageDeepLink("task-one", "message-one", undefined, "https://joko.test/app?profile=local&authKey=must-not-leak#/tasks/old")).toBe(
       "https://joko.test/app?profile=local#/tasks/task-one?message=message-one"

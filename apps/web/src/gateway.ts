@@ -2954,7 +2954,12 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     }
     for (const mention of mentions) {
       if (mention.kind === "message") {
-        parts.push({ content: { case: "text", value: messageMentionWireText(mention, window.location.href) } });
+        scope.signal.throwIfAborted();
+        const desktop = window.jokoDesktop;
+        if (desktop && (!this.#profile?.serverId || !desktop.capabilities.includes("navigation.deepLinks"))) {
+          throw new GatewayError("The original task link is unavailable.");
+        }
+        parts.push({ content: { case: "text", value: messageMentionWireText(mention, window.location.href, desktop ? this.#profile?.serverId : undefined) } });
       } else if (mention.kind === "workspace") {
         parts.push({ content: { case: "workspaceMention", value: {
           workspaceId: mention.workspaceId ?? "", relativePath: mention.reference, displayText: mention.label,

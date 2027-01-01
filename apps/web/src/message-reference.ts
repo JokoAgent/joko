@@ -1,11 +1,15 @@
+import { buildPublicTaskLink } from "@joko/contracts";
 import type { ComposerMessageMentionDraft, ComposerMentionDraft } from "./model.js";
 
 export function sessionMessageDeepLink(
   sessionId: string,
   messageId: string,
   eventId: string | undefined,
-  currentHref: string
+  currentHref: string,
+  desktopServerId?: string
 ): string {
+  if (desktopServerId !== undefined) return buildPublicTaskLink({ sessionId, messageId, messageEventId: eventId, serverId: desktopServerId });
+  if (!/^https?:\/\//iu.test(currentHref)) throw new TypeError("A Desktop message address requires its original node.");
   const fragmentIndex = currentHref.indexOf("#");
   const base = safeMessageLinkBase(fragmentIndex < 0 ? currentHref : currentHref.slice(0, fragmentIndex));
   const query = new URLSearchParams();
@@ -29,8 +33,8 @@ function safeMessageLinkBase(value: string): string {
   }
 }
 
-export function messageMentionWireText(mention: ComposerMessageMentionDraft, currentHref: string): string {
-  return sessionMessageDeepLink(mention.sessionId, mention.reference, mention.sourceEventId, currentHref);
+export function messageMentionWireText(mention: ComposerMessageMentionDraft, currentHref: string, desktopServerId?: string): string {
+  return sessionMessageDeepLink(mention.sessionId, mention.reference, mention.sourceEventId, currentHref, desktopServerId);
 }
 
 export function activeComposerMentions(

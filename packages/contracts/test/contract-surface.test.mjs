@@ -6,6 +6,20 @@ import { create, fromBinary, ScalarType, toBinary } from "@bufbuild/protobuf";
 
 import * as contract from "../dist/index.js";
 
+test("copies the public task on its node across installations with distinct saved profiles", () => {
+  const input = { sessionId: "report / 一", serverId: "node A", messageId: "m/1", messageEventId: "e:2" };
+  const address = contract.buildPublicTaskLink(input);
+  assert.equal(address, "joko://task/report%20%2F%20%E4%B8%80?message=m%2F1&event=e%3A2&server=node%20A");
+  const link = contract.parseConversationLink(address);
+  assert.deepEqual(link, { kind: "session", ...input });
+  for (const profileId of ["desktop", "phone"]) {
+    assert.equal(contract.taskLinkSourceProfileId([{ profileId, serverId: input.serverId }], undefined, link.profileId, link.serverId), profileId);
+  }
+  assert.equal(contract.taskLinkSourceProfileId([{ profileId: "phone", serverId: "elsewhere" }], "phone", undefined, link.serverId), undefined);
+  for (const invalid of [{ ...input, messageId: undefined }, { ...input, serverId: "" },
+    { ...input, sessionId: ".." }, { ...input, messageId: "x\n" }]) assert.throws(() => contract.buildPublicTaskLink(invalid));
+});
+
 test("only an addressed owner task may hydrate whole messages and only plain tasks pair as route chips", () => {
   const owner = { profileId: "profile", serverId: "node", sessionId: "task" };
   const task = "joko://task/task";

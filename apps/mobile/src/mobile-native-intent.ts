@@ -2,7 +2,7 @@ import type { MobileConversationNavigation } from "./mobile-task-link-navigation
 import type { MobileState } from "./mobile-client";
 import type { MobileHomeSearchMatch } from "./home-navigation";
 import { timelineRows } from "./timeline";
-import { parseNetworkMessageLink, parseTaskLinkTarget, taskLinkSourceProfileId, type ExtensionCardSessionTarget, type NetworkMessagePosition, type Session } from "@joko/contracts";
+import { buildPublicTaskLink, parseNetworkMessageLink, parseTaskLinkTarget, taskLinkSourceProfileId, type ExtensionCardSessionTarget, type NetworkMessagePosition, type Session } from "@joko/contracts";
 
 export const mobileNativeIntentMaximumCharacters = 4_096;
 export const mobileNativeIntentIdentityMaximumCharacters = 256;
@@ -170,7 +170,7 @@ export function mobileCardTaskLink(
   const profileId = taskLinkSourceProfileId(saved, activeProfileId, undefined, target.serverId);
   const serverId = saved.find(source => source.profileId === profileId)?.serverId;
   if (!profileId || !serverId || !boundedIdentity(profileId) || !boundedIdentity(serverId)) return;
-  const url = buildMobileSessionDeepLink({ ...target, serverId }) + "&profile=" + encodeURIComponent(profileId);
+  const url = buildPublicTaskLink({ ...target, serverId }) + "&profile=" + encodeURIComponent(profileId);
   const intent = parseMobileNativeIntent(url);
   return intent?.kind === "session" && intent.profileId === profileId && intent.serverId === serverId
     && intent.sessionId === target.sessionId && intent.messageId === target.messageId
@@ -178,7 +178,7 @@ export function mobileCardTaskLink(
 }
 
 export function buildMobileTaskDeepLink(sessionId: string, serverId?: string): string {
-  return buildMobileSessionDeepLink({ sessionId, ...(serverId === undefined ? {} : { serverId }) });
+  return buildPublicTaskLink({ sessionId, ...(serverId === undefined ? {} : { serverId }) });
 }
 
 /** Build a public task handoff anchored to one exact durable message and, when known, its Event. */
@@ -188,7 +188,7 @@ export function buildMobileMessageDeepLink(
   messageEventId?: string,
   serverId?: string
 ): string {
-  return buildMobileSessionDeepLink({ sessionId, messageId, messageEventId, ...(serverId === undefined ? {} : { serverId }) });
+  return buildPublicTaskLink({ sessionId, messageId, messageEventId, ...(serverId === undefined ? {} : { serverId }) });
 }
 
 /**
@@ -471,37 +471,6 @@ export function mobileNativeIntentMessageMatches(
 ): boolean {
   return row.id === focus.messageId
     && (focus.messageEventId === undefined || row.eventId === focus.messageEventId);
-}
-
-function buildMobileSessionDeepLink(input: {
-  readonly sessionId: string;
-  readonly serverId?: string;
-  readonly messageId?: string;
-  readonly messageEventId?: string;
-}): string {
-  if (!boundedIdentity(input.sessionId)
-    || (input.serverId !== undefined && !boundedIdentity(input.serverId))
-    || (input.messageId !== undefined && !boundedIdentity(input.messageId))
-    || (input.messageEventId !== undefined && !boundedIdentity(input.messageEventId))
-    || (input.messageEventId !== undefined && input.messageId === undefined)) {
-    throw new Error("A public Joko task link requires bounded task and message identities.");
-  }
-  const query = input.messageId === undefined
-    ? ""
-    : `?message=${encodeURIComponent(input.messageId)}${input.messageEventId === undefined
-      ? "" : `&event=${encodeURIComponent(input.messageEventId)}`}`;
-  const source = input.serverId === undefined ? "" : `${query === "" ? "?" : "&"}server=${encodeURIComponent(input.serverId)}`;
-  const value = `joko://task/${encodeURIComponent(input.sessionId)}${query}${source}`;
-  const parsed = parseMobileNativeIntent(value);
-  if (parsed?.kind !== "session"
-    || parsed.sessionId !== input.sessionId
-    || parsed.profileId !== undefined
-    || parsed.serverId !== input.serverId
-    || parsed.messageId !== input.messageId
-    || parsed.messageEventId !== input.messageEventId) {
-    throw new Error("The public Joko task link exceeds its canonical handoff boundary.");
-  }
-  return value;
 }
 
 function parseFocusIntent(url: URL): Extract<MobileNativeIntent, { readonly kind: "focus" }> | undefined {

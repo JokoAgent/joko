@@ -63,6 +63,7 @@ import type { OperationApi } from "../model.js";
 import type { MessageKey } from "../i18n.js";
 import type { ArtifactView, ComposerSelectionQuoteDraft, ErrorRecoveryActionView, ErrorView, SessionView, SubagentRunDetailView, SubagentRunView, TimelineItemView } from "../model.js";
 import { sessionMessageDeepLink } from "../message-reference.js";
+import { useConversationServerId } from "./ConversationLink.js";
 import { parseSelectionQuoteMessage, selectionQuoteTextSourceSegments, visibleSelectionQuoteMessageText } from "../selection-quote.js";
 import { executableRecoveryActions, type RecoveryActionContext } from "./coding-ui-behavior.js";
 import { InlinePlanCard } from "./InlinePlanCard.js";
@@ -2120,7 +2121,7 @@ function MessageSelectionControl({ item, selected, roleLabel, t, onToggle }: { r
 }
 
 export function MessageActions({ ownerKey, sessionId, sessionName, item, text, align, locale, t, onAddMessageToComposer, onFork, forking, onStartShareSelection, editable, stopRunningToEdit, onEdit, onPreviewMessageRewind, canPreviewMessageRewind, rewindToStartSupported, onDeleteMessage, messageDeleteBlockedReason }: { readonly ownerKey: string; readonly sessionId: string; readonly sessionName: string; readonly item: TimelineItemView; readonly text: string; readonly align: "left" | "right"; readonly locale: string; readonly t: Translator; readonly onAddMessageToComposer?: (item: TimelineItemView) => void; readonly onFork?: (item: TimelineItemView) => void; readonly forking: boolean; readonly onStartShareSelection?: (item: TimelineItemView) => void; readonly editable: boolean; readonly stopRunningToEdit?: boolean; readonly onEdit?: (item: TimelineItemView) => void; readonly onPreviewMessageRewind?: (item: TimelineItemView) => void; readonly canPreviewMessageRewind?: (item: TimelineItemView) => boolean; readonly rewindToStartSupported?: boolean; readonly onDeleteMessage?: (item: TimelineItemView) => void; readonly messageDeleteBlockedReason?: string }): JSX.Element {
-  const deepLink = sessionMessageDeepLink(sessionId, item.id, item.sourceEventId, window.location.href);
+  const sourceServerId = useConversationServerId(sessionId);
   const actionsRef = useRef<HTMLDivElement>(null);
   const ownerRef = useRef<{ readonly key: string; readonly document: Document; readonly release: () => void } | undefined>(undefined);
   const shareRequestRef = useRef<AbortController | undefined>(undefined);
@@ -2203,7 +2204,13 @@ export function MessageActions({ ownerKey, sessionId, sessionName, item, text, a
         ? item.attachments?.filter((attachment) => attachment.kind === "file" && attachment.fileName.trim().length > 0)
           .map((attachment) => attachment.fileName) ?? []
         : [];
-      const value = kind === "link" ? deepLink : fileNames.length > 0
+      const desktop = ownerWindow?.jokoDesktop;
+      if (kind === "link" && (!ownerWindow || desktop && (!sourceServerId || !desktop.capabilities.includes("navigation.deepLinks")))) {
+        throw new Error("The original task link is unavailable.");
+      }
+      const value = kind === "link"
+        ? sessionMessageDeepLink(sessionId, item.id, item.sourceEventId, ownerWindow!.location.href, desktop ? sourceServerId : undefined)
+        : fileNames.length > 0
         ? [text, translatorRef.current("timeline.copyAttachmentNames", { names: fileNames.join(", ") })]
           .filter((part) => part.trim().length > 0).join("\n\n")
         : text;

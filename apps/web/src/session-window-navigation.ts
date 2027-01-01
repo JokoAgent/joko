@@ -58,22 +58,6 @@ export function sessionTaskLink(
   return url.href;
 }
 
-/** Build the public Desktop handoff form without exposing the privileged app-resource origin. */
-export function desktopSessionTaskLink(
-  sessionId: string,
-  profileId?: string,
-  anchor?: SessionWindowMessageAnchor
-): string {
-  if (!validSessionWindowId(sessionId)) throw new TypeError("Task identity is invalid.");
-  if (profileId !== undefined && !validSessionWindowId(profileId)) throw new TypeError("Machine identity is invalid.");
-  validateSessionWindowAnchor(anchor);
-  const query = new URLSearchParams();
-  if (anchor?.messageEventId !== undefined) query.set("event", anchor.messageEventId);
-  if (anchor?.messageId !== undefined) query.set("message", anchor.messageId);
-  if (profileId !== undefined) query.set("profile", profileId);
-  return `joko://task/${encodeURIComponent(sessionId)}${query.size === 0 ? "" : `?${query.toString()}`}`;
-}
-
 export function isSessionApplicationWindow(locationValue: Pick<Location, "search">): boolean {
   const query = new URLSearchParams(locationValue.search);
   return [...query.keys()].sort().join(",") === "bootSession,sessionWindow" &&
