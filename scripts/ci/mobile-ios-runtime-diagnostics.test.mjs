@@ -2,9 +2,13 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import { test } from "node:test";
+import { createHash } from "node:crypto";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { assertNoNativeModuleError, isSimulatorStartupTimeout, isUiRunnerAccessibilityStartupFailure, locateInstalledSimulatorApplication, locateSimulatorApplicationProcess, parseCrashReport,
   computerPhases, computerScreenshots, computerVerified,
-  privateInputPhases, privateInputReceipt, privateInputScreenshots, privateInputVerified,
+  privateInputPhases, privateInputReceipt, privateInputScreenshots, privateInputVerified, readSharedLoginQr,
   partnerWallpaperScreenshots, partnerWallpaperVerified,
   groupPhotoScreenshots, groupPhotoVerified, pairedDraftScreenshots, pairedDraftVerified, terminalScreenshots, terminalVerified,
   groupHtmlScreenshots, groupHtmlVerified,
@@ -24,6 +28,24 @@ test("keeps only controlled icon request and readback values from this installat
   assert.deepEqual(projectIconChanges([{ ...entry, timestamp: new Date(start - 1).toISOString() },
     { ...entry, eventMessage: "icon rejected 0 3 0 35 private" }, { ...entry, processImagePath: "/other/Joko.app/Joko" },
     { ...entry, category: "unrelated" }, { ...entry, eventMessage: "icon read 7 0 0 0" }], owner), []);
+});
+
+test("binds the login share preview to the unique original JPEG from the owned app container", async t => {
+  const container = await mkdtemp(join(tmpdir(), "joko-ios-qr-"));
+  t.after(() => rm(container, { recursive: true, force: true }));
+  const cache = join(container, "Library", "Caches", "joko-input-handoff-qr");
+  await mkdir(cache, { recursive: true });
+  const name = "qr-34ad5186-832b-4ad0-8544-f941cc56bea6.jpg";
+  const hash = data => createHash("sha256").update(data).digest("hex");
+  const digest = hash("original");
+  const read = () => readSharedLoginQr(container, digest, async path => hash(await readFile(path)));
+  assert.equal(await read(), undefined);
+  await writeFile(join(cache, name), "different");
+  assert.equal(await read(), undefined);
+  await writeFile(join(cache, name), "original");
+  assert.deepEqual(await read(), { name, digest });
+  await writeFile(join(cache, name.replace("34ad", "90dc")), "original");
+  assert.equal(await read(), undefined);
 });
 
 test("exports only verification outcomes and the ordinary login image digest", () => {

@@ -936,6 +936,26 @@ final class JokoConnectionUITests: XCTestCase {
         try checkPairedComputers()
     }
 
+    // The compact system sheet renders its filename as part of the preview.
+    // Match the visible UUID prefix to the file hashed while this sheet is open.
+    private func loginQrHeader(_ prefix: String, bounds: CGRect) -> CGRect? {
+        guard let screenshot = XCUIScreen.main.screenshot().image.cgImage else { return nil }
+        let request = VNRecognizeTextRequest()
+        request.recognitionLevel = .accurate
+        request.recognitionLanguages = ["en-US"]
+        request.usesLanguageCorrection = false
+        do { try VNImageRequestHandler(cgImage: screenshot).perform([request]) }
+        catch { return nil }
+        let matches = (request.results ?? []).filter { line in
+            line.boundingBox.maxY < 0.5 && line.topCandidates(3).contains {
+                $0.string.lowercased().hasPrefix(prefix.lowercased())
+            }
+        }
+        guard matches.count == 1, let box = matches.first?.boundingBox else { return nil }
+        return CGRect(x: bounds.minX + box.minX * bounds.width, y: bounds.minY + (1 - box.maxY) * bounds.height,
+                      width: box.width * bounds.width, height: box.height * bounds.height)
+    }
+
     private func checkPrivateInput() throws {
         let title = "Original workspace PDF task"
         func observe(_ phase: String) throws {
@@ -1006,7 +1026,7 @@ final class JokoConnectionUITests: XCTestCase {
         let share = try action("Share QR image")
         share.tap()
         // Inspect the system sheet without activating any destination. The
-        // supervisor hashes the actual app-container JPEG after dismissal.
+        // supervisor hashes the app-container JPEG both here and after dismissal.
         let activities = app.descendants(matching: .any).matching(NSPredicate(
             format: "label IN %@ OR identifier IN %@", ["Save Image", "Copy Photo", "Copy", "Save to Files"],
             ["com.apple.UIKit.activity.SaveToCameraRoll", "com.apple.DocumentManagerUICore.SaveToFiles"]))
@@ -1014,6 +1034,12 @@ final class JokoConnectionUITests: XCTestCase {
             !share.isHittable && activities.allElementsBoundByIndex.contains { $0.isHittable && $0.isEnabled }
         }, object: nil)
         XCTAssertEqual(XCTWaiter.wait(for: [sheet], timeout: 25), .completed, "Expected the system image share sheet.")
+        let preview = try XCTUnwrap(pdfFixtureInput("ci-login-qr-preview", method: "POST"))
+        let prefix = try XCTUnwrap(preview["prefix"])
+        guard prefix.count == 16, prefix.hasPrefix("qr-") else {
+            XCTFail("Missing the original JPEG identity while the system chooser was open.")
+            return
+        }
         screenshot("login-qr-chooser")
         let window = app.windows.firstMatch
         let bounds = window.frame
@@ -1024,17 +1050,12 @@ final class JokoConnectionUITests: XCTestCase {
         } else {
             // The compact sheet puts the activity row against the bottom edge.
             // Verify its QR file header and tap the empty backdrop above it.
-            let headings = app.descendants(matching: .any).matching(NSPredicate(
-                format: "label MATCHES[c] %@", #"[\s\S]*qr-[0-9a-f]{8}-[0-9a-f]{4}[\s\S]*"#))
             let compact = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in
-                guard !share.isHittable else { return false }
-                return headings.allElementsBoundByIndex.contains { heading in
-                    let frame = heading.frame
-                    guard !frame.isEmpty, bounds.contains(frame), frame.minY > bounds.midY else { return false }
-                    return activities.allElementsBoundByIndex.contains {
-                        $0.isEnabled && $0.isHittable && $0.frame.minY >= frame.maxY
-                    } && heading.frame == frame
-                }
+                guard !share.isHittable, let frame = self.loginQrHeader(prefix, bounds: bounds),
+                      !frame.isEmpty, bounds.contains(frame), frame.minY > bounds.midY else { return false }
+                return activities.allElementsBoundByIndex.contains {
+                    $0.isEnabled && $0.isHittable && $0.frame.minY >= frame.maxY
+                } && window.frame == bounds && self.loginQrHeader(prefix, bounds: bounds) == frame
             }, object: nil)
             guard XCTWaiter.wait(for: [compact], timeout: 10) == .completed else {
                 XCTFail("Expected the original QR file above a visible system activity on the compact share sheet.")

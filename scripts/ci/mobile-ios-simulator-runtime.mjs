@@ -15,7 +15,7 @@ import { assertNoNativeModuleError, collectHostResources, collectRuntimeFailureD
   groupHtmlPhases, groupHtmlScreenshots, groupHtmlVerified,
   workspaceHtmlPhases, workspaceHtmlScreenshots, workspaceHtmlVerified,
   pairedDraftPhases, pairedDraftScreenshots, pairedDraftVerified,
-  privateInputPhases, privateInputReceipt, privateInputScreenshots, privateInputVerified,
+  privateInputPhases, privateInputReceipt, privateInputScreenshots, privateInputVerified, readSharedLoginQr,
   projectIconChanges, readUiTestSummary, recoverSimulatorApplicationLaunch, terminalScreenshots, terminalVerified,
   simulatorApplicationLookupLabels, simulatorProcessLookupLabels, stopOwnedMetroGroup, stopOwnedPdfFixtureProcess } from "./mobile-ios-runtime-diagnostics.mjs";
 
@@ -818,7 +818,14 @@ async function runConnectionUiTests(app, metroLocation, expectedSha, expectedHas
   let requests = 0, unexpectedRequests = 0, screenshotCount = 0;
   let testAttempt = 0, testStartedAt;
   let protectedPdfShare, protectedPdfShareFinished;
-  let loginQrRead;
+  let loginQrRead, loginQrOpened, loginQrReturned;
+  async function currentLoginQr() {
+    const login = workspacePdf?.privateInputObservations().login;
+    if (!login?.verified || !isCurrent() || !owner.deviceName?.startsWith("joko-ci-")) return undefined;
+    const container = await sim("get_app_container", owner.simulatorUdid, owner.bundleId, "data");
+    const file = await readSharedLoginQr(container, login.digest, hashFile);
+    return isCurrent() ? file : undefined;
+  }
   let widgetUsage, widgetRead;
   const progress = [];
   const probe = createHttpServer((request, response) => {
@@ -862,22 +869,27 @@ async function runConnectionUiTests(app, metroLocation, expectedSha, expectedHas
       response.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" });
       response.end(JSON.stringify(receipt)); return;
     }
+    if (request.method === "POST" && request.url === "/ci-login-qr-preview" && testStartedAt !== undefined) {
+      request.resume();
+      loginQrOpened ??= currentLoginQr().then(file => { loginQrRead = file ?? null; }).catch(() => { loginQrRead = null; });
+      if (loginQrRead === undefined) { response.writeHead(202); response.end(); return; }
+      response.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" });
+      response.end(JSON.stringify(loginQrRead ? { prefix: loginQrRead.name.slice(0, 16) } : {}));
+      return;
+    }
     const privatePhase = request.url?.startsWith("/ci-private-input/") ? request.url.slice("/ci-private-input/".length) : undefined;
     if (request.method === "POST" && privateInputPhases.includes(privatePhase) && testStartedAt !== undefined) {
       request.resume();
       const receipt = workspacePdf?.privateInputReceipt(privatePhase);
       if (!receipt) { response.writeHead(workspacePdf === undefined ? 204 : 202); response.end(); return; }
       if (privatePhase === "returned" && receipt.verified && !receipt.digest) {
-        loginQrRead ??= (async () => {
-          const container = await sim("get_app_container", owner.simulatorUdid, owner.bundleId, "data");
-          const cache = join(container, "Library", "Caches", "joko-input-handoff-qr");
-          if (!lstatSync(cache).isDirectory()) throw new Error("Missing the system share directory.");
-          const files = readdirSync(cache, { withFileTypes: true })
-            .filter(entry => entry.isFile() && /^qr-[a-f0-9-]{36}[.]jpg$/iu.test(entry.name));
-          if (files.length !== 1) throw new Error("Expected exactly one shared sign-in image.");
-          receipt.digest = await hashFile(join(cache, files[0].name));
-          receipt.verified = receipt.digest === workspacePdf.privateInputObservations().login?.digest;
-        })().catch(() => { receipt.verified = false; });
+        loginQrReturned ??= currentLoginQr().then(file => {
+          if (!file || file.name !== loginQrRead?.name || file.digest !== loginQrRead.digest) {
+            receipt.verified = false;
+            return;
+          }
+          receipt.digest = file.digest;
+        }).catch(() => { receipt.verified = false; });
         response.writeHead(202); response.end(); return;
       }
       response.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" });

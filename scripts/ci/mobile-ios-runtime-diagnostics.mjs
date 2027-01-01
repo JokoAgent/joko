@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { lstat, readFile, readdir, realpath } from "node:fs/promises";
 import { availableParallelism, freemem, homedir, loadavg, totalmem } from "node:os";
-import { join, posix } from "node:path";
+import { isAbsolute, join, posix } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 
@@ -109,6 +109,19 @@ export function privateInputReceipt(message) {
   return { verified: true,
     ...(message.phase === "login" && typeof message.digest === "string" && /^[a-f0-9]{64}$/u.test(message.digest)
       ? { digest: message.digest } : {}) };
+}
+
+export async function readSharedLoginQr(container, expectedDigest, hashFile) {
+  if (!isAbsolute(container) || typeof expectedDigest !== "string" || !/^[a-f0-9]{64}$/u.test(expectedDigest)) return undefined;
+  const cache = join(container, "Library", "Caches", "joko-input-handoff-qr");
+  if (!(await lstat(cache)).isDirectory()) return undefined;
+  const files = (await readdir(cache, { withFileTypes: true }))
+    .filter(entry => entry.isFile() && /^qr-[a-f0-9-]{36}[.]jpg$/iu.test(entry.name));
+  if (files.length !== 1) return undefined;
+  const name = files[0].name;
+  if (!/^qr-[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}[.]jpg$/iu.test(name)) return undefined;
+  const digest = await hashFile(join(cache, name));
+  return digest === expectedDigest ? { name, digest } : undefined;
 }
 
 export function privateInputVerified(observations, steps) {
