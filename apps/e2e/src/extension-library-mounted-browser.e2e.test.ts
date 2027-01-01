@@ -1378,25 +1378,40 @@ describe("mounted Extension Library main-view bridge", () => {
         const selector = originalSelector + " .timeline-shell .timeline[data-joko-selection-quote-context] .message-assistant__body";
         const reply = page.locator(selector);
         await page.evaluate(() => document.fonts.ready.then(() => undefined));
-        await reply.click({ trial: true });
-        // A programmatic range leaves the contenteditable focused. Start the
-        // actual selection in the reply so Chromium transfers focus as usual.
-        const drag = await page.evaluate(({ selector, answer, text }) => {
+        await reply.hover();
+        // Hover can reveal controls while the original timeline is still restoring.
+        // Confirm both visible carets on the same text node before one real drag.
+        const ready = await page.waitForFunction(async ({ selector, answer, text }) => {
           const replies = document.querySelectorAll(selector);
           const body = replies[0];
-          if (replies.length !== 1 || !body?.isConnected || body.textContent !== answer) {
-            throw new Error("Missing the unique original Pi reply in the current task.");
-          }
-          const node = document.createTreeWalker(body, NodeFilter.SHOW_TEXT).nextNode()!;
-          const left = node.textContent!.indexOf(text);
+          if (replies.length !== 1 || !body?.isConnected || body.textContent !== answer) return false;
+          const node = document.createTreeWalker(body, NodeFilter.SHOW_TEXT).nextNode();
+          if (!node || node.textContent !== answer) return false;
+          const left = answer.indexOf(text), right = left + text.length;
           const range = document.createRange();
           range.setStart(node, left);
-          range.setEnd(node, left + text.length);
-          const box = range.getBoundingClientRect();
-          if (!box.width || range.getClientRects().length !== 1) throw new Error("Original Pi reply is not rendered on one line.");
+          range.setEnd(node, right);
+          const measure = () => {
+            if (!node.isConnected || !body.contains(node) || range.getClientRects().length !== 1) return;
+            const box = range.getBoundingClientRect();
+            const start = Math.round(box.left), end = Math.round(box.right), y = Math.round(box.top + box.height / 2);
+            const hits = (x: number, offset: number) => {
+              const caret = document.caretPositionFromPoint(x, y);
+              return body.contains(document.elementFromPoint(x, y)) && caret?.offsetNode === node && caret.offset === offset;
+            };
+            if (start < end && hits(start, left) && hits(end, right)) return { start, end, y };
+          };
+          const first = measure();
+          if (!first) return false;
+          await new Promise(requestAnimationFrame);
+          const next = measure();
+          if (!next || next.start !== first.start || next.end !== first.end || next.y !== first.y) return false;
           window.getSelection()!.removeAllRanges();
-          return { start: box.left, end: box.right, y: box.top + box.height / 2 };
+          return next;
         }, { selector, answer, text: " Pi plugin " });
+        const drag = await ready.jsonValue();
+        await ready.dispose();
+        if (!drag) throw new Error("Missing the exact original Pi reply carets.");
         await page.mouse.move(drag.start, drag.y);
         await page.mouse.down();
         await page.mouse.move(drag.end, drag.y, { steps: 6 });
@@ -1408,6 +1423,8 @@ describe("mounted Extension Library main-view bridge", () => {
           return {
             text: inReply ? range.toString() : undefined,
             state: { inReply, collapsed: range?.isCollapsed, start: hit(position.start), end: hit(position.end),
+              anchor: body.contains(range?.anchorNode ?? null), focus: body.contains(range?.focusNode ?? null),
+              from: range?.anchorOffset, to: range?.focusOffset,
               composerFocused: !!doc.activeElement?.closest(".composer-rich-editor") }
           };
         }, drag);
