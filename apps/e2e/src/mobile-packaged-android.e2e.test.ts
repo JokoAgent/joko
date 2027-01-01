@@ -107,6 +107,7 @@ const evidenceSteps = {
   "restore-worker-choices": { action: "collaboration", assertions: ["original-paired-pi-project", "reviewer-in-configured-draft",
     "fresh-role-after-removal", "explicit-ask-and-original-group-remembered", "unchanged-pairing-goals-tasks-and-runs"] },
   "check-project-branches": { action: "worktree", assertions: ["original-paired-pi-project", "switch-and-undo-exact-commits",
+    "immediate-default-in-subdirectory", "changed-on-demand-default-at-root", "explicit-repository-override-in-subdirectory",
     "on-demand-and-immediate", "legible-on-demand-explanation-over-wallpaper", "saved-and-cleared-source-on-original-node",
     "one-commit-behind-before-explicit-sync", "one-paired-sync-receipt", "legible-branch-status-over-wallpaper",
     "topic-updated-main-unchanged", "no-new-worktree-task-or-run"] },
@@ -157,7 +158,8 @@ type EvidenceScreenshot = "header" | "device-terminal" | "actions" | "timeline" 
   | "group-favorite-menu" | "group-favorite-saved" | "group-favorite-filter" | "group-favorite-removed" | "toggle-group-favorite-error"
   | "worker-configured" | "worker-remembered" | "restore-worker-choices-error"
   | "checkout-tree" | "checkout-notes" | "read-task-checkout-error"
-  | "branch-switched" | "branch-restored" | "branch-on-demand" | "branch-source" | "branch-synced" | "check-project-branches-error"
+  | "branch-switched" | "branch-restored" | "branch-child-default" | "branch-root-default" | "branch-child-override"
+  | "branch-on-demand" | "branch-source" | "branch-synced" | "check-project-branches-error"
   | "automation-original" | "automation-returned" | "switch-automation-computers-error"
   | "browse-computer-extensions-error" | "consent-to-task-diagnostics-error" | "withdraw-account-invitation-error" | WallpaperFrame;
 type EvidenceResult = "running" | "passed" | "failed";
@@ -1970,6 +1972,32 @@ async function verifyAndroidProjectBranches(second: Awaited<ReturnType<typeof pr
   await reveal("Switch project branch · main", undefined, "earlier");
   await screenshot("branch-restored");
   await second.checkWorktree("restored");
+  const selectProject = async (label: string) => {
+    const row = await reveal(label, undefined, "earlier");
+    expect(!!(row.selected || row.checked)).toBe(false);
+    await interaction("tap", () => tapNode(row));
+    await view.wait(item => shows(item, label) && (item.selected === true || item.checked === true), "selected " + label);
+  };
+  const root = "Project Real Pi E2E workspace", child = "Project Phone child project";
+  const checkChoice = async (phase: "child-default" | "root-default" | "child-override") => {
+    await reveal("Isolated Worktree", true);
+    await reveal("Check out immediately", phase !== "root-default");
+    await reveal("Check out on demand", phase === "root-default");
+    await screenshot(`branch-${phase}`);
+    await second.checkWorktree(phase);
+  };
+  await selectProject(child);
+  await checkChoice("child-default");
+  await selectProject(root);
+  await checkChoice("root-default");
+  await press("Check out immediately", false, "earlier");
+  await reveal("Check out immediately", true);
+  await selectProject(child);
+  await checkChoice("child-override");
+  await press("Isolated Worktree", true, "earlier");
+  await reveal("Isolated Worktree", false, "earlier");
+  await selectProject(root);
+  await reveal("Switch project branch · main");
   await press("Isolated Worktree", false, "earlier");
   await reveal("Check out on demand", true);
   const revealText = async (text: string, direction: "earlier" | "later") => {

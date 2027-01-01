@@ -1,12 +1,12 @@
 import { createHash, randomUUID } from "node:crypto";
 import { execFile } from "node:child_process";
-import { realpath, writeFile } from "node:fs/promises";
+import { mkdir, realpath, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { create, type MessageInitShape } from "@bufbuild/protobuf";
 import { Code, ConnectError } from "@connectrpc/connect";
 import {
-  DeviceKind, EntityKind, EXTENSION_LIVE_SCREEN_PERMISSION, NewTaskCheckoutMode, OperationMutationSchema, OperationState, PermissionMode, RunState,
+  DeviceKind, EntityKind, EXTENSION_LIVE_SCREEN_PERMISSION, NewTaskCheckoutMode, WorkspaceKind, OperationMutationSchema, OperationState, PermissionMode, RunState,
   TaskModelGroupSchema, TaskModelGroupStrategy, verifyMobileDiagnosticJournal, type WorktreeBranchSyncOperation
 } from "@joko/contracts";
 import { operationBodyHash } from "@joko/store";
@@ -247,10 +247,11 @@ export async function provisionMobileComputer(platform: "android" | "ios") {
       check(phase: "paired" | "original" | "returned" | "discarded"): void } | undefined;
     let invitations: { shareId: string; selected: string; retained: string } | undefined;
     let recipient: RealPiSystemFixture | undefined;
-    const branchPhases = ["prepare", "switched", "restored", "source", "synced", "reset"] as const;
+    const branchPhases = ["prepare", "switched", "restored", "child-default", "root-default", "child-override", "source", "synced", "reset"] as const;
     const publishedReadme = "Phone branch update";
     let branchCheck: { connectionId: string; scope: string; main: string; topic: string; step: number;
-      binding: string; sequence: bigint; upstream: string; reviewedRevision?: string } | undefined;
+      binding: string; sequence: bigint; upstream: string; reviewedRevision?: string;
+      childId: string; checkoutSequence: bigint } | undefined;
     let fileCheck: { sessionId: string; workspaceId: string; leaseId: string; scope: string; read: boolean } | undefined;
     const projectGit = async (...args: string[]) => (await promisify(execFile)("git", args, {
       cwd: fixture.workspaceDirectory, windowsHide: true
@@ -440,7 +441,10 @@ export async function provisionMobileComputer(platform: "android" | "ios") {
           await projectGit("init", "-b", "main");
           await projectGit("config", "user.email", "phone@example.test");
           await projectGit("config", "user.name", "Phone test");
-          await projectGit("add", "README.md");
+          const child = join(fixture.workspaceDirectory, "phone-child");
+          await mkdir(child);
+          await writeFile(join(child, "child.txt"), "Nested phone project\n", { flag: "wx" });
+          await projectGit("add", "README.md", "phone-child/child.txt");
           await projectGit("commit", "-m", "Original phone project");
           const main = await projectGit("rev-parse", "HEAD");
           const tip = await projectGit("commit-tree", "HEAD^{tree}", "-p", main, "-m", "Independent checkout source");
@@ -477,6 +481,20 @@ export async function provisionMobileComputer(platform: "android" | "ios") {
             || ready.destination !== topic || ready.files.length || groupScope() !== before || phone().id !== connectionId) {
             throw new Error("The paired checkout was not released by the original phone task.");
           }
+          const project = await submit(owner.clients.operation, owner.connectionId, create(OperationMutationSchema, {
+            payload: { case: "createTarget", value: { backendId: "pi", displayName: "Phone child project",
+              workspace: { kind: WorkspaceKind.USER_PROJECT, serverPath: child } } }
+          }));
+          if (project.state !== OperationState.SUCCEEDED || project.result?.payload.case !== "target") {
+            throw new Error("Cannot register the nested phone project: " + project.error?.message);
+          }
+          const { targetId: childId, workspaceId } = project.result.payload.value;
+          const trust = await submit(owner.clients.operation, owner.connectionId, create(OperationMutationSchema, {
+            payload: { case: "setWorkspaceTrust", value: { workspaceId, trusted: true } }
+          }));
+          if (trust.state !== OperationState.SUCCEEDED || groupScope() !== before || childId === targetId) {
+            throw new Error("Cannot verify the original phone project after registering its subdirectory.");
+          }
           const initial = await probe();
           if (initial.checkoutDefault?.mode !== NewTaskCheckoutMode.ON_DEMAND || !initial.checkoutDefault.atRepositoryRoot
             || initial.checkoutDefault.sequence !== 0n || !initial.onDemandAvailable || !initial.sourcePreference?.projectBinding
@@ -490,7 +508,7 @@ export async function provisionMobileComputer(platform: "android" | "ios") {
             throw new Error("Missing the reviewed main-directory default for the phone checkout test.");
           }
           branchCheck = { connectionId, scope: groupScope(), main, topic: tip, upstream, step: 0,
-            binding: initial.sourcePreference.projectBinding, sequence: 0n };
+            binding: initial.sourcePreference.projectBinding, sequence: 0n, childId, checkoutSequence: selected.checkoutDefault.sequence };
         }
         const check = branchCheck;
         if (!check || branchPhases[check.step] !== phase || check.connectionId !== connectionId) {
@@ -521,7 +539,9 @@ export async function provisionMobileComputer(platform: "android" | "ios") {
         }
         const result = await probe(), preference = result.sourcePreference;
         if (result.currentBranch !== expected || result.headCommit !== head || !result.onDemandAvailable
-          || result.checkoutDefault?.mode !== NewTaskCheckoutMode.MAIN
+          || result.checkoutDefault?.mode !== (phase === "child-default" ? NewTaskCheckoutMode.IMMEDIATE
+            : phase === "root-default" ? NewTaskCheckoutMode.ON_DEMAND : NewTaskCheckoutMode.MAIN)
+          || result.checkoutDefault.sequence !== check.checkoutSequence || !result.checkoutDefault.atRepositoryRoot
           || !preference || preference.projectBinding !== check.binding || preference.sourceRef !== expectedSource
           || (phase === "source" || phase === "reset" ? preference.sequence <= check.sequence : preference.sequence !== check.sequence)
           || await projectGit("branch", "--show-current") !== expected || await projectGit("rev-parse", "HEAD") !== head
@@ -530,6 +550,25 @@ export async function provisionMobileComputer(platform: "android" | "ios") {
             .split("\n").filter(line => line.startsWith("worktree ")).length !== 1
           || groupScope() !== check.scope || phone().id !== check.connectionId) {
           throw new Error("Unexpected original checkout, source preference or phone task activity at " + phase + ".");
+        }
+        const child = await owner.clients.worktree.probeTargetWorktree({ targetId: check.childId });
+        const nested = child.checkoutDefault, root = result.checkoutDefault;
+        if (!nested || nested.targetId !== check.childId || nested.atRepositoryRoot || !child.onDemandAvailable
+          || !result.repositoryRootDisplay || child.repositoryRootDisplay !== result.repositoryRootDisplay || child.headCommit !== head
+          || nested.mode !== root.mode || nested.sequence !== root.sequence || nested.revision === root.revision) {
+          throw new Error("The phone subdirectory does not share the original computer checkout mode at " + phase + ".");
+        }
+        // Change only the computer setting. The next fresh phone selection
+        // must read it, unless the user has already saved a repository choice.
+        const next = phase === "restored" ? NewTaskCheckoutMode.IMMEDIATE
+          : phase === "child-default" ? NewTaskCheckoutMode.ON_DEMAND
+          : phase === "root-default" ? NewTaskCheckoutMode.MAIN : undefined;
+        if (next !== undefined) {
+          const saved = await owner.clients.worktree.setNewTaskCheckoutDefault({ targetId, expectedRevision: root.revision, mode: next });
+          if (saved.checkoutDefault?.mode !== next || saved.checkoutDefault.sequence <= root.sequence) {
+            throw new Error("The original computer did not confirm the requested checkout change at " + phase + ".");
+          }
+          check.checkoutSequence = saved.checkoutDefault.sequence;
         }
         check.sequence = preference.sequence;
         check.step++;

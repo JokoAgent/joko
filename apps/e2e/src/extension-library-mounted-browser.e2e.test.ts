@@ -13,7 +13,7 @@ import {
   ExtensionCardServiceDispatchTaskShortcutRequestSchema, ExtensionCardServiceDispatchTaskShortcutResponseSchema,
   ExtensionCardServiceReadMediaRequestSchema, ExtensionCardServiceReadMediaResponseSchema,
   InteractionState, ModelInputModality, OperationMutationSchema, OperationState, PermissionDecisionKind, ProviderApiCompatibility, ProviderKind, RunState,
-  PermissionMode, PhoneDiagnosticDecision, encodeMobileDiagnosticJournal, readPluginSettingSnapshot, TargetBranchCheckoutStrategy, TaskModelGroupSchema, TaskModelGroupStrategy
+  PermissionMode, PhoneDiagnosticDecision, encodeMobileDiagnosticJournal, readPluginSettingSnapshot, NewTaskCheckoutMode, TargetBranchCheckoutStrategy, TaskModelGroupSchema, TaskModelGroupStrategy
 } from "@joko/contracts";
 import { createE2eClients } from "./connect-clients.js";
 import { RunningPeerAgent, authorizePeer, createPeerTargetMutation, requiredRoute, stopPeerBroker, waitForPeer } from "./device-peer-system-fixture.js";
@@ -710,6 +710,14 @@ describe("mounted Extension Library main-view bridge", () => {
       });
       expect(undo).toMatchObject({ ok: true, undoApplied: true });
       await computer.checkWorktree("restored");
+      const defaultMode = async () => (await clients.worktree.probeTargetWorktree({ targetId })).checkoutDefault?.mode;
+      expect(await defaultMode()).toBe(NewTaskCheckoutMode.IMMEDIATE);
+      await expect(computer.checkWorktree("root-default")).rejects.toThrow("out of order");
+      await computer.checkWorktree("child-default");
+      expect(await defaultMode()).toBe(NewTaskCheckoutMode.ON_DEMAND);
+      await computer.checkWorktree("root-default");
+      expect(await defaultMode()).toBe(NewTaskCheckoutMode.MAIN);
+      await computer.checkWorktree("child-override");
       const { sourcePreference } = await clients.worktree.probeTargetWorktree({ targetId });
       const { preference } = await clients.worktree.setTargetWorktreeSourcePreference({
         targetId, expectedRevision: sourcePreference!.revision, sourceRef

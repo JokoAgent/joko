@@ -1503,6 +1503,32 @@ final class JokoConnectionUITests: XCTestCase {
         _ = reveal("Switch project branch · main")
         screenshot("branch-restored")
         try observe("branch-restored")
+        let root = "Project Real Pi E2E workspace", child = "Project Phone child project"
+        func chooseProject(_ name: String) {
+            let item = reveal(name)
+            XCTAssertFalse(item.isSelected)
+            tapPresentedButton(item)
+            wait(item, "selected == true")
+        }
+        func checkChoice(_ phase: String, onDemand: Bool) throws {
+            _ = reveal("Isolated Worktree", checked: true)
+            _ = reveal("Check out immediately", checked: !onDemand)
+            _ = reveal("Check out on demand", checked: onDemand)
+            screenshot(phase)
+            try observe(phase)
+        }
+        chooseProject(child)
+        try checkChoice("branch-child-default", onDemand: false)
+        chooseProject(root)
+        try checkChoice("branch-root-default", onDemand: true)
+        tapPresentedButton(reveal("Check out immediately", checked: false))
+        _ = reveal("Check out immediately", checked: true)
+        chooseProject(child)
+        try checkChoice("branch-child-override", onDemand: false)
+        tapPresentedButton(reveal("Isolated Worktree", checked: true))
+        _ = reveal("Isolated Worktree", checked: false)
+        chooseProject(root)
+        _ = reveal("Switch project branch · main")
         tapPresentedButton(reveal("Isolated Worktree", checked: false))
         _ = reveal("Check out on demand", checked: true)
         try captureReading("Start from a fixed commit. The task can request a working directory when it needs one.",
