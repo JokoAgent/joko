@@ -11,13 +11,21 @@ interface Menu {
   position: { x: number; y: number };
 }
 
-export function PartnerConversationButton({ owner, name, title, active, activation, onPin, pinned, settings, onHide, t, children }: {
+export interface ConversationMenuAction {
+  label: string;
+  icon: ReactNode;
+  disabled?: boolean;
+  run(trigger: HTMLButtonElement): void;
+}
+
+export function PartnerConversationButton({ owner, name, title, active, activation, onPin, pinned, settings, onHide, actions, t, children }: {
   owner: string; name: string; title?: string; active: boolean; activation: ReturnType<typeof partnerConversationButton>;
   onPin?: () => void; pinned: boolean; onHide?: () => void; t: Translator; children: ReactNode;
   settings?: { label: string; open(): void };
+  actions?: readonly ConversationMenuAction[];
 }) {
   const [menu, setMenu] = useState<Menu>();
-  const enabled = !!(onPin || settings || onHide || activation.openWindow);
+  const enabled = !!(onPin || settings || onHide || activation.openWindow || actions?.length);
   // Never reuse a menu after the connection, original row or pin receipt changes.
   useLayoutEffect(() => { setMenu(undefined); }, [owner, enabled, pinned]);
   const close = (restore: boolean) => {
@@ -54,6 +62,8 @@ export function PartnerConversationButton({ owner, name, title, active, activati
         <Settings aria-hidden="true" />{settings.label}</button>}
       {onHide && <button type="button" role="menuitem" onClick={() => { close(true); onHide(); }}>
         <EyeOff aria-hidden="true" />{t("partnerGroup.hideHere")}</button>}
+      {actions?.map(action => <button key={action.label} type="button" role="menuitem" disabled={action.disabled}
+        onClick={() => { close(true); action.run(menu.trigger); }}>{action.icon}{action.label}</button>)}
     </TimelineLinkMenu>}
   </>;
 }

@@ -11,6 +11,7 @@ import { Plus, Users, Settings, Send, Square, ArrowLeft, BellOff } from "lucide-
 import type { AppController } from "../controller.js";
 import { translate } from "../i18n.js";
 import { LocalHiddenGroups, useGroupVisibility } from "./LocalHiddenGroups.js";
+import { networkPinId, useNetworkDirectoryActions } from "./PartnerNetworkDirectory.js";
 import { withLocalReceiptLock } from "../local-state.js";
 import { GroupConversationRow, latestPartnerPin, orderedGroups, setGroupPinned, useGroupPins, useGroupSettings } from "./PartnerGroupPins.js";
 import { networkNoticeMatches } from "../partner-network-notifications.js";
@@ -42,7 +43,6 @@ import "./partner-groups.css";
 type Copy = ReturnType<typeof wire.partnerNetworkMessages>;
 export function partnerNetworkRoute(room: wire.PartnerNetworkRoom): string { return wire.networkGroupRoute(room); }
 function mentionKey(option: wire.NetworkMentionOption) { return option.kind === "member" ? "actor:" + option.actorId : option.kind; }
-function networkPinId(room: wire.PartnerNetworkRoom): string { return JSON.stringify([room.hostServerId, room.id, room.joinId]); }
 function MemberPhoto({ api, room, id }: { api: PartnerNetworkApi; room: wire.PartnerNetworkRoom; id: string }) {
   const actor = room.members.find(member => member.id === id && member.state === "joined");
   if (!actor?.avatarSha256 || !room.supportsMemberAvatar || room.availability !== "available" || room.state === "dissolved") return null;
@@ -123,6 +123,7 @@ export function PartnerNetworkNavigation({ controller, onClose, children }: {
 }): JSX.Element {
   const { icons } = useGroupListView();
   const api = controller.partnerNetwork, { rooms, refresh, error, denied } = useDirectory(api), m = wire.partnerNetworkMessages(controller.state.effectiveLocale);
+  const lifecycle = useNetworkDirectoryActions(controller, error === undefined ? rooms : undefined, refresh);
   const pins = useGroupPins(controller.state.activeProfile);
   const visibility = useGroupVisibility(controller);
   const partnerPin = latestPartnerPin(controller.state.partnerSources);
@@ -142,6 +143,7 @@ export function PartnerNetworkNavigation({ controller, onClose, children }: {
         scope={controller.state.connectionGeneration + ":" + room.revision} id={id} route={partnerNetworkRoute(room)}
         name={room.name} pinnedAt={pins.get(id)} locale={controller.state.effectiveLocale} partnerPin={partnerPin}
         icons={icons} active={active === partnerNetworkRoute(room)} hide={visibility.hide}
+        actions={lifecycle.actions(room)}
         settings={{ label: m.settings, open: () => { controller.navigate({ kind: "partners", groupId: partnerNetworkRoute(room), groupSettings: true }); onClose(); } }}
         activate={() => { controller.navigate({ kind: "partners", groupId: partnerNetworkRoute(room) }); onClose(); }}>
         <NetworkAvatar api={api} room={room} /><span className={icons ? "sr-only" : undefined}><strong>{room.name}</strong><small>{room.availability === "denied" ? m.denied : room.members.filter(member => member.state === "joined").map(member => wire.partnerNetworkActorName(member, room)).join(" · ")}</small></span>
@@ -151,6 +153,7 @@ export function PartnerNetworkNavigation({ controller, onClose, children }: {
   }) : [];
   return <SidebarGroups rows={rows}>
     {children}
+    {lifecycle.error && <p role="alert">{lifecycle.error}</p>}
     {api && (denied || profile && (hidden || rows.length > 0)) && <section className="partner-groups-navigation" aria-label={m.title}>
       {denied ? <p role="alert">{errorText(error, m)} <Button onClick={refresh}>{m.refresh}</Button></p>
         : <HiddenGroupsAction api={api} m={m} refresh={refresh} visible={hidden} />}
@@ -159,6 +162,7 @@ export function PartnerNetworkNavigation({ controller, onClose, children }: {
 }
 export function PartnerNetworkSection({ controller, partners }: { controller: AppController; partners: readonly PartnerProfileView[] }): JSX.Element | null {
   const api = controller.partnerNetwork, m = wire.partnerNetworkMessages(controller.state.effectiveLocale), directory = useDirectory(api);
+  const lifecycle = useNetworkDirectoryActions(controller, directory.error === undefined ? directory.rooms : undefined, directory.refresh);
   const pins = useGroupPins(controller.state.activeProfile);
   const visibility = useGroupVisibility(controller);
   const owner = JSON.stringify([controller.state.activeProfile?.serverId, controller.state.activeProfile?.id, controller.state.activeProfile?.deviceId]);
@@ -183,6 +187,7 @@ export function PartnerNetworkSection({ controller, partners }: { controller: Ap
     <input aria-label={m.search} placeholder={m.search} value={search} onChange={event => setSearch(event.target.value)} />
     <label className="partner-group-check"><input type="checkbox" checked={history} onChange={event => setHistory(event.target.checked)} />{m.showArchived}</label>
     <LocalHiddenGroups groups={hidden} t={(key, values) => translate(controller.state.effectiveLocale, key, values)} />
+    {lifecycle.error && <p role="alert">{lifecycle.error}</p>}
     {directory.error !== undefined && <p role="alert">{errorText(directory.error, m)} <Button onClick={directory.refresh}>{m.refresh}</Button></p>}
     {!directory.rooms && !directory.error && <Spinner />}
     {directory.rooms?.map(room => wire.partnerNetworkApplication(room) && <NetworkApplication key={networkPinId(room)}
@@ -194,6 +199,7 @@ export function PartnerNetworkSection({ controller, partners }: { controller: Ap
         name={room.name} pinnedAt={pins.get(networkPinId(room))} locale={controller.state.effectiveLocale} partnerPin={partnerPin}
         canPin={room.state === "active" || pins.has(networkPinId(room))}
         hide={room.state === "active" ? visibility.hide : undefined}
+        actions={lifecycle.actions(room, history)}
         settings={{ label: m.settings, open: () => controller.navigate({ kind: "partners", groupId: partnerNetworkRoute(room), groupSettings: true }) }}
         activate={() => controller.navigate({ kind: "partners", groupId: partnerNetworkRoute(room) })}>
         <NetworkAvatar api={api} room={room} /><span><strong>{room.name}</strong><small>{room.availability === "denied" ? m.denied : room.state === "archived" ? m.archived : room.state === "dissolved" ? m.dissolved : room.members.filter(member => member.state === "joined").map(member => wire.partnerNetworkActorName(member, room)).join(" · ")}</small></span><NetworkIndicator room={room} m={m} />

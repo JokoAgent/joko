@@ -52,6 +52,103 @@ function mockConversationViewport(narrow = false) {
 }
 
 describe("Shared conversation UI receipts", () => {
+  async function directoryMenu(element: HTMLElement) {
+    const row = element.querySelector<HTMLButtonElement>(".partner-group-directory-row")!;
+    await act(async () => { row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true })); });
+    return document.querySelector<HTMLElement>('[role="menu"]')!;
+  }
+
+  it("archives the observed group once, restores it from history and removes only the selected membership from all devices", async () => {
+    const f = setup(), m = wire.partnerNetworkMessages("en");
+    const confirm = vi.spyOn(window, "confirm").mockReturnValueOnce(false).mockReturnValue(true);
+    let current = create(wire.PartnerNetworkRoomSchema, { ...room, joinId: "original" });
+    const route = { kind: "partners", groupId: wire.networkGroupRoute(current) };
+    Object.assign(f.controller.state, { connectionState: "connected", route });
+    f.api.listPartnerNetwork.mockImplementation(async () => create(wire.ListPartnerNetworkResponseSchema, { rooms: [current] }));
+    f.api.managePartnerNetwork.mockRejectedValueOnce(new ConnectError("lost", Code.Unavailable)).mockImplementation(async request => {
+      current = create(wire.PartnerNetworkRoomSchema, { ...current, revision: current.revision + 1n,
+        state: request.action === "archive" ? "archived" : "active", removedFromList: request.action === "remove-list" });
+      return create(wire.ManagePartnerNetworkResponseSchema, { room: current });
+    });
+    const { element } = await mount(<PartnerNetworkSection controller={f.controller} partners={[]} />);
+    const choose = async (label: string) => {
+      const menu = await directoryMenu(element);
+      await act(async () => { button(label, menu).click(); await settle(); });
+    };
+    await act(async () => { button("Pin Shared room", element).click(); await settle(); });
+    await choose(m.archive);
+    expect(confirm.mock.calls[0]?.[0]).toContain(room.name);
+    expect(f.api.managePartnerNetwork).not.toHaveBeenCalled();
+    await choose(m.archive);
+    expect(element.querySelector('[role="alert"]')?.textContent).toContain("unconfirmed");
+    expect(button("Unpin Shared room", element)).toBeDefined();
+    await choose(m.archive);
+    const calls = f.api.managePartnerNetwork.mock.calls;
+    expect(calls[0]![0]).toEqual(calls[1]![0]);
+    expect(calls[1]![0]).toMatchObject({ roomId: room.id, joinId: "original", action: "archive", expectedRevision: 1n, operationId: expect.any(String) });
+    expect(element.querySelector(".partner-group-directory-row")).toBeNull();
+    await act(async () => element.querySelector<HTMLInputElement>(".partner-group-check input")!.click());
+    expect(element.textContent).toContain(m.archived);
+    expect(element.querySelector('[aria-label="Unpin Shared room"]')).toBeNull();
+    await choose(m.restore);
+    expect(calls[2]![0]).toMatchObject({ action: "restore", expectedRevision: 2n });
+    expect(button("Pin Shared room", element)).toBeDefined();
+    expect(f.controller.navigate).not.toHaveBeenCalled();
+    await choose(m.removeList);
+    expect(confirm.mock.calls.at(-1)?.[0]).toContain(m.removeListNote);
+    expect(calls[3]![0]).toMatchObject({ action: "remove-list", expectedRevision: 3n, joinId: "original", actorId: room.selfId });
+    expect(f.controller.navigate).toHaveBeenCalledExactlyOnceWith({ kind: "partners" });
+    expect(element.querySelector(".partner-group-directory-row")).toBeNull();
+  });
+
+  it("limits the navigation menu to current member authority and ignores another membership's removal receipt", async () => {
+    const f = setup(), m = wire.partnerNetworkMessages("en");
+    const member = create(wire.PartnerNetworkRoomSchema, { ...room, joinId: "original",
+      members: room.members.map(actor => ({ ...actor, role: "member" })) });
+    Object.assign(f.controller.state, { connectionState: "connected", route: { kind: "partners", groupId: wire.networkGroupRoute(member) } });
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    f.api.listPartnerNetwork.mockResolvedValue(create(wire.ListPartnerNetworkResponseSchema, { rooms: [member] }));
+    f.api.managePartnerNetwork.mockResolvedValue(create(wire.ManagePartnerNetworkResponseSchema,
+      { room: { ...member, joinId: "other", removedFromList: true, revision: 2n } }));
+    const { element } = await mount(<PartnerNetworkNavigation controller={f.controller} onClose={vi.fn()}>
+      <SidebarConversationList t={t} />
+    </PartnerNetworkNavigation>);
+    await act(async () => { button("Pin Shared room", element).click(); await settle(); });
+    const menu = await directoryMenu(element);
+    expect(menu.textContent).not.toContain(m.archive);
+    await act(async () => { button(m.removeList, menu).click(); await settle(); });
+    expect(f.controller.navigate).not.toHaveBeenCalled();
+    expect(element.textContent).toContain("unconfirmed");
+    expect(button("Unpin Shared room", element)).toBeDefined();
+    f.api.listPartnerNetwork.mockResolvedValue(create(wire.ListPartnerNetworkResponseSchema, { rooms: [{ ...member, availability: "unavailable" }] }));
+    await act(async () => { document.dispatchEvent(new Event("visibilitychange")); await settle(); });
+    const offline = await directoryMenu(element);
+    expect(offline.textContent).not.toContain(m.removeList);
+    expect(offline.textContent).not.toContain(m.archive);
+  });
+
+  it("disables pending list changes and retires a delayed success on a new connection", async () => {
+    const f = setup(), m = wire.partnerNetworkMessages("en");
+    vi.spyOn(window, "confirm").mockReturnValue(true);
+    Object.assign(f.controller.state, { connectionState: "connected", route: { kind: "partners", groupId: wire.networkGroupRoute(room) } });
+    let complete!: () => void;
+    f.api.managePartnerNetwork.mockImplementationOnce(() => new Promise(resolve => {
+      complete = () => resolve(create(wire.ManagePartnerNetworkResponseSchema, { room: { ...room, removedFromList: true, revision: 2n } }));
+    }));
+    const section = () => <PartnerNetworkSection controller={f.controller} partners={[]} />;
+    const view = await mount(section());
+    await act(async () => { button("Pin Shared room", view.element).click(); await settle(); });
+    const menu = await directoryMenu(view.element);
+    await act(async () => button(m.removeList, menu).click());
+    expect(button(m.archive, await directoryMenu(view.element)).disabled).toBe(true);
+    Object.assign(f.controller.state, { connectionGeneration: 2 });
+    await act(async () => view.root.render(section()));
+    await act(async () => { complete(); await settle(); });
+    expect(f.controller.navigate).not.toHaveBeenCalled();
+    expect(f.api.managePartnerNetwork).toHaveBeenCalledOnce();
+    expect(button("Unpin Shared room", view.element)).toBeDefined();
+  });
+
   it("restores only the hidden human membership at its observed revision and keeps the original request on a lost reply", async () => {
     const f = setup();
     const controller = { ...f.controller, state: { ...f.controller.state, connectionState: "connected" as const } };

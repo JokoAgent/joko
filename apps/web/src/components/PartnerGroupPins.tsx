@@ -6,7 +6,7 @@ import { withLocalReceiptLock } from "../local-state.js";
 import type { ConnectionProfile, Locale, PartnerProfileView } from "../model.js";
 import type { PartnerSourceView } from "../partner-sources.js";
 import { partnerConversationButton } from "../partner-window-navigation.js";
-import { PartnerConversationButton } from "./PartnerConversationButton.js";
+import { PartnerConversationButton, type ConversationMenuAction } from "./PartnerConversationButton.js";
 import type { Translator } from "./types.js";
 import { IconButton } from "./ui.js";
 
@@ -80,11 +80,12 @@ export function useGroupSettings(controller: AppController, groupId: string, mai
 }
 
 export function GroupConversationRow({ profile, scope, id, route, name, pinnedAt, locale, partnerPin, active = false,
-  icons, activate, canPin = true, hide, settings, children }: {
+  icons, activate, canPin = true, hide, settings, actions, children }: {
   profile?: Owner; scope: string; id: string; route: string; name: string; pinnedAt?: number; locale: Locale;
   partnerPin: number; active?: boolean; icons?: boolean; activate: () => void; canPin?: boolean;
   hide?: (id: string, route: string) => Promise<void>; children: ReactNode;
   settings: { label: string; open(): void };
+  actions?: readonly ConversationMenuAction[];
 }) {
   const t: Translator = (key, values) => translate(locale, key, values);
   const owner = JSON.stringify([profile && storageKey(profile), scope, id, pinnedAt]);
@@ -97,6 +98,7 @@ export function GroupConversationRow({ profile, scope, id, route, name, pinnedAt
     <PartnerConversationButton owner={owner} name={name} title={icons ? name : undefined} active={active} t={t}
       activation={partnerConversationButton(profile, "group", route, name, t("session.openNewWindow"), activate)}
       settings={profile ? settings : undefined}
+      actions={profile ? actions : undefined}
       onHide={profile && hide ? () => {
         setFailed(undefined);
         void hide(id, route).catch(() => setFailed({ owner, message: "partnerGroup.visibilityFailed" }));
