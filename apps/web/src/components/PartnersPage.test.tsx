@@ -909,6 +909,14 @@ describe("PartnersPage", () => {
     const connections: ConnectionsDetail = { owner: localSkill.owner, catalogRevision: "catalog", revision: 1n,
       skills: { mode: "allowlist", ids: [] }, mcp: { mode: "inherit", ids: [] }, toolsets: { mode: "inherit", ids: [] },
       entries: [{ kind: "mcp", id: "local", name: "Destination tools", available: true, inherited: true }] };
+    const context = { owner: { ...remoteSkill.owner, memoryEnabled: false }, enabled: false, revision: 3n,
+      userContext: mode === "create" ? "User notes from Studio" : "" };
+    const readPartnerTransferContext = vi.fn(async () => context);
+    let prefs = { owner: { ...localSkill.owner, memoryEnabled: true }, enabled: true, userContext: "Private text", revision: 1n };
+    const savePreferences = vi.fn<PartnerMemoryApi["savePreferences"]>(async (current, patch) => {
+      expect(current).toEqual(prefs);
+      return prefs = { ...prefs, ...patch, revision: 2n };
+    });
     const readPartnerTransferCapabilities = vi.fn(async () => ({ memory: { enabled: true }, inputHandoff: true,
       connections: { ...connections, owner: remoteSkill.owner, mcp: { mode: "allowlist" as const, ids: ["local", "missing"] } } }));
     const save = vi.fn(async () => ({ ...connections, revision: 2n, mcp: { mode: "allowlist" as const, ids: ["local"] } }));
@@ -922,9 +930,9 @@ describe("PartnersPage", () => {
     const view = await mount({ partners: [target], updatePartner, createPartner,
       getPartner: vi.fn(async () => mode === "target changed" ? { ...target, revision: 21n } : target),
       controllerOverrides: { readPartnerTransfer, readPartnerTransferSkills, assertPartnerTransfer: vi.fn(), partnerSkillsApi: () => skills,
-        readPartnerTransferCapabilities, partnerConnectionsApi: () => ({ ownerKey: "target", read: async () => connections, save }),
-        partnerMemoryApi: () => ({ ownerKey: "target", list: vi.fn(), read: vi.fn(), remove: vi.fn(), save: vi.fn(), savePreferences: vi.fn(),
-          preferences: async () => ({ owner: { ...localSkill.owner, memoryEnabled: true }, enabled: true, userContext: "Private text" }) }),
+        readPartnerTransferContext, readPartnerTransferCapabilities, partnerConnectionsApi: () => ({ ownerKey: "target", read: async () => connections, save }),
+        partnerMemoryApi: () => ({ ownerKey: "target", list: vi.fn(), read: vi.fn(), remove: vi.fn(), save: vi.fn(), savePreferences,
+          preferences: async () => prefs }),
         getPartnerCreation: vi.fn(async () => ({ partner: partner({ id: "earlier" }), directory: directory() })),
         state: { ...base.state, profiles: [active, peer], route: { kind: "partners", rosterSelection } } } });
     const modal = () => required(document.querySelector<HTMLElement>('[role="dialog"]'));
@@ -978,6 +986,35 @@ describe("PartnersPage", () => {
       approve.mockRestore();
       expect(save).toHaveBeenCalledExactlyOnceWith(connections, expect.objectContaining({ mcp: { mode: "allowlist", ids: ["local"] } }), expect.any(AbortSignal));
       expect(modal().textContent).toContain("partners.transferApplied");
+      expect(readPartnerTransferContext).not.toHaveBeenCalled();
+      expect(savePreferences).not.toHaveBeenCalled();
+      const preview = async () => act(async () => { button(modal(), "partners.transferContextReview").click(); await settle(); });
+      await preview();
+      expect(modal().textContent).toContain("Private text");
+      expect(modal().textContent).toContain(context.userContext || "common.none");
+      const applyContext = async () => act(async () => {
+        button(modal(), mode === "create" ? "partners.transferContextApply" : "partners.transferContextRemove").click();
+        await settle();
+      });
+      const confirmContext = vi.spyOn(window, "confirm").mockReturnValueOnce(false).mockReturnValue(true);
+      await applyContext();
+      expect(savePreferences).not.toHaveBeenCalled();
+      if (mode === "create") readPartnerTransferContext.mockResolvedValueOnce({ ...context, userContext: "Changed after preview" });
+      else prefs = { ...prefs, userContext: "Edited after preview" };
+      await applyContext();
+      expect(modal().textContent).toContain("partners.transferChanged");
+      expect(modal().textContent).not.toContain("Private text");
+      expect(savePreferences).not.toHaveBeenCalled();
+      await preview();
+      await applyContext();
+      expect(confirmContext.mock.calls.at(-1)?.[0]).not.toContain("Private text");
+      confirmContext.mockRestore();
+      expect(savePreferences).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ revision: 1n }),
+        { userContext: context.userContext }, expect.any(AbortSignal));
+      expect(prefs.enabled).toBe(true);
+      expect(modal().textContent).toContain("partners.transferContextSaved");
+      expect(modal().textContent).not.toContain("User notes from Studio");
+      expect(JSON.stringify(localStorage)).not.toContain("User notes from Studio");
       await act(async () => { button(modal(), "partners.skillTransferReview").click(); await settle(); });
       expect(modal().textContent).toContain(remoteSkill.body);
       expect(modal().textContent).toContain("common.off");

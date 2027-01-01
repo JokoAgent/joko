@@ -1,3 +1,4 @@
+import { validMemoryPreferencesDraft } from "@joko/contracts";
 import type { ConnectionKind, ConnectionsDetail, ConnectionsDraft, ConnectionsOwner, MemoryPreferencesDetail } from "@joko/contracts";
 import type { OperationApi, PartnerProfileView } from "./model.js";
 
@@ -14,6 +15,21 @@ function assertOwner(partner: PartnerProfileView, owner: ConnectionsOwner) {
     || partner.canonicalSessionId !== owner.canonicalSessionId || partner.homeTargetId !== owner.homeTargetId) {
     throw new Error("The selected partner changed.");
   }
+}
+
+export async function readTransferContext(api: Pick<SettingsApi, "partnerMemoryApi">, partner: PartnerProfileView, key: string, signal: AbortSignal) {
+  const value = await api.partnerMemoryApi(partner.id, key).preferences(signal);
+  signal.throwIfAborted();
+  assertOwner(partner, value.owner);
+  if (!validMemoryPreferencesDraft(value)) throw new Error("The user context is invalid.");
+  return value;
+}
+
+export function assertReviewedContext(before: MemoryPreferencesDetail, after: MemoryPreferencesDetail) {
+  const a = before.owner, b = after.owner;
+  if (a.partnerId !== b.partnerId || a.homeTargetId !== b.homeTargetId || a.canonicalSessionId !== b.canonicalSessionId
+    || a.revision !== b.revision || b.readOnly || before.revision !== after.revision
+    || before.enabled !== after.enabled || before.userContext !== after.userContext) throw new Error("The reviewed user context changed.");
 }
 
 export async function readTransferCapabilities(api: SettingsApi, partner: PartnerProfileView, key: string, signal: AbortSignal): Promise<TransferCapabilities> {

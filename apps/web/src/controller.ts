@@ -467,6 +467,7 @@ export interface AppController extends OperationApi {
   refreshPartnerSource?(sourceKey: string): Promise<void>;
   openSourcePartner?(sourceKey: string, partnerId: string, destination: PartnerDestination): Promise<void>;
   readPartnerTransferSkills?(selection: PartnerTransferSelection, signal: AbortSignal): Promise<import("./partner-skill-transfer.js").TransferSkills>;
+  readPartnerTransferContext?(selection: PartnerTransferSelection, signal: AbortSignal): Promise<import("@joko/contracts").MemoryPreferencesDetail>;
   readPartnerTransferCapabilities?(selection: PartnerTransferSelection, signal: AbortSignal): Promise<import("./partner-capability-transfer.js").TransferCapabilities>;
   readPartnerTransfer?(selection: PartnerTransferSelection, signal: AbortSignal): Promise<PartnerProfileView>;
   assertPartnerTransfer?(selection: PartnerTransferSelection, signal: AbortSignal): void;
@@ -5906,6 +5907,12 @@ export function useAppController(): AppController {
       const skills = await partnerDirectoryRef.current!.readSkills(selection.sourceKey, selection.partnerId, signal, verify);
       check();
       return skills;
+    },
+    readPartnerTransferContext: async (selection, signal) => {
+      const { check, verify } = transferChecks(selection, signal);
+      const result = await partnerDirectoryRef.current!.readContext(selection.sourceKey, selection.partnerId, signal, verify);
+      check();
+      return result;
     },
     readPartnerTransferCapabilities: async (selection, signal) => {
       const { check, verify } = transferChecks(selection, signal);

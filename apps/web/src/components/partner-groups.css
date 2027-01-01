@@ -115,6 +115,7 @@ button.partner-group-step:disabled { opacity: .6; cursor: default; }
 .partner-group-menu-avatar .partner-avatar { display: block; width: 24px; height: 24px; }
 .partner-group-menu-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .partner-group-form { display: grid; gap: 10px; }
+.partner-context-preview { min-width: 0; max-height: 12rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
 .partner-group-form label { display: grid; gap: 8px; }
 .partner-group-form fieldset { padding: 12px; border: 1px solid var(--line); border-radius: var(--radius); }
 .partner-group-form input:not([type=checkbox]), .partner-group-form select { width: 100%; padding: 9px; color: var(--text); background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius-sm); }

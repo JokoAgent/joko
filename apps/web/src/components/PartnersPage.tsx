@@ -86,6 +86,7 @@ import { formatPartnerDuration, partnerDelegationActive } from "./PartnerDelegat
 import { Button, CheckboxControl, IconButton, Modal, Pill, SelectControl, Spinner, cx, formatBytes } from "./ui.js";
 import type { Translator } from "./types.js";
 import { PartnerSkillTransferReview } from "./PartnerSkillTransferReview.js";
+import { PartnerContextTransferReview } from "./PartnerContextTransferReview.js";
 import { PartnerCapabilityTransferReview } from "./PartnerCapabilityTransferReview.js";
 import { SavedModelGroupSelect } from "./SavedModelGroupSelect.js";
 import "./partners-page.css";
@@ -609,6 +610,8 @@ function PartnerTransferDialog({ selection, partners, directory, controller, sna
           {saved.initializationState === "ready" && <>
             <PartnerCapabilityTransferReview controller={controller} selection={selection} target={saved} ownerKey={ownerKey}
               busy={busy} onBusy={setBusy} onUpdated={finish} t={t} />
+            <PartnerContextTransferReview key={JSON.stringify([ownerKey, saved.id, String(saved.revision)])}
+              controller={controller} selection={selection} target={saved} ownerKey={ownerKey} busy={busy} onBusy={setBusy} t={t} />
             <PartnerSkillTransferReview key={String(saved.revision)} controller={controller} selection={selection} target={saved}
               ownerKey={ownerKey} updating={target?.id === saved.id} busy={busy} onBusy={setBusy} t={t} />
           </>}

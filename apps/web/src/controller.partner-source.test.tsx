@@ -74,6 +74,10 @@ it.each([false, true])("adopts only the selected destination and rechecks the ot
     expect(() => app.assertPartnerTransfer!({ ...intent, connectionGeneration: intent.connectionGeneration + 1 }, signal)).toThrow("changed");
     expect(() => app.assertPartnerTransfer!({ ...intent, targetKey: sourceKey }, signal)).toThrow("changed");
     await expect(app.readPartnerTransfer!(intent, signal)).resolves.toMatchObject({ homeTargetId: "home-" + origin.serverId });
+    await expect(app.readPartnerTransferContext!(intent, signal)).resolves.toMatchObject({
+      userContext: "From " + origin.serverId, owner: { homeTargetId: intent.homeTargetId, canonicalSessionId: intent.sessionId } });
+    await expect(app.readPartnerTransferContext!({ ...intent, sessionId: "other" }, signal)).rejects.toThrow("changed");
+    await expect(app.readPartnerTransferContext!({ ...intent, targetKey: sourceKey }, signal)).rejects.toThrow("changed");
     await expect(app.readPartnerTransferSkills!(intent, signal)).resolves.toMatchObject({
       owner: { homeTargetId: "home-" + origin.serverId, canonicalSessionId: intent.sessionId }, items: [] });
     await expect(app.readPartnerTransferSkills!({ ...intent, sessionId: "changed" }, signal)).rejects.toThrow("changed");
@@ -240,6 +244,11 @@ async function mount(drift = false, initializationState?: "pending" | "error", r
             displayName: "IM", backendId: "pi", pinned: true, activityAt: { seconds: 1n }, sessionRevision: { value: 1n } } }));
         return create(GetPartnerGlanceResponseSchema, { partnerId: "same-partner", partnerRevision: { value: revision }, rows });
       } }),
+      partnerMemoryApi: (partnerId: string) => ({
+        preferences: async () => ({ userContext: "From " + value.serverId, enabled: true, revision: 3n,
+          owner: { partnerId, revision: 1n, readOnly: false, memoryEnabled: true,
+            homeTargetId: "home-" + value.serverId, canonicalSessionId: "session-" + value.serverId } })
+      }),
       partnerSkillsApi: (partnerId: string) => ({
         list: async () => ({ skills: [], total: 0, owner: { partnerId, revision: 1n, readOnly: false,
           homeTargetId: "home-" + value.serverId, canonicalSessionId: "session-" + value.serverId } })
