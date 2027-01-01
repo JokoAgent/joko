@@ -1348,6 +1348,35 @@ describe("mounted Extension Library main-view bridge", () => {
     }
   }, 150_000);
 
+  mountedIt("mounts approved host views and withdraws a selected tool approval while its caller stays connected", async () => {
+    const pi = await RealPiSystemFixture.start({ externalBrowserExecutable: requiredEnvironment("JOKO_BROWSER_EXECUTABLE"),
+      workspaceTrusted: true, enableInternalServer: true, webDirectory: resolve(requiredEnvironment("JOKO_MOUNTED_WEB_DIR")) });
+    try {
+      const { owner, binding, extensionId, attemptId, mutate } = await installPiHostViews(pi);
+      const sessionId = await createPluginTask(owner, "Connected Pi task");
+      const current = (await owner.clients.session.getSession({ sessionId })).session!;
+      // Keep this RPC open. No renderer is present to cancel the original prompt.
+      const invoke = owner.clients.extension.invokeExtensionHostUi({
+        extensionId, expectedRevision: binding.revision, sessionId,
+        expectedSessionGeneration: current.nativeBinding!.runtimeGeneration,
+        placement: { case: "contributionId", value: "selected-tool" }, selectedText: " Pi plugin "
+      }).catch((error: unknown) => error);
+      const approval = await waitFor(async () => (await owner.clients.interaction.listInteractions({ sessionId })).interactions
+        .find(item => item.state === InteractionState.PENDING && item.request.case === "permission"),
+      item => !!item, "pending original selection approval");
+      if (approval?.request.case !== "permission") throw new Error("Missing the plugin tool approval.");
+      expect(approval.request.value.allowedDecisions).toContain(PermissionDecisionKind.ALLOW_ONCE);
+      await mutate({ case: "reviewExtensionHostUi", value: { extensionId, expectedRevision: binding.revision, attemptId,
+        decision: { case: "enabled", value: false } } });
+      const dismissed = await waitFor(() => owner.clients.interaction.getInteraction({ interactionId: approval.interactionId }),
+        result => result.interaction?.state === InteractionState.DISMISSED, "dismissal without client cancellation");
+      expect(dismissed.interaction?.resolution?.decision)
+        .toMatchObject({ case: "dismissal", value: { reason: "The Backend cancelled its native interaction request." } });
+      expect(await invoke).toMatchObject({ code: Code.FailedPrecondition });
+      expect(pi.application.store.listRuns({ sessionId })).toHaveLength(0);
+    } finally { await pi.close(); }
+  }, 60_000);
+
   mountedIt("mounts approved host views over a real Pi answer and cancels pending composer approval on task change and withdrawal", async () => {
     const executablePath = requiredEnvironment("JOKO_BROWSER_EXECUTABLE"), answer = "Original Pi plugin evidence";
     const pi = await RealPiSystemFixture.start({ externalBrowserExecutable: executablePath, workspaceTrusted: true, enableInternalServer: true,

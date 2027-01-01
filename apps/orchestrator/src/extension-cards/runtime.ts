@@ -284,7 +284,10 @@ export class ExtensionCardRuntime {
       throw new Error("The message contains a protected value.");
     if (!this.options.authorizeHostAction) throw new Error("Plugin tool approval is unavailable.");
     if (selected.dynamic) await choices();
-    await this.options.authorizeHostAction(input.sessionId, extensionRuntimeProviderId(input.extensionId), selected.tool, selected.args, input.signal);
+    // A connected caller may keep its RPC open after the plugin is withdrawn.
+    // Retire that instance's pending permission with the instance itself.
+    const approval = AbortSignal.any([input.signal, instance.abort.signal]);
+    await this.options.authorizeHostAction(input.sessionId, extensionRuntimeProviderId(input.extensionId), selected.tool, selected.args, approval);
     guard();
     if (selected.dynamic) await choices();
     guard();
