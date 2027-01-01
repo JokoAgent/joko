@@ -846,6 +846,41 @@ describe("durable ordinary mobile task inputs", () => {
     expect(f.network.submit).not.toHaveBeenCalled();
   });
 
+  it.each(["preparation", "confirmation"])("resumes the original queue while a retired %s is still blocked", async phase => {
+    const f = await fixture(), { client } = f.makeClient();
+    await client.start();
+    const operationId = "retired-flight-" + phase;
+    await client.send(plainTextMobileComposerDraft("Queued once"), { operationId });
+    const readOwner = f.network.readOwner.getMockImplementation()!;
+    let release: (() => void) | undefined;
+    const block = async () => { await new Promise<void>(resolve => { release = resolve; }); };
+    if (phase === "preparation") {
+      f.network.readOwner.mockImplementation(async pairing => {
+        if (client.state.status === "connected" && client.state.busy && !release) await block();
+        return readOwner(pairing);
+      });
+    } else {
+      f.network.submit.mockImplementationOnce(async (_owner, id, mutation) => {
+        const accepted = receipt(id, mutation);
+        f.network.getOperation.mockResolvedValue(accepted);
+        await block();
+        return accepted;
+      });
+    }
+    f.online();
+    const retired = client.refresh();
+    try {
+      await vi.waitFor(() => expect(release).toBeTypeOf("function"));
+      expect(client.taskOutboxItems()).toMatchObject([{ operationId, state: phase === "confirmation" ? "confirming" : "queued" }]);
+      client.setForeground(false);
+      client.setForeground(true);
+      await vi.waitFor(() => expect(client.taskOutboxItems()).toMatchObject([{ operationId, state: "accepted" }]));
+      if (phase === "confirmation") expect(f.network.getOperation.mock.calls.some(([, id]) => id === operationId)).toBe(true);
+    } finally { release?.(); await retired; }
+    expect(f.network.submit.mock.calls.map(([, id]) => id)).toEqual([operationId]);
+    expect(client.taskOutboxItems()).toMatchObject([{ operationId, state: "accepted" }]);
+  });
+
   it("retains multiple offline sends before clearing the composer, then restarts and dispatches their original operations in order", async () => {
     const f = await fixture(), first = f.makeClient(); await first.client.start();
     expect(first.client.state.status).toBe("offline"); expect(first.client.canQueueTaskInput()).toBe(true);

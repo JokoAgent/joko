@@ -1287,7 +1287,7 @@ export class MobileClient {
     readonly stop: () => void;
   };
   readonly #taskOutbox?: MobileTaskOutboxStore;
-  #taskOutboxFlight?: Promise<void>;
+  #taskOutboxFlight?: { readonly epoch: number; readonly promise: Promise<void> };
   readonly #taskOutboxCleanup = new Map<MobileTaskOutboxRecord, Promise<void>>();
   #newTaskUploadObserver?: MobileNewTaskUploadObserver;
   #composerImageEdit?: MobileComposerImageEditLease;
@@ -14665,11 +14665,14 @@ export class MobileClient {
   }
 
   #drainTaskOutbox(epoch: number): Promise<void> {
-    if (this.#taskOutboxFlight) return this.#taskOutboxFlight;
+    if (!this.#current(epoch)) return Promise.resolve();
+    // A native request can outlive its abort. The next foreground connection
+    // must read durable submission state even if the old transport never settles.
+    if (this.#taskOutboxFlight?.epoch === epoch) return this.#taskOutboxFlight.promise;
     const flight = this.#runTaskOutbox(epoch).finally(() => {
-      if (this.#taskOutboxFlight === flight) this.#taskOutboxFlight = undefined;
+      if (this.#taskOutboxFlight?.promise === flight) this.#taskOutboxFlight = undefined;
     });
-    this.#taskOutboxFlight = flight;
+    this.#taskOutboxFlight = { epoch, promise: flight };
     return flight;
   }
 
