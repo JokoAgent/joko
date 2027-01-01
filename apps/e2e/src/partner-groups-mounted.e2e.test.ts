@@ -381,7 +381,11 @@ mountedIt("opens a local group from the ordinary Partners page and submits its d
     await route.fulfill({ response });
     acknowledged.push(read.throughSequence);
   });
-  await page.locator(".partner-groups-section").getByRole("button", { name: /Local meeting board/u }).click();
+  const directory = page.locator(".partner-groups-section");
+  const pin = directory.getByRole("button", { name: "Pin Local meeting board", exact: true });
+  await pin.waitFor();
+  expect(await pin.getAttribute("aria-pressed")).toBe("false");
+  await directory.getByRole("button", { name: /^Local meeting board(?:\s|$)/u }).click();
   await page.getByRole("heading", { name: "Local meeting board", exact: true }).waitFor();
   await page.getByText("Minutes for today's meeting", { exact: true }).last().waitFor();
   await expect.poll(() => acknowledged.length, { timeout: 15_000 }).toBeGreaterThan(0);
