@@ -1,4 +1,4 @@
-import { ChevronDown, ChevronRight, Copy, EyeOff, MessageSquare, Monitor, Pin, Trash2, Users } from "lucide-react";
+import { Archive, ChevronDown, ChevronRight, Copy, EyeOff, MessageSquare, Monitor, Pin, Trash2, Users } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type JSX, type ReactNode } from "react";
 import { confirmPartnerGlanceTask, partnerAutonomyMessages, partnerTaskGroups, readPartnerGlance, readPartnerTaskRows,
   samePartnerGlanceTask, type PartnerGlanceRow, type PartnerTaskMember } from "@joko/contracts";
@@ -57,6 +57,9 @@ export function useSidebarPartners(controller: AppController | undefined, list: 
     return [...partners, ...rooms];
   }).sort((left, right) => (right.row?.pinnedAt ?? 0) - (left.row?.pinnedAt ?? 0)
     || Number(right.local) - Number(left.local)) : [];
+  const archived = activeProfile && state?.connectionState === "connected" && state.connectionGeneration !== undefined
+    && (selection === "all" || selection.includes(activeProfile.id))
+    ? state.partnerSources?.find(source => source.key === activeKey && source.status === "online")?.archived ?? [] : [];
   const hidden = allEntries.flatMap(entry => entry.row && visibility.hidden(entry.source, entry.row)
     ? [{ source: entry.source, row: entry.row }] : []);
   const entries = allEntries.filter(entry => !entry.row || !visibility.hidden(entry.source, entry.row));
@@ -167,7 +170,7 @@ export function useSidebarPartners(controller: AppController | undefined, list: 
     setPage(undefined); setFailed(undefined);
     setExpansion(selected?.key === entryKey ? undefined : { owner, entryKey, showAll: false });
   };
-  return { owner, entries, active, visible, hidden, visibility, localAvailable: api !== undefined, selected, displayed, preview, confirm, toggle,
+  return { owner, entries, active, visible, archived, hidden, visibility, localAvailable: api !== undefined, selected, displayed, preview, confirm, toggle,
     channel, channelApi: local ? api : page?.channels,
     toggleChannel: (id: string) => { opening.current?.abort(); setChannel(current => current === id ? undefined : id); },
     remoteGeneration: page?.key === key ? page?.remote?.generation : undefined,
@@ -193,7 +196,17 @@ export function SidebarPartners({ controller, navigation, list, change, t, onClo
   const [transfer, setTransfer] = useState<{ owner: string; key: string; revision: bigint; epoch: number }>();
   const hasGroups = useSidebarGroupsPresent();
   if (!owner) return <SidebarConversationList t={t} />;
-  if (!entries.length && !navigation.hidden.length && !hasGroups) return null;
+  const { archived } = navigation;
+  if (!entries.length && !navigation.hidden.length && !archived.length && !hasGroups) return null;
+  const openArchived = (row: typeof archived[number], kind: "archived-settings" | "archived-delete") => {
+    const { activeProfile, connectionState, connectionGeneration, snapshot } = controller.state;
+    if (!activeProfile || connectionState !== "connected" || connectionGeneration === undefined || document.visibilityState === "hidden") return;
+    controller.navigate({ kind: "partners", rosterSelection: {
+      kind, sourceKey: partnerSourceKey(activeProfile), connectionGeneration, serviceGeneration: String(snapshot.generation),
+      partnerId: row.id, homeTargetId: row.homeTargetId, revision: String(row.revision), name: row.displayName
+    } });
+    onClose();
+  };
   const unfolded = unfoldedOwner === owner;
   const showAll = () => {
     setUnfoldedOwner(owner);
@@ -287,6 +300,17 @@ export function SidebarPartners({ controller, navigation, list, change, t, onClo
   });
   return <SidebarConversationList t={t} partners={partners} unfolded={unfolded} showAll={showAll}
     toggle={{ label: unfolded ? m.less : m.more, click: () => setUnfoldedOwner(unfolded ? undefined : owner) }}
+    footer={archived.length > 0 && <section aria-label={t("partners.archivedPartners")}>
+      <div className="sidebar__empty">{t("partners.archivedPartners")}</div>
+      {archived.map(row => <div key={row.id} className="partner-group-pin-row">
+        <button type="button" className="session-row__main" title={row.displayName} onClick={() => openArchived(row, "archived-settings")}>
+          <Archive aria-hidden="true" /><span className="session-row__copy"><span className="session-row__title-line"><span className="sidebar-title-marquee">{row.displayName}</span></span></span>
+        </button>
+        <IconButton label={t("partners.deleteTitle", { name: row.displayName })} onClick={() => openArchived(row, "archived-delete")}>
+          <Trash2 aria-hidden="true" />
+        </IconButton>
+      </div>)}
+    </section>}
     header={<><SidebarPartnerHeader key={owner} list={list} change={change} showAll={showAll} t={t}
       pinnedPartner={entries.some(entry => entry.source.status === "online" && !!entry.row?.pinnedAt)} />
       {transferring && transferring.row && <Modal open showClose closeLabel={t("common.close")} title={t("partners.transfer")}

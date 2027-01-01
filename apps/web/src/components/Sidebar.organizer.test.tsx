@@ -311,6 +311,35 @@ describe("Sidebar organizer display controls", () => {
     expect(JSON.parse(localStorage.getItem(key)!)).toEqual([]);
   });
 
+  it("opens archived Partner settings and deletion only from the current computer when the active list is empty", async () => {
+    const active = activeProfileMachineControl("local"), local = active.activeProfile!;
+    const peer = { id: "peer", deviceId: "other", serverId: "studio", name: "Studio", origin: "https://studio.example" };
+    const machineControl = { ...active, profiles: [local, peer], presenceByProfile: { local: "current", peer: "online" } as const };
+    const snapshot = { ...scheduleSnapshot([]), generation: 1n };
+    const sources = machineControl.profiles.map(profile => ({
+      key: partnerSourceKey(profile), profileId: profile.id, name: profile.name, epoch: 5, status: "online", rows: [],
+      archived: [{ id: "same", revision: 3n, displayName: profile.id === peer.id ? "Remote Alex" : "Alex", homeTargetId: "home" }]
+    }));
+    const controller = { state: { ready: true, connectionState: "connected", connectionGeneration: 1, activeProfile: local,
+      profiles: machineControl.profiles, route: { kind: "partners" }, snapshot, partnerSources: sources },
+      navigate: vi.fn(), openSourcePartner: vi.fn(), readSourcePartnerTasks: vi.fn(), openSourcePartnerTask: vi.fn() } as unknown as AppController;
+    const preferences = DEFAULT_UI_PREFERENCES.sidebarDisplayPreferences;
+    const view = await renderSidebar(preferences, vi.fn(), { snapshot, machineControl, partnerController: controller,
+      t: (key, values) => translate("en", key, values) });
+    const section = required(view.container.querySelector('[aria-label="Archived partners"]'));
+    expect(section.textContent).not.toContain("Remote Alex");
+    const selection = { sourceKey: partnerSourceKey(local), connectionGeneration: 1, serviceGeneration: "1",
+      partnerId: "same", name: "Alex", revision: "3", homeTargetId: "home" };
+    for (const [selector, kind] of [['button[title="Alex"]', "archived-settings"], ['button[aria-label="Delete Alex?"]', "archived-delete"]] as const) {
+      await act(async () => required(section.querySelector<HTMLButtonElement>(selector)).click());
+      expect(controller.navigate).toHaveBeenLastCalledWith({ kind: "partners", rosterSelection: { ...selection, kind } });
+    }
+    expect(controller.openSourcePartner).not.toHaveBeenCalled();
+    sources[0]!.status = "offline";
+    await view.rerender(preferences);
+    expect(view.container.querySelector('[aria-label="Archived partners"]')).toBeNull();
+  });
+
   it.each([false, true])("pins the original Partner and activates the newer peer ahead of the same local ID (desktop %s)", async desktop => {
     const openPartner = vi.fn().mockResolvedValue({ opened: true });
     if (desktop) Object.defineProperty(window, "jokoDesktop", { configurable: true, value: {

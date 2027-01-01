@@ -236,7 +236,9 @@ export interface PartnerTransferSelection extends PartnerSelection {
   readonly homeTargetId: string;
   readonly sessionId: string;
 }
-type PartnerRosterSelection = (PartnerSelection & { readonly kind: "delete" | "duplicate" }) | PartnerTransferSelection;
+type PartnerRosterSelection = (PartnerSelection & { readonly kind: "delete" | "duplicate" })
+  | (PartnerSelection & { readonly kind: "archived-settings" | "archived-delete"; readonly homeTargetId: string })
+  | PartnerTransferSelection;
 
 export type AppRoute =
   | { readonly kind: "sharedTask"; readonly joinId: string; readonly profileId: string }

@@ -124,10 +124,12 @@ export function PartnersPage({ controller, snapshot, focusPartnerId, preparation
   const preparation = preparationProp === true || controller.state.route?.kind === "partners" && controller.state.route.preparation === true;
   const requestedSourceProfile = controller.state.route?.kind === "partners" ? controller.state.route.profileId : undefined;
   const selection = controller.state.route?.kind === "partners" ? controller.state.route.rosterSelection : undefined;
+  const archivedSelection = selection?.kind === "archived-settings" || selection?.kind === "archived-delete" ? selection : undefined;
+  const deletingFromRoster = selection?.kind === "delete" || selection?.kind === "archived-delete";
   const ownerKey = JSON.stringify([controller.state.activeProfile?.serverId, controller.state.activeProfile?.id,
     controller.state.activeProfile?.origin, controller.state.activeProfile?.deviceId, controller.state.connectionGeneration,
     controller.state.connectionState, snapshot.generation.toString(), requestedSourceProfile, focusPartnerId, preparation,
-    selection?.kind, selection?.sourceKey, selection?.partnerId, selection?.revision]);
+    selection?.kind, selection?.sourceKey, selection?.partnerId, selection?.revision, archivedSelection?.homeTargetId]);
   const foreground = usePartnerDocumentForeground();
   const ownerRef = useRef(ownerKey);
   ownerRef.current = ownerKey;
@@ -175,7 +177,8 @@ export function PartnersPage({ controller, snapshot, focusPartnerId, preparation
       catalogOwnerRef.current = expectedOwner;
       setCatalog((current) => previousOwner === expectedOwner ? retainCurrentCatalog(current, incoming) : incoming);
       setLoadError(undefined);
-      if (focusPartnerId !== undefined) {
+      if (archivedSelection) setShowArchived(true);
+      else if (focusPartnerId !== undefined) {
         const focused = result.partners.find((partner) => partner.id === focusPartnerId);
         if (focused !== undefined) setShowArchived(focused.lifecycle === "archived");
       }
@@ -226,6 +229,8 @@ export function PartnersPage({ controller, snapshot, focusPartnerId, preparation
       const result = await latestControllerRef.current.setPartnerLifecycle(partner.id, partner.revision, lifecycle);
       if (ownerRef.current !== ownerKey) return;
       mergeMutation(result);
+      const current = latestControllerRef.current, profile = current.state.activeProfile;
+      if (profile) void current.refreshPartnerSource?.(partnerSourceKey(profile));
       if (lifecycle === "deleted" || focusPartnerId === partner.id) latestControllerRef.current.navigate({ kind: "partners" });
     } catch (error) {
       if (ownerRef.current === ownerKey) setActionError(errorMessage(error, t("partners.actionFailed")));
@@ -280,9 +285,14 @@ export function PartnersPage({ controller, snapshot, focusPartnerId, preparation
     && controller.state.connectionGeneration === selection.connectionGeneration && snapshot.generation.toString() === selection.serviceGeneration;
   const transfer = selectionCurrent && selection.kind === "transfer" ? selection : undefined;
   const rosterTarget = selectionCurrent && !transfer
-    ? catalog?.partners.find(item => item.id === selection.partnerId && item.revision.toString() === selection.revision
-      && item.displayName === selection.name && item.lifecycle === "active" && item.initializationState === "ready") : undefined;
-  const selected = !preparation && catalogCurrent && (requestedSourceProfile === undefined || requestedSourceProfile === controller.state.activeProfile?.id)
+    ? catalog?.partners.find(item => item.id === selection.partnerId && (archivedSelection
+      ? item.lifecycle === "archived" && item.homeTargetId === archivedSelection.homeTargetId
+        && (archivedSelection.kind === "archived-settings"
+          ? /^[1-9]\d{0,19}$/u.test(archivedSelection.revision) && item.revision >= BigInt(archivedSelection.revision)
+          : item.revision.toString() === selection.revision && item.displayName === selection.name)
+      : item.revision.toString() === selection.revision && item.displayName === selection.name
+        && item.lifecycle === "active" && item.initializationState === "ready")) : undefined;
+  const selected = archivedSelection?.kind === "archived-settings" ? rosterTarget : !preparation && catalogCurrent && (requestedSourceProfile === undefined || requestedSourceProfile === controller.state.activeProfile?.id)
     ? catalog?.partners.find((partner) => partner.id === focusPartnerId) : undefined;
   const visible = catalogCurrent ? catalog?.partners.filter((partner) => showArchived ? partner.lifecycle === "archived" : ["active", "paused"].includes(partner.lifecycle)) ?? [] : [];
   const usableModels = useMemo(() => partnerModels(snapshot), [snapshot.backends, snapshot.models]);
@@ -313,12 +323,17 @@ export function PartnersPage({ controller, snapshot, focusPartnerId, preparation
     {selection && catalogCurrent && !rosterTarget && !transfer && <p className="partner-page-error" role="alert">{t("partners.actionFailed")}
       <Button onClick={() => controller.navigate({ kind: "partners" }, { replace: true })}>{t("common.close")}</Button></p>}
     <PartnerDeletionPanel key={`deletion:${ownerKey}`} controller={controller} ownerKey={ownerKey} foreground={foreground}
-      partner={selection?.kind === "delete" ? rosterTarget : (deleteOwnerRef.current === ownerKey ? deletePartner : undefined)} pending={catalogOwnerRef.current === ownerKey ? catalog?.pendingDeletions ?? [] : []}
+      partner={deletingFromRoster ? rosterTarget : (deleteOwnerRef.current === ownerKey ? deletePartner : undefined)} pending={catalogOwnerRef.current === ownerKey ? catalog?.pendingDeletions ?? [] : []}
       t={t} onClose={() => {
         setDeletePartner(undefined);
-        if (selection?.kind === "delete") controller.navigate({ kind: "partners" }, { replace: true });
+        if (deletingFromRoster) controller.navigate({ kind: "partners" }, { replace: true });
       }}
-      onChanged={() => { setReload((value) => value + 1); if (focusPartnerId) controller.navigate({ kind: "partners" }); }} />
+      onChanged={() => {
+        setReload((value) => value + 1);
+        const profile = controller.state.activeProfile;
+        if (profile) void controller.refreshPartnerSource?.(partnerSourceKey(profile));
+        if (focusPartnerId) controller.navigate({ kind: "partners" });
+      }} />
     <PartnerRestartPanel key={`restart:${ownerKey}`} controller={controller} ownerKey={ownerKey} foreground={foreground}
       partner={restartOwnerRef.current === ownerKey ? restartPartner : undefined} pending={catalogOwnerRef.current === ownerKey ? catalog?.pendingRestarts ?? [] : []}
       t={t} onClose={() => setRestartPartner(undefined)} onChanged={load} />
@@ -429,7 +444,7 @@ export function PartnersPage({ controller, snapshot, focusPartnerId, preparation
       ownerKey={ownerKey}
       t={t}
       onClose={() => controller.navigate({ kind: "partners" })}
-      initialSection={selected.capabilities.modelChain.length === 0 ? "profile" : "activity"}
+      initialSection={selected.lifecycle === "archived" || selected.capabilities.modelChain.length === 0 ? "profile" : "activity"}
       onUpdated={mergeMutation}
       onActivityUpdated={(profile) => setCatalog((current) => current === undefined ? current : ({
         ...current,

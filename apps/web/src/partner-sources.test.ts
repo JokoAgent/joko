@@ -33,6 +33,26 @@ describe("independent Partner source directory", () => {
     expect(resolved.session.id).toBe("session-node-b");
     view.directory.dispose();
   });
+  it("limits the archived Partner list to a live authenticated directory and never persists it", async () => {
+    const view = fixture();
+    view.archived.add(first.id);
+    view.names.set(first.id, "Private archive");
+    view.directory.sync([first]);
+    await view.directory.refreshAll();
+    const [source] = view.directory.getSources();
+    expect(source!.rows).toEqual([]);
+    const row = profile(first);
+    expect(source!.archived).toEqual([{ id: row.id, displayName: "Private archive", revision: row.revision, homeTargetId: row.homeTargetId }]);
+    expect(JSON.stringify(localStorage)).not.toContain("Private archive");
+    view.directory.setForeground(false);
+    expect(view.directory.getSources()[0]!.archived).toBeUndefined();
+    view.archived.delete(first.id);
+    view.directory.setForeground(true);
+    await view.directory.refreshAll();
+    expect(view.directory.getSources()[0]!.archived).toBeUndefined();
+    expect(view.directory.getSources()[0]!.rows).toHaveLength(1);
+    view.directory.dispose();
+  });
   it("pins and unpins only on the original paired computer, with no authority in cached or revoked cards", async () => {
     const view = fixture();
     view.directory.sync([first, second]); await view.directory.refreshAll();
@@ -235,6 +255,7 @@ describe("fresh Partner canonical navigation", () => {
 });
 
 function fixture() {
+  const archived = new Set<string>();
   const states = new Map<string, "waiting" | "error">();
   const pins = new Map<string, number>(), pinWrites = vi.fn();
   const order: string[] = [], names = new Map<string, string>(), failedReads = new Set<string>(), revoked = new Set<string>(), identityMismatch = new Set<string>(), large = new Set<string>(), images = new Set<string>(), pendingReads = new Map<string, Promise<void>>();
@@ -250,7 +271,7 @@ function fixture() {
     createGateway: (owner, _secret, callbacks: GatewayCallbacks) => {
       const base = ownerSnapshot(owner);
       const snapshot = { ...base, sessions: base.sessions.map(session => ({ ...session, state: states.get(owner.id) ?? session.state })) };
-      const partner = () => ({ ...profile(owner), pinnedAt: pins.get(owner.id), displayName: names.get(owner.id) ?? "Partner on " + owner.name,
+      const partner = () => ({ ...profile(owner), ...(archived.has(owner.id) && { lifecycle: "archived" as const }), pinnedAt: pins.get(owner.id), displayName: names.get(owner.id) ?? "Partner on " + owner.name,
         ...(images.has(owner.id) ? { avatar: { sha256: "a".repeat(64), mimeType: "image/png" as const, byteLength: 8 } } : {}) });
       return { connect: async (options: unknown) => { connections.push({ profileId: owner.id, options }); if (revoked.has(owner.id)) { await callbacks.onAuthenticationInvalidated?.(new Error("revoked") as never); throw new Error("revoked"); } callbacks.onSnapshot?.(snapshot); },
         disconnect: vi.fn(), refresh: async () => { ownerReads.push(owner.id); await pendingSnapshots.get(owner.id); if (failedSnapshots.has(owner.id)) throw new Error("snapshot failed"); callbacks.onSnapshot?.({ ...snapshot, devices: snapshot.devices.map(device => ({ ...device, revoked: revokedOwners.has(owner.id) })) }); },
@@ -265,7 +286,7 @@ function fixture() {
           return { partners: large.has(owner.id) ? Array.from({ length: 201 }, (_, index) => ({ ...partner(), id: "partner-" + index })) : [partner()], directory: {} }; }
       } as unknown as OrchestratorGateway;
     } });
-  return { directory, pins, pinWrites, states, order, probe, readAuthKey, names, failedReads, revoked, identityMismatch, large, images, pendingReads, connections, ownerReads, revokedOwners, failedSnapshots, pendingSnapshots, partnerReads, avatarReads };
+  return { directory, archived, pins, pinWrites, states, order, probe, readAuthKey, names, failedReads, revoked, identityMismatch, large, images, pendingReads, connections, ownerReads, revokedOwners, failedSnapshots, pendingSnapshots, partnerReads, avatarReads };
 }
 function profile(owner: ConnectionProfile): PartnerProfileView { return { id: "same-partner", revision: 1n, profileVersion: 1n, displayName: "Partner", description: "", avatar: "mint-crane", identitySource: "private identity", templateId: "general", lifecycle: "active", initializationState: "ready", invitationStage: "ready", homeTargetId: "home-" + owner.serverId, canonicalSessionId: "session-" + owner.serverId,
   capabilities: { permissionMode: "ask", planMode: false, modelChain: [] }, usesDirectoryDefaults: true, createdAt: 1, updatedAt: 1,

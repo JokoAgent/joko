@@ -24,6 +24,7 @@ export interface PartnerSourceRow {
 }
 export interface PartnerSourceView {
   /** Current authenticated snapshot only. Never persisted with directory cards. */
+  readonly archived?: readonly Pick<PartnerProfileView, "id" | "revision" | "displayName" | "homeTargetId">[];
   readonly attention?: ReadonlyMap<string, "waiting" | "error">;
   readonly taskGroups?: PartnerListView["taskGroups"];
   readonly key: string;
@@ -166,6 +167,7 @@ export async function resolvePartnerSourceSession(gateway: OrchestratorGateway, 
 }
 
 interface SourceBinding {
+  archived?: PartnerSourceView["archived"];
   attention?: PartnerSourceView["attention"];
   taskGroups?: PartnerListView["taskGroups"];
   readonly key: string;
@@ -217,6 +219,7 @@ export class PartnerSourceDirectory {
   getSources(): readonly PartnerSourceView[] {
     return [...this.#sources.values()].map(source => ({ key: source.key, profileId: source.profile.id, name: source.profile.name,
       epoch: source.epoch, status: source.status, rows: source.rows,
+      ...(source.status === "online" && source.archived?.length ? { archived: source.archived } : {}),
       ...(source.status === "online" && source.attention?.size ? { attention: source.attention } : {}),
       ...(source.status === "online" && source.taskGroups?.length ? { taskGroups: source.taskGroups } : {}) }));
   }
@@ -446,6 +449,8 @@ export class PartnerSourceDirectory {
           if (session && !session.archived && session.targetId === partner.homeTargetId
             && (session.state === "waiting" || session.state === "error")) attention.set(partner.id, session.state);
         }
+        source.archived = result.partners.filter(row => row.lifecycle === "archived")
+          .map(({ id, revision, displayName, homeTargetId }) => ({ id, revision, displayName, homeTargetId }));
         source.attention = attention;
         source.rows = partnerSourceRows(result); source.taskGroups = result.taskGroups; source.status = "online";
         this.#saveCache(source);
@@ -465,6 +470,7 @@ export class PartnerSourceDirectory {
   #retire(source: SourceBinding): void {
     source.epoch = ++this.#epoch;
     source.taskGroups = undefined;
+    source.archived = undefined;
     source.attention = undefined;
     // Retired reads may settle late; they must not hold a replacement epoch.
     source.reads.clear();

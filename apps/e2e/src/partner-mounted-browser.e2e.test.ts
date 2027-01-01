@@ -1482,6 +1482,45 @@ describe("mounted Partner collaboration product chain", () => {
     }
   });
 
+  mountedIt("opens an archived partner from the sidebar and restores the original conversation after cancelling deletion", { timeout: 90_000 }, async () => {
+    fixture = await RealPiSystemFixture.start({ webDirectory: requiredEnvironment("JOKO_MOUNTED_WEB_DIR"), enableInternalServer: true });
+    const owner = await fixture.pair("Archive owner");
+    const partner = await createPartner(fixture, owner, "Iris", "mint-crane");
+    const profile = async () => required((await owner.clients.partner.getPartner({ partnerId: partner.partnerId })).partner, "archived Partner");
+    browser = await chromium.launch({ executablePath: requiredEnvironment("JOKO_BROWSER_EXECUTABLE"), headless: true });
+    const page = await browser.newPage({ locale: "en-US", viewport: { width: 1440, height: 900 } });
+    await pairPartnerBrowser(page, fixture, "Archive browser");
+    const card = page.locator(partnerCard(partner.partnerId));
+    const sidebar = page.locator(".sidebar-partners");
+    const active = sidebar.locator(`[data-sidebar-partner-id="${partner.partnerId}"] .partner-group-directory-row`);
+    await active.waitFor();
+    await card.getByRole("button", { name: "Archive partner", exact: true }).click();
+    const archived = sidebar.getByRole("region", { name: "Archived partners", exact: true });
+    await archived.waitFor();
+    await active.waitFor({ state: "detached" });
+    const stopped = await profile();
+    expect(stopped.canonicalSessionId).toBe(partner.canonicalSessionId);
+    await archived.getByRole("button", { name: "Iris", exact: true }).click();
+    const settings = page.getByRole("dialog", { name: "Settings for Iris", exact: true });
+    await settings.getByRole("tab", { name: "Profile settings", exact: true }).waitFor();
+    expect(await settings.locator("input[required]").inputValue()).toBe("Iris");
+    await settings.press("Escape");
+    await settings.waitFor({ state: "detached" });
+    await archived.getByRole("button", { name: "Delete Iris?", exact: true }).click();
+    const deletion = page.getByRole("dialog", { name: "Delete Iris?", exact: true });
+    expect(await deletion.getByRole("button", { name: "Delete", exact: true }).isEnabled()).toBe(false);
+    await deletion.getByRole("button", { name: "Cancel", exact: true }).click();
+    await deletion.waitFor({ state: "detached" });
+    expect((await profile()).revision).toEqual(stopped.revision);
+    await card.getByRole("button", { name: "Restore partner", exact: true }).click();
+    await active.waitFor();
+    await archived.waitFor({ state: "detached" });
+    expect((await profile()).canonicalSessionId).toBe(partner.canonicalSessionId);
+    await active.click();
+    await page.locator(`.timeline[data-timeline-session-id="${partner.canonicalSessionId}"]`).waitFor();
+    expect(fixture.providerRequests).toHaveLength(0);
+  });
+
   mountedIt("opens read-only Partner activity before and after reconnect without creating a routine or sending a prompt", { timeout: 120_000 }, async () => {
     fixture = await RealPiSystemFixture.start({
       webDirectory: requiredEnvironment("JOKO_MOUNTED_WEB_DIR"), enableInternalServer: true

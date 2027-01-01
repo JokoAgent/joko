@@ -90,10 +90,11 @@ function useStripSpace(icons: boolean, rows: readonly SidebarConversation[]) {
   return { strip, slots: order && layout?.order === order ? layout.slots : rows.length };
 }
 
-export function SidebarConversationList({ t, partners = [], header, unfolded, toggle, showAll }: {
+export function SidebarConversationList({ t, partners = [], header, footer, unfolded, toggle, showAll }: {
   t: Translator;
   partners?: readonly SidebarConversation[];
   header?: ReactNode;
+  footer?: ReactNode;
   unfolded?: boolean;
   toggle?: { label: string; click: () => void };
   showAll?: () => void;
@@ -119,6 +120,7 @@ export function SidebarConversationList({ t, partners = [], header, unfolded, to
     {preview && <button type="button" className="session-list-show-all" aria-expanded={unfolded}
       onClick={toggle.click}>{toggle.label}</button>}
     <LocalHiddenGroups groups={locallyHidden} t={t} />
+    {!list.collapsed && !icons && footer}
   </section>;
 }
 

@@ -705,6 +705,32 @@ describe("PartnersPage", () => {
     await act(async () => { button(view.host, "partners.retireRestart").click(); await settle(); });
     expect(retire).toHaveBeenCalledOnce(); expect(localStorage.length).toBe(0); expect(restart).toHaveBeenCalledOnce();
   });
+  it.each(["settings", "delete", "restored", "different home", "edited", "disconnected"] as const)(
+    "checks the sidebar archived Partner against the current Home before showing settings or deletion (%s)", async mode => {
+      const base = controller(), active = base.state.activeProfile!;
+      const selected = partner({ lifecycle: mode === "restored" ? "active" : "archived" });
+      const remove = vi.fn();
+      const view = await mount({ partners: [selected], controllerOverrides: { deletePartner: remove,
+        state: { ...base.state, route: { kind: "partners", rosterSelection: {
+          kind: mode === "settings" ? "archived-settings" : "archived-delete",
+          sourceKey: JSON.stringify([active.serverId, active.id, active.deviceId, active.origin]),
+          homeTargetId: mode === "different home" ? "replaced" : selected.homeTargetId,
+          partnerId: selected.id, name: selected.displayName, revision: mode === "edited" ? "1" : String(selected.revision),
+          connectionGeneration: mode === "disconnected" ? 0 : 1, serviceGeneration: String(base.state.snapshot.generation)
+        } } } } });
+      const modal = document.querySelector<HTMLElement>('[role="dialog"]');
+      if (mode === "settings") expect(required(modal).querySelector<HTMLInputElement>("input[required]")?.value).toBe(selected.displayName);
+      else if (mode === "delete") {
+        expect(button(required(modal), "common.delete").disabled).toBe(true);
+        await act(async () => button(required(modal), "common.cancel").click());
+        expect(view.navigate).toHaveBeenCalledWith({ kind: "partners" }, { replace: true });
+      } else {
+        expect(modal).toBeNull();
+        expect(view.host.textContent).toContain("partners.actionFailed");
+      }
+      expect(remove).not.toHaveBeenCalled();
+    });
+
   it.each(["current", "different source", "reconnected", "edited"] as const)("checks the sidebar deletion review against the active Partner and connection (%s)", async mode => {
     const base = controller(), active = base.state.activeProfile!, selected = partner();
     const sourceKey = JSON.stringify([active.serverId, active.id, active.deviceId, active.origin]);
