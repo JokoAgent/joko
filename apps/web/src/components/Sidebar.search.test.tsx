@@ -908,6 +908,46 @@ describe("Sidebar search syntax and result interactions", () => {
     expect(rendered.container.querySelector(".sidebar-search__partial")?.textContent).toBe("nav.searchMatchPartial");
   });
 
+  it("drags each Desktop row and nested search hit with its own server even for the same task ID", async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal("jokoDesktop", { platform: "win32", capabilities: ["navigation.deepLinks"] });
+    try {
+      const { container } = await renderSidebar(async () => [hit("local nested needle", "ev-local")], {
+        machineControl: remoteMachineControl(),
+        onSearchRemoteMessages: async () => [remoteSearchPage("east", [hit("remote nested needle", "ev-remote")])]
+      });
+      const drag = async (selector: string) => {
+        const row = container.querySelector<HTMLElement>(selector)!;
+        const values = new Map<string, string>();
+        const event = new Event("dragstart", { bubbles: true, cancelable: true });
+        Object.defineProperty(event, "dataTransfer", { value: {
+          setData: (key: string, value: string) => values.set(key, value), effectAllowed: ""
+        } });
+        await act(async () => { row.dispatchEvent(event); });
+        await act(async () => { row.dispatchEvent(new Event("dragend", { bubbles: true })); });
+        return values;
+      };
+      const regular = await drag(".sidebar-main-view .session-row__main[data-session-id='session-a']");
+      expect(regular.get(SESSION_LINK_DRAG_MIME)).toBe("joko://task/session-a?server=server-local");
+      expect(regular.get("text/plain")).toBe(regular.get(SESSION_LINK_DRAG_MIME));
+      expect(regular.get(SESSION_SPLIT_DRAG_TYPE)).toBe("session-a");
+      await enterQuery(container, "needle");
+      await act(async () => vi.advanceTimersByTimeAsync(250));
+      const local = await drag(".conversation-search-result:not(.conversation-search-result--remote) .conversation-search-result__hit");
+      expect(local.get(SESSION_LINK_DRAG_MIME)).toBe("joko://task/session-a?message=item-ev-local&event=ev-local&server=server-local");
+      const remote = await drag(".conversation-search-result--remote .conversation-search-result__hit");
+      expect(remote.has(SESSION_SPLIT_DRAG_TYPE)).toBe(false);
+      expect(remote.get(SESSION_LINK_DRAG_MIME)).toBe("joko://task/session-a?message=item-ev-remote&event=ev-remote&server=server-east");
+      expect(remote.get("text/plain")).toBe(remote.get(SESSION_LINK_DRAG_MIME));
+      vi.stubGlobal("jokoDesktop", { platform: "win32", capabilities: [] });
+      const denied = await drag(".conversation-search-result--remote .conversation-search-result__hit");
+      expect(denied.has(SESSION_LINK_DRAG_MIME)).toBe(false);
+      expect(denied.get("text/plain")).not.toMatch(/joko:|profile=|server=/u);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it("opens local and online remote search cards, nested hits, and sidebar rows in a new window with message anchors and guards offline nodes", async () => {
     vi.useFakeTimers();
     const onOpenSessionWindow = vi.fn();
@@ -1193,7 +1233,7 @@ describe("Sidebar search syntax and result interactions", () => {
     document.documentElement.style.setProperty("--accent", "#ff9800");
     (window as unknown as { jokoDesktop?: unknown }).jokoDesktop = {
       platform: "win32",
-      capabilities: ["session.windows"],
+      capabilities: ["session.windows", "navigation.deepLinks"],
       sessionWindows: {
         open: vi.fn(),
         getOwner: vi.fn(),
@@ -1256,7 +1296,7 @@ describe("Sidebar search syntax and result interactions", () => {
         messageId: "item-ev-rail"
       }));
       expect(dataMap.get(SESSION_SPLIT_DRAG_TYPE)).toBe("session-a");
-      expect(dataMap.get(SESSION_LINK_DRAG_MIME)).toContain("event=ev-rail&message=item-ev-rail");
+      expect(dataMap.get(SESSION_LINK_DRAG_MIME)).toBe("joko://task/session-a?message=item-ev-rail&event=ev-rail&server=server-local");
       expect(popover.classList.contains("is-dragging")).toBe(false);
 
       await act(async () => {

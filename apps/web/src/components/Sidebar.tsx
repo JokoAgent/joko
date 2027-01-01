@@ -11,7 +11,7 @@ import { savedConnectionProfileKey } from "../connection-owner.js";
 import { partnerSourceKey } from "../partner-sources.js";
 import { matchesPartnerChannelFilters, matchesTaskCreator, taskBackendIds, taskCreatorKey, toggleTaskBackend, toggleTaskCreator, toggleTaskPlugin,
   type TaskBackendSelection, type TaskCreator, type TaskCreatorFilter } from "@joko/contracts";
-import { matchesTaskListStatus, matchExplicitConversationSearchText, parseConversationSearchQuery, ProjectArchiveBlocker, setConversationSearchAll, taskInboxSections, taskSnoozeDeadline, type GetProjectArchivePreviewResponse, type OfflineInboxEntry, type TaskInboxSection } from "@joko/contracts";
+import { buildPublicTaskLink, matchesTaskListStatus, matchExplicitConversationSearchText, parseConversationSearchQuery, ProjectArchiveBlocker, setConversationSearchAll, taskInboxSections, taskSnoozeDeadline, type GetProjectArchivePreviewResponse, type OfflineInboxEntry, type TaskInboxSection } from "@joko/contracts";
 import { cachedInboxSources, hasPartnerTaskIdentity, inboxSectionForSource, inboxSignalsAt, liveInboxSources, type RemoteInboxChoice } from "../task-inbox-sources.js";
 import { findOfflineInboxEntry, projectOfflineInboxChoice } from "../offline-task-inbox.js";
 import { selectTaskBatch, type TaskBatchSelection } from "../task-batch.js";
@@ -2396,7 +2396,7 @@ function SidebarContent(props: SidebarProps & { readonly recovery: SidebarRecove
       environmentNameFor={environmentNameFor}
       automationNameFor={automationNameFor}
       pairedDraftSessionIds={props.pairedDraftSessionIds}
-      sessionProfileId={props.machineControl?.activeProfile.id}
+      sessionProfile={props.machineControl?.activeProfile}
       onOpenSchedule={openScheduleAndClose}
       onRunSchedule={props.onRunSchedule}
       onToggleSchedule={props.onToggleSchedule}
@@ -2450,7 +2450,7 @@ function SidebarContent(props: SidebarProps & { readonly recovery: SidebarRecove
             : (session.inboxSnoozeAllowed || session.inboxCompletion?.keepOpen) && !running && (!!session.inboxCompletion || !(session.pinned || subscribed) || unread));
           return <SessionRow key={session.id} session={session} active={activeSessionId === session.id} locale={props.locale} t={t}
             targetName={projectNameFor(session) ?? t("nav.dialogue")} priorityContext={priorityContext} sessionInfoFields={listLayout.sessionInfoFields}
-            sessionProfileId={props.machineControl?.activeProfile.id} pairedDraftSessionIds={props.pairedDraftSessionIds}
+            sessionProfile={props.machineControl?.activeProfile} pairedDraftSessionIds={props.pairedDraftSessionIds}
             projectNameFor={projectNameFor} environmentNameFor={environmentNameFor} automationNameFor={automationNameFor}
             inboxDetail={detail}
             inboxCancel={pending && !pending.sent ? () => props.inboxOffline?.cancel(pending.operationId) : undefined}
@@ -2669,7 +2669,7 @@ function SidebarContent(props: SidebarProps & { readonly recovery: SidebarRecove
           activeOptionIndex={activeSearchOption}
           expandedSessionIds={expandedSearchSessions}
           keyPrefix={currentSearchProfileId}
-          profileId={props.machineControl?.activeProfile.id}
+          profile={props.machineControl?.activeProfile}
           locale={props.locale}
           t={t}
           ownsActiveIds={ownsActiveIds}
@@ -2862,7 +2862,7 @@ function SidebarContent(props: SidebarProps & { readonly recovery: SidebarRecove
               environmentNameFor={environmentNameFor}
               automationNameFor={automationNameFor}
               pairedDraftSessionIds={props.pairedDraftSessionIds}
-              sessionProfileId={props.machineControl?.activeProfile.id}
+              sessionProfile={props.machineControl?.activeProfile}
               {...callbacks}
             />}
             {inboxMode ? inboxMainContent : deviceLayerActive && hasLocalRows && localDeviceId !== undefined
@@ -2920,7 +2920,7 @@ function SidebarContent(props: SidebarProps & { readonly recovery: SidebarRecove
             renderTasks={sessions => <SidebarPlainSessionList sessions={sessions} activeSessionId={activeSessionId} locale={props.locale}
               t={t} priorityContext={priorityContext} sessionInfoFields={sidebarLayout.sessionInfoFields} projectNameFor={projectNameFor}
               environmentNameFor={environmentNameFor} automationNameFor={automationNameFor} pairedDraftSessionIds={props.pairedDraftSessionIds}
-              sessionProfileId={props.machineControl?.activeProfile.id} {...callbacks}
+              sessionProfile={props.machineControl?.activeProfile} {...callbacks}
               onSelect={(session, modifiers) => { void partnerNavigation.confirm(session.id, current => callbacks.onSelect(current, modifiers)); }}
               onOpenSessionWindow={session => { void partnerNavigation.confirm(session.id, current => callbacks.onOpenSessionWindow(current)); }} />} />)}
         </SidebarPartnerView.Provider>
@@ -3150,7 +3150,7 @@ function SidebarContent(props: SidebarProps & { readonly recovery: SidebarRecove
             environmentNameFor={environmentNameFor}
             automationNameFor={automationNameFor}
             pairedDraftSessionIds={props.pairedDraftSessionIds}
-            sessionProfileId={props.machineControl?.activeProfile.id}
+            sessionProfile={props.machineControl?.activeProfile}
             {...callbacks}
           />
           {railRemoteDialogueEntries.length > 0 && <ul className="sidebar-session-entry-list">{railRemoteDialogueEntries.map(({ cache, session }) => <RemoteMachineSessionRow
@@ -3222,7 +3222,7 @@ function SidebarContent(props: SidebarProps & { readonly recovery: SidebarRecove
           environmentNameFor={environmentNameFor}
           automationNameFor={automationNameFor}
           pairedDraftSessionIds={props.pairedDraftSessionIds}
-          sessionProfileId={props.machineControl?.activeProfile.id}
+          sessionProfile={props.machineControl?.activeProfile}
           {...callbacks}
           onSelect={(session) => callbacks.onSelect(session)}
         /> : <ul className="sidebar-session-entry-list">{openRailProjectEntry.sessions.map((session) => <RemoteMachineSessionRow
@@ -3949,19 +3949,41 @@ function RailConversationSearchPopover({ triggerRef, dragging, label, onClose, h
   </div>, ownerDocument.body);
 }
 
+function writeSessionDragLink(
+  transfer: DataTransfer, owner: Window | null, nativePreview: boolean,
+  profile: ConnectionProfile | undefined, sessionId: string, label: string, anchor?: SessionWindowMessageAnchor
+): void {
+  if (!owner) return;
+  const desktop = owner.jokoDesktop;
+  if (desktop && (!profile?.serverId || !desktop.capabilities.includes("navigation.deepLinks"))) {
+    if (!nativePreview) transfer.setData("text/plain", label);
+    return;
+  }
+  try {
+    const link = desktop
+      ? buildPublicTaskLink({ sessionId, serverId: profile!.serverId, ...anchor })
+      : sessionTaskLink(owner.location, sessionId, profile?.id, anchor);
+    transfer.setData(SESSION_LINK_DRAG_MIME, link);
+    if (!nativePreview) transfer.setData("text/plain", link);
+  } catch {
+    if (!nativePreview) transfer.setData("text/plain", label);
+  }
+}
+
 function startSearchCardDrag(input: {
   readonly event: ReactDragEvent<HTMLElement>;
   readonly canDrag: boolean;
   readonly isRemote: boolean;
   readonly archived: boolean;
-  readonly profileId?: string;
+  readonly profile?: ConnectionProfile;
   readonly sessionId: string;
   readonly sessionName: string;
   readonly anchor?: SessionWindowMessageAnchor;
   readonly t: Translator;
   readonly onDragSessionStart?: () => void;
 }): void {
-  const { event, canDrag, isRemote, archived, profileId, sessionId, sessionName, anchor, t, onDragSessionStart } = input;
+  const { event, canDrag, isRemote, archived, profile, sessionId, sessionName, anchor, t, onDragSessionStart } = input;
+  const profileId = profile?.id;
   event.stopPropagation();
   if (!canDrag) {
     event.preventDefault();
@@ -3986,13 +4008,7 @@ function startSearchCardDrag(input: {
     if (!isRemote && !archived) {
       event.dataTransfer.setData(SESSION_SPLIT_DRAG_TYPE, sessionId);
     }
-    try {
-      const link = sessionTaskLink(ownerWindow?.location ?? window.location, sessionId, profileId, anchor);
-      event.dataTransfer.setData(SESSION_LINK_DRAG_MIME, link);
-      if (!nativePreviewStarted) event.dataTransfer.setData("text/plain", link);
-    } catch {
-      if (!nativePreviewStarted) event.dataTransfer.setData("text/plain", sessionName);
-    }
+    writeSessionDragLink(event.dataTransfer, ownerWindow, nativePreviewStarted, profile, sessionId, sessionName, anchor);
   } catch {
     cancelSessionWindowDragPreviewForSession(sessionId);
     dragRow.classList.remove("is-session-dragging");
@@ -4090,7 +4106,9 @@ function RemoteMachineSearchResults({
   const [retrySeq, setRetrySeq] = useState(0);
 
   const identityKey = federatedSessionSearchKey(result.profileId, result.session.id);
-  const expectedServerId = profiles?.find((profile) => profile.id === result.profileId)?.serverId;
+  const owners = profiles?.filter(profile => profile.id === result.profileId);
+  const sourceProfile = owners?.length === 1 ? owners[0] : undefined;
+  const expectedServerId = sourceProfile?.serverId;
   const liveSource = result.presence === "online"
     ? liveProjectSources?.find((source) => source.profile.id === result.profileId && (expectedServerId === undefined || source.profile.serverId === expectedServerId))
     : undefined;
@@ -4312,7 +4330,7 @@ function RemoteMachineSearchResults({
         canDrag,
         isRemote: true,
         archived: result.session.archived,
-        profileId: result.profileId,
+        profile: sourceProfile,
         sessionId: result.session.id,
         sessionName: result.session.name,
         t,
@@ -4383,7 +4401,7 @@ function RemoteMachineSearchResults({
             canDrag,
             isRemote: true,
             archived: result.session.archived,
-            profileId: result.profileId,
+            profile: sourceProfile,
             sessionId: result.session.id,
             sessionName: result.session.name,
             anchor: { messageEventId: hit.eventId, messageId: hit.timelineItemId },
@@ -4476,7 +4494,7 @@ function SearchResults({
   activeOptionIndex,
   expandedSessionIds,
   keyPrefix,
-  profileId,
+  profile,
   locale,
   t,
   ownsActiveIds,
@@ -4494,7 +4512,7 @@ function SearchResults({
   readonly activeOptionIndex: number;
   readonly expandedSessionIds: ReadonlySet<string>;
   readonly keyPrefix: string;
-  readonly profileId?: string;
+  readonly profile?: ConnectionProfile;
   readonly locale: string;
   readonly t: Translator;
   readonly ownsActiveIds: boolean;
@@ -4522,7 +4540,7 @@ function SearchResults({
           query={query}
           activeSessionId={activeSessionId}
           activeOptionIndex={activeOptionIndex}
-          profileId={profileId}
+          profile={profile}
           locale={locale}
           t={t}
           ownsActiveIds={ownsActiveIds}
@@ -4546,7 +4564,7 @@ function LocalSearchResultCard({
   query,
   activeSessionId,
   activeOptionIndex,
-  profileId,
+  profile,
   locale,
   t,
   ownsActiveIds,
@@ -4564,7 +4582,7 @@ function LocalSearchResultCard({
   readonly query: string;
   readonly activeSessionId?: string;
   readonly activeOptionIndex: number;
-  readonly profileId?: string;
+  readonly profile?: ConnectionProfile;
   readonly locale: string;
   readonly t: Translator;
   readonly ownsActiveIds: boolean;
@@ -4732,7 +4750,7 @@ function LocalSearchResultCard({
           canDrag,
           isRemote: false,
           archived: session.archived,
-          profileId,
+          profile,
           sessionId: session.id,
           sessionName: displayTitle,
           t,
@@ -4797,7 +4815,7 @@ function LocalSearchResultCard({
               canDrag,
               isRemote: false,
               archived: session.archived,
-              profileId,
+              profile,
               sessionId: session.id,
               sessionName: displayTitle,
               anchor: { messageEventId: hit.eventId, messageId: hit.timelineItemId },
@@ -4977,7 +4995,7 @@ interface SessionPriorityProps {
 
 interface SessionDisplayProps {
   readonly sessionInfoFields: readonly SidebarSessionInfoField[];
-  readonly sessionProfileId?: string;
+  readonly sessionProfile?: ConnectionProfile;
   readonly pairedDraftSessionIds?: ReadonlySet<string>;
   readonly projectNameFor: (session: SessionView) => string | undefined;
   readonly environmentNameFor: (session: SessionView) => string;
@@ -6843,7 +6861,7 @@ function SessionSection({ title, sessions, targets, activeSessionId, locale, col
   );
 }
 
-function SessionRow({ session, active, locale, targetName, showPinnedIdentity, match, t, priorityContext, sessionInfoFields, sessionProfileId, pairedDraftSessionIds, projectNameFor, environmentNameFor, automationNameFor, inboxMode, inboxComplete, inboxDetail, inboxCancel, onSelect, onRename, onSuggestTitle, canSuggestTitle, titleSuggestionOwnerKey, taskTags, onToggleTaskTag, onManageTaskTags, onPin, onArchive, onMarkUnread, onSnooze, onPrefetchRemoval, onDelete, onCopyTaskLink, onExportPortableSession, canExportPortableSession, onSplitSession, onOpenSessionWindow, canOpenSessionWindow, projectMenuTargets, movingSessionProjectIds, onMoveSessionProject, onCopyToAnotherNode, onOpenProjectSettings, selectedSessionIds }: {
+function SessionRow({ session, active, locale, targetName, showPinnedIdentity, match, t, priorityContext, sessionInfoFields, sessionProfile, pairedDraftSessionIds, projectNameFor, environmentNameFor, automationNameFor, inboxMode, inboxComplete, inboxDetail, inboxCancel, onSelect, onRename, onSuggestTitle, canSuggestTitle, titleSuggestionOwnerKey, taskTags, onToggleTaskTag, onManageTaskTags, onPin, onArchive, onMarkUnread, onSnooze, onPrefetchRemoval, onDelete, onCopyTaskLink, onExportPortableSession, canExportPortableSession, onSplitSession, onOpenSessionWindow, canOpenSessionWindow, projectMenuTargets, movingSessionProjectIds, onMoveSessionProject, onCopyToAnotherNode, onOpenProjectSettings, selectedSessionIds }: {
   readonly session: SessionView;
   readonly active: boolean;
   readonly locale: string;
@@ -6860,6 +6878,7 @@ function SessionRow({ session, active, locale, targetName, showPinnedIdentity, m
   const showProjectIcon = sessionInfoFields.includes("project") && projectName !== undefined;
   const RowIcon = showPinnedIdentity && session.projectId !== undefined || showProjectIcon ? FolderOpen : MessageSquare;
   const pinnedLocation = showPinnedIdentity && targetName !== undefined ? ` · ${targetName}` : "";
+  const sessionProfileId = sessionProfile?.id;
   const draftPreview = useProvisionalTaskPreview(sessionProfileId, session.id, session.provisionalDraftId);
   const archiveBlocker = peerWorktreeArchiveBlocker(session, !session.archived);
   if (session.provisionalDraftId) session = { ...session, name: draftPreview || t("session.unsent") };
@@ -7148,13 +7167,7 @@ function SessionRow({ session, active, locale, targetName, showPinnedIdentity, m
             if (nativePreviewStarted) event.dataTransfer.clearData();
             event.dataTransfer.effectAllowed = "copy";
             event.dataTransfer.setData(SESSION_SPLIT_DRAG_TYPE, session.id);
-            try {
-              const link = sessionTaskLink(window.location, session.id, sessionProfileId);
-              event.dataTransfer.setData(SESSION_LINK_DRAG_MIME, link);
-              if (!nativePreviewStarted) event.dataTransfer.setData("text/plain", link);
-            } catch {
-              if (!nativePreviewStarted) event.dataTransfer.setData("text/plain", session.name);
-            }
+              writeSessionDragLink(event.dataTransfer, ownerWindow, nativePreviewStarted, sessionProfile, session.id, session.name);
           } catch {
             cancelSessionWindowDragPreviewForSession(session.id);
             row?.classList.remove("is-session-dragging");
