@@ -1397,11 +1397,17 @@ describe("mounted Extension Library main-view bridge", () => {
         await page.mouse.down();
         await page.mouse.move(drag.end, drag.y, { steps: 6 });
         await page.mouse.up();
-        expect(await reply.evaluate(body => {
-          const selection = body.ownerDocument.getSelection();
-          return selection?.rangeCount === 1 && body.contains(selection.getRangeAt(0).commonAncestorContainer)
-            ? selection.toString() : undefined;
-        })).toBe(" Pi plugin ");
+        const selection = await reply.evaluate((body, position) => {
+          const doc = body.ownerDocument, range = doc.getSelection();
+          const inReply = range?.rangeCount === 1 && body.contains(range.getRangeAt(0).commonAncestorContainer);
+          const hit = (x: number) => body.contains(doc.elementFromPoint(x, position.y));
+          return {
+            text: inReply ? range.toString() : undefined,
+            state: { inReply, collapsed: range?.isCollapsed, start: hit(position.start), end: hit(position.end),
+              composerFocused: !!doc.activeElement?.closest(".composer-rich-editor") }
+          };
+        }, drag);
+        expect(selection.text, JSON.stringify(selection.state)).toBe(" Pi plugin ");
       };
       await selectSnippet();
       const inspect = page.getByRole("button", { name: "Inspect selected reply" });

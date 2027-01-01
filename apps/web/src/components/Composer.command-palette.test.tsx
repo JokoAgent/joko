@@ -311,6 +311,45 @@ it.each(["during hydration", "before the focus frame", "collapsed"] as const)(
   }
 );
 
+it.each(["pending read", "scheduled frame", "released pointer"] as const)(
+  "preserves the start of a reply drag across composer hydration (%s)",
+  async timing => {
+    const view = await mount(draft("Previous task draft"));
+    const read = Promise.withResolvers<Awaited<ReturnType<AppController["readDraftSnapshot"]>>>();
+    const controller = { ...view.api, readDraftSnapshot: vi.fn(() => read.promise) };
+    await view.render(baseSession, controller, undefined, undefined, undefined, true);
+    const reply = document.body.appendChild(document.createElement("article"));
+    reply.dataset.selectionQuoteBody = "answer";
+    const text = reply.appendChild(document.createTextNode("A Pi plugin reply"));
+    const selection = document.getSelection()!;
+    const start = () => {
+      reply.dispatchEvent(Object.assign(new MouseEvent("pointerdown", { button: 0, buttons: 1, bubbles: true }), { pointerId: 7 }));
+      selection.collapse(text, 1);
+    };
+    const finish = () => document.dispatchEvent(Object.assign(new MouseEvent("pointerup", { bubbles: true }), { pointerId: 7 }));
+    if (timing === "pending read") start();
+    await act(async () => read.resolve({ revision: 2, draft: draft("Original draft") }));
+    if (timing !== "pending read") start();
+    if (timing === "released pointer") finish();
+    expect(selection.isCollapsed).toBe(true);
+    await flushAnimationFrames();
+    expect(view.editor().value).toBe("Original draft");
+    if (timing === "released pointer") {
+      expect(document.activeElement).toBe(view.editor());
+    } else {
+      expect(document.activeElement).toBe(document.body);
+      expect(selection.anchorNode).toBe(text);
+      expect(selection.anchorOffset).toBe(1);
+      selection.extend(text, 12);
+      finish();
+      expect(selection.toString()).toBe(" Pi plugin ");
+    }
+    expect(view.api.send).not.toHaveBeenCalled();
+    selection.removeAllRanges();
+    reply.remove();
+  }
+);
+
 it("restores an empty composer with one conditional save and no delayed autosave or Send", async () => {
   vi.useFakeTimers();
   const view = await mountRewindDraft(draft(""));

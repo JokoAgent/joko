@@ -248,6 +248,7 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
   const bindVoiceSend = useCallback((node: HTMLButtonElement | null) => setVoiceSendTarget(node ?? undefined), []);
   const voiceCaretRef = useRef<number | undefined>(undefined);
   const focusAnchorRef = useRef<Element | null>(null);
+  const replyDragRef = useRef<number | undefined>(undefined);
   const controllerRef = useRef(controller);
   controllerRef.current = controller;
   const attachmentsRef = useRef(attachments);
@@ -776,6 +777,31 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
     }
   });
 
+  // Between pointerdown and the first move Chromium exposes a collapsed
+  // range and neutral document focus. A late draft must not steal that caret.
+  useLayoutEffect(() => {
+    const doc = composerStackRef.current?.ownerDocument;
+    if (!doc || !autoFocus) return;
+    const start = (event: PointerEvent) => {
+      if (event.button !== 0) return;
+      const target = event.target as Element | null;
+      replyDragRef.current = target?.closest?.("[data-selection-quote-body]") ? event.pointerId : undefined;
+    };
+    const reset = () => { replyDragRef.current = undefined; };
+    const end = (event: PointerEvent) => { if (event.pointerId === replyDragRef.current) reset(); };
+    doc.addEventListener("pointerdown", start, true);
+    doc.addEventListener("pointerup", end, true);
+    doc.addEventListener("pointercancel", end, true);
+    doc.defaultView?.addEventListener("blur", reset);
+    return () => {
+      reset();
+      doc.removeEventListener("pointerdown", start, true);
+      doc.removeEventListener("pointerup", end, true);
+      doc.removeEventListener("pointercancel", end, true);
+      doc.defaultView?.removeEventListener("blur", reset);
+    };
+  }, [autoFocus, session.id]);
+
   useLayoutEffect(() => {
     let cancelled = false;
     focusAnchorRef.current = composerStackRef.current?.ownerDocument.activeElement ?? null;
@@ -876,7 +902,7 @@ export function Composer({ controller, session, backend, sessionUsage, readOnly:
         enabled: autoFocus,
         readOnly,
         hydrated: hydratedSession === session.id,
-        hasSelection: ownerDocument.getSelection()?.isCollapsed === false,
+        hasSelection: replyDragRef.current !== undefined || ownerDocument.getSelection()?.isCollapsed === false,
         activeElementIsNeutral: activeElement === null
           || activeElement === ownerDocument.body
           || activeElement === ownerDocument.documentElement,
