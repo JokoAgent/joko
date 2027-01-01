@@ -705,6 +705,60 @@ describe("mounted Partner collaboration product chain", () => {
     ]);
   });
 
+  mountedIt("keeps the original group profile revision until the owner reviews concurrent changes and saves once", { timeout: 90_000 }, async () => {
+    fixture = await RealPiSystemFixture.start({ webDirectory: requiredEnvironment("JOKO_MOUNTED_WEB_DIR"), enableInternalServer: true });
+    const owner = (await fixture.pair("Profile owner")).clients.partnerNetwork;
+    const room = required((await owner.createPartnerNetwork({ operationId: crypto.randomUUID(),
+      name: "Original profile", displayName: "Owner" })).room, "group");
+    browser = await chromium.launch({ executablePath: requiredEnvironment("JOKO_BROWSER_EXECUTABLE"), headless: true });
+    const page = await browser.newPage({ locale: "en-US" });
+    const writes: { roomId: string; expectedRevision: bigint; operationId: string }[] = [];
+    page.on("request", request => {
+      if (request.method() !== "POST" || !request.url().endsWith("/ManagePartnerNetwork")) return;
+      const row = fromBinary(ManagePartnerNetworkRequestSchema, request.postDataBuffer()!);
+      if (row.action === "update-profile") writes.push(row);
+    });
+    await pairPartnerBrowser(page, fixture, "Editing the group");
+    await page.locator(".partner-network-section .partner-group-directory-row").filter({ hasText: room.name }).click();
+    await page.getByRole("button", { name: "Group settings", exact: true }).click();
+    const settings = page.getByRole("dialog", { name: "Group settings", exact: true });
+    const field = (name: string) => settings.getByRole("textbox", { name, exact: true });
+    const save = settings.locator(".partner-group-form > button").and(settings.getByRole("button", { name: "Save", exact: true }));
+    await field("Group topic").fill("Unsaved proposal");
+    const concurrent = required((await owner.managePartnerNetwork({ operationId: crypto.randomUUID(), roomId: room.id,
+      expectedRevision: room.revision, action: "update-profile",
+      profile: { name: room.name, topic: "Friday", description: "Approved on Tuesday" } })).room, "concurrent update");
+    const review = settings.getByRole("button", { name: "Reload group details", exact: true });
+    await review.waitFor();
+    expect(await save.isDisabled()).toBe(true);
+    expect(await field("Group topic").inputValue()).toBe("Unsaved proposal");
+    expect(writes).toEqual([]);
+    await review.click();
+    expect(await field("Group topic").inputValue()).toBe(concurrent.topic);
+    expect(await field("Group background").inputValue()).toBe(concurrent.description);
+    const profile = { name: "Weekly review", topic: "Next Friday", description: "Review\nOpen questions" };
+    await field("Group name").fill(profile.name);
+    await field("Group topic").fill(profile.topic);
+    await field("Group background").fill(profile.description);
+    await save.click();
+    const saved = await waitFor(() => owner.getPartnerNetwork({ roomId: room.id }),
+      value => value.snapshot?.room?.name === profile.name, "the owner profile saved on the original group");
+    expect(saved.snapshot?.room).toMatchObject({ ...profile, revision: concurrent.revision + 1n, id: room.id });
+    expect(writes).toMatchObject([{ roomId: room.id, expectedRevision: concurrent.revision, operationId: expect.any(String), profile }]);
+    expect(writes[0]!.operationId).not.toBe("");
+    const originalRoute = new URL(page.url()).hash;
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await page.getByRole("button", { name: "Saved nodes", exact: true }).click();
+    await page.locator(".connection-card .profile-card").filter({ hasText: "Editing the group" })
+      .getByRole("button", { name: "Connect", exact: true }).click();
+    await page.getByRole("button", { name: "Group settings", exact: true }).click();
+    expect(new URL(page.url()).hash).toBe(originalRoute);
+    expect(await field("Group name").inputValue()).toBe(profile.name);
+    expect(await field("Group topic").inputValue()).toBe(profile.topic);
+    expect(await field("Group background").inputValue()).toBe(profile.description);
+    expect(writes).toHaveLength(1);
+  });
+
   mountedIt("renames a locked topic on its original group and confirms hiding it across the owner's devices", { timeout: 90_000 }, async () => {
     fixture = await RealPiSystemFixture.start({ webDirectory: requiredEnvironment("JOKO_MOUNTED_WEB_DIR"), enableInternalServer: true });
     const owner = (await fixture.pair("Group owner")).clients.partnerNetwork;
