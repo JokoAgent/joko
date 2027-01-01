@@ -102,9 +102,31 @@ public final class TerminalReader extends Instrumentation {
         return surface.isAccessibilityFocused() || surface.performAction(AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS);
     }
 
-    private boolean readReply(AccessibilityNodeInfo node, Bundle result) {
-        if (node == null || node.isPassword() || !node.isVisibleToUser()
-                || !"app.joko.mobile".equals(String.valueOf(node.getPackageName()))) return false;
+    private static boolean outputRow(AccessibilityNodeInfo node, Rect output, int window) {
+        if (node == null || node.getWindowId() != window || node.isPassword() || node.isEditable()
+                || !node.isVisibleToUser() || !"app.joko.mobile".equals(String.valueOf(node.getPackageName()))
+                || "android.webkit.WebView".equals(String.valueOf(node.getClassName()))) return false;
+        Rect bounds = new Rect();
+        node.getBoundsInScreen(bounds);
+        return !bounds.isEmpty() && output.contains(bounds);
+    }
+
+    private static boolean hasInitialContent(Document selected, Rect output, int window) {
+        // A WebView and its empty virtual document can remain at the same
+        // coordinates while Chromium is still publishing the terminal rows.
+        for (AccessibilityNodeInfo row : selected.rows) {
+            if (row.getChildCount() != 0 || !outputRow(row, output, window)) continue;
+            for (CharSequence label : new CharSequence[]{row.getText(), row.getContentDescription()}) {
+                if (label == null) continue;
+                String value = label.toString().trim();
+                if (!value.isEmpty() && !"Terminal".equals(value)) return true;
+            }
+        }
+        return false;
+    }
+
+    private boolean readReply(AccessibilityNodeInfo node, Rect output, int window, Bundle result) {
+        if (!outputRow(node, output, window)) return false;
         for (CharSequence label : new CharSequence[]{node.getText(), node.getContentDescription()}) {
             if (label != null && REPLY.matcher(label).matches()) {
                 result.putString("row", label.toString());
@@ -283,7 +305,8 @@ public final class TerminalReader extends Instrumentation {
                     result.putInt("buttons", buttons);
                     result.putInt("fields", fields);
                 }
-                boolean ready = originalTerminal && webChildren > 0 && !selected.rows.isEmpty();
+                boolean ready = !entering && originalTerminal && webChildren > 0
+                        && hasInitialContent(selected, output, root.getWindowId());
                 boolean stable = ready && readyWindow == root.getWindowId() && readyOutput.equals(output)
                         && readyInput.equals(field) && originalSend.equals(button);
                 if (!entering && opened) {
@@ -292,6 +315,7 @@ public final class TerminalReader extends Instrumentation {
                     readyInput.set(field);
                     originalSend.set(button);
                     result.putBoolean("stableOutput", stable);
+                    result.putBoolean("initialContent", ready);
                     result.putInt("initialRows", selected == null ? 0 : selected.rows.size());
                 }
                 if (originalTerminal) {
@@ -310,10 +334,10 @@ public final class TerminalReader extends Instrumentation {
                         result.putBoolean("outputFocused", outputFocused);
                         result.putBoolean("afterSend", true);
                         for (AccessibilityNodeInfo candidate : selected.rows) {
-                            if (readReply(candidate, result)) return;
+                            if (readReply(candidate, output, terminalWindow, result)) return;
                         }
                         for (AccessibilityNodeInfo candidate : terminalSurface.findAccessibilityNodeInfosByText("Original PTY reply")) {
-                            if (candidate.getWindowId() == terminalWindow && readReply(candidate, result)) return;
+                            if (readReply(candidate, output, terminalWindow, result)) return;
                         }
                     }
                 }
@@ -356,7 +380,7 @@ public final class TerminalReader extends Instrumentation {
                         opened = true;
                         announce("open", button);
                     } else if (originalTerminal && webChildren > 0 && !field.isEmpty()) {
-                        // Wait for a visible virtual tree and the same output, field
+                        // Require readable terminal content at the same output, field
                         // and Send bounds in two complete reads before keyboard input.
                         if (!entering && stable) {
                             terminalWindow = root.getWindowId();
