@@ -18,6 +18,26 @@ function identity(room: PartnerNetworkRoom): string {
   return JSON.stringify([room.hostServerId, room.id, room.joinId, room.selfId]);
 }
 
+/** Only a private directory or conversation snapshot can retire a saved group composer. */
+export function partnerNetworkDraftRemoved(room: PartnerNetworkRoom): boolean {
+  return !!room.id && !!room.hostServerId && !!room.selfId && room.revision > 0n && room.availability === "available"
+    && (room.removedFromList || room.state === "dissolved")
+    && room.members.some(actor => actor.id === room.selfId && actor.kind === "human" && actor.state === "joined");
+}
+
+/** A removal receipt belongs to one membership on one host. A failed read or ordinary archive never discards drafts. */
+export function confirmedPartnerNetworkRemoval(
+  original: PartnerNetworkRoom, action: string, result?: PartnerNetworkRoom
+): boolean {
+  if (!result || !original.id || !original.hostServerId || !original.selfId || original.revision <= 0n
+    || identity(original) !== identity(result) || result.revision !== original.revision + 1n) return false;
+  if (action === "remove-list") return result.removedFromList && result.availability === "available"
+    && result.state === original.state;
+  if (action === "leave") return result.availability === "denied"
+    && result.members.some(actor => actor.id === original.selfId && actor.kind === "human" && actor.state === "left");
+  return action === "dissolve" && original.state !== "dissolved" && result.state === "dissolved";
+}
+
 /** One authenticated directory view. A retry is valid only for the same hidden membership and revision. */
 export class HiddenPartnerNetworkGroups {
   readonly #pending = new Map<string, RestoreRequest>();

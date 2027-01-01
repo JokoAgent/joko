@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { networkDraftScope, readNetworkDraft, writeNetworkDraft } from "../partner-network-drafts.js";
 import { Blob as NodeBlob } from "node:buffer";
 import { createHash, webcrypto } from "node:crypto";
 import { locks } from "node:worker_threads";
@@ -62,6 +63,8 @@ describe("Shared conversation UI receipts", () => {
     const f = setup(), m = wire.partnerNetworkMessages("en");
     const confirm = vi.spyOn(window, "confirm").mockReturnValueOnce(false).mockReturnValue(true);
     let current = create(wire.PartnerNetworkRoomSchema, { ...room, joinId: "original" });
+    const scope = networkDraftScope(f.controller.state.activeProfile, current.id, current.joinId);
+    writeNetworkDraft(scope, "reply", { ...readNetworkDraft(scope, "reply"), text: "Still here" });
     const route = { kind: "partners", groupId: wire.networkGroupRoute(current) };
     Object.assign(f.controller.state, { connectionState: "connected", route });
     f.api.listPartnerNetwork.mockImplementation(async () => create(wire.ListPartnerNetworkResponseSchema, { rooms: [current] }));
@@ -92,11 +95,13 @@ describe("Shared conversation UI receipts", () => {
     expect(element.querySelector('[aria-label="Unpin Shared room"]')).toBeNull();
     await choose(m.restore);
     expect(calls[2]![0]).toMatchObject({ action: "restore", expectedRevision: 2n });
+    expect(readNetworkDraft(scope, "reply").text).toBe("Still here");
     expect(button("Pin Shared room", element)).toBeDefined();
     expect(f.controller.navigate).not.toHaveBeenCalled();
     await choose(m.removeList);
     expect(confirm.mock.calls.at(-1)?.[0]).toContain(m.removeListNote);
     expect(calls[3]![0]).toMatchObject({ action: "remove-list", expectedRevision: 3n, joinId: "original", actorId: room.selfId });
+    expect(readNetworkDraft(scope, "reply").text).toBe("");
     expect(f.controller.navigate).toHaveBeenCalledExactlyOnceWith({ kind: "partners" });
     expect(element.querySelector(".partner-group-directory-row")).toBeNull();
   });
@@ -1504,9 +1509,22 @@ describe("Shared conversation UI receipts", () => {
   });
   it("explains all-device removal and hides only the confirmed room without leaving it", async () => {
     const f = setup(), m = wire.partnerNetworkMessages("en");
-    const view = await mount(<PartnerNetworkPage controller={f.controller} route="network:host:room" t={t} onOpenNavigation={() => {}} />);
+    const profile = f.controller.state.activeProfile!;
+    const scope = networkDraftScope(profile, room.id, "");
+    const another = networkDraftScope(profile, room.id, "separate");
+    const saved = { ...readNetworkDraft(scope, ""), text: "Thread draft" };
+    writeNetworkDraft(scope, "reply", saved);
+    writeNetworkDraft(another, "reply", saved);
+    const page = <PartnerNetworkPage controller={f.controller} route="network:host:room" t={t} onOpenNavigation={() => {}} />;
+    const view = await mount(page);
+    await fill(view.element.querySelector("textarea")!, "Main draft");
+    f.api.managePartnerNetwork.mockResolvedValueOnce(create(wire.ManagePartnerNetworkResponseSchema, {
+      room: { ...room, revision: 2n, removedFromList: true, joinId: "different" }
+    })).mockResolvedValueOnce(create(wire.ManagePartnerNetworkResponseSchema, {
+      room: { ...room, revision: 2n, removedFromList: true }
+    }));
     await act(async () => { button(m.settings, view.element).click(); await settle(); });
-    const confirm = vi.spyOn(window, "confirm").mockReturnValueOnce(false).mockReturnValueOnce(true);
+    const confirm = vi.spyOn(window, "confirm").mockReturnValueOnce(false).mockReturnValue(true);
     const hide = () => act(async () => { button(m.removeList, view.element).click(); await settle(); });
     await hide();
     expect(confirm).toHaveBeenCalledWith(m.removeListNote);
@@ -1515,6 +1533,16 @@ describe("Shared conversation UI receipts", () => {
     expect(f.api.managePartnerNetwork).toHaveBeenCalledWith(expect.objectContaining({
       action: "remove-list", roomId: room.id, expectedRevision: 1n
     }), expect.anything());
+    expect(f.controller.navigate).not.toHaveBeenCalled();
+    expect(readNetworkDraft(scope, "reply").text).toBe("Thread draft");
+    await hide();
+    expect(f.controller.navigate).toHaveBeenCalledWith({ kind: "partners" });
+    await act(async () => { view.root.render(null); await settle(); });
+    expect(readNetworkDraft(scope, "").text).toBe("");
+    expect(readNetworkDraft(scope, "reply").text).toBe("");
+    expect(readNetworkDraft(another, "reply").text).toBe("Thread draft");
+    await act(async () => { view.root.render(page); await settle(); });
+    expect(view.element.querySelector("textarea")!.value).toBe("");
   });
   it("confirms the atomic topic switch and allows reply rules on a single-speaker group", async () => {
     const f = setup(), m = wire.partnerNetworkMessages("en");

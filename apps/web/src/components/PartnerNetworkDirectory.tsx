@@ -6,6 +6,7 @@ import type { AppController } from "../controller.js";
 import { translate } from "../i18n.js";
 import { randomUuid } from "../web-crypto.js";
 import type { ConversationMenuAction } from "./PartnerConversationButton.js";
+import { discardNetworkDrafts, networkDraftScope } from "../partner-network-drafts.js";
 import { setGroupPinned } from "./PartnerGroupPins.js";
 
 type Room = wire.PartnerNetworkRoom;
@@ -30,10 +31,10 @@ function actionsFor(room: Room): Action[] {
 }
 
 function confirmed(room: Room, action: Action, result?: Room) {
+  if (action === "remove-list") return wire.confirmedPartnerNetworkRemoval(room, action, result);
   return result && networkPinId(result) === networkPinId(room) && result.selfId === room.selfId
     && result.availability === "available" && result.revision === room.revision + 1n
-    && result.removedFromList === (action === "remove-list")
-    && result.state === (action === "remove-list" ? room.state : action === "restore" ? "active" : "archived");
+    && !result.removedFromList && result.state === (action === "restore" ? "active" : "archived");
 }
 
 /** The current directory, including its connection, owns each outstanding request. */
@@ -52,7 +53,12 @@ export function useNetworkDirectoryActions(controller: AppController, rooms: rea
     setBusy(false);
     return () => { running.current?.abort(); running.current = undefined; };
   }, [api, connectionGeneration, connectionState, profile?.serverId, profile?.id, profile?.deviceId, profile?.origin]);
-  useLayoutEffect(() => { current.current = rooms; }, [rooms]);
+  useLayoutEffect(() => {
+    current.current = rooms;
+    if (profile && connectionState === "connected") for (const room of rooms ?? []) {
+      if (wire.partnerNetworkDraftRemoved(room)) discardNetworkDrafts(networkDraftScope(profile, room.id, room.joinId));
+    }
+  }, [rooms, profile, connectionState]);
 
   const change = async (room: Room, action: Action, label: string, trigger: HTMLButtonElement, showArchived: boolean) => {
     if (!api || !profile || connectionState !== "connected" || running.current || !current.current?.includes(room)
@@ -79,6 +85,7 @@ export function useNetworkDirectoryActions(controller: AppController, rooms: rea
         return;
       }
       pending.current.delete(key);
+      if (action === "remove-list") discardNetworkDrafts(networkDraftScope(profile, room.id, room.joinId));
       if (action !== "restore") {
         try { await setGroupPinned(profile, id, false); }
         catch { if (!signal.aborted) setError(translate(locale, "partnerGroup.pinFailed")); }

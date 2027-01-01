@@ -1,5 +1,6 @@
 import { create } from "@bufbuild/protobuf";
 import { expect, it, vi } from "vitest";
+import { confirmedPartnerNetworkRemoval, partnerNetworkDraftRemoved } from "./partner-network-hidden.js";
 import { readPartnerNetworkWindow } from "./partner-network-reading.js";
 import { partnerNetworkFailureViews, partnerNetworkFailureDetails } from "./partner-network-failure-projection.js";
 import { PartnerNetworkActorSchema, PartnerNetworkMessageSchema, PartnerNetworkRoomSchema, GetPartnerNetworkResponseSchema, ReadPartnerNetworkFailuresResponseSchema } from "./gen/joko/v1/partner_network_pb.js";
@@ -122,4 +123,25 @@ it("keeps a zero unread origin across polls and rejects forward gaps, swapped ow
   expect(denied.window).toBeUndefined();
   const olderHost = await readPartnerNetworkWindow(async () => page(), undefined, "refresh", true);
   expect(olderHost.snapshot?.messages.map(row => row.sequence)).toEqual([100n]);
+});
+
+it("retires room drafts only for a matching confirmed removal, dissolution or departure", () => {
+  const room = create(PartnerNetworkRoomSchema, { id: "room", hostServerId: "host", joinId: "join", selfId: "me",
+    revision: 4n, state: "active", availability: "available", members: [{ id: "me", kind: "human", state: "joined" }] });
+  const result = create(PartnerNetworkRoomSchema, { ...room, revision: 5n, removedFromList: true });
+  expect(confirmedPartnerNetworkRemoval(room, "remove-list", result)).toBe(true);
+  expect(partnerNetworkDraftRemoved(result)).toBe(true);
+  expect(partnerNetworkDraftRemoved({ ...result, availability: "denied" })).toBe(false);
+  expect(partnerNetworkDraftRemoved({ ...result, members: [] })).toBe(false);
+  expect(partnerNetworkDraftRemoved({ ...room, state: "archived" })).toBe(false);
+  expect(partnerNetworkDraftRemoved({ ...room, state: "dissolved" })).toBe(true);
+  for (const patch of [{ id: "other" }, { joinId: "other" }, { selfId: "other" }, { hostServerId: "elsewhere" },
+    { revision: 4n }, { revision: 6n }, { removedFromList: false }, { availability: "denied" }, { state: "archived" }]) {
+    expect(confirmedPartnerNetworkRemoval(room, "remove-list", { ...result, ...patch })).toBe(false);
+  }
+  expect(confirmedPartnerNetworkRemoval(room, "archive", { ...result, state: "archived" })).toBe(false);
+  expect(confirmedPartnerNetworkRemoval(room, "dissolve", { ...result, state: "dissolved" })).toBe(true);
+  expect(confirmedPartnerNetworkRemoval(room, "leave", { ...result, availability: "denied" })).toBe(false);
+  expect(confirmedPartnerNetworkRemoval(room, "leave", create(PartnerNetworkRoomSchema, { ...result, availability: "denied",
+    members: [create(PartnerNetworkActorSchema, { id: "me", kind: "human", state: "left" })] }))).toBe(true);
 });

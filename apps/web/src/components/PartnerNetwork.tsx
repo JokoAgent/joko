@@ -34,7 +34,7 @@ import { captureNativeFileOpen, NATIVE_FILE_OPEN_MAXIMUM_BYTES, openNativeArtifa
 import { readPartnerNetworkAttachmentBytes } from "../partner-network-media.js";
 import { NetworkPlanCard, NetworkPlanFollowUp, NetworkProjectSetting } from "./PartnerNetworkPlan.js";
 import { NetworkOwnerControls } from "./PartnerNetworkOwnerControls.js";
-import { readNetworkDraft, writeNetworkDraft, type NetworkComposerDraft } from "../partner-network-drafts.js";
+import { discardNetworkDrafts, networkDraftScope, readNetworkDraft, watchNetworkDraftRemoval, writeNetworkDraft, type NetworkComposerDraft } from "../partner-network-drafts.js";
 import { usePartnerNetworkFailures } from "../use-partner-network-failures.js";
 import { observePartnerTimelineExposure, partnerTimelineExposed } from "../partner-group-visibility.js";
 import { PartnerGroupAvatar, PartnerGroupAvatarSettings } from "./PartnerGroupAvatar.js";
@@ -432,7 +432,7 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
   focusMention?: wire.NetworkMessagePosition;
   setThread(id: string, messageId?: string, focus?: wire.NetworkMessagePosition): void;
 }) {
-  const draftScope = JSON.stringify([controller.state.activeProfile?.serverId, controller.state.activeProfile?.id, controller.state.activeProfile?.deviceId, target.roomId, target.joinId]), initialDraft = useMemo(() => readNetworkDraft(draftScope, thread), []);
+  const draftScope = networkDraftScope(controller.state.activeProfile, target.roomId, target.joinId), initialDraft = useMemo(() => readNetworkDraft(draftScope, thread), []);
   const [localTasks, setLocalTasks] = useState<wire.PartnerNetworkLocalTask[]>([]);
   const [snapshot, setSnapshot] = useState<wire.PartnerNetworkSnapshot>(), [messages, setMessages] = useState<wire.PartnerNetworkMessage[]>([]), [error, setError] = useState<string>(), [busy, setBusy] = useState(false);
   const [settings, setSettings] = useGroupSettings(controller, wire.networkGroupRoute({ id: target.roomId, joinId: target.joinId }), !thread);
@@ -446,9 +446,12 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
   const [division, setDivision] = useState(initialDraft.forcePlan), [mentionAll, setMentionAll] = useState(initialDraft.mentionAll);
   const tracked = useRef<wire.NetworkTrackedMention[]>([...initialDraft.tracked]), activeThread = useRef(thread), currentDraft = useRef<NetworkComposerDraft>(initialDraft), selection = useRef({ start: 0, end: 0 });
   currentDraft.current = { quotes, topicTitle, text: draft, mentions, mentionAll, forcePlan: division, quoteId: quote, attachments, tracked: tracked.current, localAttachments: picked, editing };
-  useEffect(() => { if (activeThread.current === thread) return; writeNetworkDraft(draftScope, activeThread.current, currentDraft.current); const restored = readNetworkDraft(draftScope, thread); activeThread.current = thread;
+  const draftRetired = useRef(false);
+  useEffect(() => { if (draftRetired.current || activeThread.current === thread) return; writeNetworkDraft(draftScope, activeThread.current, currentDraft.current); const restored = readNetworkDraft(draftScope, thread); activeThread.current = thread;
     setQuotes(restored.quotes ?? []); setTopicTitle(restored.topicTitle ?? ""); setDraft(restored.text); setMentions([...restored.mentions]); setMentionAll(restored.mentionAll); setDivision(restored.forcePlan); setQuote(restored.quoteId); setAttachments([...restored.attachments]); tracked.current = [...restored.tracked]; setPicked(restored.localAttachments ?? []); setEditing(restored.editing); attempt.current = undefined; }, [thread]);
-  useEffect(() => () => writeNetworkDraft(draftScope, activeThread.current, currentDraft.current), []);
+  useEffect(() => () => {
+    if (!draftRetired.current) writeNetworkDraft(draftScope, activeThread.current, currentDraft.current);
+  }, []);
   const [sharing, setSharing] = useState<Record<string, readonly string[]>>({});
   const pickedRef = useRef(picked); pickedRef.current = picked;
   const preparingSend = useRef(false);
@@ -466,6 +469,17 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
   useEffect(() => { if (snapshot?.room?.name) onPaneTitle?.(snapshot.room.name); }, [snapshot?.room?.name, onPaneTitle]);
   const room = snapshot?.room, self = room?.members.find(member => member.id === room.selfId), allowed = room?.state === "active" && self?.state === "joined" && !deletedThread;
   const pollingStopped = room?.state === "dissolved" || room?.state === "archived";
+  const displayedRoom = useRef(room);
+  useLayoutEffect(() => { displayedRoom.current = room; }, [room]);
+  useLayoutEffect(() => watchNetworkDraftRemoval(draftScope, () => {
+    if (draftRetired.current) return;
+    draftRetired.current = true;
+    tracked.current = [];
+    attempt.current = undefined;
+    materializedUploads.current.clear();
+    setDraft(""); setQuotes([]); setTopicTitle(""); setMentions([]); setMentionAll(false);
+    setDivision(false); setQuote(""); setAttachments([]); setPicked([]); setEditing(undefined);
+  }), [draftScope]);
   const [failedNotification, setFailedNotification] = useState<string>();
   const [profileDraft, setProfileDraft] = useState<wire.PartnerNetworkProfileEdit>();
   const profileEdit = settings ? wire.currentPartnerNetworkProfileEdit(profileDraft, room) : undefined;
@@ -604,7 +618,17 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
       const result = await wire.readPartnerNetworkWindow(page => api.getPartnerNetwork({ ...target, threadRootId: thread, ...page }, { signal }),
         reading.current, move, !thread && !focusId, beforeSequence, thread);
       if (signal.aborted || activeRead.current !== flight || !result.snapshot?.room) return;
-      if (result.snapshot.room.availability === "denied") return denyAccess();
+      const received = result.snapshot.room, displayed = displayedRoom.current;
+      if (received.availability === "denied" || received.id !== target.roomId || received.joinId !== target.joinId
+        || displayed && (displayed.hostServerId !== received.hostServerId || displayed.selfId !== received.selfId)) return denyAccess();
+      if (displayed && wire.olderPartnerRoom(received, displayed)) return;
+      if (wire.partnerNetworkDraftRemoved(received)) {
+        discardNetworkDrafts(draftScope);
+        if (received.removedFromList) {
+          if (!thread) controller.navigate({ kind: "partners" });
+          return;
+        }
+      }
       const pages = older || move === "latest" ? [] : await Promise.all(loadedBefore.current.map(before => api.getPartnerNetwork({ ...target, threadRootId: thread, beforeSequence: before }, { signal })));
       if (signal.aborted || activeRead.current !== flight) return;
       if (pages.some(page => page.snapshot?.room?.availability === "denied")) return denyAccess();
@@ -763,6 +787,14 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
       ...(edit ? { threadRootId: edit.threadRootId, operationId: edit.operationId, expectedRevision: edit.expectedRevision, value: renamedTitle } : {}) }, { signal });
       if (preference && result.room?.notifications?.mode !== value) throw new Error();
       if (!lifetime.current.signal.aborted && result.room) {
+        if (["remove-list", "leave", "dissolve"].includes(action)) {
+          const latest = displayedRoom.current;
+          if (!wire.confirmedPartnerNetworkRemoval(room, action, result.room)
+            || !latest || latest.selfId !== room.selfId || wire.olderPartnerRoom(result.room, latest)) {
+            throw new Error(t("partnerGroup.changeUnknown"));
+          }
+          discardNetworkDrafts(draftScope);
+        }
         if (action === "edit-message") setTextDraft(current => current?.attempt === command ? undefined : current);
         if (profileChange) setProfileDraft(current => current === profileChange ? undefined : current);
         if (edit) setTopicEdit(undefined);

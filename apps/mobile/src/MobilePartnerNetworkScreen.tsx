@@ -58,6 +58,18 @@ function NetworkText({ message, human, colors, locale, onQuote, ...props }: {
 type MobileNetworkDraft = { quotes?: readonly contract.GroupQuote[]; alsoShare?: boolean; files: MobileNetworkFile[]; topicTitle?: string; text: string; quoteId: string; tracked: contract.NetworkTrackedMention[]; mentions: string[] };
 const mobileNetworkDrafts = new Map<string, MobileNetworkDraft>();
 
+function mobileNetworkDraftScope(owner: string, room: contract.PartnerNetworkRoom): string {
+  return JSON.stringify([owner, room.hostServerId, room.id, room.joinId, room.selfId]) + ":";
+}
+
+function discardParkedNetworkDrafts(scope: string) {
+  for (const [key, draft] of mobileNetworkDrafts) {
+    if (!key.startsWith(scope)) continue;
+    mobileNetworkDrafts.delete(key);
+    draft.files.forEach(file => file.release());
+  }
+}
+
 function parkMobileNetworkDraft(key: string, draft: MobileNetworkDraft) {
   mobileNetworkDrafts.set(key, draft);
   while (mobileNetworkDrafts.size > 100) {
@@ -298,7 +310,10 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
   // The keyed presentation survives a native picker while its RPC epoch rotates.
   const owner = useRef(recentScope);
   if (recentScope) owner.current = recentScope;
-  const draftKey = selected && owner.current ? JSON.stringify([owner.current, selected.hostServerId, selected.id, selected.joinId, selected.selfId, thread]) : undefined;
+  const draftScope = selected && owner.current ? mobileNetworkDraftScope(owner.current, selected) : undefined;
+  const draftKey = draftScope ? draftScope + thread : undefined;
+  const displayedRoom = useRef(room);
+  useLayoutEffect(() => { displayedRoom.current = room; }, [room]);
   const [files, setFiles] = useState<MobileNetworkFile[]>([]);
   const [quotes, setQuotes] = useState<readonly contract.GroupQuote[]>([]);
   const outgoing = contract.formatGroupQuotes(quotes, draft);
@@ -320,6 +335,19 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
     trackedMentions.current = restored?.tracked ?? []; mentionSelection.current = undefined; request.current = undefined;
   }, [draftKey]);
   useLayoutEffect(() => () => { if (activeDraftKey.current) parkMobileNetworkDraft(activeDraftKey.current, activeDraft.current); }, []);
+  const discardConversationDrafts = () => {
+    if (!draftScope) return;
+    discardParkedNetworkDrafts(draftScope);
+    for (const key of pendingPlans.current.keys()) if (key.startsWith(draftScope)) pendingPlans.current.delete(key);
+    if (!activeDraftKey.current?.startsWith(draftScope)) return;
+    activeDraftKey.current = undefined;
+    draftVersion.current++;
+    activeDraft.current.files.forEach(file => file.release());
+    activeDraft.current = { files: [], text: "", quoteId: "", mentions: [], tracked: [] };
+    trackedMentions.current = []; mentionSelection.current = undefined; request.current = undefined;
+    setQuotes([]); setAlsoShare(false); setTopicTitle(""); setDraft(""); setQuoteId(""); setMentions([]); setFiles([]);
+    setSelection({ start: 0, end: 0 }); setCaret(undefined); setComposerHeight(44);
+  };
   const updateText = (value: string) => {
     draftVersion.current++;
     setDraft(value); setMentions(contract.resolveNetworkMentions(value, { ...mentionInput, tracked: trackedMentions.current }).actorIds);
@@ -406,6 +434,9 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
       if (!selected) {
         const response = await current.listPartnerNetwork({}, { signal });
         if (!signal.aborted && activeRead.current === flight) {
+          if (owner.current) for (const entry of response.rooms) {
+            if (contract.partnerNetworkDraftRemoved(entry)) discardParkedNetworkDrafts(mobileNetworkDraftScope(owner.current, entry));
+          }
           setRooms(response.rooms.map(contract.partnerNetworkDirectoryRoom)); setError(undefined); setDenied(false);
         }
         return;
@@ -427,6 +458,11 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
         return;
       }
       if (selected.selfId !== received.selfId) return denyAccess();
+      if (displayedRoom.current && contract.olderPartnerRoom(received, displayedRoom.current)) return;
+      if (contract.partnerNetworkDraftRemoved(received)) {
+        discardConversationDrafts();
+        if (received.removedFromList) { selectRoom(); return; }
+      }
       const entry = startThread ? await readThreadEntry(response.snapshot, thread, readBefore, isCurrent) : undefined;
       if (!isCurrent()) return;
       if (entry?.denied) return denyAccess();
@@ -516,6 +552,12 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
       ...(edit ? { threadRootId: edit.threadRootId, operationId: edit.operationId, expectedRevision: edit.expectedRevision, value: renamedTitle } : {}) }, { signal });
       if (preference && response.room?.notifications?.mode !== value) throw new Error();
       if (!roomSignal.aborted && response.room) {
+        if (["remove-list", "leave", "dissolve"].includes(type)) {
+          const latest = displayedRoom.current;
+          if (!contract.confirmedPartnerNetworkRemoval(room, type, response.room) || !latest
+            || latest.selfId !== room.selfId || contract.olderPartnerRoom(response.room, latest)) throw new Error();
+          discardConversationDrafts();
+        }
         if (type === "edit-message") setTextDraft(current => current?.attempt === command ? undefined : current);
         if (profileChange) setProfileDraft(current => current === profileChange ? undefined : current);
         if (edit) setTopicEdit(undefined);

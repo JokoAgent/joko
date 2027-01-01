@@ -565,6 +565,42 @@ it.each(["standard", "topic", ""])("offers thread replies only in supported stan
   expect(f.manage).toHaveBeenCalledWith(expect.objectContaining({ action: "reply-in-thread", expectedRevision: 1n, value: "true" }), expect.anything());
 });
 
+it("releases the original group's open and parked attachment drafts only on a matching removal receipt", async () => {
+  const f = fixture(), { make, pick, media, stored, attachmentPicker } = networkFiles();
+  const m = contract.partnerNetworkMessages("en");
+  f.room.availability = "available";
+  f.rows.push(create(contract.PartnerNetworkMessageSchema, { id: "original", text: "Hello", authorId: "owner", sequence: 1n }));
+  pick.mockResolvedValueOnce([await make("reply.txt", new Uint8Array([3]))])
+    .mockResolvedValueOnce([await make("main.txt", new Uint8Array([4]))]);
+  f.manage.mockResolvedValueOnce(create(contract.ManagePartnerNetworkResponseSchema, {
+    room: { ...f.room, revision: 2n, removedFromList: true, selfId: "someone-else" }
+  })).mockResolvedValueOnce(create(contract.ManagePartnerNetworkResponseSchema, {
+    room: { ...f.room, revision: 2n, removedFromList: true }
+  }));
+  const { container } = await mount(f, { ...f.api, ownerKey: "remove-confirm:1", attachmentPicker, mediaPartnerNetwork: media });
+  await click(f.room.name); await click("Create thread"); await fill("thread draft");
+  await click("Add attachments"); await click("photo library");
+  await click("Back to group"); await fill("main draft"); await click("Add attachments"); await click("file picker");
+  await click(m.settings);
+  const remove = async () => {
+    await click(m.removeList);
+    const choices = native.alert.mock.calls.at(-1)![2] as { text: string; onPress?: () => void }[];
+    await act(async () => { choices.find(item => item.text === m.confirm)?.onPress?.(); await pause(); });
+  };
+  await remove();
+  expect(stored.size).toBe(2);
+  await remove();
+  expect(stored.size).toBe(0);
+  await click(f.room.name);
+  expect(native.composer!.draft.text).toBe("");
+  expect(container.textContent).not.toContain("main.txt");
+  await click("Create thread");
+  expect(native.composer!.draft.text).toBe("");
+  expect(container.textContent).not.toContain("reply.txt");
+  expect(media).not.toHaveBeenCalled();
+  expect(f.send).not.toHaveBeenCalled();
+});
+
 it("confirms removal from all paired devices and retires a delayed native confirmation with the room", async () => {
   const f = fixture(), m = contract.partnerNetworkMessages("en");
   await mount(f); await click(f.room.name); await click(m.settings);
