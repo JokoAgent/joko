@@ -2,7 +2,48 @@ import { expect, it, vi } from 'vitest';
 vi.mock('@joko/connection-transport/trust', () => ({ installEndpointTransportPreparation: vi.fn(), installHttpConnectClientBinding: vi.fn(), installIrohClientBinding: vi.fn(), installWebRtcClientBinding: vi.fn() }));
 vi.mock('./mobile-iroh-native', () => ({ mobileIrohNativeAvailable: () => false, mobileIrohNativeBridge: { request: vi.fn() } }));
 vi.mock('./mobile-http-connect-native', () => ({ mobileHttpConnectNativeBridge: { request: vi.fn() } }));
-import { MobileLinkspanRuntime } from './mobile-linkspan-runtime';
+vi.mock('./linkspan-runtime-assets', () => ({ linkspanWebRtcRuntimeAssets: [1, 2], linkspanRuntimeAssets: {} }));
+vi.mock('@joko/connection-transport/webrtc', () => ({
+  connectWebRtcBridge: (bridge: { request(input: object): Promise<unknown> }) =>
+    bridge.request({ method: 'connect', streamId: 'original-stream', args: 'private' })
+}));
+import { androidNotificationClients, MobileLinkspanRuntime, mobileLinkspanRuntime, notificationRuntime } from './mobile-linkspan-runtime';
+
+it('keeps only the Android listener bridge on Home and discards late results after replacing a listener', async () => {
+  const first = new AbortController(), second = new AbortController();
+  const connect = (signal: AbortSignal) => androidNotificationClients(signal).webRtc.connect('https://paired.example', 'pinned', { signal });
+  const foreground = mobileLinkspanRuntime.request('webrtc', { method: 'connect', streamId: 'ordinary' });
+  const failed = expect(foreground).rejects.toThrow('suspended');
+  const pending = connect(first.signal);
+  try {
+    await vi.waitFor(() => expect(notificationRuntime.snapshot()).toHaveLength(1));
+    mobileLinkspanRuntime.suspend();
+    await failed;
+    await expect(mobileLinkspanRuntime.request('webrtc', { method: 'connect', streamId: 'other' })).rejects.toMatchObject({ code: 'closed' });
+    const original = notificationRuntime.snapshot()[0]!;
+    const send = vi.fn(), dispose = vi.fn();
+    notificationRuntime.ready(original, send, dispose);
+    expect(send).toHaveBeenCalledWith(expect.any(Number), expect.objectContaining({ streamId: 'original-stream' }));
+    expect(JSON.stringify(original)).not.toContain('private');
+    expect(() => androidNotificationClients(second.signal)).toThrow('Another Android listener');
+    const dropped = expect(pending).rejects.toThrow('suspended');
+    first.abort();
+    await dropped;
+    expect(dispose).toHaveBeenCalledOnce();
+    expect(notificationRuntime.snapshot()).toEqual([]);
+    const next = connect(second.signal);
+    await vi.waitFor(() => expect(notificationRuntime.snapshot()).toHaveLength(1));
+    const current = notificationRuntime.snapshot()[0]!;
+    const currentSend = vi.fn();
+    notificationRuntime.ready(current, currentSend);
+    const id = currentSend.mock.calls[0]![0];
+    notificationRuntime.settle(original, id, true, 'stale');
+    notificationRuntime.settle(current, id, true, 'confirmed');
+    await expect(next).resolves.toBe('confirmed');
+  } finally {
+    first.abort(); second.abort(); mobileLinkspanRuntime.resume();
+  }
+});
 
 it('loads only the requested native runtime and keeps locator secrets out of its public snapshot', async () => {
   const runtime = new MobileLinkspanRuntime();

@@ -14,6 +14,18 @@ beforeEach(async () => {
 });
 afterEach(async () => { binding.suspendMobileHttpConnectNative(); await Promise.resolve(); await Promise.resolve(); });
 
+it('retires a notification-only proxy read without reviving ordinary Android requests', async () => {
+  state.platform = 'android';
+  const controller = new AbortController();
+  binding.suspendMobileHttpConnectNative();
+  const listener = binding.androidNotificationHttpBridge(controller.signal);
+  await expect(listener.request(message)).resolves.toEqual({ remoteEndpointId: message.args.proxyOrigin });
+  await expect(binding.mobileHttpConnectNativeBridge.request(message)).rejects.toMatchObject({ code: 'closed' });
+  controller.abort();
+  await expect(listener.request(message)).rejects.toMatchObject({ code: 'closed' });
+  expect(state.module!.request).toHaveBeenCalledOnce();
+});
+
 it('requires the explicitly delivered native module and never substitutes a WebView or another transport', async () => {
   expect(binding.mobileHttpConnectNativeAvailable()).toBe(true);
   state.selected = false; expect(binding.mobileHttpConnectNativeAvailable()).toBe(false);

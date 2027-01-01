@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, useSyncExternalStore, type ForwardRefExoti
 import { StyleSheet, View } from 'react-native';
 import { AppState } from './mobile-app-state';
 import { WebView, type WebViewMessageEvent, type WebViewProps } from 'react-native-webview';
-import { mobileLinkspanRuntime, type MobileLinkspanBackend, type MobileLinkspanSurface } from './mobile-linkspan-runtime';
+import { mobileLinkspanRuntime, notificationRuntime, type MobileLinkspanRuntime, type MobileLinkspanBackend, type MobileLinkspanSurface } from './mobile-linkspan-runtime';
 import { resumeMobileIrohNative, suspendMobileIrohNative } from './mobile-iroh-native';
 import { resumeMobileHttpConnectNative, suspendMobileHttpConnectNative } from './mobile-http-connect-native';
 import { linkspanRuntimeAssets, linkspanWebRtcRuntimeAssets } from './linkspan-runtime-assets';
@@ -21,24 +21,26 @@ const json = (value: unknown): string => JSON.stringify(value).replace(/</gu, '\
 /** Mounts only after a selected SDK path requests a stream. It contains no app UI. */
 export function MobileLinkspanHost() {
   const surfaces = useSyncExternalStore(mobileLinkspanRuntime.subscribe, mobileLinkspanRuntime.snapshot);
+  const notifications = useSyncExternalStore(notificationRuntime.subscribe, notificationRuntime.snapshot);
   useEffect(() => {
     const update = (state: string) => { if (state === 'active') { mobileLinkspanRuntime.resume(); resumeMobileIrohNative(); resumeMobileHttpConnectNative(); } else { mobileLinkspanRuntime.suspend(); suspendMobileIrohNative(); suspendMobileHttpConnectNative(); } };
     update(AppState.currentState);
     const subscription = AppState.addEventListener('change', update);
-    return () => { subscription.remove(); mobileLinkspanRuntime.suspend(); suspendMobileIrohNative(); suspendMobileHttpConnectNative(); };
+    return () => { subscription.remove(); notificationRuntime.suspend(); mobileLinkspanRuntime.suspend(); suspendMobileIrohNative(); suspendMobileHttpConnectNative(); };
   }, []);
   return <View pointerEvents="none" accessible={false} accessibilityElementsHidden importantForAccessibility="no-hide-descendants" style={styles.host}>
-    {surfaces.map(surface => <SelectedRuntime key={surface.occurrence} surface={surface} />)}
+    {surfaces.map(surface => <SelectedRuntime key={surface.occurrence} runtime={mobileLinkspanRuntime} surface={surface} />)}
+    {notifications.map(surface => <SelectedRuntime key={`notification-${surface.occurrence}`} runtime={notificationRuntime} surface={surface} />)}
   </View>;
 }
 
-function SelectedRuntime({ surface }: { readonly surface: MobileLinkspanSurface }) {
+function SelectedRuntime({ surface, runtime }: { readonly runtime: MobileLinkspanRuntime; readonly surface: MobileLinkspanSurface }) {
   const view = useRef<Handle | null>(null), [html, setHtml] = useState<string>();
   useEffect(() => {
     let current = true;
     const [scriptId, wasmId, noticesId] = surface.kind === 'webrtc'
       ? [linkspanWebRtcRuntimeAssets?.[0], undefined, linkspanWebRtcRuntimeAssets?.[1]] : modules(surface.kind);
-    if (scriptId === undefined) { mobileLinkspanRuntime.fail(surface, 'This WebRTC runtime was not selected for this app build.'); return; }
+    if (scriptId === undefined) { runtime.fail(surface, 'This WebRTC runtime was not selected for this app build.'); return; }
     void Promise.all([import('expo-asset'), import('expo-file-system')]).then(async ([{ Asset }, { File }]) => {
       const [scriptAsset, wasmAsset] = await Promise.all([Asset.fromModule(scriptId).downloadAsync(),
         wasmId === undefined ? undefined : Asset.fromModule(wasmId).downloadAsync(), noticesId === undefined ? undefined : Asset.fromModule(noticesId).downloadAsync()]);
@@ -47,31 +49,31 @@ function SelectedRuntime({ surface }: { readonly surface: MobileLinkspanSurface 
       if (scriptFile.size > 16_777_216 || (wasmFile?.size ?? 0) > 67_108_864) throw new Error('The trusted connection runtime asset exceeds its budget.');
       const [script, wasm] = await Promise.all([scriptFile.text(), wasmFile?.base64()]);
       if (current) setHtml(runtimeHtml(script, wasm));
-    }).catch(() => { if (current) mobileLinkspanRuntime.fail(surface, 'The trusted connection runtime could not be loaded.'); });
+    }).catch(() => { if (current) runtime.fail(surface, 'The trusted connection runtime could not be loaded.'); });
     return () => { current = false; view.current?.injectJavaScript('globalThis.jokoLinkspan?.dispose();true;'); };
-  }, [surface]);
+  }, [runtime, surface]);
   const receive = (event: WebViewMessageEvent) => {
     const raw = event.nativeEvent.data;
-    if (raw.length > 1_048_576) { mobileLinkspanRuntime.fail(surface); return; }
+    if (raw.length > 1_048_576) { runtime.fail(surface); return; }
     let data: unknown;
-    try { data = JSON.parse(raw); } catch { mobileLinkspanRuntime.fail(surface); return; }
+    try { data = JSON.parse(raw); } catch { runtime.fail(surface); return; }
     if (!data || typeof data !== 'object' || Array.isArray(data)) return;
     const value = data as Record<string, unknown>;
     if (value['type'] === 'ready') {
       const renderer = view.current;
-      if (renderer === null) { mobileLinkspanRuntime.fail(surface); return; }
-      mobileLinkspanRuntime.ready(surface, (id, request) => renderer.injectJavaScript(`globalThis.jokoLinkspanRequest(${id},${json(request)});true;`),
+      if (renderer === null) { runtime.fail(surface); return; }
+      runtime.ready(surface, (id, request) => renderer.injectJavaScript(`globalThis.jokoLinkspanRequest(${id},${json(request)});true;`),
         () => renderer.injectJavaScript('globalThis.jokoLinkspan?.dispose();true;'));
-    } else if (value['type'] === 'failure') mobileLinkspanRuntime.fail(surface);
+    } else if (value['type'] === 'failure') runtime.fail(surface);
     else if (value['type'] === 'result' && Number.isSafeInteger(value['id']) && typeof value['success'] === 'boolean') {
-      mobileLinkspanRuntime.settle(surface, value['id'] as number, value['success'], value['result'], value['code']);
+      runtime.settle(surface, value['id'] as number, value['success'], value['result'], value['code']);
     }
   };
   if (html === undefined) return null;
   return <RuntimeWebView ref={view} source={{ html, baseUrl }} onMessage={receive}
     originWhitelist={[baseUrl, 'about:blank']} onShouldStartLoadWithRequest={request => [baseUrl, `${baseUrl}/`, 'about:blank'].includes(request.url)}
-    onError={() => mobileLinkspanRuntime.fail(surface)} onContentProcessDidTerminate={() => mobileLinkspanRuntime.fail(surface)}
-    onRenderProcessGone={() => { mobileLinkspanRuntime.fail(surface); return true; }}
+    onError={() => runtime.fail(surface)} onContentProcessDidTerminate={() => runtime.fail(surface)}
+    onRenderProcessGone={() => { runtime.fail(surface); return true; }}
     javaScriptEnabled domStorageEnabled={false} sharedCookiesEnabled={false} thirdPartyCookiesEnabled={false}
     allowFileAccess={false} allowFileAccessFromFileURLs={false} allowUniversalAccessFromFileURLs={false}
     setSupportMultipleWindows={false} mixedContentMode="never" scrollEnabled={false} style={styles.runtime} />;

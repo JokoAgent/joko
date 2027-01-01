@@ -30,14 +30,16 @@ export function mobileIrohNativeAvailable(): boolean {
 }
 
 /** Only a selected native-capable app build may call the embedded module. */
-export const mobileIrohNativeBridge: StreamBridge = {
-  async request(message) {
-    if (!foreground) throw new LinkspanError('closed', 'The native iroh connection is suspended.');
+function nativeBridge(notification?: AbortSignal): StreamBridge {
+  const started = generation;
+  return { async request(message) {
+    const allowed = () => notification ? started === generation && (!notification.aborted || message.method === 'close' || message.method === 'abort') : foreground;
+    if (!allowed()) throw new LinkspanError('closed', 'The native iroh connection is suspended.');
     if (!mobileIrohNativeAvailable()) throw new LinkspanError('unavailable', 'Native iroh is unavailable in this app build or OS. Select the relay mode explicitly.');
     const module = nativeModule()!;
     const occurrence = generation;
     const current = () => {
-      if (!foreground || occurrence !== generation) throw new LinkspanError('closed', 'The original native iroh connection was suspended.');
+      if (!allowed() || occurrence !== generation) throw new LinkspanError('closed', 'The original native iroh connection was suspended.');
     };
     let text: string;
     try {
@@ -63,8 +65,15 @@ export const mobileIrohNativeBridge: StreamBridge = {
     if (value['success'] === true) return value['value'];
     const codes: readonly LinkspanErrorCode[] = ['invalid_argument', 'cancelled', 'deadline_exceeded', 'closed', 'transport_error', 'identity_mismatch', 'authentication_failed', 'protocol_error', 'resource_exhausted', 'unavailable', 'outcome_unknown'];
     throw new LinkspanError(codes.includes(value['code'] as LinkspanErrorCode) ? value['code'] as LinkspanErrorCode : 'transport_error', 'The native iroh connection failed. Check the original node invitation.');
-  }
-};
+  } };
+}
+
+export const mobileIrohNativeBridge = nativeBridge();
+export function androidNotificationIrohBridge(signal: AbortSignal): StreamBridge {
+  signal.throwIfAborted();
+  if (Platform.OS !== 'android') throw new LinkspanError('unavailable', 'Android notifications are unavailable.');
+  return nativeBridge(signal);
+}
 
 export function suspendMobileIrohNative(): void {
   if (!foreground) return;

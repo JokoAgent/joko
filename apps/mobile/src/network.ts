@@ -1659,12 +1659,13 @@ function normalizedMobilePushToken(value: string): string {
 import { deviceAuthorizationOwner } from '@joko/connection-transport/device-authorization';
 import { serverAccessClient } from '@joko/connection-transport/server-access';
 import { ServerAccessService } from '@joko/contracts';
-function credentialTransport(credential: PairedCredential): Transport {
+function credentialTransport(credential: PairedCredential, clients?: import('@joko/connection-transport').EndpointClientBindings): Transport {
   rememberEndpointTrust(credential);
-  return transport(credential.origin, credential.authKey, credential.endpointPublicKey, credential.transportKind ?? 'https');
+  return transport(credential.origin, credential.authKey, credential.endpointPublicKey, credential.transportKind ?? 'https', clients);
 }
 
-function transport(origin: string, authKey?: string, endpointPublicKey?: string, transportKind?: EndpointTransportKind): Transport {
+function transport(origin: string, authKey?: string, endpointPublicKey?: string, transportKind?: EndpointTransportKind,
+  clients?: import('@joko/connection-transport').EndpointClientBindings): Transport {
   const interceptors: Interceptor[] = authKey === undefined ? [] : [
     (next) => async (request) => {
       request.header.set("authorization", `Bearer ${authKey}`);
@@ -1672,7 +1673,8 @@ function transport(origin: string, authKey?: string, endpointPublicKey?: string,
       return next(request);
     }
   ];
-  return createConnectTransport({ baseUrl: origin, endpointPublicKey, transportKind, useBinaryFormat: true, interceptors });
+  return createConnectTransport({ baseUrl: origin, endpointPublicKey, transportKind, useBinaryFormat: true, interceptors,
+    ...(clients && { clients }) });
 }
 
 export function parseNodeIdentity(server: {
@@ -3135,7 +3137,9 @@ export const mobileNetwork: MobileNetwork = {
     };
   },
   async readMobileNotification(credential, input, signal) {
-    const { notification } = await createClient(ConnectionService, credentialTransport(credential)).readMobileNotification(input, options(signal));
+    const clients = credential.transportKind && credential.transportKind !== 'https'
+      ? (await import('./mobile-linkspan-runtime')).androidNotificationClients(signal) : undefined;
+    const { notification } = await createClient(ConnectionService, credentialTransport(credential, clients)).readMobileNotification(input, options(signal));
     return notification;
   },
   async unregisterMobilePush(rawOrigin, route, rawTicket, signal) {

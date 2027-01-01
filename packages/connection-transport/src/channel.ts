@@ -1,16 +1,26 @@
 import type { ByteChannel, OperationOptions } from '@jokoagent/linkspan-core';
+import type { HttpConnectClientBinding, IrohClientBinding, TailcatClientBinding, WebRtcClientBinding } from './endpoint-transport.js';
 import { isPrivateLanDiscoveryHost } from '@joko/contracts';
 import { captureEndpointTrustFailure, endpointOrigin, isLoopbackEndpoint, normalizeEndpointPublicKey } from './trust.js';
 import { assertEndpointTransportReady, assertHttpConnectOrigin, localHttpConnectClientBinding, localIrohClientBinding, localTailcatClientBinding, localWebRtcClientBinding, normalizeEndpointTransport, prepareEndpointTransportRuntime, trustedEndpointTransport, type EndpointTransport, type EndpointTransportKind } from './endpoint-transport.js';
 
-export function endpointConnector(requestedOrigin: string, publicKey: string, transportKind?: EndpointTransportKind, privateLocator?: EndpointTransport, reportFailure = true): (options: OperationOptions) => Promise<ByteChannel> {
+/** A request-scoped client uses the same pinned endpoint and never changes the process-wide bindings. */
+export interface EndpointClientBindings {
+  readonly webRtc: WebRtcClientBinding;
+  readonly iroh: Pick<IrohClientBinding, "connect">;
+  readonly tailcat: Pick<TailcatClientBinding, "connect">;
+  readonly httpConnect: HttpConnectClientBinding;
+}
+
+export function endpointConnector(requestedOrigin: string, publicKey: string, transportKind?: EndpointTransportKind,
+  privateLocator?: EndpointTransport, reportFailure = true, clients?: EndpointClientBindings): (options: OperationOptions) => Promise<ByteChannel> {
   const origin = endpointOrigin(requestedOrigin);
   const expectedPublicKey = normalizeEndpointPublicKey(publicKey);
   const transport = privateLocator === undefined ? trustedEndpointTransport(origin, expectedPublicKey, transportKind) : normalizeEndpointTransport(privateLocator);
-  const irohBinding = localIrohClientBinding();
-  const tailcatBinding = localTailcatClientBinding();
-  const webRtcBinding = localWebRtcClientBinding();
-  const httpConnectBinding = localHttpConnectClientBinding();
+  const irohBinding = clients ? clients.iroh : localIrohClientBinding();
+  const tailcatBinding = clients ? clients.tailcat : localTailcatClientBinding();
+  const webRtcBinding = clients ? clients.webRtc : localWebRtcClientBinding();
+  const httpConnectBinding = clients ? clients.httpConnect : localHttpConnectClientBinding();
   if (transport !== undefined && transportKind !== undefined && transport.kind !== transportKind) throw new Error('The private locator belongs to another connection transport.');
   if (transport?.kind === 'http-connect') assertHttpConnectOrigin(transport, origin);
   if (transport !== undefined) return async options => {
@@ -32,7 +42,7 @@ export function endpointConnector(requestedOrigin: string, publicKey: string, tr
         void channel.closed.then(result => { if (result.error) failed(result.error); });
         return channel;
       }
-      await prepareEndpointTransportRuntime(transport.kind);
+      if (!clients) await prepareEndpointTransportRuntime(transport.kind);
       options.signal?.throwIfAborted();
       const channel = transport.kind === 'iroh'
         ? irohBinding !== undefined ? await irohBinding.connect(transport, { ...options, expectedPublicKey })

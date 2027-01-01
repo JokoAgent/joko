@@ -1,7 +1,7 @@
 import { expect, it, vi } from 'vitest';
 import { endpointConnector } from './channel.js';
 import { LinkspanError } from '@jokoagent/linkspan-core';
-import { installEndpointTransportPreparation, installHttpConnectClientBinding, observeEndpointTrustFailure, rememberEndpointTransport } from './trust.js';
+import { installEndpointTransportPreparation, installHttpConnectClientBinding, installWebRtcClientBinding, observeEndpointTrustFailure, rememberEndpointTransport } from './trust.js';
 
 const { connect } = vi.hoisted(() => ({ connect: vi.fn(async () => ({ closed: Promise.resolve({}) })) }));
 const sdk = vi.hoisted(() => ({ iroh: vi.fn(async () => ({ closed: Promise.resolve({}) })), tailcat: vi.fn(async () => ({ closed: Promise.resolve({}) })) }));
@@ -9,6 +9,24 @@ vi.mock('@jokoagent/linkspan-noise', () => ({ connectWebSocket: connect }));
 vi.mock('@jokoagent/linkspan-iroh', () => ({ connectIroh: sdk.iroh }));
 vi.mock('@jokoagent/linkspan-tailcat', () => ({ connectTailcat: sdk.tailcat }));
 const key = `ed25519:${'3'.repeat(64)}`;
+
+it('keeps the registered WebRTC client suspended while a scoped listener opens only its original pinned endpoint', async () => {
+  const origin = 'https://android-notification.example', locator = { kind: 'webrtc' as const };
+  const ordinary = vi.fn(async () => { throw new LinkspanError('closed', 'paused'); });
+  const scoped = vi.fn(async () => ({ closed: Promise.resolve({}) } as never));
+  const clients = { webRtc: { connect: scoped }, httpConnect: { connect: vi.fn() }, iroh: { connect: vi.fn() }, tailcat: { connect: vi.fn() } };
+  const uninstall = installWebRtcClientBinding({ connect: ordinary });
+  try {
+    const inbox = endpointConnector(origin, key, 'webrtc', locator, true, clients);
+    await inbox({ deadline: 100 });
+    expect(scoped).toHaveBeenCalledExactlyOnceWith(origin, key, { deadline: 100 });
+    await expect(endpointConnector(origin, key, 'webrtc', locator)({})).rejects.toMatchObject({ code: 'closed' });
+    scoped.mockRejectedValueOnce(new LinkspanError('identity_mismatch', 'untrusted'));
+    await expect(inbox({})).rejects.toMatchObject({ code: 'identity_mismatch' });
+    expect(ordinary).toHaveBeenCalledOnce();
+    expect(() => endpointConnector(origin, key, 'iroh', locator, true, clients)).toThrow('another connection transport');
+  } finally { uninstall(); }
+});
 
 it('captures the selected native CONNECT owner and pin without preparing another SDK or falling back to WSS', async () => {
   const origin = 'https://connect-channel.example', locator = { kind: 'http-connect' as const, proxyOrigin: 'http://proxy.example', authority: 'connect-channel.example:443' };

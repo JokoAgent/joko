@@ -1,5 +1,6 @@
 import { createConnectTransport as createWebTransport, type ConnectTransportOptions } from '@connectrpc/connect-web';
-import { endpointConnector } from './channel.js';
+import { endpointConnector, type EndpointClientBindings } from './channel.js';
+export type { EndpointClientBindings } from './channel.js';
 import { endpointOrigin, normalizeEndpointPublicKey, requireEndpointTrust, type EndpointTrust } from './trust.js';
 export * from './trust.js';
 export * from './provider-account-resets.js';
@@ -11,14 +12,18 @@ export * from './project-directories.js';
 export * from './project-checkout.js';
 export * from './worktree-source-preference.js';
 
-export function createConnectionFetch(input: EndpointTrust, options: { readonly isolateFailures?: boolean } = {}): typeof globalThis.fetch {
+interface ConnectionOptions {
+  readonly isolateFailures?: boolean;
+  readonly clients?: EndpointClientBindings;
+}
+export function createConnectionFetch(input: EndpointTrust, options: ConnectionOptions = {}): typeof globalThis.fetch {
   const origin = endpointOrigin(input.origin);
   const key = input.endpointPublicKey === undefined ? requireEndpointTrust(input) : normalizeEndpointPublicKey(input.endpointPublicKey);
   if (key === undefined) return (url, init) => {
     if (new URL(typeof url === 'string' || url instanceof URL ? url : url.url, origin).origin !== origin) throw new Error('The request endpoint changed.');
     return globalThis.fetch(url, { ...init, redirect: 'error' });
   };
-  const connect = endpointConnector(origin, key, input.transportKind, input.endpointTransport, options.isolateFailures !== true);
+  const connect = endpointConnector(origin, key, input.transportKind, input.endpointTransport, options.isolateFailures !== true, options.clients);
   let loaded: Promise<typeof globalThis.fetch> | undefined;
   return async (url, init) => {
     const signal = init?.signal ?? (typeof Request !== 'undefined' && url instanceof Request ? url.signal : undefined);
@@ -30,9 +35,9 @@ export function createConnectionFetch(input: EndpointTrust, options: { readonly 
   };
 }
 
-export function createConnectTransport(options: ConnectTransportOptions & Omit<EndpointTrust, 'origin'> & { readonly isolateFailures?: boolean }) {
-  const { endpointPublicKey, transportKind, endpointTransport, serverId: _serverId, isolateFailures, ...rest } = options;
-  return createWebTransport({ ...rest, fetch: createConnectionFetch({ origin: options.baseUrl, endpointPublicKey, transportKind, endpointTransport }, { isolateFailures }) });
+export function createConnectTransport(options: ConnectTransportOptions & Omit<EndpointTrust, 'origin'> & ConnectionOptions) {
+  const { endpointPublicKey, transportKind, endpointTransport, serverId: _serverId, isolateFailures, clients, ...rest } = options;
+  return createWebTransport({ ...rest, fetch: createConnectionFetch({ origin: options.baseUrl, endpointPublicKey, transportKind, endpointTransport }, { isolateFailures, clients }) });
 }
 export * from "./extension-settings-client.js";
 export * from "./extension-library-media.js";

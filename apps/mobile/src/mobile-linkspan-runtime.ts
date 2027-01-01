@@ -1,6 +1,7 @@
 import { installEndpointTransportPreparation, installHttpConnectClientBinding, installIrohClientBinding, installWebRtcClientBinding } from '@joko/connection-transport/trust';
 import { LinkspanError, type LinkspanErrorCode } from '@jokoagent/linkspan-core';
-import { mobileIrohNativeAvailable, mobileIrohNativeBridge } from './mobile-iroh-native';
+import type { EndpointClientBindings } from '@joko/connection-transport';
+import { androidNotificationIrohBridge, mobileIrohNativeAvailable, mobileIrohNativeBridge } from './mobile-iroh-native';
 import { linkspanRuntimeAssets, linkspanWebRtcRuntimeAssets } from './linkspan-runtime-assets';
 import { connectMobileHttpConnect } from './mobile-http-connect-client';
 
@@ -98,7 +99,54 @@ export class MobileLinkspanRuntime {
   #publish(): void { this.#snapshot = [...this.#surfaces.values()].map(surface => surface.view); for (const notify of this.#listeners) notify(); }
 }
 
-export const mobileLinkspanRuntime = new MobileLinkspanRuntime(kind => kind === 'webrtc' ? linkspanWebRtcRuntimeAssets !== undefined : linkspanRuntimeAssets[kind] !== undefined);
+const available = (kind: MobileLinkspanBackend) => kind === 'webrtc' ? linkspanWebRtcRuntimeAssets !== undefined : linkspanRuntimeAssets[kind] !== undefined;
+export const mobileLinkspanRuntime = new MobileLinkspanRuntime(available);
+export const notificationRuntime = new MobileLinkspanRuntime(available);
+notificationRuntime.suspend();
+let listener: AbortSignal | undefined;
+
+/** Only the authenticated Android inbox owns this lifetime. Ordinary streams
+ * still close on Activity pause, even on the same origin and transport. */
+export function androidNotificationClients(signal: AbortSignal): EndpointClientBindings {
+  signal.throwIfAborted();
+  if (listener !== signal) {
+    if (listener) throw new LinkspanError('closed', 'Another Android listener is active.');
+    listener = signal;
+    notificationRuntime.resume();
+    signal.addEventListener('abort', () => {
+      if (listener !== signal) return;
+      listener = undefined;
+      notificationRuntime.suspend();
+    }, { once: true });
+  }
+  const bridge = (kind: MobileLinkspanBackend) => ({
+    request: (message: RuntimeRequest) => {
+      signal.throwIfAborted();
+      return notificationRuntime.request(kind, message);
+    }
+  });
+  return {
+    webRtc: { async connect(origin, expectedPublicKey, options) {
+      const { connectWebRtcBridge } = await import('@joko/connection-transport/webrtc');
+      signal.throwIfAborted();
+      return connectWebRtcBridge(bridge('webrtc'), origin, expectedPublicKey, options);
+    } },
+    iroh: { async connect(transport, options) {
+      const { createIrohBridgeClient } = await import('@jokoagent/linkspan-iroh/bridge');
+      signal.throwIfAborted();
+      const client = createIrohBridgeClient(transport.mobileMode === 'native' ? androidNotificationIrohBridge(signal) : bridge('iroh'));
+      return connectIrohClient(client, transport, options);
+    } },
+    tailcat: { async connect(transport, options) {
+      const { createTailcatBridgeClient } = await import('@jokoagent/linkspan-tailcat/bridge');
+      signal.throwIfAborted();
+      const client = createTailcatBridgeClient(bridge('tailcat'));
+      return client.connectTailcat({ ...options, address: transport.address, expectedEndpointId: transport.endpointId,
+        port: transport.port, clientKey: transport.clientKey, derpMapUrl: transport.derpMapUrl });
+    } },
+    httpConnect: { connect: (location, options) => connectMobileHttpConnect(location, options, signal) }
+  };
+}
 installHttpConnectClientBinding({ connect: connectMobileHttpConnect });
 installWebRtcClientBinding({ async connect(origin, expectedPublicKey, options) {
   const { connectWebRtcBridge } = await import('@joko/connection-transport/webrtc');
@@ -116,14 +164,16 @@ function irohClient(mode: 'native' | 'relay') {
   }
   return pending;
 }
-installIrohClientBinding({
-  async createIdentity(mode) { return (await irohClient(mode)).createIrohIdentity(); },
-  async connect(transport, options) {
+function connectIrohClient(client: Awaited<ReturnType<typeof irohClient>>,
+  ...[transport, options]: Parameters<EndpointClientBindings['iroh']['connect']>) {
     if (transport.mobileMode !== 'native' && transport.relayUrls?.length === 0) throw new LinkspanError('unavailable', 'This invitation disables relays. Select an available native UDP mode explicitly.');
-    return (await irohClient(transport.mobileMode ?? 'relay')).connectIroh({ ...options, ticket: transport.ticket, expectedEndpointId: transport.endpointId,
+    return client.connectIroh({ ...options, ticket: transport.ticket, expectedEndpointId: transport.endpointId,
       ...(transport.clientKey === undefined ? {} : { clientKey: transport.clientKey }), ...(transport.relayUrls === undefined ? {} : { relayUrls: transport.relayUrls }),
       ...(transport.relayToken === undefined ? {} : { relayToken: transport.relayToken, relayTokenExpiresAt: transport.relayTokenExpiresAt }) });
-  }
+}
+installIrohClientBinding({
+  async createIdentity(mode) { return (await irohClient(mode)).createIrohIdentity(); },
+  async connect(transport, options) { return connectIrohClient(await irohClient(transport.mobileMode ?? 'relay'), transport, options); }
 });
 installEndpointTransportPreparation(kind => {
   if (kind === 'iroh') return Promise.resolve();

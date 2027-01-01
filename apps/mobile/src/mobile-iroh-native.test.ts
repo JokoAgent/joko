@@ -3,7 +3,7 @@ const state = vi.hoisted(() => ({ platform: { OS: 'ios', Version: '16.4' as stri
 vi.mock('expo', () => ({ requireOptionalNativeModule: () => state.module }));
 vi.mock('react-native', () => ({ Platform: state.platform }));
 vi.mock('./linkspan-runtime-assets', () => ({ linkspanNativeIrohSelected: true, linkspanRuntimeAssets: {} }));
-import { mobileIrohNativeAvailable, mobileIrohNativeBridge, resumeMobileIrohNative, suspendMobileIrohNative } from './mobile-iroh-native';
+import { androidNotificationIrohBridge, mobileIrohNativeAvailable, mobileIrohNativeBridge, resumeMobileIrohNative, suspendMobileIrohNative } from './mobile-iroh-native';
 const message = { method: 'identity' as const, streamId: '0'.repeat(32) };
 beforeEach(() => {
   state.platform.OS = 'ios'; state.platform.Version = '16.4';
@@ -11,6 +11,22 @@ beforeEach(() => {
   resumeMobileIrohNative();
 });
 afterEach(() => { suspendMobileIrohNative(); });
+
+it('binds Android notification iroh requests to the listener while normal streams remain suspended', async () => {
+  state.platform.OS = 'android'; state.platform.Version = 34;
+  const controller = new AbortController();
+  const old = androidNotificationIrohBridge(controller.signal);
+  suspendMobileIrohNative();
+  await expect(old.request(message)).rejects.toMatchObject({ code: 'closed' });
+  const listener = androidNotificationIrohBridge(controller.signal);
+  const request = { method: 'connect' as const, streamId: '4'.repeat(32) };
+  await expect(listener.request(request)).resolves.toEqual({ publicKey: 'a'.repeat(64) });
+  await expect(mobileIrohNativeBridge.request(request)).rejects.toMatchObject({ code: 'closed' });
+  controller.abort();
+  await expect(listener.request(request)).rejects.toMatchObject({ code: 'closed' });
+  expect(state.module!.request).toHaveBeenCalledOnce();
+  resumeMobileIrohNative();
+});
 
 it('requires both the native app capability and a supported OS, without loading a relay fallback', async () => {
   expect(mobileIrohNativeAvailable()).toBe(true);
