@@ -1837,6 +1837,9 @@ describe("mounted Partner collaboration product chain", () => {
       webDirectory: requiredEnvironment("JOKO_MOUNTED_WEB_DIR"), enableInternalServer: true,
       telegramApiBaseUrl: telegram.baseUrl, messagingPollTimeoutSeconds: 1, messagingRetryDelayMs: 250,
       providerResponder: async ({ request }) => {
+        if (JSON.stringify(request.body).includes("Review a completed Partner exchange")) {
+          return { kind: "text", text: JSON.stringify({ memories: [], skills: [] }) };
+        }
         const harbor = latestUserText(request).includes("Harbor departure");
         if (JSON.stringify(request.body).includes("Create a concise task title")) {
           return { kind: "text", text: harbor ? "Harbor departure" : "Mountain arrival" };
@@ -1888,7 +1891,18 @@ describe("mounted Partner collaboration product chain", () => {
     expect(first.channel!.bindingKey).not.toBe(other.channel!.bindingKey);
     expect(first.title).toBe("Telegram · Harbor departure");
     expect(other.title).toBe("Telegram · Mountain arrival");
+    // Delivery can precede the asynchronous learning review. Account for all
+    // three requests per topic before taking the no-more-requests baseline.
+    const reviews = () => node.providerRequests.filter(request => JSON.stringify(request.body).includes("Review a completed Partner exchange"));
+    await waitFor(async () => reviews(), rows => rows.length >= 2, "both original Partner completion reviews", 15_000);
     const inputs = node.providerRequests.length;
+    expect(inputs).toBe(6);
+    for (const prompt of ["Harbor departure", "Mountain arrival"]) {
+      const topic = node.providerRequests.filter(request => latestUserText(request).includes(prompt));
+      expect(topic).toHaveLength(3);
+      expect(topic.filter(request => JSON.stringify(request.body).includes("Create a concise task title"))).toHaveLength(1);
+      expect(reviews().filter(request => latestUserText(request).includes(prompt))).toHaveLength(1);
+    }
     browser = await chromium.launch({ executablePath: requiredEnvironment("JOKO_BROWSER_EXECUTABLE"), headless: true });
     const page = await browser.newPage({ viewport: { width: 1280, height: 900 }, locale: "en-US", hasTouch: true });
     await pairPartnerBrowser(page, node, "Partner channel browser");
