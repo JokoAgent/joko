@@ -248,6 +248,20 @@ export class PartnerSourceDirectory {
     void flight.finally(() => { if (source.flight === flight) source.flight = undefined; }).catch(() => undefined);
     return flight;
   }
+  async withRosterRead<T>(key: string, epoch: number, signal: AbortSignal, read: (signal: AbortSignal) => Promise<T>): Promise<T> {
+    signal.throwIfAborted();
+    const source = this.#sources.get(key);
+    if (!source?.abort) throw new Error("The selected Partner source is unavailable.");
+    this.#assertOwner(source, epoch);
+    const combined = AbortSignal.any([signal, source.abort.signal]);
+    const finish = this.#beginRead(source);
+    try {
+      const result = await read(combined);
+      combined.throwIfAborted();
+      this.#assertOwner(source, epoch);
+      return result;
+    } finally { finish(); }
+  }
   async resolve(key: string, partnerId: string, signal: AbortSignal): Promise<PartnerSourceResolution> {
     return this.#withSession(key, partnerId, signal, async resolution => resolution);
   }

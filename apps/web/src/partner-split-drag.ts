@@ -13,11 +13,13 @@ interface PrivateDrop {
   readonly owner: string;
   readonly source: string;
   readonly epoch: number;
+  readonly remoteEpoch?: number;
   readonly id: string;
   readonly revision: bigint;
 }
 
 interface GroupDrop extends SplitConversation {
+  readonly kind: "group";
   readonly owner: string;
   readonly revision: bigint;
 }
@@ -34,13 +36,17 @@ export function groupDrop(controller: AppController, id: string, revision: bigin
 const type = "application/x-joko-partner-split";
 const drags = new WeakMap<Document, { token: string; row: HTMLButtonElement; drop: PartnerDrop; clear(): void }>();
 
-export function localPartnerDrop(controller: AppController, source: string, row: PartnerSourceRow): PrivateDrop | undefined {
+export function partnerSplitDrop(controller: AppController, source: string, row: PartnerSourceRow): PrivateDrop | undefined {
   const { activeProfile, partnerSources } = controller.state;
   const owner = authenticatedConnectionKey(controller.state);
-  if (!owner || !activeProfile || partnerSourceKey(activeProfile) !== source || row.initializationState !== "ready") return;
+  if (!owner || !activeProfile || row.initializationState !== "ready") return;
   const directory = partnerSources?.find(item => item.key === source && item.status === "online");
   if (!directory?.rows.some(item => item.id === row.id && item.revision === row.revision)) return;
-  return { kind: "private", owner, source, epoch: directory.epoch, id: row.id, revision: row.revision };
+  const selected = { kind: "private", owner, source, epoch: directory.epoch, id: row.id, revision: row.revision } as const;
+  if (partnerSourceKey(activeProfile) === source) return selected;
+  const remote = controller.state.remoteMachineSnapshots?.[directory.profileId];
+  if (!remote || !controller.bindRemotePartner || partnerSourceKey(remote.profile) !== source) return;
+  return { ...selected, remoteEpoch: remote.epoch };
 }
 
 // Keep the conversation and credential scope in the originating document. A
@@ -95,9 +101,12 @@ export function takePartnerDrop(doc: Document, data: DataTransfer): PartnerDrop 
 
 function checkPartnerDrop(controller: AppController, drop: PartnerDrop) {
   const state = controller.state, profile = state.activeProfile;
+  const remote = drop.kind === "private" && drop.remoteEpoch !== undefined;
   if (!profile || document.visibilityState !== "visible" || authenticatedConnectionKey(state) !== drop.owner
-    || partnerSourceKey(profile) !== drop.source || drop.kind === "private" && !state.partnerSources?.some(source =>
+    || (partnerSourceKey(profile) !== drop.source) !== remote
+    || drop.kind === "private" && !state.partnerSources?.some(source =>
       source.key === drop.source && source.epoch === drop.epoch && source.status === "online"
+      && (drop.remoteEpoch === undefined || state.remoteMachineSnapshots?.[source.profileId]?.epoch === drop.remoteEpoch)
       && source.rows.some(row => row.id === drop.id && row.revision === drop.revision && row.initializationState === "ready"))) {
     throw new Error("The selected partner changed.");
   }
@@ -122,11 +131,23 @@ export async function resolvePartnerDrop(current: () => AppController, drop: Par
     if (!group) throw new Error("The selected group changed.");
     return { kind: "group", source: drop.source, id: drop.id } satisfies SplitConversation;
   }
-  const [partner, links] = await Promise.all([controller.getPartner(drop.id, signal), controller.listPartnerSessions(drop.id, signal)]);
-  signal.throwIfAborted();
-  const snapshot = checkPartnerDrop(current(), drop);
-  if (partner.revision !== drop.revision) throw new Error("The selected partner changed.");
-  return validatePartnerSourceSession(drop.id, partner, links, snapshot).session.id;
+  return controller.withPartnerRosterRead(drop.source, drop.epoch, signal, async signal => {
+    if (drop.remoteEpoch !== undefined) {
+      const binding = await controller.bindRemotePartner?.(drop.source, drop.id, signal);
+      signal.throwIfAborted();
+      checkPartnerDrop(current(), drop);
+      if (!binding?.isCurrent() || binding.epoch !== drop.remoteEpoch || binding.revision !== drop.revision
+        || binding.partnerId !== drop.id || partnerSourceKey(binding.profile) !== drop.source) {
+        throw new Error("The remote Partner changed.");
+      }
+      return { kind: "remote", source: drop.source, id: drop.id } satisfies SplitConversation;
+    }
+    const [partner, links] = await Promise.all([controller.getPartner(drop.id, signal), controller.listPartnerSessions(drop.id, signal)]);
+    signal.throwIfAborted();
+    const snapshot = checkPartnerDrop(current(), drop);
+    if (partner.revision !== drop.revision) throw new Error("The selected partner changed.");
+    return validatePartnerSourceSession(drop.id, partner, links, snapshot).session.id;
+  });
 }
 
 export function usePartnerSplitDrop(controller: AppController, taskScope: string | undefined, layout: SessionSplitLayout) {

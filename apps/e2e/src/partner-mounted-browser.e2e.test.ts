@@ -497,6 +497,55 @@ describe("mounted Partner collaboration product chain", () => {
     });
   }
 
+  mountedIt("sends a split partner message through the other paired computer without replacing the active task", { timeout: 120_000 }, async () => {
+    const local = fixture = await RealPiSystemFixture.start({ webDirectory: requiredEnvironment("JOKO_MOUNTED_WEB_DIR"), enableInternalServer: true });
+    const text = "Send only to the project computer";
+    const answer = "Confirmed by the project computer";
+    const prepareRemote = async () => {
+      const node = pairedSource = await RealPiSystemFixture.start({ corsOrigins: [local.baseUrl], enableInternalServer: true,
+        providerResponder: () => ({ kind: "text", text: answer }) });
+      const owner = await node.pair("Studio owner");
+      return { node, remote: await createPartner(node, owner, "Aster", "mint-crane") };
+    };
+    const [first, { node, remote }] = await Promise.all([
+      local.pair("Workstation owner").then(owner => createPartner(local, owner, "Morgan", "nightfall")), prepareRemote()
+    ]);
+    browser = await chromium.launch({ executablePath: requiredEnvironment("JOKO_BROWSER_EXECUTABLE"), headless: true });
+    const page = await browser.newPage({ locale: "en-US", viewport: { width: 1680, height: 900 } });
+    const entry = (id: string) => page.locator(`.sidebar-partners [data-sidebar-partner-id="${id}"] .partner-group-directory-row`);
+    await page.goto(`${local.baseUrl}/#/partners`, { waitUntil: "domcontentloaded" });
+    await pairMountedNode(page, node, "Studio");
+    await page.locator(partnerCard(remote.partnerId)).waitFor();
+    await entry(remote.partnerId).waitFor();
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await pairMountedNode(page, local, "Workstation");
+    await page.locator(partnerCard(first.partnerId)).waitFor();
+    await entry(first.partnerId).click();
+    const localPane = page.locator(`[data-session-split-pane="${first.canonicalSessionId}"]`);
+    const localDraft = localPane.locator(".composer-rich-editor__content[contenteditable=true]");
+    await localDraft.fill("Local private draft");
+    const original = page.url();
+    const other = page.locator(".session-split-pane").filter({ has: page.locator(`.timeline[data-timeline-session-id="${remote.canonicalSessionId}"]`) });
+    await page.locator(`.sidebar-partners [data-sidebar-partner-id="${remote.partnerId}"] .partner-group-directory-row[draggable=true]`).dragTo(localPane);
+    await other.locator(".partner-conversation-identity").filter({ hasText: "Aster" }).waitFor({ timeout: 15_000 });
+    expect(page.url()).toBe(original);
+    const editor = other.locator(".composer[aria-busy=false] .composer-rich-editor__content[contenteditable=true]");
+    expect(await editor.innerText()).not.toContain("Local private draft");
+    await editor.fill(text);
+    const submit = other.getByRole("button", { name: "Send", exact: true });
+    await waitFor(() => submit.isEnabled(), value => value, "original remote editor ready to submit");
+    await editor.press("Enter");
+    await other.locator(".timeline").getByText(answer, { exact: true }).waitFor({ timeout: 20_000 });
+    expect(node.providerRequests.some(request => latestUserText(request).includes(text))).toBe(true);
+    expect(node.application.store.listRuns({ sessionId: remote.canonicalSessionId }).filter(run => run.descriptor.source === "user")).toHaveLength(1);
+    expect(local.providerRequests).toHaveLength(0);
+    expect(await localDraft.innerText()).toContain("Local private draft");
+    expect(page.url()).toBe(original);
+    await other.locator(".session-split-pane__header .icon-button").click();
+    await other.waitFor({ state: "detached" });
+    expect(await localDraft.innerText()).toContain("Local private draft");
+  });
+
   mountedIt.each(["create", "update"] as const)("reviews settings between two paired computers and returns to the original partner for deletion (%s)", { timeout: 120_000 }, async mode => {
     fixture = await RealPiSystemFixture.start({ webDirectory: requiredEnvironment("JOKO_MOUNTED_WEB_DIR"), enableInternalServer: true });
     const destination = fixture;

@@ -28,6 +28,58 @@ it("adopts the original node, revalidates its Partner and commits an explicit Pa
   expect(window.location.hash).toContain("partner=same-partner"); expect(view.app()!.state.activeProfile?.id).toBe(second.id);
   expect(view.reads.filter(value => value === "active:node-b")).toHaveLength(1);
 });
+it("keeps a split Partner on its live machine and draft partition and retires it on stream replacement", async () => {
+  const view = await mount(false, undefined, second, undefined, false, true);
+  await vi.waitFor(() => expect(view.app()!.state.remoteMachineSnapshots?.[second.id]).toBeDefined());
+  const home = view.app()!, hash = window.location.hash;
+  const signal = new AbortController().signal;
+  await expect(home.bindRemotePartner!(partnerSourceKey(first), "same-partner", signal)).rejects.toThrow();
+  const binding = await home.bindRemotePartner!(partnerSourceKey(second), "same-partner", signal);
+  expect(binding.isCurrent()).toBe(true);
+  expect(binding.sessionId).toBe("session-node-b");
+  const input = { binding, snapshot: home.state.remoteMachineSnapshots![second.id]!.snapshot, preferences: home.state.preferences, navigate: vi.fn() };
+  const host = createRoot(document.body.appendChild(document.createElement("div")));
+  let pane: AppController | undefined;
+  function Probe() { pane = useAppController(input); return null; }
+  try {
+    await act(async () => { host.render(<Probe />); await settle(); });
+    expect(pane!.state.activeProfile).toEqual(second);
+    expect(pane!.state.route).toMatchObject({ kind: "session", sessionId: "session-node-b", partnerId: "same-partner" });
+    await pane!.readDraft(binding.sessionId);
+    expect(view.readDraft).toHaveBeenCalledWith(second.serverId, second.id, binding.sessionId, "application");
+    expect((await pane!.getPartner("same-partner")).canonicalSessionId).toBe("session-node-b");
+    expect(home.state.activeProfile).toMatchObject(first);
+    expect(view.app()!.state.activeProfile).toEqual(home.state.activeProfile);
+    expect(window.location.hash).toBe(hash);
+    await act(async () => {
+      view.remoteStreams.get(second.id)!(undefined);
+      view.remoteStreams.get(second.id)!(ownerSnapshot(second));
+      await settle();
+    });
+    expect(binding.isCurrent()).toBe(false);
+    await expect(async () => pane!.getPartner("same-partner")).rejects.toThrow();
+    await expect(pane!.readDraft(binding.sessionId)).rejects.toThrow();
+    expect(view.readDraft).toHaveBeenCalledOnce();
+    pane!.navigate({ kind: "session", sessionId: "session-node-b" });
+    expect(input.navigate).not.toHaveBeenCalled();
+    const rebound = await view.app()!.bindRemotePartner!(partnerSourceKey(second), "same-partner", signal);
+    expect(rebound.epoch).not.toBe(binding.epoch);
+    expect(rebound.isCurrent()).toBe(true);
+    const started = ownerSnapshot(second);
+    await act(async () => {
+      view.remoteStreams.get(second.id)!({ ...started, sessions: started.sessions.map(session =>
+        session.id === rebound.sessionId ? { ...session, generation: session.generation + 1n } : session) });
+      await settle();
+    });
+    expect(rebound.isCurrent()).toBe(false);
+    const ready = await view.app()!.bindRemotePartner!(partnerSourceKey(second), "same-partner", signal);
+    expect(ready.epoch).toBe(rebound.epoch);
+    expect(ready.sessionGeneration).toBe(rebound.sessionGeneration + 1n);
+    expect(ready.isCurrent()).toBe(true);
+  } finally { await act(async () => host.unmount()); }
+  expect(window.location.hash).toBe(hash);
+});
+
 it("carries a deletion review only from the displayed paired source into its authenticated connection", async () => {
   const view = await mount();
   await act(async () => { view.app()!.navigate({ kind: "projects" }); await settle(); });
@@ -208,15 +260,17 @@ async function mount(drift = false, initializationState?: "pending" | "error", r
   load(profile: ConnectionProfile): Promise<void>;
   probe(): void;
   read(profile: ConnectionProfile): void;
-}, withChannel = false) {
+}, withChannel = false, withRemoteStream = false) {
   const reads: string[] = [];
   const taskReads: string[] = [];
   const linkReads = vi.fn();
+  const readDraft = vi.fn(async () => undefined);
+  const remoteStreams = new Map<string, (snapshot: AppSnapshot | undefined) => void>();
   vi.mocked(probeOrchestratorOrigin).mockImplementation(async origin => {
     if (origin === remote.origin) observe?.probe();
     return { serverId: origin === first.origin ? first.serverId : remote.serverId, displayName: "Node", version: "1", apiVersion: "1", pairingEnabled: true };
   });
-  vi.spyOn(LocalState, "open").mockResolvedValue({ taskTeams: emptyTaskTeams, listProfiles: async () => [first, remote], listMachineCaches: async () => [], readPreferences: async () => DEFAULT_UI_PREFERENCES,
+  vi.spyOn(LocalState, "open").mockResolvedValue({ taskTeams: emptyTaskTeams, readDraft, listProfiles: async () => [first, remote], listMachineCaches: async () => [], readPreferences: async () => DEFAULT_UI_PREFERENCES,
     readAuthKey: async (profile: ConnectionProfile) => { observe?.read(profile); return "private"; }, saveProfile: async () => undefined, saveMachineCache: async () => undefined,
     loadEndpointTransport: observe?.load ?? LocalState.prototype.loadEndpointTransport,
     mutatePreferences: async (update: (value: typeof DEFAULT_UI_PREFERENCES) => typeof DEFAULT_UI_PREFERENCES) => update(DEFAULT_UI_PREFERENCES)
@@ -226,7 +280,14 @@ async function mount(drift = false, initializationState?: "pending" | "error", r
     const preparing = value.id === second.id && initializationState !== undefined;
     const snapshot = preparing ? { ...ownerSnapshot(value), sessions: [] } : ownerSnapshot(value);
     const currentProfile = (): PartnerProfileView => preparing ? { ...partner(value), initializationState, invitationStage: initializationState === "error" ? "failed" : "session", canonicalSessionId: undefined } : partner(value);
-    return { connect: async () => { callbacks.onSnapshot?.(snapshot); callbacks.onState?.("connected"); }, disconnect: () => undefined,
+    return { connect: async () => {
+      callbacks.onSnapshot?.(snapshot);
+      callbacks.onState?.("connected");
+      if (withRemoteStream && !active && callbacks.onLiveSnapshot) {
+        remoteStreams.set(value.id, callbacks.onLiveSnapshot);
+        callbacks.onLiveSnapshot(snapshot);
+      }
+    }, disconnect: () => undefined,
       taskSharingApi: () => undefined,
       inputHandoffApi: () => undefined, providerSharingApi: () => undefined, partnerNetworkApi: () => undefined, partnerIdentityApi: () => undefined, providerGroupSettingsApi: () => undefined,
       partnerAutonomyApi: (ownerKey: string) => ({ readChannel: async (selection: PartnerChannelSelection) =>
@@ -265,7 +326,7 @@ async function mount(drift = false, initializationState?: "pending" | "error", r
   await vi.waitFor(() => expect(app?.state.ready).toBe(true));
   await act(async () => { await app!.connect(first); await settle(); });
   await vi.waitFor(() => expect(app?.state.connectionState).toBe("connected"));
-  return { app: () => app, reads, linkReads, taskReads };
+  return { app: () => app, reads, linkReads, taskReads, readDraft, remoteStreams };
 }
 function partner(owner: ConnectionProfile): PartnerProfileView { return { id: "same-partner", revision: 1n, profileVersion: 1n, displayName: "Partner", description: "", avatar: "mint-crane", identitySource: "private identity", templateId: "general", lifecycle: "active", initializationState: "ready", invitationStage: "ready", homeTargetId: "home-" + owner.serverId, canonicalSessionId: "session-" + owner.serverId,
   capabilities: { permissionMode: "ask", planMode: false, modelChain: [] }, usesDirectoryDefaults: true, createdAt: 1, updatedAt: 1,

@@ -70,6 +70,13 @@ describe("session split layout", () => {
     expect(sessionSplitSessionIds(closed)).toEqual(["same"]);
     expect(conversationPane(closed, remote)?.conversation).toEqual(remote);
     expect(removeSessionSplit(closed, "same")).toEqual({});
+    const partner = { kind: "remote", source: "computer-b", id: "same" } as const;
+    const mixed = addSessionSplit(restored, partner, id, "bottom");
+    expect(sessionSplitSessionIds(mixed)).toEqual(["same"]);
+    writeSessionSplitLayout("computer-a", mixed);
+    clearSessionSplitLayoutForTests();
+    expect(readSessionSplitLayout("computer-a")).toEqual(mixed);
+    expect(conversationPane(mixed, partner)?.key).not.toBe(conversationPane(mixed, group)?.key);
   });
 
   it("rejects malformed, ambiguous or authority-bearing conversation destinations on cold restore", () => {

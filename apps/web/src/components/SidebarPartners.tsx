@@ -12,7 +12,7 @@ import { webPartnerTasks } from "../task-inbox-sources.js";
 import { matchesPartnerSourceTask, partnerSourceKey, type PartnerSourceTaskView } from "../partner-sources.js";
 import { PartnerChannelDetail } from "./PartnerChannelDetail.js";
 import { PartnerConversationButton } from "./PartnerConversationButton.js";
-import { localPartnerDrop, withPartnerSplitDrag } from "../partner-split-drag.js";
+import { partnerSplitDrop, withPartnerSplitDrag } from "../partner-split-drag.js";
 import { partnerConversationButton } from "../partner-window-navigation.js";
 import { PartnerAvatar, PartnerAvatarProvider } from "./PartnerAvatar.js";
 import { partnerListAttentionOnly, partnerListShowsIcons, SidebarConversationList, SidebarPartnerHeader, useGroupListView, useSidebarGroupsPresent } from "./SidebarPartnerView.js";
@@ -242,7 +242,7 @@ export function SidebarPartners({ controller, navigation, list, change, t, onClo
       node: <PartnerAvatarProvider controller={controller}
         sourceKey={source.key} ownerKey={`${owner}:${source.epoch}`}><div data-sidebar-partner-id={row?.id} data-machine-profile={profile.id}>
         <div className="partner-group-pin-row">
-          {row && button ? <PartnerConversationButton name={name} t={t} active={active?.key === key} activation={{ ...button, props: withPartnerSplitDrag(button.props, localPartnerDrop(controller, source.key, row)) }}
+          {row && button ? <PartnerConversationButton name={name} t={t} active={active?.key === key} activation={{ ...button, props: withPartnerSplitDrag(button.props, partnerSplitDrop(controller, source.key, row)) }}
             owner={JSON.stringify([owner, key, source.epoch, String(row.revision), row.pinnedAt])} pinned={!!row.pinnedAt}
             actions={source.status === "online" ? [{ label: t("partners.hide"), icon: <EyeOff aria-hidden="true" />, run: () => {
               setFailure(undefined);

@@ -2,7 +2,7 @@ export type SessionSplitAxis = "row" | "column";
 export type SessionSplitSide = "left" | "right" | "top" | "bottom";
 
 export interface SplitConversation {
-  readonly kind: "group";
+  readonly kind: "group" | "remote";
   readonly source: string;
   readonly id: string;
 }
@@ -147,8 +147,8 @@ function readStoredNode(
       const target = record["conversation"];
       if (!target || typeof target !== "object" || Object.keys(target).sort().join(",") !== "id,kind,source") return undefined;
       const { id, source, kind } = target as Record<string, unknown>;
-      if (kind !== "group" || !storedIdentity(id) || !storedIdentity(source)) return undefined;
-      if (id.startsWith("network:") && !/^network:(host|[A-Za-z0-9-]+):[A-Za-z0-9-]+$/u.test(id)) return undefined;
+      if (kind !== "group" && kind !== "remote" || !storedIdentity(id) || !storedIdentity(source)) return undefined;
+      if (kind === "group" && id.startsWith("network:") && !/^network:(host|[A-Za-z0-9-]+):[A-Za-z0-9-]+$/u.test(id)) return undefined;
       const pane: SessionSplitPane = { kind: "pane", key, conversation: { id, kind, source } };
       if (!storedIdentity(splitPaneId(pane)) || seenSessions.has(splitPaneId(pane))) return undefined;
       paneBudget.value += 1;

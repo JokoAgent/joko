@@ -2,7 +2,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { EndpointTrustError } from "@joko/connection-transport/trust";
 import type { AppController } from "./controller.js";
-import { acceptsPartnerDrop, groupDrop, localPartnerDrop, resolvePartnerDrop, takePartnerDrop, withPartnerSplitDrag } from "./partner-split-drag.js";
+import { acceptsPartnerDrop, groupDrop, partnerSplitDrop, resolvePartnerDrop, takePartnerDrop, withPartnerSplitDrag } from "./partner-split-drag.js";
 import type { GatewayCallbacks, OrchestratorGateway } from "./gateway.js";
 import { emptySnapshot, type AppSnapshot, type ConnectionProfile, type PartnerProfileView, type PartnerSessionView } from "./model.js";
 import { PartnerSourceDirectory, parsePartnerSourceCache, partnerSourceKey, partnerSourceRows, validatePartnerSourceSession } from "./partner-sources.js";
@@ -248,13 +248,40 @@ describe("dragging a Partner into a split", () => {
     const state = { activeProfile: first, connectionGeneration: 1, connectionState: "connected", snapshot: ownerSnapshot(first),
       partnerSources: directory.getSources() };
     const getPartner = vi.fn(async () => profile(first));
-    const controller = { state, getPartner, listPartnerSessions: async () => [link(first)] } as unknown as AppController;
-    expect(localPartnerDrop(controller, remote!.key, remote!.rows[0]!)).toBeUndefined();
-    const drop = localPartnerDrop(controller, local!.key, local!.rows[0]!)!;
+    const controller = { state, getPartner, listPartnerSessions: async () => [link(first)],
+      withPartnerRosterRead: (_key: string, _epoch: number, signal: AbortSignal, read: (signal: AbortSignal) => Promise<unknown>) => read(signal)
+    } as unknown as AppController;
+    expect(partnerSplitDrop(controller, remote!.key, remote!.rows[0]!)).toBeUndefined();
+    const drop = partnerSplitDrop(controller, local!.key, local!.rows[0]!)!;
     expect(drop).toMatchObject({ id: "same-partner", source: partnerSourceKey(first) });
     directory.dispose();
     return { state, controller, getPartner, drop };
   }
+
+  it("holds the original roster during a formal drop while letting explicit revocation interrupt it", async () => {
+    const { directory } = fixture();
+    directory.sync([first]);
+    await directory.refreshAll();
+    const source = () => directory.getSources()[0]!;
+    const { key, epoch } = source();
+    const gate = Promise.withResolvers<string>();
+    const signal = new AbortController().signal;
+    const pending = directory.withRosterRead(key, epoch, signal, async () => gate.promise);
+    const refresh = directory.refreshAll();
+    await Promise.resolve();
+    expect(source()).toMatchObject({ epoch, status: "online" });
+    gate.resolve("session-node-a");
+    await expect(pending).resolves.toBe("session-node-a");
+    await refresh;
+    expect(source().epoch).not.toBe(epoch);
+    const retired = directory.withRosterRead(key, source().epoch, signal, async current => {
+      directory.invalidate(first.id);
+      expect(current.aborted).toBe(true);
+      return "late";
+    });
+    await expect(retired).rejects.toThrow();
+    directory.dispose();
+  });
 
   it("uses an opaque, same-document, single-use drag and clears cancelled gestures", async () => {
     const { controller, drop } = await selectedPartner();
@@ -280,6 +307,29 @@ describe("dragging a Partner into a split", () => {
       row.dispatchEvent(new Event("dragend"));
       expect(takePartnerDrop(document, dataTransfer)).toBeUndefined();
     } finally { row.remove(); }
+  });
+
+  it("isolates matching Partner ids across computers and fails closed on a late original stream", async () => {
+    const { state, controller, getPartner } = await selectedPartner();
+    const source = state.partnerSources.find(item => item.profileId === second.id)!;
+    const remoteMachineSnapshots = { [second.id]: { profile: second, epoch: 5, snapshot: ownerSnapshot(second) } };
+    const binding = { isCurrent: () => true, epoch: 5, profile: second, partnerId: "same-partner", revision: 1n };
+    const bindRemotePartner = vi.fn(async () => binding);
+    const home = { ...controller, state: { ...state, remoteMachineSnapshots }, bindRemotePartner } as unknown as AppController;
+    const drop = partnerSplitDrop(home, source.key, source.rows[0]!)!;
+    const signal = new AbortController().signal;
+    expect(drop.remoteEpoch).toBe(5);
+    const resolve = () => resolvePartnerDrop(() => home, drop, signal);
+    await expect(resolve()).resolves.toEqual({ kind: "remote", id: "same-partner", source: source.key });
+    expect(bindRemotePartner).toHaveBeenCalledWith(source.key, drop.id, signal);
+    for (const change of [{ isCurrent: () => false }, { profile: first }, { revision: 2n }, { epoch: 6 }, { partnerId: "other" }]) {
+      bindRemotePartner.mockResolvedValueOnce({ ...binding, ...change });
+      await expect(resolve()).rejects.toThrow();
+    }
+    const late = resolve();
+    remoteMachineSnapshots[second.id]!.epoch++;
+    await expect(late).rejects.toThrow();
+    expect(getPartner).not.toHaveBeenCalled();
   });
 
   it("checks the live group revision and connection before projecting either group type", async () => {

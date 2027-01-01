@@ -47,7 +47,7 @@ export function SplitGroupTitles({ groups, onTitle }: {
   useLayoutEffect(() => {
     for (const group of groups) {
       const row = rows.find(item => item.route === group.route);
-      if (row && row.name !== group.title) onTitle(group.key, row.name);
+      if (row && !group.title) onTitle(group.key, row.name);
     }
   }, [rows, groups, onTitle]);
   return null;

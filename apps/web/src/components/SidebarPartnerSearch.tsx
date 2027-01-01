@@ -7,7 +7,7 @@ import type { AppController } from "../controller.js";
 import type { MachineSelection } from "../machine-federation.js";
 import type { ConnectionProfile } from "../model.js";
 import { partnerSourceKey, type PartnerSourceRow, type PartnerSourceView } from "../partner-sources.js";
-import { groupDrop, localPartnerDrop, withPartnerSplitDrag } from "../partner-split-drag.js";
+import { groupDrop, partnerSplitDrop, withPartnerSplitDrag } from "../partner-split-drag.js";
 import { partnerConversationButton } from "../partner-window-navigation.js";
 import { PartnerAvatar, PartnerAvatarProvider } from "./PartnerAvatar.js";
 import { usePartnerNetworkDirectory } from "./PartnerNetwork.js";
@@ -134,7 +134,7 @@ export function PartnerSearchResult({ option, controller, t, id, selected, activ
   const { row, name, detail, archived } = option;
   const windowProfile = !row || row.initializationState === "ready" ? option.profile : undefined;
   const activation = partnerConversationButton(windowProfile, row ? "private" : "group", option.id, name, t("session.openNewWindow"), activate);
-  const props = withPartnerSplitDrag(activation.props, row ? localPartnerDrop(controller, option.source, row) : groupDrop(controller, option.id, option.revision));
+  const props = withPartnerSplitDrag(activation.props, row ? partnerSplitDrop(controller, option.source, row) : groupDrop(controller, option.id, option.revision));
   return <div className="conversation-search-result">
     <button {...props} type="button" id={id} role="option" aria-selected={selected}
       className={cx("conversation-search-result__session", selected && "is-keyboard-active")}

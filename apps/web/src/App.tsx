@@ -11,7 +11,7 @@ import { hasPresetMotion, presetBackground } from "./wallpaper-presets.js";
 import { usePluginWallpaper } from "./plugin-wallpaper.js";
 import { currentWallpaper, useWallpaperSettings, wallpaperStyle } from "./wallpaper-settings.js";
 import { WallpaperVideo } from "./components/WallpaperVideo.js";
-import type { AppController, AppRoute, ControllerState } from "./controller.js";
+import type { AppController, AppRoute, ControllerState, RemoteMachineLiveSnapshot, RemotePartnerBinding } from "./controller.js";
 import { translate } from "./i18n.js";
 import { collectNavigationMessageMatches } from "./machine-federation.js";
 import type { ComposerDraft, ComposerFileSelectionQuoteDraft, ConnectionProfile, InboxTaskSource, InteractionView, SessionMessageSearchMatchView, SessionView, TargetView, TimelineHistoryCursorView, TimelineItemView } from "./model.js";
@@ -1469,7 +1469,11 @@ function ApplicationWorkspace({ controller, initialInspectorSubagentFocusRequest
     let next = reconcileSessionSplit(sessionSplitLayout, activeIds);
     const localSource = state.activeProfile && partnerSourceKey(state.activeProfile);
     for (const pane of sessionSplitPanes(next.root)) {
-      if (pane.conversation && (pane.conversation.source !== localSource || knownIds.has(splitPaneId(pane)))) {
+      const target = pane.conversation;
+      const correctSource = target?.kind === "remote"
+        ? target.source !== localSource && state.profiles.some(profile => partnerSourceKey(profile) === target.source)
+        : target?.source === localSource;
+      if (target && (!correctSource || knownIds.has(splitPaneId(pane)))) {
         next = removeSessionSplit(next, splitPaneId(pane));
       }
     }
@@ -3194,7 +3198,11 @@ function ApplicationWorkspace({ controller, initialInspectorSubagentFocusRequest
     const replacement = remaining.find(pane => pane.sessionId === activeSession?.id) ?? remaining.find(pane => pane.sessionId !== undefined);
     setFocusedSplitSessionId(replacement?.sessionId);
     if (replacement?.sessionId) focusSplitSession(replacement.sessionId);
-    else if (remaining[0]?.conversation) controller.navigate({ kind: "partners", groupId: remaining[0].conversation.id });
+    else if (remaining[0]?.conversation) {
+      const target = remaining[0].conversation;
+      if (target.kind === "group") controller.navigate({ kind: "partners", groupId: target.id });
+      else if (controller.openSourcePartner) runAction("focus-remote-partner", () => controller.openSourcePartner!(target.source, target.id, "session"));
+    }
   };
   const removeSessionsFromNavigation = (
     sessions: readonly SessionView[],
@@ -3698,13 +3706,29 @@ function ApplicationWorkspace({ controller, initialInspectorSubagentFocusRequest
       }
     }
   };
+  const splitTitles = new Map(conversationNames);
+  for (const { key, conversation } of sessionSplitPanes(sessionSplitLayout.root)) {
+    if (conversation?.kind !== "remote") continue;
+    const source = state.partnerSources?.find(item => item.key === conversation.source);
+    const live = source && state.remoteMachineSnapshots?.[source.profileId];
+    const partner = source && live && partnerSourceKey(live.profile) === source.key
+      && (source.status === "online" || source.status === "loading") && source.rows.find(row => row.id === conversation.id);
+    splitTitles.set(key, partner ? partner.displayName + " · " + source.name : t("workbench.sourceUnavailable"));
+  }
   const renderSessionSplitPane = (sessionId: string): JSX.Element | null => {
     if (activeSession?.id === sessionId) return renderActiveSessionPane(false);
     const pane = sessionSplitPanes(sessionSplitLayout.root).find(item => splitPaneId(item) === sessionId);
     const owned = splitOwnerId !== undefined && splitOwnerRef.current === splitOwnerId;
     if (pane?.conversation) {
       const { source, id } = pane.conversation;
-      if (!owned || !connectionOwner || !state.activeProfile || partnerSourceKey(state.activeProfile) !== source) return null;
+      if (!owned || !connectionOwner || !state.activeProfile) return null;
+      if (pane.conversation.kind === "remote") {
+        return <RemotePartnerPane key={JSON.stringify([connectionOwner, pane.key])} home={controller} t={t}
+          target={pane.conversation} workerReceipts={workerReceipts} runAction={runAction}
+          onCopyTaskLink={copyTaskLink} onOpenSessionWindow={(session, profileId) => openTaskWindow(session, { profileId })}
+          onOpenNavigation={() => setWindowNavigationOpen(true)} />;
+      }
+      if (partnerSourceKey(state.activeProfile) !== source) return null;
       const key = JSON.stringify([connectionOwner, pane.key]);
       const props = { controller, t,
         onOpenNavigation: () => setWindowNavigationOpen(true),
@@ -3827,7 +3851,7 @@ function ApplicationWorkspace({ controller, initialInspectorSubagentFocusRequest
         groupNavigation={partners => <><PartnerGroupsNavigation controller={controller} t={t} onClose={closeNavigation}>
           <PartnerNetworkNavigation controller={controller} onClose={closeNavigation}>
             {connectionOwner && sessionSplitLayout.root && <SplitGroupTitles onTitle={setConversationTitle}
-              groups={sessionSplitPanes(sessionSplitLayout.root).flatMap(pane => pane.conversation && state.activeProfile
+              groups={sessionSplitPanes(sessionSplitLayout.root).flatMap(pane => pane.conversation?.kind === "group" && state.activeProfile
                 && pane.conversation.source === partnerSourceKey(state.activeProfile)
                 ? [{ key: pane.key, route: pane.conversation.id, title: conversationNames.get(pane.key) }] : [])} />}
             {partners}
@@ -4140,7 +4164,7 @@ function ApplicationWorkspace({ controller, initialInspectorSubagentFocusRequest
             focusedSessionId={focusedSplitSessionId ?? activeSession.id}
             sessions={directedBackgroundTask ? [activeSession] : state.snapshot.sessions}
             t={t}
-            conversationNames={conversationNames}
+            conversationNames={splitTitles}
             renderPane={renderSessionSplitPane}
             onLayoutChange={commitSessionSplitLayout}
             onFocus={focusSplitSession}
@@ -4371,6 +4395,101 @@ function sessionForTaskRoute(state: ControllerState, sessionId: string): Session
   return scoped.session;
 }
 
+interface RemotePartnerPaneProps {
+  readonly onCopyTaskLink: (session: SessionView, profileId: string) => void;
+  readonly onOpenSessionWindow: (session: SessionView, profileId: string) => void;
+  readonly home: AppController;
+  readonly target: SplitConversation;
+  readonly t: Parameters<typeof SessionSplitView>[0]["t"];
+  readonly runAction: RunAction;
+  readonly workerReceipts: WorkerAttentionReceipts;
+  readonly onOpenNavigation: () => void;
+}
+
+function RemotePartnerPane(props: RemotePartnerPaneProps) {
+  const { home, target, t } = props;
+  const remote = home.state.profiles.find(profile => partnerSourceKey(profile) === target.source);
+  const live = remote && home.state.remoteMachineSnapshots?.[remote.id];
+  const directory = home.state.partnerSources?.find(item => item.key === target.source);
+  const [binding, setBinding] = useState<RemotePartnerBinding>();
+  // A periodic roster read may be in flight while this independent event stream
+  // is still connected. Only an already verified pane can keep its editor then.
+  const row = directory?.status === "online" || directory?.status === "loading" && binding?.isCurrent()
+    ? directory.rows.find(item => item.id === target.id) : undefined;
+  const [failed, setFailed] = useState(false);
+  const [retry, setRetry] = useState(0);
+  const homeRef = useRef(home);
+  homeRef.current = home;
+  const epoch = live && partnerSourceKey(live.profile) === target.source ? live.epoch : undefined;
+  const revision = row?.initializationState === "ready" ? row.revision : undefined;
+  // Starting the remote runtime may replace its binding even before the
+  // first send. Retire the old editor and verify the canonical link again.
+  const generation = binding && live?.snapshot.sessions.find(session => session.id === binding.sessionId)?.generation;
+  useLayoutEffect(() => {
+    if (binding && binding.epoch === epoch && generation !== undefined && generation !== binding.sessionGeneration) {
+      setRetry(value => value + 1);
+    }
+  }, [binding, epoch, generation]);
+  useLayoutEffect(() => {
+    setFailed(false);
+    setBinding(undefined);
+    if (epoch === undefined || revision === undefined) return;
+    const request = new AbortController();
+    const bind = homeRef.current.bindRemotePartner;
+    if (!bind) return;
+    void bind(target.source, target.id, request.signal).then(result => {
+      if (request.signal.aborted) return;
+      if (!result.isCurrent() || result.epoch !== epoch || partnerSourceKey(result.profile) !== target.source
+        || result.partnerId !== target.id || result.revision !== revision) setFailed(true);
+      else setBinding(result);
+    }).catch(() => { if (!request.signal.aborted) setFailed(true); });
+    return () => request.abort();
+  }, [target.source, target.id, epoch, revision, retry]);
+  if (live && binding && binding.epoch === epoch && revision === binding.revision && binding.isCurrent()) {
+    return <BoundPartnerPane {...props} key={JSON.stringify([epoch, binding.sessionId, String(binding.sessionGeneration)])} binding={binding} live={live} />;
+  }
+  return <main className="empty-session-page">{failed || !live || !row || binding
+    ? <><p role="status">{t("workbench.sourceUnavailable")}</p>
+      <Button onClick={() => setRetry(value => value + 1)}>{t("common.retry")}</Button></>
+    : <Spinner label={t("common.loading")} />}</main>;
+}
+
+function BoundPartnerPane({ home, binding, live, target, workerReceipts, t, runAction, onOpenNavigation, onCopyTaskLink, onOpenSessionWindow }:
+  RemotePartnerPaneProps & { binding: RemotePartnerBinding; live: RemoteMachineLiveSnapshot }) {
+  const { profile, sessionId } = binding;
+  const currentHome = useRef(home);
+  currentHome.current = home;
+  const navigate = useCallback<AppController["navigate"]>((route, options) => {
+    const current = () => binding.isCurrent() && !options?.signal?.aborted && options?.isCurrent?.() !== false;
+    if (!current()) { options?.onSettled?.(); return; }
+    runAction("open-remote-conversation", async () => {
+      try {
+        const destination = route.kind === "session" || route.kind === "files" ? route.sessionId : undefined;
+        if (!destination) throw new Error(t("nav.linkedTaskSourceUnavailable"));
+        await currentHome.current.openMachineSession(profile.id, destination, {
+          serverId: profile.serverId, isCurrent: current,
+          ...(route.kind === "session" ? { messageId: route.messageId, messageEventId: route.messageEventId }
+            : route.kind === "files" ? { files: route } : {})
+        });
+      } finally { options?.onSettled?.(); }
+    });
+  }, [binding, profile, runAction, t, target.source]);
+  const input = useMemo(() => ({ binding, snapshot: live.snapshot, preferences: home.state.preferences, navigate }),
+    [binding, live.snapshot, home.state.preferences, navigate]);
+  const controller = useAppController(input);
+  const settings = () => {
+    if (binding.isCurrent() && home.openSourcePartner) {
+      runAction("open-remote-partner-settings", () => home.openSourcePartner!(target.source, target.id, "settings"));
+    }
+  };
+  return <SplitSessionPaneHost controller={controller} sessionId={sessionId} foregroundVisible={document.visibilityState === "visible"}
+    workerReceipts={workerReceipts} allowSplitMessageDelete={false} navigationOpen t={t}
+    runAction={runAction} onOpenNavigation={onOpenNavigation}
+    onRename={settings} onArchive={settings} onDelete={settings} movingSessionProject={false}
+    onCopyTaskLink={session => onCopyTaskLink(session, profile.id)}
+    onOpenSessionWindow={session => onOpenSessionWindow(session, profile.id)} />;
+}
+
 function SplitSessionPaneHost({ controller, sessionId, foregroundVisible, workerReceipts, allowSplitMessageDelete, onSplitMessageForkOpened, navigationOpen, t, runAction, onOpenNavigation, onRename, onManageTaskTags, onPin, onArchive, onPrefetchRemoval, onDelete, onMoveSessionProject, onCopyToAnotherNode, onOpenProjectSettings, movingSessionProject, onCopyTaskLink, onExportPortableSession, onSplitSession, onOpenSessionWindow, onOpenTurnReview }: {
   readonly controller: AppController;
   readonly sessionId: string;
@@ -4383,20 +4502,20 @@ function SplitSessionPaneHost({ controller, sessionId, foregroundVisible, worker
   readonly runAction: RunAction;
   readonly onOpenNavigation: () => void;
   readonly onRename: (session: SessionView) => void;
-  readonly onManageTaskTags: (session: SessionView) => void;
-  readonly onPin: (session: SessionView) => void;
+  readonly onManageTaskTags?: (session: SessionView) => void;
+  readonly onPin?: (session: SessionView) => void;
   readonly onArchive: (session: SessionView) => void;
-  readonly onPrefetchRemoval: (session: SessionView) => void;
+  readonly onPrefetchRemoval?: (session: SessionView) => void;
   readonly onDelete: (session: SessionView) => void;
-  readonly onMoveSessionProject: (session: SessionView, placement: SessionProjectNavigationPlacement) => void;
+  readonly onMoveSessionProject?: (session: SessionView, placement: SessionProjectNavigationPlacement) => void;
   readonly onCopyToAnotherNode?: (session: SessionView) => void;
   readonly onOpenProjectSettings?: (projectId: string) => void;
   readonly movingSessionProject: boolean;
   readonly onCopyTaskLink: (session: SessionView) => void;
-  readonly onExportPortableSession: (session: SessionView) => void;
-  readonly onSplitSession: (session: SessionView, side: "right" | "bottom") => void;
+  readonly onExportPortableSession?: (session: SessionView) => void;
+  readonly onSplitSession?: (session: SessionView, side: "right" | "bottom") => void;
   readonly onOpenSessionWindow: (session: SessionView) => void;
-  readonly onOpenTurnReview: (session: SessionView, changeSetId: string, selectedPath?: string) => void;
+  readonly onOpenTurnReview?: (session: SessionView, changeSetId: string, selectedPath?: string) => void;
 }): JSX.Element | null {
   const { snapshot, connectionState } = controller.state;
   const session = snapshot.sessions.find((candidate) => candidate.id === sessionId);
@@ -4500,20 +4619,20 @@ function SplitSessionPaneHost({ controller, sessionId, foregroundVisible, worker
     onOpenNavigation={onOpenNavigation}
     onOpenInspector={() => undefined}
     onRename={() => onRename(session)}
-    onManageTaskTags={() => onManageTaskTags(session)}
-    onPin={() => onPin(session)}
+    onManageTaskTags={onManageTaskTags && (() => onManageTaskTags(session))}
+    onPin={onPin && (() => onPin(session))}
     onArchive={() => onArchive(session)}
-    onPrefetchRemoval={() => onPrefetchRemoval(session)}
+    onPrefetchRemoval={onPrefetchRemoval && (() => onPrefetchRemoval(session))}
     onDelete={() => onDelete(session)}
-    onMoveSessionProject={(placement) => onMoveSessionProject(session, placement)}
+    onMoveSessionProject={onMoveSessionProject && (placement => onMoveSessionProject(session, placement))}
     onCopyToAnotherNode={onCopyToAnotherNode === undefined || !taskCopySourceSupported(session, snapshot) ? undefined : () => onCopyToAnotherNode(session)}
     onOpenProjectSettings={onOpenProjectSettings}
     movingSessionProject={movingSessionProject}
     onCopyTaskLink={() => onCopyTaskLink(session)}
-    onExportPortableSession={() => onExportPortableSession(session)}
-    onSplitSession={(side) => onSplitSession(session, side)}
+    onExportPortableSession={onExportPortableSession && (() => onExportPortableSession(session))}
+    onSplitSession={onSplitSession && (side => onSplitSession(session, side))}
     onOpenSessionWindow={() => onOpenSessionWindow(session)}
-    onOpenTurnReview={reviewer === undefined ? (changeSetId, selectedPath) => onOpenTurnReview(session, changeSetId, selectedPath) : undefined}
+    onOpenTurnReview={reviewer === undefined && onOpenTurnReview ? (changeSetId, selectedPath) => onOpenTurnReview(session, changeSetId, selectedPath) : undefined}
   />;
 }
 

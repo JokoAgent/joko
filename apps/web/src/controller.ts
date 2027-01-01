@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Code, ConnectError } from "@connectrpc/connect";
 import { taskCaptureAddress } from "./region-capture-composer.js";
 import { equals, toBinary } from "@bufbuild/protobuf";
@@ -204,7 +204,7 @@ import {
   selectedMachineProfileIds,
   type MachineSelection
 } from "./machine-federation.js";
-import { matchesPartnerSourceTask, PartnerSourceDirectory, partnerSourceKey, resolvePartnerSourceProfile, resolvePartnerSourceSession, validatePartnerSourceOwner,
+import { matchesPartnerSourceTask, PartnerSourceDirectory, partnerSourceKey, resolvePartnerSourceProfile, resolvePartnerSourceSession, validatePartnerSourceOwner, validatePartnerSourceSession,
   type PartnerSourceTaskView, type PartnerSourceView } from "./partner-sources.js";
 import { requestPartnerNavigationLeave } from "./partner-navigation-leave.js";
 import { requestCatalogNavigationLeave } from "./catalog-navigation-leave.js";
@@ -255,6 +255,7 @@ export type AppRoute =
   | { readonly kind: "settings" };
 
 interface MachineSessionMessageTarget {
+  readonly files?: Extract<AppRoute, { kind: "files" }>;
   readonly openAtLatest?: true;
   readonly serverId?: string;
   readonly expectedGeneration?: bigint;
@@ -297,6 +298,25 @@ export interface BrowserInspectorFocusRequest {
   readonly browserId: string;
   readonly pageId: string;
   readonly requestId: number;
+}
+
+export interface RemotePartnerBinding {
+  readonly profile: ConnectionProfile;
+  readonly gateway: OrchestratorGateway;
+  readonly local: LocalState;
+  readonly epoch: number;
+  readonly partnerId: string;
+  readonly revision: bigint;
+  readonly sessionId: string;
+  readonly sessionGeneration: bigint;
+  isCurrent(): boolean;
+}
+
+export interface RemotePartnerPaneInput {
+  readonly binding: RemotePartnerBinding;
+  readonly snapshot: AppSnapshot;
+  readonly preferences: UiPreferences;
+  readonly navigate: AppController["navigate"];
 }
 
 export interface RemoteMachineLiveSnapshot {
@@ -467,6 +487,8 @@ export interface AppController extends OperationApi {
   readonly memoryTidy?: MemoryTidyApi;
   pinSourcePartner?(sourceKey: string, epoch: number, partner: import("./partner-sources.js").PartnerSourceRow): Promise<void>;
   refreshPartnerSource?(sourceKey: string): Promise<void>;
+  withPartnerRosterRead: PartnerSourceDirectory["withRosterRead"];
+  bindRemotePartner?(source: string, partnerId: string, signal: AbortSignal): Promise<RemotePartnerBinding>;
   openSourcePartner?(sourceKey: string, partnerId: string, destination: PartnerDestination): Promise<void>;
   readPartnerTransferSkills?(selection: PartnerTransferSelection, signal: AbortSignal): Promise<import("./partner-skill-transfer.js").TransferSkills>;
   readPartnerTransferContext?(selection: PartnerTransferSelection, signal: AbortSignal): Promise<import("@joko/contracts").MemoryPreferencesDetail>;
@@ -610,9 +632,11 @@ function withControllerPreferences(
     : { ...current, preferences, effectiveLocale };
 }
 
-export function useAppController(): AppController {
+// Embedded conversations use the original machine's existing live stream and its
+// local draft partition. Only the outer controller owns window/global effects.
+export function useAppController(pane?: RemotePartnerPaneInput): AppController {
   const [systemLocale] = useState<SystemLocale>(() => readHostSystemLocale(window));
-  const [state, setState] = useState<ControllerState>({
+  const [windowState, setState] = useState<ControllerState>({
     ready: false,
     connectionState: "disconnected",
     connectionGeneration: 0,
@@ -631,6 +655,16 @@ export function useAppController(): AppController {
     effectiveLocale: resolveLocalePreference(DEFAULT_UI_PREFERENCES.locale, systemLocale),
     extensionNotifications: []
   });
+  const paneRef = useRef(pane);
+  paneRef.current = pane;
+  const state = useMemo<ControllerState>(() => {
+    if (!pane) return windowState;
+    const { binding, preferences, snapshot } = pane;
+    return { ...windowState, ready: true, connectionState: "connected", connectionGeneration: binding.epoch,
+      activeProfile: binding.profile, profiles: [binding.profile], snapshot, preferences,
+      effectiveLocale: resolveLocalePreference(preferences.locale, systemLocale),
+      route: { kind: "session", sessionId: binding.sessionId, partnerId: binding.partnerId } };
+  }, [windowState, pane, systemLocale]);
   const [windowZoomApplicationRevision, setWindowZoomApplicationRevision] = useState(0);
   const [ownerSnapshotLoad, setOwnerSnapshotLoad] = useState(0);
   const localRef = useRef<LocalState | undefined>(undefined);
@@ -667,6 +701,23 @@ export function useAppController(): AppController {
   const conversationPreferenceHintRevisionRef = useRef(0);
   const gatewayRef = useRef<OrchestratorGateway | undefined>(undefined);
   const gatewayGenerationRef = useRef(0);
+  const binding = pane?.binding;
+  if (binding) {
+    localRef.current = binding.local;
+    gatewayRef.current = binding.gateway;
+    gatewayGenerationRef.current = binding.epoch;
+  }
+  useLayoutEffect(() => {
+    if (!binding) return;
+    gatewayRef.current = binding.gateway;
+    localRef.current = binding.local;
+    connectionStateRef.current = "connected";
+    return () => {
+      gatewayRef.current = undefined;
+      localRef.current = undefined;
+      connectionStateRef.current = "disconnected";
+    };
+  }, [binding]);
   const htmlPreviewsRef = useRef(new Map<string, {
     gateway: OrchestratorGateway; gatewayGeneration: number; browserId: string; browserGeneration: bigint;
     sessionId: string; targetId: string; sessionGeneration: bigint; ownerDocument: Document; ownerHash: string | undefined;
@@ -853,6 +904,7 @@ export function useAppController(): AppController {
   }, [state.route]);
 
   useEffect(() => {
+    if (pane) return;
     let cancelled = false;
     let appearanceSyncLive = false;
     let appShortcutSyncLive = false;
@@ -1202,6 +1254,7 @@ export function useAppController(): AppController {
 
   const windowTheme = state.ready ? state.preferences.theme : window.jokoDesktop?.window?.startupTheme ?? state.preferences.theme;
   useEffect(() => {
+    if (pane) return;
     applyTheme(windowTheme);
     if (windowTheme !== "system") return;
     const colorScheme = matchMedia("(prefers-color-scheme: dark)");
@@ -1211,16 +1264,19 @@ export function useAppController(): AppController {
   }, [windowTheme]);
 
   useEffect(() => {
+    if (pane) return;
     document.documentElement.lang = state.effectiveLocale;
   }, [state.effectiveLocale]);
 
   useEffect(() => {
+    if (pane) return;
     applyAppearanceTypography(state.preferences, [document.documentElement, document.body]);
     document.documentElement.dataset.chatLayout = state.preferences.chatLayout;
   }, [state.preferences.chatLayout, state.preferences.chatWidthPercent, state.preferences.codeFamily, state.preferences.codeSize, state.preferences.terminalFamily, state.preferences.terminalSize,
     state.preferences.uiFamily, state.preferences.uiSize, state.preferences.typography]);
 
   useEffect(() => {
+    if (pane) return;
     if (!state.ready) return;
     applyWindowZoom(state.preferences.windowZoom);
   }, [state.preferences.windowZoom, state.ready, windowZoomApplicationRevision]);
@@ -1334,7 +1390,7 @@ export function useAppController(): AppController {
       }
     });
   }, [enqueuePreferenceOperation, systemLocale]);
-  usePluginFonts(state, localRef.current, mutatePreferences);
+  usePluginFonts(state, pane ? undefined : localRef.current, mutatePreferences);
   const pendingPluginAppearance = useRef(0);
   const runPluginAppearance = useCallback<PluginAppearanceRequest>((surface, command, authorize, current, signal) => {
     const local = localRef.current;
@@ -1600,6 +1656,7 @@ export function useAppController(): AppController {
       } };
   }, []);
   useEffect(() => {
+    if (pane) return;
     const retire = () => { connectionLeaveRef.current?.abort(); entryAttemptRef.current?.abort(); };
     window.addEventListener("pagehide", retire);
     return () => { retire(); window.removeEventListener("pagehide", retire); };
@@ -1900,10 +1957,12 @@ export function useAppController(): AppController {
   }, [connectProfile]);
 
   useEffect(() => {
+    if (pane) return;
     if (!state.activeProfile?.endpointPublicKey || state.connectionState !== 'connected') return;
     void refreshConnectionEntries(state.activeProfile.id).catch(() => undefined);
   }, [state.activeProfile?.id, state.connectionState, refreshConnectionEntries]);
   useEffect(() => {
+    if (pane) return;
     if (!state.activeProfile?.endpointPublicKey) return;
     let busy = false, stopped = false, stableSince = 0, refreshedAt = Date.now();
     const isForeground = () => document.visibilityState !== 'hidden';
@@ -1955,6 +2014,7 @@ export function useAppController(): AppController {
   }, [state.activeProfile?.id, adoptConnection, refreshConnectionEntries, projectEntries]);
 
   useEffect(() => {
+    if (pane) return;
     if (!state.ready) return;
     const automaticProfile = startupAutoConnectRef.current;
     if (automaticProfile === undefined) return;
@@ -1963,6 +2023,7 @@ export function useAppController(): AppController {
   }, [connect, state.ready, state.activeProfile]);
 
   useEffect(() => {
+    if (pane) return;
     const owner = state.partnerWindowOwner, gateway = gatewayRef.current, profile = activeProfileRef.current;
     if (owner === undefined || gateway === undefined || profile === undefined
       || !partnerWindowMatchesProfile(owner, profile) || state.connectionState !== "connected") return;
@@ -2040,11 +2101,12 @@ export function useAppController(): AppController {
     }));
   }, []);
 
-  useEffect(() => window.jokoDesktop?.managedOrchestrator?.onDatabaseCorrupted?.(() => {
+  useEffect(() => pane ? undefined : window.jokoDesktop?.managedOrchestrator?.onDatabaseCorrupted?.(() => {
     void adoptManagedOrchestratorStatus({ state: "retryableError", reason: "databaseCorrupted" });
   }), [adoptManagedOrchestratorStatus]);
 
   useEffect(() => {
+    if (pane) return;
     if (state.managedOrchestratorStatus?.state !== "starting") return;
     if (managedRetryRef.current) return;
     const api = window.jokoDesktop?.managedOrchestrator;
@@ -2377,6 +2439,12 @@ export function useAppController(): AppController {
   }, [beginConnectionLeave, removeProfile, state.profiles]);
 
   const navigate = useCallback<AppController["navigate"]>((route, options) => {
+    const embedded = paneRef.current;
+    if (embedded) {
+      if (embedded.binding.isCurrent()) embedded.navigate(route, options);
+      else options?.onSettled?.();
+      return;
+    }
     if (partnerApplicationWindowIdentity(window.location) !== undefined) {
       options?.onSettled?.();
       return;
@@ -2495,6 +2563,7 @@ export function useAppController(): AppController {
   }, [updatePreferences]);
 
   useEffect(() => {
+    if (pane) return;
     if (!state.ready) return;
     const directory = partnerDirectoryRef.current!;
     const changed = directory.sync(state.profiles);
@@ -2502,6 +2571,7 @@ export function useAppController(): AppController {
   }, [state.ready, state.profiles]);
 
   useEffect(() => {
+    if (pane) return;
     if (!state.ready) return;
     const directory = partnerDirectoryRef.current!;
     let shown = true;
@@ -2602,6 +2672,7 @@ export function useAppController(): AppController {
   }, [connectProfile, navigate]);
 
   useEffect(() => {
+    if (pane) return;
     const route = state.route;
     if (!state.ready || route.kind !== "partners" || !route.profileId || !route.partnerId || explicitDisconnectRef.current) return;
     if (state.activeProfile?.id === route.profileId && ["connected", "connecting"].includes(state.connectionState)) return;
@@ -2886,6 +2957,7 @@ export function useAppController(): AppController {
   }, [connectProfile, loadMachineSnapshot, navigate]);
 
   useEffect(() => {
+    if (pane) return;
     const route = state.route;
     if (!state.ready || route.kind !== "tools" || !route.profileId || explicitDisconnectRef.current) return;
     const profile = profilesRef.current.find(candidate => candidate.id === route.profileId);
@@ -2976,6 +3048,7 @@ export function useAppController(): AppController {
   }, [beginMachineRouteHandoff, connectProfile, loadMachineSnapshot, systemLocale]);
 
   useEffect(() => {
+    if (pane) return;
     const route = state.route;
     if (!state.ready || route.kind !== "schedules" || route.profileId === undefined || explicitDisconnectRef.current) return;
     if (activeProfileRef.current?.id === route.profileId
@@ -3041,7 +3114,8 @@ export function useAppController(): AppController {
         await confirmPartnerGlanceTask(api, partnerTask.partnerId, partnerTask.row, AbortSignal.timeout(30_000), partnerTask.revision);
         if (!isCurrentOwner() || gatewayRef.current !== owner || gatewayGenerationRef.current !== generation) return;
       }
-      const destination: AppRoute = {
+      if (messageTarget?.files && messageTarget.files.sessionId !== sessionId) throw new Error("The requested task workspace changed.");
+      const destination: AppRoute = messageTarget?.files ?? {
         kind: "session",
         profileId,
         sessionId,
@@ -3343,6 +3417,7 @@ export function useAppController(): AppController {
   }, [requireRemoteMachineGateway, syncRemoteMachineSessionState]);
 
   useEffect(() => {
+    if (pane) return;
     if (!state.ready || state.profiles.length === 0) return;
     void runMachineRefresh(false);
     const timer = window.setInterval(() => void runMachineRefresh(false), 30_000);
@@ -3350,6 +3425,7 @@ export function useAppController(): AppController {
   }, [runMachineRefresh, state.profiles, state.ready]);
 
   useEffect(() => {
+    if (pane) return;
     if (!state.ready || localRef.current === undefined) return;
     const selected = new Set(selectedMachineProfileIds(state.preferences.machineSelection, state.profiles));
     const nativeActivity = window.jokoDesktop?.capabilities.includes("native.taskStatus") === true;
@@ -3586,6 +3662,7 @@ export function useAppController(): AppController {
 
   const taskLinkProfiles = state.route.kind === "session" && state.route.serverId !== undefined ? state.profiles : undefined;
   useEffect(() => {
+    if (pane) return;
     const route = state.route;
     if (!state.ready || route.kind !== "session" || route.sessionId === undefined) return;
     if (route.backgroundExtensionId !== undefined) return;
@@ -3612,6 +3689,7 @@ export function useAppController(): AppController {
   }, [openMachineSession, state.connectionState, state.machineRouteHandoffPending, state.navigationRevision, taskLinkProfiles, state.ready, state.route]);
 
   useEffect(() => {
+    if (pane) return;
     const { route, navigationRevision, connectionGeneration } = state;
     const ownerGeneration = state.snapshot.generation, profileId = state.activeProfile?.id;
     const gateway = gatewayRef.current;
@@ -3656,6 +3734,7 @@ export function useAppController(): AppController {
   }, []);
 
   useEffect(() => {
+    if (pane) return;
     if (!state.ready || state.connectionState !== "disconnected") return;
     void refreshDiscoveredNodes();
   }, [refreshDiscoveredNodes, state.connectionState, state.ready]);
@@ -3688,6 +3767,7 @@ export function useAppController(): AppController {
   }, []);
 
   const gateway = useCallback((): OrchestratorGateway => {
+    if (paneRef.current && !paneRef.current.binding.isCurrent()) throw new Error("The original Partner connection changed.");
     const value = gatewayRef.current;
     if (value === undefined) throw new Error("Connect to Joko before performing this action.");
     return value;
@@ -3860,6 +3940,7 @@ export function useAppController(): AppController {
   }, [state.activeProfile, state.connectionState, state.profiles, state.sessionAccess, artifactGateway, linkGatewayGeneration,
     currentMachineCacheOwner, loadMachineSnapshot, machineCacheRevoked]);
   const catalogGateway = useCallback((): OrchestratorGateway => {
+    if (paneRef.current && !paneRef.current.binding.isCurrent()) throw new Error("The original Partner connection changed.");
     if (artifactGateway === undefined || gatewayRef.current !== artifactGateway
       || gatewayGenerationRef.current !== linkGatewayGeneration || connectionStateRef.current !== "connected") {
       throw new Error("The catalog node connection is no longer current.");
@@ -3867,6 +3948,7 @@ export function useAppController(): AppController {
     return artifactGateway;
   }, [artifactGateway, linkGatewayGeneration]);
   const taskGateway = useCallback((): OrchestratorGateway => {
+    if (paneRef.current && !paneRef.current.binding.isCurrent()) throw new Error("The original Partner connection changed.");
     if (artifactGateway === undefined || gatewayRef.current !== artifactGateway
       || gatewayGenerationRef.current !== linkGatewayGeneration || connectionStateRef.current !== "connected") {
       throw new Error("The original task connection is no longer current.");
@@ -4528,6 +4610,7 @@ export function useAppController(): AppController {
     }, taskGateway);
   }, [state.activeProfile, state.connectionState, state.sessionAccess, draftStore, artifactGateway, taskGateway]);
   useEffect(() => {
+    if (pane) return;
     if (!pendingDeletions) return;
     const abort = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -4578,6 +4661,8 @@ export function useAppController(): AppController {
   const withDraftSurface = useCallback(async <T,>(sessionId: string, run: (surface: import("./local-state.js").SessionDraftSurface) => Promise<T>,
     mode?: "current-task"): Promise<T> => {
     if (draftServerId === undefined || draftProfileId === undefined) throw new Error("Connect to Joko before using a task draft.");
+    const original = paneRef.current?.binding;
+    if (original && (!original.isCurrent() || sessionId !== original.sessionId)) throw new Error("The original Partner draft changed.");
     const search = window.location.search, bridge = window.jokoDesktop?.sessionWindows;
     const bootSession = new URLSearchParams(search).get("bootSession");
     const child = snapshotRef.current.sessions.find(session => session.id === sessionId);
@@ -4616,9 +4701,9 @@ export function useAppController(): AppController {
     };
     try {
       const surface = await sessionDraftSurface(draftProfileId, sessionId, current, anchor, verifiedPartnerSessionId);
-      if (surface !== "application" && !current()) throw new Error("The task draft window owner is no longer current.");
+      if (original && !original.isCurrent() || surface !== "application" && !current()) throw new Error("The task draft window owner is no longer current.");
       const result = await run(surface);
-      if (surface !== "application" && !current()) throw new Error("The task draft window owner is no longer current.");
+      if (original && !original.isCurrent() || surface !== "application" && !current()) throw new Error("The task draft window owner is no longer current.");
       return result;
     } finally { window.removeEventListener("pagehide", retire); }
   }, [draftServerId, draftProfileId, artifactGateway, linkGatewayGeneration]);
@@ -4839,6 +4924,7 @@ export function useAppController(): AppController {
     }, "current-task");
   }, [taskGateway, state.activeProfile, draftStore, withDraftSurface]);
   useEffect(() => {
+    if (pane) return;
     const profile = state.activeProfile;
     const query = new URLSearchParams(window.location.search);
     if (!profile || !draftStore || !artifactGateway || !artifactGateway.pairedDraft && !artifactGateway.newComposerDraft
@@ -4883,6 +4969,7 @@ export function useAppController(): AppController {
       window.removeEventListener("focus", wake); window.removeEventListener("online", wake); };
   }, [state.activeProfile, state.connectionState, state.sessionAccess, state.taskSource?.kind, state.route, draftStore, artifactGateway, linkGatewayGeneration, taskGateway]);
   useEffect(() => {
+    if (pane) return;
     const profile = state.activeProfile;
     const query = new URLSearchParams(window.location.search);
     if (!profile || !artifactGateway?.watchPairedDraftPresence
@@ -5209,6 +5296,7 @@ export function useAppController(): AppController {
   }, [state.activeProfile, state.connectionState, state.sessionAccess, state.taskSource?.kind, artifactGateway, draftStore,
     withDraftSurface, taskGateway, publishRecoveredDraft]);
   useEffect(() => {
+    if (pane) return;
     const profile = state.activeProfile, client = artifactGateway;
     if (!profile || !draftStore || !client?.readTaskInput || state.connectionState !== "connected"
       || state.sessionAccess !== undefined || state.taskSource?.kind === "joined" || partnerWindowOwnerRef.current) return;
@@ -5300,6 +5388,7 @@ export function useAppController(): AppController {
     linkGatewayGeneration, publishRecoveredDraft]);
   const inputApi = useMemo(() => {
     const original = (): OrchestratorGateway => {
+      if (paneRef.current && !paneRef.current.binding.isCurrent()) throw new Error("The original Partner connection changed.");
       if (artifactGateway === undefined) throw new Error("Connect to Joko before submitting task input.");
       return artifactGateway;
     };
@@ -5896,6 +5985,38 @@ export function useAppController(): AppController {
       ? setupSshSelection.selection : undefined,
     finishSetupSshHost,
     memoryTidy,
+    withPartnerRosterRead: (source, epoch, signal, read) => partnerDirectoryRef.current!.withRosterRead(source, epoch, signal, read),
+    bindRemotePartner: async (source, partnerId, signal) => {
+      const expected = profilesRef.current.find(profile => partnerSourceKey(profile) === source);
+      if (!expected || expected.id === activeProfileRef.current?.id) throw new Error("The selected remote Partner source changed.");
+      const { profile, binding, remoteGateway, liveEpoch, isCurrent } = requireRemoteMachineGateway(expected.id);
+      const local = requireLocal(localRef.current);
+      const assertOwner = () => {
+        signal.throwIfAborted();
+        if (!isCurrent() || !binding.snapshot || partnerSourceKey(profile) !== source) throw new Error("The remote Partner connection changed.");
+        validatePartnerSourceOwner(profile, binding.snapshot);
+      };
+      assertOwner();
+      // The subscribed stream already owns the live session projection.
+      // Re-read the canonical link on that stream without restarting a full
+      // machine scan twice for the same drop.
+      const [profileRow, links] = await Promise.all([
+        remoteGateway.getPartner(partnerId, signal), remoteGateway.listPartnerSessions(partnerId, signal)
+      ]);
+      assertOwner();
+      const resolved = validatePartnerSourceSession(partnerId, profileRow, links, binding.snapshot!);
+      const generation = binding.snapshot!.generation;
+      const { partner, link, session } = resolved;
+      return { profile, local, gateway: remoteGateway, epoch: liveEpoch, partnerId, revision: partner.revision, sessionId: session.id, sessionGeneration: session.generation,
+        isCurrent: () => {
+          try {
+            assertOwner();
+            const snapshot = binding.snapshot!;
+            return snapshot.generation === generation
+              && validatePartnerSourceSession(partnerId, partner, [link], snapshot).session.generation === session.generation;
+          } catch { return false; }
+        } };
+    },
     openSourcePartner,
     assertPartnerTransfer: (selection, signal) => { transferChecks(selection, signal); },
     readPartnerTransfer: async (selection, signal) => {
