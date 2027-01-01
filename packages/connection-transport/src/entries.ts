@@ -1,7 +1,7 @@
 import { createClient, Code, ConnectError } from '@connectrpc/connect';
 import { ConnectionService, type NodeConnectionEntry, type ListConnectionEntriesResponse, type PrepareConnectionEntryResponse } from '@joko/contracts';
 import { createConnectTransport } from './index.js';
-import { readWhileConnecting } from './connection-read.js';
+import { waitForConnectionResponse } from './connection-read.js';
 import { EndpointTrustError, isEndpointTrustError, endpointIdentityTimeoutMs, endpointOrigin, normalizeEndpointPublicKey, normalizeEndpointTransport,
   trustedEndpointTransport, rememberEndpointTrust, prepareEndpointTransportRuntime,
   localIrohClientBinding, localTailcatClientBinding, type EndpointTransport, type EndpointTransportKind } from './trust.js';
@@ -155,11 +155,11 @@ function assertNode(owner: ConnectionEntryOwner, serverId: string, key?: string)
   if (serverId !== owner.serverId || key !== undefined && key !== owner.endpointPublicKey) throw new EndpointTrustError('This entrance did not prove the saved server identity. Its credentials were not sent.');
 }
 export async function verifyConnectionEntry(owner: ConnectionEntryOwner, entry: SavedConnectionEntry, signal: AbortSignal): Promise<void> {
-  const response = await readWhileConnecting(signal, () => clientFor(owner, entry).getServerInfo({}, { signal }));
+  const response = await waitForConnectionResponse(signal, () => clientFor(owner, entry).getServerInfo({}, { signal }));
   assertNode(owner, response.server?.serverId ?? '');
 }
 export async function verifyEntryAuthorization(owner: ConnectionEntryOwner, entry: SavedConnectionEntry, authKey: string, signal: AbortSignal): Promise<void> {
-  const response = await readWhileConnecting(signal, () => clientFor(owner, entry).getDevice(
+  const response = await waitForConnectionResponse(signal, () => clientFor(owner, entry).getDevice(
     { deviceId: owner.deviceId }, { signal, headers: { authorization: `Bearer ${authKey}` } }));
   if (response.device?.deviceId !== owner.deviceId) throw new ConnectError('The saved device authorization changed.', Code.PermissionDenied);
 }

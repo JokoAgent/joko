@@ -1,5 +1,5 @@
 import { allowsUnpinnedEndpoint, EndpointTrustError, isEndpointTrustError, observeEndpointTrustFailure, rememberEndpointTrust,
-  createTaskShortcutAccess, readWhileConnecting, replaceEndpointTrust, trustedEndpointPublicKey, trustedEndpointTransport, trustedEndpointTransportKind } from "@joko/connection-transport";
+  createTaskShortcutAccess, waitForConnectionResponse, replaceEndpointTrust, trustedEndpointPublicKey, trustedEndpointTransport, trustedEndpointTransportKind } from "@joko/connection-transport";
 import type { MobilePushRetirementRoute, MobilePushStoredRegistration } from "./mobile-push-device-store";
 import { projectAutomationDecisionInput, type ProjectAutomationPreview, type ProjectAutomationDecision } from "@joko/contracts";
 import { editableProject, matchesProjectReceipt, mobileProjectMutation, projectDirectoryLocation, requireProjectDirectoryLocation,
@@ -6945,7 +6945,7 @@ export class MobileClient {
         if (!this.#connectionAttemptCurrent(generation, controller)) return;
         rememberEndpointTrust(profile);
         const origin = profile.origin;
-        const node = await readWhileConnecting(controller.signal, () => this.network.inspect(origin, controller.signal));
+        const node = await waitForConnectionResponse(controller.signal, () => this.network.inspect(origin, controller.signal));
         if (!this.#connectionAttemptCurrent(generation, controller)) return;
         if (cached) cached = { ...cached, node };
         this.#set({ candidate: { origin: profile.origin, node } });
@@ -7928,11 +7928,11 @@ export class MobileClient {
     signal: AbortSignal, current: () => boolean) {
     // A node can restart between the Owner and Session reads without changing its identity.
     for (let attempt = 0; attempt < 2; attempt++) {
-      const owner = await readWhileConnecting(signal, () => this.network.readOwner(credential, this.deviceNameSource(), signal));
+      const owner = await waitForConnectionResponse(signal, () => this.network.readOwner(credential, this.deviceNameSource(), signal));
       if (!current()) return;
       this.#assertOwner(credential, owner, node);
       const selected = owner.snapshot.sessions.some(session => session.sessionId === selection) ? selection : undefined;
-      const detail = selected ? await readWhileConnecting(signal, () => this.network.readSession(credential, selected, signal)) : undefined;
+      const detail = selected ? await waitForConnectionResponse(signal, () => this.network.readSession(credential, selected, signal)) : undefined;
       if (!current()) return;
       if (!detail || detail.generation === owner.snapshot.generation) return { owner, selected, detail };
     }
@@ -14710,7 +14710,7 @@ export class MobileClient {
           let operation: Operation | undefined;
           let preparedSequence: bigint | undefined;
           if (record.state === "confirming") {
-            operation = await this.network.getOperation(credential, record.operationId, signal);
+            operation = await waitForConnectionResponse(signal, () => this.network.getOperation(credential, record.operationId, signal));
             assert();
             if (!operation) {
               await store.update(record, { state: "failed", failureKind: "not-admitted",
@@ -14740,7 +14740,8 @@ export class MobileClient {
             this.#publishTaskOutbox();
             assert();
             submitInvoked = true;
-            operation = await this.network.submit(credential, record.operationId, retainedTaskInputMutation(record), signal);
+            operation = await waitForConnectionResponse(signal, () =>
+              this.network.submit(credential, record.operationId, retainedTaskInputMutation(record), signal));
           }
           assert();
           if (!operation || operation.operationId !== record.operationId || operation.connectionId !== record.owner.connectionId
@@ -14798,11 +14799,11 @@ export class MobileClient {
 
   async #readTaskOutboxOwner(record: MobileTaskOutboxRecord, credential: PairedCredential, signal: AbortSignal, assertCurrent: () => void) {
     assertCurrent();
-    const observed = await this.network.readOwner(credential, this.deviceNameSource(), signal);
+    const observed = await waitForConnectionResponse(signal, () => this.network.readOwner(credential, this.deviceNameSource(), signal));
     assertCurrent();
     this.#assertOwner(credential, observed, this.#state.node!);
     const owner = observed.snapshot;
-    const detail = await this.network.readSession(credential, record.sessionId, signal);
+    const detail = await waitForConnectionResponse(signal, () => this.network.readSession(credential, record.sessionId, signal));
     assertCurrent();
     const session = uniqueValue(detail.sessions, item => item.sessionId === record.sessionId);
     const ownerSession = uniqueValue(owner.sessions, item => item.sessionId === record.sessionId);
@@ -22587,7 +22588,8 @@ export class MobileClient {
       await this.#cancelRetainedCreation(identity, original, this.#epoch);
       return;
     }
-    let receipt = queued.dispatchStarted ? await this.network.getOperation(credential, original.createOperationId, signal) : undefined;
+    let receipt = queued.dispatchStarted ? await waitForConnectionResponse(signal, () =>
+      this.network.getOperation(credential, original.createOperationId, signal)) : undefined;
     if (!current()) return;
     if (!receipt) {
       const key = this.#newTaskAuthorityKey(original.targetId);
@@ -22612,7 +22614,8 @@ export class MobileClient {
       if (!originalProject()) return;
       if (!queued.dispatchStarted) original = await drafts.markQueuedCreationDispatched(identity, original, queuedSource);
       if (!originalProject()) return;
-      receipt = await this.network.submit(credential, original.createOperationId, this.#newTaskCreateMutation(original), signal);
+      receipt = await waitForConnectionResponse(signal, () =>
+        this.network.submit(credential, original.createOperationId, this.#newTaskCreateMutation(original), signal));
     }
     if (!current() || !receipt.mutation || !this.#matchesNewTaskCreation(receipt, original) || !isTerminal(receipt.state) || unknownCreationOutcome(receipt)) return;
     if (receipt.state !== OperationState.SUCCEEDED) {
@@ -22640,7 +22643,8 @@ export class MobileClient {
     signal: AbortSignal, current: () => boolean, observed?: Session
   ): Promise<void> {
     const drafts = this.newTaskDrafts!, outbox = this.#taskOutbox!;
-    const session = observed ?? uniqueValue((await this.network.readSession(credential, submission.sessionId, signal)).sessions,
+    const session = observed ?? uniqueValue((await waitForConnectionResponse(signal, () =>
+      this.network.readSession(credential, submission.sessionId, signal))).sessions,
       item => item.sessionId === submission.sessionId);
     if (!current() || !session) return;
     if (session.state === SessionState.CLOSED || session.archived || session.targetId !== submission.targetId
@@ -22666,7 +22670,8 @@ export class MobileClient {
       }
     } else {
       if (!submission.sendOperationId) await drafts.setSendOperation(identity, submission.createOperationId, operationId);
-      const receipt = submission.sendOperationId ? await this.network.getOperation(credential, operationId, signal) : undefined;
+      const receipt = submission.sendOperationId ? await waitForConnectionResponse(signal, () =>
+        this.network.getOperation(credential, operationId, signal)) : undefined;
       if (!current()) return;
       if (receipt) {
         const admitted = receipt.result?.payload;

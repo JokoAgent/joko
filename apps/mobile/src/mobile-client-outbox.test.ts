@@ -435,6 +435,58 @@ describe("durable ordinary mobile task inputs", () => {
     }
   });
 
+  it("recovers a committed offline creation during a live refresh before its old response arrives", async () => {
+    const f = await fixture(), offline = f.makeClient();
+    await offline.client.start();
+    const input = plainTextMobileComposerDraft("Queued once for the new task");
+    await expect(offline.client.create("target", "Start offline", input)).resolves.toMatchObject({ queued: true });
+    const creationId = offline.client.state.newTaskOutbox![0]!.operationId;
+    offline.client.dispose();
+    const sessionId = "created-during-refresh";
+    f.network.readSession.mockImplementation(async (_owner, id) => create(SnapshotSchema, {
+      ...f.owner, scope: create(SnapshotScopeSchema, { kind: { case: "session", value: { sessionId: id } } }),
+      sessions: f.owner.sessions.filter(candidate => candidate.sessionId === id)
+    }));
+    let release: (() => void) | undefined;
+    f.network.submit.mockImplementation(async (owner, operationId, mutation) => {
+      if (mutation.payload.case === "createSession") {
+        const session = create(SnapshotSchema, { sessions: [{ sessionId, backendId: "backend", targetId: "target",
+          state: SessionState.IDLE, permissionMode: PermissionMode.ASK, ordinaryInputRecovery: true,
+          nativeBinding: { runtimeGeneration: nativeGeneration } }] }).sessions[0]!;
+        f.owner.sessions.push(session);
+        const accepted = create(OperationSchema, { operationId, connectionId: owner.connectionId, mutation, state: OperationState.SUCCEEDED,
+          result: { createdTaskRuntimeGeneration: nativeGeneration, payload: { case: "session", value: session } } });
+        f.network.getOperation.mockImplementation(async (_pairing, id) => id === creationId ? accepted : undefined);
+        await new Promise<void>(resolve => { release = resolve; });
+        return accepted;
+      }
+      if (mutation.payload.case !== "sendInput") throw new Error("Unexpected queued operation");
+      const item = admittedQueue(operationId, mutation.payload.value.input);
+      item.sessionId = sessionId;
+      item.deliveryMode = QueueDeliveryMode.PROMPT;
+      return create(OperationSchema, { operationId, connectionId: owner.connectionId, mutation, state: OperationState.SUCCEEDED,
+        result: { payload: { case: "queueItem", value: item } } });
+    });
+    f.online();
+    const { client, newTaskDrafts } = f.makeClient();
+    const opening = client.start();
+    try {
+      await vi.waitFor(() => expect(release).toBeTypeOf("function"));
+      expect(client.state).toMatchObject({ status: "connected", busy: true });
+      await client.refresh();
+      expect(f.network.getOperation.mock.calls.map(([, id]) => id)).toContain(creationId);
+      expect(f.network.submit.mock.calls.map(([, id]) => id)).toEqual([creationId, creationId + "-first-input"]);
+      expect(client.state).toMatchObject({ status: "connected", busy: false });
+      await expect(newTaskDrafts.queuedCreations(credential.profileId)).resolves.toHaveLength(0);
+    } finally { release?.(); await opening; }
+    await client.reconcile();
+    expect(f.network.submit.mock.calls.map(([, id, mutation]) => [id, mutation.payload.case]))
+      .toEqual([[creationId, "createSession"], [creationId + "-first-input", "sendInput"]]);
+    expect(f.network.submit.mock.calls[1]![2].payload.value).toMatchObject({ sessionId, input: {
+      parts: [{ content: { case: "text", value: input.text } }]
+    } });
+  });
+
   it("keeps multiple offline creations separate and delivers each accepted first input after a cold reconnect", async () => {
     const f = await fixture(), offline = f.makeClient();
     await offline.client.start();
@@ -872,7 +924,10 @@ describe("durable ordinary mobile task inputs", () => {
     expect(f.network.submit.mock.calls.map(([, id]) => id)).toEqual([operationId]);
   });
 
-  it.each(["preparation", "confirmation"])("resumes the original queue while a retired %s is still blocked", async phase => {
+  it.each([
+    ["preparation", "foreground"], ["confirmation", "foreground"],
+    ["preparation", "refresh"], ["confirmation", "refresh"]
+  ])("resumes the original queue while a retired %s is still blocked on %s", async (phase, transition) => {
     const f = await fixture(), { client } = f.makeClient();
     await client.start();
     const operationId = "retired-flight-" + phase;
@@ -898,9 +953,13 @@ describe("durable ordinary mobile task inputs", () => {
     try {
       await vi.waitFor(() => expect(release).toBeTypeOf("function"));
       expect(client.taskOutboxItems()).toMatchObject([{ operationId, state: phase === "confirmation" ? "confirming" : "queued" }]);
-      client.setForeground(false);
-      client.setForeground(true);
+      if (transition === "refresh") await client.refresh();
+      else {
+        client.setForeground(false);
+        client.setForeground(true);
+      }
       await vi.waitFor(() => expect(client.taskOutboxItems()).toMatchObject([{ operationId, state: "accepted" }]));
+      expect(client.state).toMatchObject({ status: "connected", busy: false });
       if (phase === "confirmation") expect(f.network.getOperation.mock.calls.some(([, id]) => id === operationId)).toBe(true);
     } finally { release?.(); await retired; }
     expect(f.network.submit.mock.calls.map(([, id]) => id)).toEqual([operationId]);
