@@ -1,5 +1,8 @@
 import { createContext, useContext, useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import { AppWindow, Clipboard, CornerDownRight, MessageSquare, MessagesSquare } from "lucide-react";
+import { AppWindow, Clipboard, CornerDownRight, FolderOpen, MessageSquare, MessagesSquare } from "lucide-react";
+import { parsePublicProjectLink } from "@joko/contracts";
+import { ProjectLinkContext, visibleLinkedProject } from "../project-link-navigation.js";
+import { shortComposerReferenceId } from "./composer-route-reference-resolution.js";
 import { writeClipboardText } from "../clipboard-action.js";
 import type { AppController } from "../controller.js";
 import { isSessionApplicationWindow, preventMiddleClickAutoscroll } from "../session-window-navigation.js";
@@ -29,8 +32,12 @@ export function useConversationServerId(sessionId: string): string | undefined {
 
 export function ConversationLinkButton({ href, children, t }: { href: string; children: ReactNode; t: Translator }) {
   const context = useContext(ConversationLinkContext);
-  const open = context?.controller.openConversationLink;
+  const projects = useContext(ProjectLinkContext);
+  const project = parsePublicProjectLink(href);
   const task = href.startsWith("joko://task/");
+  const linked = project && projects && context ? visibleLinkedProject(projects.state, project) : undefined;
+  const open = project ? (linked ? projects?.locate : undefined) : context?.controller.openConversationLink;
+  const hasMenu = project ? !!context : task && !!open;
   const pending = useRef<object | undefined>(undefined);
   const [failed, setFailed] = useState(false);
   const [trigger, setTrigger] = useState<HTMLButtonElement | null>(null);
@@ -52,7 +59,7 @@ export function ConversationLinkButton({ href, children, t }: { href: string; ch
     if (menu) close(true);
     const token = pending.current = {};
     setFailed(false);
-    void open(href, newWindow)
+    void (project ? projects!.locate(href) : open(href, newWindow))
       .catch(() => { if (pending.current === token) setFailed(true); })
       .finally(() => { if (pending.current === token) pending.current = undefined; });
   };
@@ -64,34 +71,37 @@ export function ConversationLinkButton({ href, children, t }: { href: string; ch
   };
   const fixed = !!context?.controller.state.partnerWindowOwner
     || !!document?.defaultView && isSessionApplicationWindow(document.defaultView.location);
-  return <><button ref={setTrigger} type="button" className="timeline-reference-chip" disabled={!open} title={href}
-    aria-haspopup={task && open ? "menu" : undefined} aria-expanded={task && open ? !!menu : undefined}
+  return <><button ref={setTrigger} type="button" className="timeline-reference-chip" disabled={!open && !hasMenu} title={href}
+    aria-haspopup={hasMenu ? "menu" : undefined} aria-expanded={hasMenu ? !!menu : undefined}
     onMouseDown={preventMiddleClickAutoscroll} onClick={activate}
     onAuxClick={event => { if (event.button === 1) activate(event); }}
-    onContextMenu={!task || !open ? undefined : event => {
+    onContextMenu={!hasMenu ? undefined : event => {
       event.preventDefault(); event.stopPropagation();
       setMenu({ x: event.clientX, y: event.clientY });
     }}
     onKeyDown={event => {
       if (event.nativeEvent.isComposing || event.repeat) return;
       if (event.key === "Enter" || event.key === " ") activate(event);
-      else if (task && open && (event.key === "ContextMenu" || event.shiftKey && event.key === "F10")) {
+      else if (hasMenu && (event.key === "ContextMenu" || event.shiftKey && event.key === "F10")) {
         event.preventDefault();
         event.stopPropagation();
         const rect = event.currentTarget.getBoundingClientRect();
         setMenu({ x: rect.left, y: rect.bottom });
       }
     }}>
-    {task ? <MessageSquare aria-hidden="true" /> : <MessagesSquare aria-hidden="true" />}
-    <span>{task && children === href ? <TaskLinkLabel href={href} t={t} controller={context?.controller} ownerKey={context?.ownerKey ?? ""} /> : children}</span>
+    {project ? <FolderOpen aria-hidden="true" /> : task ? <MessageSquare aria-hidden="true" /> : <MessagesSquare aria-hidden="true" />}
+    <span>{project && children === href ? linked?.name.trim() || shortComposerReferenceId(project.projectId)
+      : task && children === href ? <TaskLinkLabel href={href} t={t} controller={context?.controller} ownerKey={context?.ownerKey ?? ""} /> : children}</span>
     {(!open || failed) && <small role="status">{t("timeline.referenceUnavailable")}</small>}
   </button>
-    {menu && open && trigger && <TimelineLinkMenu trigger={trigger} position={menu} label={t("timeline.linkOpenMenu")} onClose={close}>
-      {!fixed && <button type="button" role="menuitem" disabled={copy.pending} onClick={() => follow(false)}>
+    {menu && hasMenu && trigger && <TimelineLinkMenu trigger={trigger} position={menu} label={t("timeline.linkOpenMenu")} onClose={close}>
+      {project && open && !fixed && <button type="button" role="menuitem" disabled={copy.pending} onClick={() => follow(false)}>
+        <FolderOpen aria-hidden="true" />{t("projects.locate")}</button>}
+      {task && !fixed && <button type="button" role="menuitem" disabled={copy.pending} onClick={() => follow(false)}>
         <CornerDownRight aria-hidden="true" />{t("timeline.openCurrentWindow")}</button>}
-      <button type="button" role="menuitem" disabled={copy.pending} onClick={() => follow(true)}>
-        <AppWindow aria-hidden="true" />{t("session.openNewWindow")}</button>
-      <span role="separator" />
+      {task && <button type="button" role="menuitem" disabled={copy.pending} onClick={() => follow(true)}>
+        <AppWindow aria-hidden="true" />{t("session.openNewWindow")}</button>}
+      {(task || project && open && !fixed) && <span role="separator" />}
       <button type="button" role="menuitem" aria-disabled={copy.pending} onClick={() => {
         if (trigger.isConnected) copy.run(trigger.ownerDocument, action => writeClipboardText(href, action));
       }}><Clipboard aria-hidden="true" />{t("timeline.copyUrl")}</button>

@@ -11,6 +11,7 @@ import { buildTaskSettingsLink } from "@joko/contracts";
 import type { AppController } from "../controller.js";
 import { translate } from "../i18n.js";
 import { SentMessageReferenceText } from "./TimelineReferenceContent.js";
+import { ProjectLinkContext } from "../project-link-navigation.js";
 import { TaskSettingsLinkProvider } from "./TaskSettingsLink.js";
 import type { Translator } from "./types.js";
 
@@ -107,6 +108,51 @@ it("discards late history labels when the linked task is replaced and caps exact
   await render(true);
   expect(label()).toBe("Message");
   expect(around).toHaveBeenCalledTimes(2);
+});
+
+it("locates a project from both message roles, preserves its title and copies only its node-bound address", async () => {
+  const href = "joko://project/work?server=one";
+  const locate = vi.fn(async () => {}), openConversationLink = vi.fn(async () => {}), writeText = vi.fn(async () => {});
+  const session = { id: "original", generation: 1n }, profile = { id: "p", serverId: "one", deviceId: "device" };
+  const state = { ready: true, connectionState: "connected", connectionGeneration: 3, profiles: [profile], activeProfile: profile,
+    machinePresenceByProfile: { p: "current" }, route: { kind: "session", sessionId: session.id },
+    snapshot: { generation: 1n, sessions: [session], targets: [{ id: "work", name: "Engine" }] } };
+  const controller = { state, openConversationLink } as unknown as AppController;
+  const t: Translator = key => translate("en", key);
+  const render = async (blocked = false) => act(async () => root.render(
+    <ProjectLinkContext.Provider value={{ state: controller.state, locate }}>
+      <TaskSettingsLinkProvider controller={controller} session={session} blocked={blocked}>
+        <StreamingMarkdown streaming={false} text={"[Our repo](" + href + ") and " + href + "。 `" + href + "` ![image](" + href + ")"} t={t} />
+        <SentMessageReferenceText text={href + " and [Plan](" + href + ") " + href + "&profile=p"}
+          actions={{ ownerKey: "original", sessionId: session.id, t }} />
+      </TaskSettingsLinkProvider>
+    </ProjectLinkContext.Provider>));
+  const buttons = () => [...host.querySelectorAll<HTMLButtonElement>(".timeline-reference-chip")];
+  const menu = () => [...document.querySelectorAll<HTMLButtonElement>(".timeline-link-menu [role=menuitem]")];
+  Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+  try {
+    await render();
+    expect(buttons().map(button => button.textContent)).toEqual(["Our repo", "Engine", "Engine", "Plan"]);
+    expect(host.querySelector('[src^="joko:"], [href^="joko:"]')).toBeNull();
+    await act(async () => buttons()[0]!.click());
+    await act(async () => { buttons()[2]!.dispatchEvent(new KeyboardEvent("keydown", { key: "F10", shiftKey: true, bubbles: true })); });
+    expect(menu().map(item => item.textContent)).toEqual(["Locate project", "Copy link"]);
+    await act(async () => menu()[0]!.click());
+    expect(locate.mock.calls).toEqual([[href], [href]]);
+    await act(async () => { buttons()[3]!.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true })); });
+    await act(async () => menu()[1]!.click());
+    expect(writeText).toHaveBeenCalledExactlyOnceWith(href);
+    state.snapshot.targets = [];
+    await render();
+    expect(host.textContent).not.toContain("Engine");
+    expect(menu().map(item => item.textContent)).not.toContain("Locate project");
+    await act(async () => buttons()[2]!.click());
+    expect(locate).toHaveBeenCalledTimes(2);
+    expect(openConversationLink).not.toHaveBeenCalled();
+    await render(true);
+    expect(buttons().every(button => button.disabled)).toBe(true);
+    expect(menu()).toHaveLength(0);
+  } finally { Reflect.deleteProperty(navigator, "clipboard"); }
 });
 
 it("offers the exact task message in the current window, a separate window and the source clipboard", async () => {

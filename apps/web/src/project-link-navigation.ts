@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type RefObject } from "react";
+import { createContext, useEffect, useRef, useState, type RefObject } from "react";
 import { buildPublicProjectLink, parsePublicProjectLink, type PublicProjectLink } from "@joko/contracts";
 import { authenticatedConnectionKey, hasSavedConnectionOwner } from "./connection-owner.js";
 import { appRouteHash, type AppController, type ControllerState } from "./controller.js";
@@ -26,6 +26,11 @@ export function visibleLinkedProject(state: ControllerState, link: PublicProject
   const matches = state.snapshot.targets.filter(target => target.id === link.projectId);
   return matches.length === 1 && !matches[0]!.archived ? matches[0] : undefined;
 }
+
+export const ProjectLinkContext = createContext<{
+  readonly state: ControllerState;
+  locate(href: string): Promise<void>;
+} | undefined>(undefined);
 
 interface ProjectFocus {
   readonly project: PublicProjectLink;

@@ -74,7 +74,7 @@ import { WorkspaceFilesRoute } from "./components/WorkspaceFilesRoute.js";
 import type { WorkspaceFileReconnectDraft } from "./components/workspace-file-editor.js";
 import { createInspectorTurnReviewRequest, type InspectorTurnReviewRequest } from "./components/inspector-review-focus.js";
 import { activateDetachedInspectorWindow } from "./components/inspector-detach.js";
-import { projectLinkForClipboard, useProjectLocation, visibleLinkedProject } from "./project-link-navigation.js";
+import { ProjectLinkContext, projectLinkForClipboard, useProjectLocation, visibleLinkedProject } from "./project-link-navigation.js";
 import { requestWorkspaceDocumentLeave } from "./workspace-document-lifecycle.js";
 import { useNewSessionSubmission, type NewSessionAcceptanceOwner } from "./use-new-session-submission.js";
 import { useViewedWorkerAttention, workerPaneOwner, type WorkerAttentionReceipts } from "./use-viewed-worker-attention.js";
@@ -3833,6 +3833,7 @@ function ApplicationWorkspace({ controller, initialInspectorSubagentFocusRequest
       onOpenTopic={(topicSessionId) => addSessionToSplit(topicSessionId, activeSession?.id ?? topicSessionId, "right")}>
     <PartnerAvatarProvider controller={controller} ownerKey={state.connectionState === "connected" && state.activeProfile
       ? JSON.stringify([state.activeProfile.id, state.activeProfile.deviceId, state.activeProfile.serverId, state.activeProfile.origin, state.snapshot.generation.toString()]) : undefined}>
+    <ProjectLinkContext.Provider value={commandOwner ? { state, locate: projectLocation.locate } : undefined}>
     <TaskActivityProvider controller={controller} t={t}>
     <div
       ref={appShellRef}
@@ -4424,6 +4425,7 @@ function ApplicationWorkspace({ controller, initialInspectorSubagentFocusRequest
       />}
     </div>
     </TaskActivityProvider>
+    </ProjectLinkContext.Provider>
     </PartnerAvatarProvider>
     </PartnerConversationScope>
     </DesktopPageSearchTextAccess.Provider>

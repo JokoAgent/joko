@@ -1,4 +1,4 @@
-import { parseConversationLink } from "@joko/contracts";
+import { parseConversationLink, parsePublicProjectLink } from "@joko/contracts";
 import { advanceChatUrlContext, chatUrlEnd, createChatUrlContext, scanChatUrls } from "../chat-url-boundary.js";
 
 interface MarkdownNode {
@@ -22,9 +22,9 @@ export function remarkChatUrlBoundaries(): (tree: MarkdownNode) => void {
         const node = parent.children[index]!;
         if (node.type === "text" && node.value?.includes("joko://")) {
           let cursor = 0;
-          for (const match of node.value.matchAll(/joko:\/\/(?:partner-group|task)\/[^\s"'<>，。！？；、）】]+/gu)) {
+          for (const match of node.value.matchAll(/joko:\/\/(?:partner-group|task|project)\/[^\s"'<>，。！？；、）】]+/gu)) {
             const url = match[0].replace(/[.,;:!?)\]}]+$/u, "");
-            if (!parseConversationLink(url)) continue;
+            if (!parseConversationLink(url) && !parsePublicProjectLink(url)) continue;
             if (match.index > cursor) children.push({ type: "text", value: node.value.slice(cursor, match.index) });
             children.push({ type: "link", url, children: [{ type: "text", value: url }] });
             cursor = match.index + url.length;

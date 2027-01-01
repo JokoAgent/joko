@@ -1,4 +1,4 @@
-import { buildTaskSettingsLink, taskLinkSourceProfileId, parseMcpAppNavigation, parseConversationLink, parseTaskSettingsLink, type TaskSettingsLink } from "@joko/contracts";
+import { buildTaskSettingsLink, taskLinkSourceProfileId, parseMcpAppNavigation, parseConversationLink, parsePublicProjectLink, parseTaskSettingsLink, type TaskSettingsLink } from "@joko/contracts";
 import { createContext, useContext, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { defaultUrlTransform } from "react-markdown";
 import { Settings } from "lucide-react";
@@ -13,7 +13,7 @@ import { buildSettingsSearchDocuments, searchSettings, settingsSearchHash } from
 /** Only our own anchor renderer may consume this scheme. All other URL
  * destinations keep react-markdown's normal policy, including images. */
 export function taskMarkdownUrl(url: string, key: string, node: { tagName: string }): string {
-  return key === "href" && node.tagName === "a" && (parseTaskSettingsLink(url) || parseConversationLink(url)) ? url : defaultUrlTransform(url);
+  return key === "href" && node.tagName === "a" && (parseTaskSettingsLink(url) || parseConversationLink(url) || parsePublicProjectLink(url)) ? url : defaultUrlTransform(url);
 }
 
 export function taskSettingsHash(target: TaskSettingsLink, t: Translator): string | undefined {
