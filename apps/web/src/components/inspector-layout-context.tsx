@@ -78,18 +78,25 @@ export function InspectorTabContribution({ dock, owner, sessionId, tabs, actions
   readonly render: (key: string, active: boolean, ownerDocument: Document) => ReactNode;
 }): JSX.Element {
   useSyncExternalStore(dock.subscribe, dock.snapshot);
-  const mounts = useRef(new Map<string, HTMLElement>());
-  for (const tab of tabs) if (!mounts.current.has(tab.key)) {
-    const node = document.createElement("div"); node.className = "inspector-dock-mount"; mounts.current.set(tab.key, node);
-  }
-  useLayoutEffect(() => {
-    if (sessionId !== undefined) dock.sessionOwners.set(sessionId, owner);
-    dock.publish(owner, tabs.map(tab => ({ ...tab, owner, node: mounts.current.get(tab.key)! })), actions);
-    for (const [key, node] of mounts.current) if (!tabs.some(tab => tab.key === key)) { node.remove(); mounts.current.delete(key); }
+  // React can disconnect and reconnect layout effects without rendering the
+  // portal again. Publish the exact nodes used by this render on each attach.
+  const committed = useRef<{ dock: InspectorDock; owner: string; nodes: Map<string, HTMLElement> } | null>(null);
+  const previous = committed.current?.dock === dock && committed.current.owner === owner ? committed.current.nodes : undefined;
+  const rendered = tabs.map(tab => {
+    let node = previous?.get(tab.key);
+    if (!node) {
+      node = document.createElement("div");
+      node.className = "inspector-dock-mount";
+    }
+    return { ...tab, owner, node };
   });
-  useLayoutEffect(() => () => { dock.retire(owner); for (const node of mounts.current.values()) node.remove(); mounts.current.clear(); }, [dock, owner]);
-  return <>{tabs.map(tab => {
-    const node = mounts.current.get(tab.key)!;
-    return createPortal(render(tab.key, !node.hidden && node.isConnected, node.ownerDocument), node, tab.key);
-  })}</>;
+  useLayoutEffect(() => {
+    committed.current = { dock, owner, nodes: new Map(rendered.map(tab => [tab.key, tab.node])) };
+    if (sessionId !== undefined) dock.sessionOwners.set(sessionId, owner);
+    dock.publish(owner, rendered, actions);
+  });
+  useLayoutEffect(() => () => dock.retire(owner), [dock, owner]);
+  return <>{rendered.map(({ key, node }) =>
+    createPortal(render(key, !node.hidden && node.isConnected, node.ownerDocument), node, key)
+  )}</>;
 }

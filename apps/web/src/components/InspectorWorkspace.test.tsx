@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act } from "react";
+import { act, Activity } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { create } from "@bufbuild/protobuf";
 import { Code, ConnectError } from "@connectrpc/connect";
@@ -10,6 +10,7 @@ import { DEFAULT_UI_PREFERENCES } from "../local-state.js";
 import { translate } from "../i18n.js";
 import { emptySnapshot, type AppSnapshot, type ExtensionCatalogEntryView, type ExtensionMainViewSurfaceView, type ExtensionTaskViewOpenView, type SessionView, type TerminalView, type TerminalPaletteView } from "../model.js";
 import { InspectorWorkspace } from "./InspectorWorkspace.js";
+import { InspectorDock, InspectorTabContribution } from "./inspector-layout-context.js";
 import { TaskLiveScreens } from "./TaskLiveScreens.js";
 import type { TaskScreenAccess } from "../extension-live-screen.js";
 import { inspectorExtensionIdentity, inspectorLayoutOwner, openInspectorExtension, readInspectorLayout } from "./inspector-layout.js";
@@ -32,6 +33,35 @@ afterEach(async () => {
 });
 
 describe("Inspector workspace production integration", () => {
+  it("publishes the live portal after layout effects restart and retires it when the task changes", async () => {
+    const root = createRoot(document.body.appendChild(document.createElement("div")));
+    roots.push(root);
+    const dock = new InspectorDock();
+    const published: HTMLElement[] = [];
+    dock.onTabAdded = tab => published.push(tab.node);
+    const render = (owner: string, hidden = false) => act(async () => root.render(<Activity mode={hidden ? "hidden" : "visible"}>
+      <InspectorTabContribution dock={dock} owner={owner} sessionId={owner}
+        tabs={[{ key: "files", kind: "files", label: "Files", sessionId: owner, onActivate: vi.fn(), onClose: vi.fn() }]}
+        render={() => <input defaultValue={owner} />} />
+    </Activity>));
+    await render("one");
+    const first = dock.tabs.get("files")!.node;
+    expect(first?.querySelector("input")?.value).toBe("one");
+    document.body.append(first);
+    first.querySelector("input")!.value = "unsaved";
+    await render("one", true);
+    expect(dock.tabs.size).toBe(0);
+    await render("one");
+    expect(dock.tabs.get("files")?.node).toBe(first);
+    expect(first.querySelector("input")?.value).toBe("unsaved");
+    await render("two");
+    expect(first.isConnected).toBe(false);
+    expect(dock.sessionOwners.has("one")).toBe(false);
+    expect(dock.tabs.get("files")?.node.querySelector("input")?.value).toBe("two");
+    expect(dock.sessionOwners.get("two")).toBe("two");
+    expect(published).toEqual([first, first, dock.tabs.get("files")!.node]);
+  });
+
   it("requests main window width on right dock mount and restores it on collapse, not on a task switch", async () => {
     vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
       return new DOMRect(0, 0, this.dataset.edge === "right" ? 331.25 : 250, 600);

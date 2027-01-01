@@ -604,6 +604,8 @@ function DockGroup({ dock, place, tabs, edge, entry, widthScope, t, activate, dr
     if (body.current === null) return;
     let changed = false;
     for (const tab of tabs) {
+      // A contribution can retire earlier in this same layout pass.
+      if (dock.tabs.get(tab.key)?.node !== tab.node) continue;
       if (tab.node.parentNode !== body.current) { moveInspectorMount(body.current, tab.node); changed = true; }
       const hidden = tab !== active;
       if (tab.node.hidden !== hidden) { tab.node.hidden = hidden; changed = true; }
