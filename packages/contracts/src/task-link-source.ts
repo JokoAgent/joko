@@ -130,3 +130,31 @@ export function buildPublicTaskLink(input: {
   }
   return value;
 }
+
+export interface PublicProjectLink {
+  readonly projectId: string;
+  readonly serverId: string;
+}
+
+function projectAddressPart(value: string): string {
+  return encodeURIComponent(value).replace(/[!'()*]/gu, char => "%" + char.charCodeAt(0).toString(16).toUpperCase());
+}
+
+/** Share only a backend target ID and its node. Never include a path, local profile or launch URL. */
+export function buildPublicProjectLink({ projectId, serverId }: PublicProjectLink): string {
+  if (!boundedIdentity(projectId) || !boundedIdentity(serverId) || projectId === "." || projectId === ".."
+    || /[\p{Cc}\uFFFD]/u.test(projectId + serverId)) throw new Error("Invalid public project identity.");
+  const value = `joko://project/${projectAddressPart(projectId)}?server=${projectAddressPart(serverId)}`;
+  if (value.length > 4096) throw new Error("The public project address is too long.");
+  return value;
+}
+
+export function parsePublicProjectLink(value: unknown): PublicProjectLink | undefined {
+  if (typeof value !== "string" || value.length > 4096) return;
+  const match = /^joko:\/\/project\/([^/?#]+)\?server=([^&#]+)$/u.exec(value);
+  if (!match) return;
+  try {
+    const link = { projectId: decodeURIComponent(match[1]!), serverId: decodeURIComponent(match[2]!) };
+    if (buildPublicProjectLink(link) === value) return link;
+  } catch { return; }
+}

@@ -137,6 +137,12 @@ it("requires both message and event on the original connection even when a nativ
   const hash = "#/tasks/task?message=m&event=e";
   const project = { kind: "project" as const, href: "#/projects/work?profile=peer", projectId: "work" };
   await expect(resolveComposerRouteReferenceFromRuntime(read, project, "Untitled")).resolves.toBeNull();
+  const publicProject = { ...project, href: "joko://project/work?server=node" };
+  await expect(resolveComposerRouteReferenceFromRuntime(read, publicProject, "Untitled")).resolves.toBe("Original");
+  await expect(resolveComposerRouteReferenceFromRuntime(read, { ...project, href: "joko://project/work?server=other" }, "Untitled")).resolves.toBeNull();
+  state.ready = false;
+  await expect(resolveComposerRouteReferenceFromRuntime(read, publicProject, "Untitled")).resolves.toBeNull();
+  state.ready = true;
   await expect(resolveComposerRouteReferenceFromRuntime(read, {
     ...project, href: "#/projects/work?profile=profile"
   }, "Untitled")).resolves.toBe("Original");

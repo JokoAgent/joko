@@ -285,7 +285,10 @@ it.each(["src/main.ts", "src\\main.ts"])("round-trips file snippet paths for %s 
   expect(stored.size).toBe(0);
 });
 
-it.each(["#/tasks/task-2", "joko://task/task-2?server=node"])("round-trips Partner reply/todo quotes and session/project/directory route references on mobile with %s", async href => {
+it.each([
+  ["#/tasks/task-2", "#/projects/proj-1"],
+  ["joko://task/task-2?server=node", "joko://project/proj-1?server=node"]
+] as const)("round-trips Partner reply/todo quotes and session/project/directory route references on mobile with %s", async (href, projectHref) => {
   const signal = new AbortController().signal;
   const files = {
     readOwnedBytes: async () => { throw new Error("unused"); },
@@ -303,7 +306,7 @@ it.each(["#/tasks/task-2", "joko://task/task-2?server=node"])("round-trips Partn
       }) } },
       { value: { case: "text", value: " / " } },
       { value: { case: "routeReference", value: create(ComposerDraftRouteReferenceSchema, {
-        kind: "project", targetId: "proj-1", href: "#/projects/proj-1", display: "Core", serialized: "#/projects/proj-1"
+        kind: "project", targetId: "proj-1", href: projectHref, display: "Core", serialized: projectHref
       }) } },
       { value: { case: "text", value: " / " } },
       { value: { case: "routeReference", value: create(ComposerDraftRouteReferenceSchema, {
@@ -328,7 +331,7 @@ it.each(["#/tasks/task-2", "joko://task/task-2?server=node"])("round-trips Partn
   const { draft } = await decodeMobileDraft(wire, "profile-1", files, undefined, () => `atom-${++seq}`, signal);
   expect(draft.atoms).toMatchObject([
     { kind: "route-reference", routeKind: "session", sessionId: "task-2", displayText: "Release checklist", serialized: "[Release checklist](" + href + ")" },
-    { kind: "route-reference", routeKind: "project", projectId: "proj-1", displayText: "Core", serialized: "#/projects/proj-1" },
+    { kind: "route-reference", routeKind: "project", projectId: "proj-1", displayText: "Core", serialized: projectHref },
     { kind: "route-reference", routeKind: "path", workspaceId: "ws-1", relativePath: "src/components", directory: true, serialized: "@src/components" }
   ]);
   expect(draft.replyQuote).toEqual({ generation: "2", eventId: "evt-1", messageId: "msg-1", role: "user", excerpt: "Check release notes" });

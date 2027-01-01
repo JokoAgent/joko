@@ -15,10 +15,12 @@ export async function resolveComposerRouteReferenceFromRuntime(
   const link = parseComposerRouteReference(target.href), profile = state.activeProfile;
   if (!link || (link.serverId !== undefined && link.serverId !== profile?.serverId)
     || (link.profileId !== undefined && link.profileId !== profile?.id)) return null;
-  if (target.href.startsWith("joko://task/") && (!profile || !state.ready || state.connectionState !== "connected")) return null;
+  if ((target.href.startsWith("joko://task/") || target.href.startsWith("joko://project/"))
+    && (!profile || !state.ready || state.connectionState !== "connected")) return null;
   if (target.kind === "project") {
     if (link.kind !== "project" || link.projectId !== target.projectId) return null;
-    return snapshot.targets.find((candidate) => candidate.id === target.projectId)?.name.trim() || null;
+    const projects = snapshot.targets.filter(candidate => candidate.id === target.projectId);
+    return projects.length === 1 ? projects[0]!.name.trim() || null : null;
   }
   if (link.kind !== "session" || link.sessionId !== target.sessionId
     || (target.kind === "message"

@@ -65,6 +65,20 @@ describe("mobile composer task, project, and Workspace path links", () => {
     });
   });
 
+  it("keeps a public project's original node and any authored label on paste", () => {
+    const href = "joko://project/work%2Fone?server=node";
+    expect(parseMobileComposerRouteHref(href)).toEqual({ href, routeKind: "project", projectId: "work/one", serverId: "node" });
+    expect(segmentMobileComposerRoutePaste("[" + "Plan](" + href + ") " + href + "。")).toEqual([
+      { kind: "route-reference", routeKind: "project", projectId: "work/one", href, label: "Plan" },
+      { kind: "text", text: " " },
+      { kind: "route-reference", routeKind: "project", projectId: "work/one", href, label: null },
+      { kind: "text", text: "。" }
+    ]);
+    for (const address of [href + "&token=bad", href + "&server=node", "joko://project/work"]) {
+      expect(segmentMobileComposerRoutePaste(address)).toBeNull();
+    }
+  });
+
   it("recognizes public messages with encoded identities and keeps malformed, privileged or group links literal", () => {
     const href = "joko://task/task%20one?server=node&message=m%2F1&event=event-1";
     expect(parseMobileComposerRouteHref(href)).toEqual({ href, routeKind: "session", sessionId: "task one",

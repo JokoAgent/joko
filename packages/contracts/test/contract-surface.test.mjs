@@ -17,6 +17,26 @@ test("checks browser route ownership across the app entry and fragment without g
   }
 });
 
+test("project addresses bind the exact node and never add another conversation authority", () => {
+  const identity = { projectId: "p/一 (ops)'", serverId: "node A" };
+  const href = contract.buildPublicProjectLink(identity);
+  assert.equal(href, "joko://project/p%2F%E4%B8%80%20%28ops%29%27?server=node%20A");
+  assert.deepEqual(contract.parsePublicProjectLink(href), identity);
+  assert.equal(contract.parseConversationLink(href), undefined);
+  const target = "joko://project/p?server=node";
+  assert.ok(contract.isValidPairedDraftRouteReferenceHref("project", "p", target));
+  assert.equal(contract.isValidPairedDraftRouteReferenceHref("session", "p", target), false);
+  assert.equal(contract.isValidPairedDraftRouteReferenceHref("project", "q", target), false);
+  for (const bad of [target + "&profile=user", target + "&server=node", target + "&auth=secret", target + "#",
+    target + "&message=m", target + "%FF", "joko://project/p", "joko://project/p?server=", "joko://project/..?server=node",
+    "joko://project/%2e?server=node", "joko://project/%zz?server=node", "joko://u@project/p?server=node",
+    "joko://project/p/q?server=node", target + "%0A", target + "a".repeat(256)]) {
+    assert.equal(contract.parsePublicProjectLink(bad), undefined);
+    assert.equal(contract.isValidPairedDraftRouteReferenceHref("project", "p", bad), false);
+  }
+  for (const projectId of ["", ".", "..", "p ", "p".repeat(257)]) assert.throws(() => contract.buildPublicProjectLink({ ...identity, projectId }));
+});
+
 test("copies the public task on its node across installations with distinct saved profiles", () => {
   const input = { sessionId: "report / 一", serverId: "node A", messageId: "m/1", messageEventId: "e:2" };
   const address = contract.buildPublicTaskLink(input);

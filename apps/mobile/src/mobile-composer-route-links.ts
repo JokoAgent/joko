@@ -1,4 +1,4 @@
-import { parseAppRouteSource, parseConversationLink, type TaskMessageReferenceOwner } from "@joko/contracts";
+import { parseAppRouteSource, parseConversationLink, parsePublicProjectLink, type TaskMessageReferenceOwner } from "@joko/contracts";
 import { canonicalWorkspacePath } from "./workspace-files";
 
 export const mobileComposerRouteHrefMaximumCharacters = 4_096;
@@ -100,7 +100,7 @@ export type MobileComposerRouteResolutionTarget =
   | { readonly kind: "project"; readonly href: string; readonly projectId: string };
 
 const trailingLinkPunctuation = /[.,;:!?]+$/u;
-const routeLink = /(?:joko:\/\/task\/[^\s"'<>，。！？；、）】]+|(?:(?:joko:\/\/app[^\s"'<>]*?|https?:\/\/[^\s"'<>]*?)#\/(?:tasks|projects)\/[^\s"'<>]+|#\/(?:tasks|projects)\/[^\s"'<>]+))/giu;
+const routeLink = /(?:joko:\/\/(?:task|project)\/[^\s"'<>，。！？；、）】]+|(?:(?:joko:\/\/app[^\s"'<>]*?|https?:\/\/[^\s"'<>]*?)#\/(?:tasks|projects)\/[^\s"'<>]+|#\/(?:tasks|projects)\/[^\s"'<>]+))/giu;
 const pathCandidate = /(?:[A-Za-z]:[\\/]|\/)[^\s"'`<>|\u2000-\u206f\u3000-\u303f\ufe30-\ufe4f\uff00-\uffef]+/gu;
 const sensitiveQueryKey = /(?:auth|credential|password|secret|token|api[-_]?key|code)/iu;
 const controls = /[\u0000-\u001f\u007f]/u;
@@ -184,7 +184,8 @@ export function mobileComposerWorkspacePathRootSupported(serverPathDisplay: stri
 }
 
 function segmentMobileComposerRouteLinks(text: string): readonly MobileComposerRoutePasteSegment[] | null {
-  if (!text.includes("#/tasks/") && !text.includes("#/projects/") && !text.includes("joko://task/")) return null;
+  if (!text.includes("#/tasks/") && !text.includes("#/projects/") && !text.includes("joko://task/")
+    && !text.includes("joko://project/")) return null;
   const candidates: Array<{
     readonly start: number;
     readonly end: number;
@@ -354,6 +355,10 @@ function segmentResolvedWorkspacePaths(
 export function parseMobileComposerRouteHref(value: string): MobileComposerParsedRouteReference | undefined {
   if (typeof value !== "string" || value.length === 0
     || value.length > mobileComposerRouteHrefMaximumCharacters || controls.test(value)) return undefined;
+  if (value.startsWith("joko://project/")) {
+    const target = parsePublicProjectLink(value);
+    return target ? { routeKind: "project", href: value, ...target } : undefined;
+  }
   if (value.startsWith("joko://task/")) {
     const target = parseConversationLink(value);
     if (target?.kind !== "session") return undefined;

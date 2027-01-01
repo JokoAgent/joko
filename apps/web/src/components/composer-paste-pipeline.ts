@@ -1,4 +1,4 @@
-import { parseAppRouteSource, parseConversationLink } from "@joko/contracts";
+import { parseAppRouteSource, parseConversationLink, parsePublicProjectLink } from "@joko/contracts";
 
 export const COMPOSER_LONG_PASTE_LINE_THRESHOLD = 24;
 export const COMPOSER_LONG_PASTE_CHARACTER_THRESHOLD = 4_000;
@@ -42,7 +42,7 @@ export interface SegmentComposerPasteOptions {
 }
 
 const TRAILING_LINK_PUNCTUATION = /[.,;:!?]+$/u;
-const ROUTE_LINK = /(?:joko:\/\/task\/[^\s"'<>，。！？；、）】]+|(?:joko:\/\/app[^\s"'<>]*?|https?:\/\/[^\s"'<>]*?)#\/(?:tasks|projects)\/[^\s"'<>]+|#\/(?:tasks|projects)\/[^\s"'<>]+)/giu;
+const ROUTE_LINK = /(?:joko:\/\/(?:task|project)\/[^\s"'<>，。！？；、）】]+|(?:joko:\/\/app[^\s"'<>]*?|https?:\/\/[^\s"'<>]*?)#\/(?:tasks|projects)\/[^\s"'<>]+|#\/(?:tasks|projects)\/[^\s"'<>]+)/giu;
 const PATH_CANDIDATE = /(?:[A-Za-z]:[\\/]|\/)[^\s"'`<>|\u2000-\u206f\u3000-\u303f\ufe30-\ufe4f\uff00-\uffef]+/gu;
 
 const PATH_SUFFIX = new RegExp(PATH_CANDIDATE.source, "uy");
@@ -98,6 +98,10 @@ export function segmentComposerPaste(
 }
 
 export function parseComposerRouteReference(href: string): ComposerRouteReference | undefined {
+  if (href.startsWith("joko://project/")) {
+    const target = parsePublicProjectLink(href);
+    return target ? { kind: "project", ...target } : undefined;
+  }
   if (href.startsWith("joko://task/")) {
     const target = parseConversationLink(href);
     if (target?.kind !== "session") return undefined;
@@ -203,7 +207,8 @@ interface LinkCandidate {
 }
 
 function segmentRouteLinks(text: string): readonly ComposerPasteSegment[] | null {
-  if (!text.includes("#/tasks/") && !text.includes("#/projects/") && !text.includes("joko://task/")) return null;
+  if (!text.includes("#/tasks/") && !text.includes("#/projects/") && !text.includes("joko://task/")
+    && !text.includes("joko://project/")) return null;
   const candidates: LinkCandidate[] = [];
   ROUTE_LINK.lastIndex = 0;
   let match: RegExpExecArray | null;

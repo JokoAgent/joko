@@ -236,7 +236,10 @@ it.each(["src/index.ts", "src\\index.ts"])("preserves file snippet quotes for %s
   expect(() => pairedDraftBytes("target-task", oversized)).toThrow(LocalOnlyDraft);
 });
 
-it.each(["#/tasks/task-2", "joko://task/task-2?server=node"])("round-trips Partner reply/todo quotes and session/project/directory route references on Web with %s", async href => {
+it.each([
+  ["#/tasks/task-2", "#/projects/proj-1"],
+  ["joko://task/task-2?server=node", "joko://project/proj-1?server=node"]
+] as const)("round-trips Partner reply/todo quotes and session/project/directory route references on Web with %s", async (href, projectHref) => {
   const signal = new AbortController().signal;
   const routeWire = create(PairedComposerDraftSchema, {
     spans: [
@@ -246,7 +249,7 @@ it.each(["#/tasks/task-2", "joko://task/task-2?server=node"])("round-trips Partn
       }) } },
       { value: { case: "text", value: " in " } },
       { value: { case: "routeReference", value: create(ComposerDraftRouteReferenceSchema, {
-        kind: "project", targetId: "proj-1", href: "#/projects/proj-1", display: "Core", serialized: "[Core](#/projects/proj-1)"
+        kind: "project", targetId: "proj-1", href: projectHref, display: "Core", serialized: "[Core](" + projectHref + ")"
       }) } },
       { value: { case: "text", value: " and " } },
       { value: { case: "routeReference", value: create(ComposerDraftRouteReferenceSchema, {
@@ -272,7 +275,7 @@ it.each(["#/tasks/task-2", "joko://task/task-2?server=node"])("round-trips Partn
       }) } },
       { value: { case: "text", value: " " } },
       { value: { case: "routeReference", value: create(ComposerDraftRouteReferenceSchema, {
-        kind: "project", targetId: "proj-1", href: "#/projects/proj-1", display: "Core", serialized: "#/projects/proj-1"
+        kind: "project", targetId: "proj-1", href: projectHref, display: "Core", serialized: projectHref
       }) } }
     ]
   });

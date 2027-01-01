@@ -48,6 +48,20 @@ describe("composer route paste segmentation", () => {
     expect(parseComposerRouteReference("https://example.test/#/settings")).toBeUndefined();
   });
 
+  it("keeps a public project's original node and any authored label on paste", () => {
+    const href = "joko://project/work%2Fone?server=node";
+    expect(parseComposerRouteReference(href)).toEqual({ kind: "project", projectId: "work/one", serverId: "node" });
+    expect(segmentComposerPaste("[" + "Plan](" + href + ") " + href + "。")).toEqual([
+      { kind: "project", projectId: "work/one", href, label: "Plan" },
+      { kind: "text", text: " " },
+      { kind: "project", projectId: "work/one", href, label: null },
+      { kind: "text", text: "。" }
+    ]);
+    for (const address of [href + "&token=bad", href + "&server=node", "joko://project/work"]) {
+      expect(segmentComposerPaste(address)).toBeNull();
+    }
+  });
+
   it("retains encoded public task addresses and rejects malformed or duplicated anchors", () => {
     const href = "joko://task/task%20one?server=node&message=m%2F1&event=event-1";
     expect(parseComposerRouteReference(href)).toEqual({ kind: "session", sessionId: "task one", serverId: "node", messageId: "m/1", eventId: "event-1" });

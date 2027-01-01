@@ -17571,6 +17571,9 @@ describe("native composer task-link resolution", () => {
     await expect(app.resolveComposerRouteReference(target)).resolves.toBe("Durable answer");
     const hash = "#/tasks/session?message=message-1&event=event-completed";
     await expect(app.resolveComposerRouteReference({ ...target, href: hash + "&server=node-1" })).resolves.toBe("Durable answer");
+    const project = { kind: "project" as const, href: "joko://project/target?server=node-1", projectId: "target" };
+    await expect(app.resolveComposerRouteReference(project)).resolves.toBe("Project");
+    await expect(app.resolveComposerRouteReference({ ...project, href: "joko://project/target?server=other" })).resolves.toBeUndefined();
     await expect(app.resolveComposerRouteReference({ kind: "project", href: "#/projects/target?server=other", projectId: "target" })).resolves.toBeUndefined();
     for (const foreign of [href.replace("node-1", "other"), href + "&profile=elsewhere", href + "&server=node-1",
       hash + "&profile=elsewhere", hash + "&server=other", hash + "&profile=", hash + "&server=node-1&server=other",
