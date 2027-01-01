@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, createElement, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { create } from "@bufbuild/protobuf";
+import { create, type MessageInitShape } from "@bufbuild/protobuf";
 import { base64Decode, base64Encode } from "@bufbuild/protobuf/wire";
 import { Code, ConnectError } from "@connectrpc/connect";
 import { sha256 } from "@noble/hashes/sha2.js";
@@ -592,7 +592,7 @@ it("quotes the selected reply inside its own topic without offering a quote on t
   const f = fixture(), m = contract.partnerNetworkMessages("en");
   f.room.chatMode = "topic"; f.room.supportsTopicReplyRules = true;
   f.rows.push(create(contract.PartnerNetworkMessageSchema, { id: "root", authorId: "owner", text: "Question", topicRoot: true, sequence: 1n }));
-  const get = vi.fn(async (request: Partial<contract.GetPartnerNetworkRequest>) => create(contract.GetPartnerNetworkResponseSchema, {
+  const get = vi.fn(async (request: MessageInitShape<typeof contract.GetPartnerNetworkRequestSchema>) => create(contract.GetPartnerNetworkResponseSchema, {
     snapshot: { room: f.room, messages: request.threadRootId ? [...f.rows, {
       id: "answer", threadRootId: "root", authorId: "partner", authorName: "Nova", text: "Ready?", sequence: 2n
     }] : f.rows }
@@ -1010,7 +1010,7 @@ it("shows only the live shared source, opens its thread and can stop retrying an
   const root = { id: "root", authorId: "owner", text: "Root", sequence: 1n };
   const sharedReply = { id: "source", authorId: "partner", authorName: "Nova", threadRootId: root.id, sequence: 2n,
     text: "Current source", attachments: [{ id: "report", name: "result.pdf", mediaType: "application/pdf", sizeBytes: 10n }] };
-  const get = vi.fn(async ({ threadRootId }: Partial<contract.GetPartnerNetworkRequest>) => create(contract.GetPartnerNetworkResponseSchema, {
+  const get = vi.fn(async ({ threadRootId }: MessageInitShape<typeof contract.GetPartnerNetworkRequestSchema>) => create(contract.GetPartnerNetworkResponseSchema, {
     snapshot: { room: f.room, messages: threadRootId ? [root, sharedReply] : [root,
       { id: "card", kind: "thread-share", authorId: "owner", text: "Stale excerpt", sequence: 3n, threadShareId: sharedReply.id, sharedReply },
       { id: "deleted-share", kind: "thread-share", text: "Hidden excerpt", threadShareId: "missing", sequence: 4n }] }
@@ -1037,7 +1037,7 @@ it("opens a native topic, preserves both drafts and uses the topic read cursor, 
   const f = fixture();
   const root = { id: "topic", sequence: 1n, authorId: "owner", text: "Planning", kind: "message" };
   const manage = vi.fn(async () => create(contract.ManagePartnerNetworkResponseSchema));
-  const get = vi.fn(async ({ threadRootId }: Partial<contract.GetPartnerNetworkRequest>) => create(contract.GetPartnerNetworkResponseSchema, { snapshot: {
+  const get = vi.fn(async ({ threadRootId }: MessageInitShape<typeof contract.GetPartnerNetworkRequestSchema>) => create(contract.GetPartnerNetworkResponseSchema, { snapshot: {
     room: f.room, readerStateSupported: true, threadReadSequence: 2n,
     threads: [{ rootId: root.id, rootText: root.text, unreadCount: 1n, mentioned: true }],
     messages: threadRootId ? [root, { id: "old", sequence: 2n, threadRootId, authorId: "partner", text: "Earlier" },
@@ -1415,7 +1415,7 @@ it("keeps the finished plans for every visible history page on load and foregrou
       plans: [{ id, roomId: f.room.id, revision: 1n, status: "completed", steps: [{ actorId: "partner", task, status: "completed" }] }] }
   });
   const earlier = page("earlier", 1n, "Inspect the old drawing", false), latest = page("latest", 101n, "Check the revised drawing", true);
-  const read = vi.fn(async (request: Partial<contract.GetPartnerNetworkRequest>) => request.beforeSequence === 101n ? earlier : latest);
+  const read = vi.fn(async (request: MessageInitShape<typeof contract.GetPartnerNetworkRequestSchema>) => request.beforeSequence === 101n ? earlier : latest);
   const view = await mount(f, { ...f.api, getPartnerNetwork: read }); await click("Shared room");
   const expectBoth = () => {
     expect(view.container.textContent).toContain("Check the revised drawing");
@@ -1579,7 +1579,7 @@ it("loads the first unread reply before exposing the tail, then returns to the o
     id: "m" + sequence, sequence: BigInt(sequence), threadRootId: reply ? "m2" : "", authorId, kind: "message", text: "row " + sequence
   });
   const root = message(2);
-  const get = vi.fn(async (request: Partial<contract.GetPartnerNetworkRequest>) => {
+  const get = vi.fn(async (request: MessageInitShape<typeof contract.GetPartnerNetworkRequestSchema>) => {
     if (!request.threadRootId) return create(contract.GetPartnerNetworkResponseSchema, { snapshot: {
       room: f.room, readingAfterSequence: 0n, nextAfterSequence: 2n, messages: [message(1), root],
       threads: [{ rootId: root.id, rootText: root.text, unreadCount: 6n, mentioned: true }]
@@ -1627,7 +1627,7 @@ it("loads the first unread reply before exposing the tail, then returns to the o
 
 it("requires both measured fit and visible rows in a short thread, even after leaving the foreground", async () => {
   const f = fixture(), root = { id: "q", kind: "message", sequence: 1n, authorId: "owner", text: "Question" };
-  const get = async ({ threadRootId }: Partial<contract.GetPartnerNetworkRequest>) => create(contract.GetPartnerNetworkResponseSchema, {
+  const get = async ({ threadRootId }: MessageInitShape<typeof contract.GetPartnerNetworkRequestSchema>) => create(contract.GetPartnerNetworkResponseSchema, {
     snapshot: { room: f.room, readerStateSupported: true, threadReadSequence: 0n,
       messages: threadRootId ? [root, { id: "r", sequence: 2n, threadRootId, kind: "message", authorId: "partner", text: "Reply" }] : [root] }
   });
@@ -1682,7 +1682,7 @@ it("positions a short main timeline on the first incoming unread after a visible
 it("starts at the original unread page on mobile and never marks the unseen tail on entry", async () => {
   const f = fixture();
   f.room.readSequence = 0n; f.room.unread = true; f.room.availability = "available";
-  const get = vi.fn(async (query: Partial<contract.GetPartnerNetworkRequest>) => {
+  const get = vi.fn(async (query: MessageInitShape<typeof contract.GetPartnerNetworkRequestSchema>) => {
     const after = query.fromUnread ? 0n : query.afterSequence;
     const sequence = (after ?? 200n) + 1n;
     return create(contract.GetPartnerNetworkResponseSchema, { snapshot: { room: f.room, readingAfterSequence: after,
@@ -1765,7 +1765,7 @@ it("keeps failures unread in the list and reads only the selected thread lease a
   const second = create(contract.PartnerNetworkFailurePointerSchema, { executionId: "second", lease: 2n, sourceMessageId: reply.id,
     threadRootId: root.id, actorId: "partner", failureCode: "RATE_LIMITED" });
   f.room.pendingFailures = [first, second];
-  const read = vi.fn(async (request: Partial<contract.GetPartnerNetworkRequest>) => create(contract.GetPartnerNetworkResponseSchema,
+  const read = vi.fn(async (request: MessageInitShape<typeof contract.GetPartnerNetworkRequestSchema>) => create(contract.GetPartnerNetworkResponseSchema,
     { snapshot: { room: f.room, messages: request.threadRootId === root.id ? [reply] : [root] } }));
   const manage = vi.fn<MobilePartnerNetworkApi["managePartnerNetwork"]>(async () => create(contract.ManagePartnerNetworkResponseSchema,
     { room: { ...f.room, revision: 2n, pendingFailures: [first] } }));

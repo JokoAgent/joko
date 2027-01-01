@@ -4,7 +4,7 @@ import { createHash, webcrypto } from "node:crypto";
 import { locks } from "node:worker_threads";
 import { act, type ReactNode } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { create } from "@bufbuild/protobuf";
+import { create, type MessageInitShape } from "@bufbuild/protobuf";
 import { Code, ConnectError } from "@connectrpc/connect";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as wire from "@joko/contracts";
@@ -26,9 +26,9 @@ const t = ((key: string) => key) as Translator;
 function setup() {
   const rows: wire.PartnerNetworkMessage[] = [];
   const api = { listPartnerNetwork: vi.fn(async () => create(wire.ListPartnerNetworkResponseSchema, { rooms: [room] })),
-    getPartnerNetwork: vi.fn(async (_request: Partial<wire.GetPartnerNetworkRequest>) => create(wire.GetPartnerNetworkResponseSchema, { snapshot: { room, messages: rows } })),
+    getPartnerNetwork: vi.fn(async (_request: MessageInitShape<typeof wire.GetPartnerNetworkRequestSchema>) => create(wire.GetPartnerNetworkResponseSchema, { snapshot: { room, messages: rows } })),
     sendPartnerNetwork: vi.fn(async (request: wire.SendPartnerNetworkRequest) => { const message = create(wire.PartnerNetworkMessageSchema, { id: "accepted-once", text: request.text, authorId: "human", authorName: "Owner", sequence: 1n, createdAtMs: 1n }); rows.push(message); return create(wire.SendPartnerNetworkResponseSchema, { message }); }),
-    managePartnerNetwork: vi.fn(async (_request: Partial<wire.ManagePartnerNetworkRequest>) => create(wire.ManagePartnerNetworkResponseSchema, { room })),
+    managePartnerNetwork: vi.fn(async (_request: MessageInitShape<typeof wire.ManagePartnerNetworkRequestSchema>) => create(wire.ManagePartnerNetworkResponseSchema, { room })),
     getPartnerNetworkOwnerControls: vi.fn(async () => create(wire.GetPartnerNetworkOwnerControlsResponseSchema)),
     readPartnerNetworkFailures: vi.fn(async (_request: Partial<wire.ReadPartnerNetworkFailuresRequest>) => create(wire.ReadPartnerNetworkFailuresResponseSchema)),
     configurePartnerNetworkProject: vi.fn(async () => create(wire.ConfigurePartnerNetworkProjectResponseSchema)),
