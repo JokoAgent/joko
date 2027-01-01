@@ -3232,8 +3232,28 @@ final class JokoConnectionUITests: XCTestCase {
             return element.isHittable
         }
         func reveal(_ element: XCUIElement, earlier: Bool, button: Bool = true, attempts: Int = 4) throws {
-            for _ in 0..<attempts where !visible(element, button: button) {
-                if earlier { timeline.swipeDown() } else { timeline.swipeUp() }
+            for _ in 0..<attempts {
+                if visible(element, button: button) { return }
+                guard header.exists, header.label == "Original mobile handoff task" else { break }
+                let viewport = timeline.frame.intersection(app.frame)
+                if !viewport.isEmpty, !viewport.isInfinite, element.exists,
+                   let frame = try? element.snapshot().frame, !frame.isEmpty, !frame.isInfinite {
+                    // Once the row is mounted, use its actual side of the viewport.
+                    // Drag the list margin outside the selectable assistant text.
+                    if viewport.contains(frame) {
+                        Thread.sleep(forTimeInterval: 0.2)
+                        continue
+                    }
+                    let limit = viewport.height * 0.56
+                    let delta = max(-limit, min(limit, viewport.midY - frame.midY))
+                    let start = timeline.coordinate(withNormalizedOffset: CGVector(dx: 0.06, dy: delta > 0 ? 0.2 : 0.8))
+                    start.press(forDuration: 0.1, thenDragTo: start.withOffset(CGVector(dx: 0, dy: delta)),
+                                withVelocity: .slow, thenHoldForDuration: 0.2)
+                } else if earlier {
+                    timeline.swipeDown()
+                } else {
+                    timeline.swipeUp()
+                }
             }
             let deadline = Date().addingTimeInterval(15)
             repeat {
