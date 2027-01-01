@@ -6,6 +6,7 @@ export class TaskActivityRequestError extends Error {
 
 export interface TaskActivitySnapshot {
   readonly revision: bigint;
+  readonly worktreePreferencesRevision: bigint;
   readonly activeDevices: readonly { readonly deviceId: string; readonly displayName: string }[];
   readonly activeCollaborationLeadSessionIds: readonly string[];
 }
@@ -40,7 +41,8 @@ export class TaskActivityRegistry {
   readonly #protectionListeners = new Set<() => void>();
   #observeCollaboration?: (changed: (leadSessionIds: readonly string[]) => void) => () => void;
   #stopObservingCollaboration?: () => void;
-  #snapshot: TaskActivitySnapshot = Object.freeze({ revision: 0n, activeDevices: Object.freeze([]), activeCollaborationLeadSessionIds: Object.freeze([]) });
+  #snapshot: TaskActivitySnapshot = Object.freeze({ revision: 0n, worktreePreferencesRevision: 0n,
+    activeDevices: Object.freeze([]), activeCollaborationLeadSessionIds: Object.freeze([]) });
   #projection = "[[],[]]";
 
   constructor(store: OperationalStore, authority: TaskActivityAuthority) {
@@ -56,6 +58,10 @@ export class TaskActivityRegistry {
   }
   storageSettingsChanged(): void {
     this.#publish(this.#snapshot.activeDevices, this.#snapshot.activeCollaborationLeadSessionIds, true);
+  }
+  worktreePreferencesChanged(): void {
+    this.#publish(this.#snapshot.activeDevices, this.#snapshot.activeCollaborationLeadSessionIds, true,
+      this.#snapshot.worktreePreferencesRevision + 1n);
   }
   /** This union is private to the service. Missing or stale coverage blocks unattended writes. */
   archiveProtection(): { ready: boolean; viewed: ReadonlySet<string>; drafts: ReadonlySet<string> } {
@@ -213,11 +219,12 @@ export class TaskActivityRegistry {
     for (const listener of this.#protectionListeners) listener();
   }
 
-  #publish(activeDevices: TaskActivitySnapshot["activeDevices"], activeCollaborationLeadSessionIds: readonly string[], force = false): void {
+  #publish(activeDevices: TaskActivitySnapshot["activeDevices"], activeCollaborationLeadSessionIds: readonly string[],
+    force = false, worktreePreferencesRevision = this.#snapshot.worktreePreferencesRevision): void {
     const projection = JSON.stringify([activeDevices, activeCollaborationLeadSessionIds]);
     if (!force && projection === this.#projection) return;
     this.#projection = projection;
-    this.#snapshot = Object.freeze({ revision: this.#snapshot.revision + 1n, activeDevices: Object.freeze(activeDevices),
+    this.#snapshot = Object.freeze({ revision: this.#snapshot.revision + 1n, worktreePreferencesRevision, activeDevices: Object.freeze(activeDevices),
       activeCollaborationLeadSessionIds: Object.freeze(activeCollaborationLeadSessionIds) });
     for (const listener of this.#listeners) {
       try { listener(); } catch { /* One observer must not block other streams. */ }

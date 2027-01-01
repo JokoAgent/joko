@@ -2019,6 +2019,7 @@ export function createConnectServices(application: OrchestratorApplication, proj
     (context) => { const connection = authenticate(context); return { connectionId: connection.id, authKeyDigest: connection.authKeyDigest }; },
     { validateTarget: (descriptor) => dependencies.sessionHost.validateTarget(descriptor),
       auxiliary: dependencies.auxiliaryText,
+      onPreferencesChanged: () => dependencies.connections.taskActivity.worktreePreferencesChanged(),
       onRevoked: (id, listener) => dependencies.connections.onRevoked(id, listener) }
   );
 
@@ -2526,6 +2527,7 @@ export function createConnectServices(application: OrchestratorApplication, proj
           if (observed !== snapshot.revision) {
             observed = snapshot.revision;
             yield { state: create(contract.TaskActivityStateSchema, { generation, revision: snapshot.revision,
+              worktreePreferencesRevision: snapshot.worktreePreferencesRevision,
               databaseWarning: projectDatabaseWarning(dependencies.store, initialDatabaseBytes),
               ...(dependencies.taskArchive && { taskArchive: dependencies.taskArchive.state() }),
               activeDevices: snapshot.activeDevices.map(device => create(contract.TaskActivityDeviceSchema, device)),

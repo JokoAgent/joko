@@ -43,6 +43,25 @@ function fixture() {
 }
 
 describe("authenticated task-page activity", () => {
+  it("carries the worktree invalidation across reconnects without changing task views or publishing project choices", async () => {
+    const f = fixture(), owner = f.pair("desktop", "desktop"), registry = f.connections.taskActivity;
+    const observer = f.watch(owner, []);
+    await vi.waitFor(() => expect(observer.last?.worktreePreferencesRevision).toBe(0n));
+    registry.worktreePreferencesChanged();
+    await vi.waitFor(() => expect(observer.last?.worktreePreferencesRevision).toBe(1n));
+    const change = observer.last!;
+    expect(change.activeDevices).toEqual([]);
+    registry.storageSettingsChanged();
+    await vi.waitFor(() => expect(observer.last!.revision).toBeGreaterThan(change.revision));
+    expect(observer.last!.worktreePreferencesRevision).toBe(1n);
+    await observer.close();
+    registry.worktreePreferencesChanged();
+    const reopened = f.watch(owner, []);
+    await vi.waitFor(() => expect(reopened.last?.worktreePreferencesRevision).toBe(2n));
+    expect(reopened.last?.generation).toBe(change.generation);
+    expect(reopened.last?.activeDevices).toEqual([]);
+  });
+
   it("keeps the original phone viewing its task across a delayed draft protection change", async () => {
     const f = fixture(), phone = f.pair("phone", "mobile"), api = f.client(), registry = f.connections.taskActivity;
     const abort = new AbortController();

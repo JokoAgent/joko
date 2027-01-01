@@ -8,7 +8,7 @@ import { Code, type HandlerContext } from "@connectrpc/connect";
 import * as contract from "@joko/contracts";
 import { OperationalStore } from "@joko/store";
 import { FakeBackendAdapter, PI_LIKE_PROFILE } from "@joko/testkit";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import { OperationalArtifactRepository } from "./artifact-repository.js";
 import { ArtifactStore } from "./artifact-store.js";
@@ -122,7 +122,9 @@ describe("WorktreeService idle auto-cleanup & main-checkout RPCs", () => {
         projectBinding: first.sourcePreference!.projectBinding });
       const revision = first.checkoutDefault!.revision!;
       const phone = store.createConnection({ id: "phone-default", name: "Phone", authKeyDigest: "digest-default" });
-      const other = createWorktreeConnectService(coordinator, store, () => ({ connectionId: phone.id, authKeyDigest: phone.authKeyDigest }));
+      const onPreferencesChanged = vi.fn();
+      const other = createWorktreeConnectService(coordinator, store, () => ({ connectionId: phone.id, authKeyDigest: phone.authKeyDigest }),
+        { onPreferencesChanged });
       const write = (expectedRevision: string, mode: contract.NewTaskCheckoutMode, id = targetId) =>
         other.setNewTaskCheckoutDefault(create(contract.SetNewTaskCheckoutDefaultRequestSchema, { targetId: id, expectedRevision, mode }), ctx);
       const project = { id: "nested", backendId, displayName: "Nested", workspaceRoot: join(repoDir, "sub"), managed: false };
@@ -141,7 +143,9 @@ describe("WorktreeService idle auto-cleanup & main-checkout RPCs", () => {
       }), ctx)[Symbol.asyncIterator]();
       expect((await stream.next()).value.checkoutDefault).toEqual(before.checkoutDefault);
       const next = stream.next();
+      expect(onPreferencesChanged).not.toHaveBeenCalled();
       const saved = (await write(revision, IMMEDIATE)).checkoutDefault!;
+      expect(onPreferencesChanged.mock.calls).toEqual([[]]);
       expect(saved.sequence).toBeGreaterThan(first.checkoutDefault!.sequence!);
       expect(saved).toMatchObject({ mode: IMMEDIATE, sequence: store.getSetting("service", "new-task", "checkout-default").revision,
         atRepositoryRoot: true });
@@ -151,11 +155,13 @@ describe("WorktreeService idle auto-cleanup & main-checkout RPCs", () => {
       await stream.return?.();
       await expect(write(revision, MAIN)).rejects.toMatchObject({ code: Code.Aborted });
       expect((await write(saved.revision!, IMMEDIATE)).checkoutDefault).toEqual(saved);
+      expect(onPreferencesChanged).toHaveBeenCalledOnce();
       const off = (await write(saved.revision!, MAIN)).checkoutDefault!;
       expect(off.sequence).toBeGreaterThan(saved.sequence!);
       expect(off).toMatchObject({ mode: MAIN, sequence: store.getSetting("service", "new-task", "checkout-default").revision });
       store.revokeConnection(phone.id);
       await expect(write(off.revision!, ON_DEMAND)).rejects.toMatchObject({ code: Code.Unauthenticated });
+      expect(onPreferencesChanged).toHaveBeenCalledTimes(2);
       expect((await service.probeTargetWorktree(nested, ctx)).checkoutDefault).toMatchObject({ mode: MAIN, sequence: off.sequence });
       expect(await git(repoDir, ["status", "--porcelain"])).toBe("");
     }));
@@ -208,13 +214,17 @@ describe("WorktreeService idle auto-cleanup & main-checkout RPCs", () => {
       if (!saved.revision) throw new Error("Missing saved source revision.");
       expect(saved.revision).not.toBe(first.revision);
       const phone = store.createConnection({ id: "phone-2", name: "Phone", authKeyDigest: "digest-phone" });
-      const other = createWorktreeConnectService(coordinator, store, () => ({ connectionId: phone.id, authKeyDigest: phone.authKeyDigest }));
+      const onPreferencesChanged = vi.fn();
+      const other = createWorktreeConnectService(coordinator, store, () => ({ connectionId: phone.id, authKeyDigest: phone.authKeyDigest }),
+        { onPreferencesChanged });
       expect((await other.probeTargetWorktree(request, ctx)).sourcePreference).toEqual(saved);
       await expect(write(first.revision)).rejects.toMatchObject({ code: Code.Aborted });
       await git(repoDir, ["branch", "-D", "feature/preferred"]);
       expect((await other.probeTargetWorktree(request, ctx)).sourcePreference).toEqual(saved);
       await expect(write(saved.revision, sourceRef)).rejects.toMatchObject({ code: Code.FailedPrecondition });
-      const cleared = await write(saved.revision);
+      const cleared = (await other.setTargetWorktreeSourcePreference(create(contract.SetTargetWorktreeSourcePreferenceRequestSchema,
+        { targetId, expectedRevision: saved.revision }), ctx)).preference!;
+      expect(onPreferencesChanged.mock.calls).toEqual([[]]);
       expect(cleared.sourceRef).toBeUndefined();
       expect(cleared.revision).not.toBe(first.revision);
       expect((await other.probeTargetWorktree(request, ctx)).sourcePreference).toEqual(cleared);
@@ -222,6 +232,7 @@ describe("WorktreeService idle auto-cleanup & main-checkout RPCs", () => {
       await expect(other.setTargetWorktreeSourcePreference(create(contract.SetTargetWorktreeSourcePreferenceRequestSchema,
         { targetId, expectedRevision: cleared.revision, sourceRef: "refs/heads/main" }), ctx)).rejects.toMatchObject({ code: Code.Unauthenticated });
       expect((await service.probeTargetWorktree(request, ctx)).sourcePreference).toEqual(cleared);
+      expect(onPreferencesChanged).toHaveBeenCalledOnce();
       expect(await git(repoDir, ["branch", "--show-current"])).toBe("main");
       expect(await git(repoDir, ["status", "--porcelain"])).toBe("");
     }));

@@ -78,15 +78,23 @@ export interface WorktreePreferenceUpdate {
   readonly checkoutDefault?: CheckoutDefault;
 }
 
-// Source changes and computer defaults have independent revision counters.
-// A default-only notification must not select a different source branch.
 export async function* watchWorktreePreferences(transport: Transport, targetId: string,
   initial: WorktreeSourcePreference, signal: AbortSignal, initialDefault?: CheckoutDefault): AsyncIterable<WorktreePreferenceUpdate> {
+  const snapshots = createClient(WorktreeService, transport)
+    .watchTargetWorktreePreferences({ targetId, projectBinding: initial.projectBinding }, { signal });
+  yield* worktreePreferenceUpdates(snapshots, targetId, initial, signal, initialDefault);
+}
+
+// Source changes and computer defaults have independent revision counters.
+// A default-only notification must not select a different source branch.
+export async function* worktreePreferenceUpdates(snapshots: AsyncIterable<{
+  readonly sourcePreference?: TargetWorktreeSourcePreference;
+  readonly checkoutDefault?: NewTaskCheckoutDefault;
+}>, targetId: string, initial: WorktreeSourcePreference, signal: AbortSignal, initialDefault?: CheckoutDefault): AsyncIterable<WorktreePreferenceUpdate> {
   const { projectBinding } = initial;
   let previous = initial;
   let lastDefault = initialDefault;
-  for await (const response of createClient(WorktreeService, transport)
-    .watchTargetWorktreePreferences({ targetId, projectBinding }, { signal })) {
+  for await (const response of snapshots) {
     if (signal.aborted) return;
     const value = readWorktreeSourcePreference(targetId, response.sourcePreference);
     if (value.projectBinding !== projectBinding || (value.sequence === previous.sequence && value.revision !== previous.revision)) {

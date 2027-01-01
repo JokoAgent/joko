@@ -31,6 +31,7 @@ const preferenceObservers = new WeakMap<OperationalStore, Map<string, Set<Projec
 export interface WorktreeConnectServiceOptions {
   readonly auxiliary?: WorktreeNamingRoute;
   readonly onRevoked?: (connectionId: string, listener: () => void) => () => void;
+  readonly onPreferencesChanged?: () => void;
   readonly validateTarget?: (descriptor: TargetDescriptor) => Promise<void>;
 }
 
@@ -221,7 +222,10 @@ export function createWorktreeConnectService(
           checkoutDefault: checkoutDefault(store, target, root, projectBinding)
         }), changed };
       });
-      if (changed) preferenceObservers.get(store)?.forEach(observers => observers.forEach(observer => observer.notify()));
+      if (changed) {
+        preferenceObservers.get(store)?.forEach(observers => observers.forEach(observer => observer.notify()));
+        options?.onPreferencesChanged?.();
+      }
       return result;
     }),
 
@@ -251,7 +255,10 @@ export function createWorktreeConnectService(
           { preference: repositoryPreference(store, target, root).preference });
         return { result, changedScope: changed ? scope : undefined };
       });
-      if (changedScope) preferenceObservers.get(store)?.get(changedScope)?.forEach(observer => observer.notify());
+      if (changedScope) {
+        preferenceObservers.get(store)?.get(changedScope)?.forEach(observer => observer.notify());
+        options?.onPreferencesChanged?.();
+      }
       return result;
     }),
 

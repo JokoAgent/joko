@@ -21,6 +21,9 @@ message TaskActivityState {
   TaskArchiveState task_archive = 5;
   // Initial size of this computer’s SQLite files and the current warning policy.
   DatabaseWarningState database_warning = 6;
+  // Invalidate open project preference reads on this service generation.
+  // No target, repository, branch or checkout choice is exposed here.
+  uint64 worktree_preferences_revision = 7;
 }
 
 message WatchTaskActivityRequest {

@@ -4,12 +4,14 @@ import {
   GetSnapshotResponseSchema,
   GetSessionWorktreeRemovalPreviewResponseSchema,
   ListTargetWorktreeSourcesResponseSchema,
+  NewTaskCheckoutMode,
   OperationState,
   PrepareTargetWorkspaceResponseSchema,
   ProbeTargetWorktreeResponseSchema,
   SnapshotSchema,
   SubmitOperationResponseSchema,
   TaskBatchScopeSchema,
+  WatchTaskActivityResponseSchema,
   WorktreeEligibility
 } from "@joko/contracts";
 import { AskHelpResponseSchema, CreateHelpFeedbackDraftResponseSchema, ListWorktreeRecycleStatusResponseSchema, ControlWorktreeRecycleResponseSchema, WorktreeRecycleState, WorktreeRecycleReason, WorktreeRecycleAction } from "@joko/contracts";
@@ -18,6 +20,57 @@ import { describe, expect, it, vi } from "vitest";
 import { createOrchestratorGateway } from "./gateway.js";
 
 describe("isolated-workspace gateway", () => {
+  it("observes on-demand preferences through activity without holding a per-window stream or accepting another repository", async () => {
+    const targetId = "target-1", projectBinding = "d".repeat(64);
+    const initial = { projectBinding, revision: "a".repeat(64), sequence: 0n };
+    const mode = { ...initial, atRepositoryRoot: true, mode: "on-demand" as const };
+    let read = 0;
+    const probe = vi.fn(async (method: any, input: any) => {
+      expect(input.targetId).toBe(targetId);
+      read++;
+      const binding = read === 3 ? "e".repeat(64) : projectBinding;
+      return response(method, create(ProbeTargetWorktreeResponseSchema, {
+        targetId, eligibility: WorktreeEligibility.ELIGIBLE,
+        sourcePreference: { ...initial, targetId, projectBinding: binding },
+        checkoutDefault: { targetId, projectBinding: binding, atRepositoryRoot: true,
+          mode: read === 1 ? NewTaskCheckoutMode.ON_DEMAND : NewTaskCheckoutMode.MAIN,
+          revision: read === 1 ? initial.revision : "b".repeat(64), sequence: read === 1 ? 0n : 1n }
+      }));
+    });
+    const transport = transportWithSnapshot(async (method, input) => {
+      if (method.localName !== "probeTargetWorktree") throw new Error(method.localName);
+      return probe(method, input);
+    });
+    async function* activity() {
+      for (const [revision, worktreePreferencesRevision] of [[1n, 0n], [2n, 0n], [3n, 1n], [4n, 2n]] as const) {
+        yield create(WatchTaskActivityResponseSchema, { state: { generation: 1n, revision, worktreePreferencesRevision } });
+      }
+    }
+    vi.mocked(transport.stream).mockImplementation(async method =>
+      response(method, method.localName === "watchTaskActivity" ? activity() : idleStream(), true));
+    const gateway = createOrchestratorGateway(profile("preferences"), "secret", {}, () => transport);
+    const abort = new AbortController();
+    try {
+      await gateway.connect({ snapshotOnly: true });
+      const events = gateway.taskActivity!().watch([], abort.signal)[Symbol.asyncIterator]();
+      await events.next();
+      const updates = gateway.watchTargetWorktreePreferences(targetId, initial, mode, abort.signal)[Symbol.asyncIterator]();
+      const next = updates.next();
+      await vi.waitFor(() => expect(probe).toHaveBeenCalledOnce());
+      await events.next();
+      expect(probe).toHaveBeenCalledOnce();
+      await events.next();
+      await expect(next).resolves.toMatchObject({ done: false, value: { checkoutDefault: { mode: "main", sequence: 1n } } });
+      expect(probe).toHaveBeenCalledTimes(2);
+      // An invalidation can arrive while the form is applying the last value.
+      await events.next();
+      await expect(updates.next()).rejects.toThrow("original connection");
+      expect(probe).toHaveBeenCalledTimes(3);
+      expect(vi.mocked(transport.stream).mock.calls.map(([method]) => method.localName)).not.toContain("watchTargetWorktreePreferences");
+      await events.return?.();
+    } finally { abort.abort(); gateway.disconnect(); }
+  });
+
   it("submits a pinned task only for an explicit selection with its reviewed revision", async () => {
     const submits: unknown[] = [];
     const transport = transportWithSnapshot(async (method, input) => {

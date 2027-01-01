@@ -2103,9 +2103,27 @@ windowsPackagedIt("converges conversation settings across real application windo
   const mainIsolation = await newTaskIsolation(main, targetId);
   const secondIsolation = await newTaskIsolation(second, targetId);
   for (const isolation of [mainIsolation, secondIsolation]) await checked(isolation, false);
+  // Both blank forms must follow the other Owner's committed default without
+  // navigating or touching either local project preference.
+  const immediate = await manager.clients.worktree.setNewTaskCheckoutDefault({
+    targetId, expectedRevision: chosen.checkoutDefault!.revision, mode: NewTaskCheckoutMode.IMMEDIATE
+  });
+  expect(immediate.checkoutDefault).toMatchObject({ mode: NewTaskCheckoutMode.IMMEDIATE, targetId });
+  for (const isolation of [mainIsolation, secondIsolation]) await checked(isolation, true);
+  const restored = await manager.clients.worktree.setNewTaskCheckoutDefault({
+    targetId, expectedRevision: immediate.checkoutDefault!.revision, mode: NewTaskCheckoutMode.MAIN
+  });
+  expect(restored.checkoutDefault).toMatchObject({ mode: NewTaskCheckoutMode.MAIN, targetId });
+  expect(restored.checkoutDefault!.sequence).toBeGreaterThan(immediate.checkoutDefault!.sequence);
+  for (const isolation of [mainIsolation, secondIsolation]) await checked(isolation, false);
+  console.info("Packaged settings: both open forms followed the other Owner's checkout changes.");
   await mainIsolation.check();
   for (const isolation of [mainIsolation, secondIsolation]) await checked(isolation, true);
   await second.keyboard.press("Escape");
+  const store = activeFixture.application.store;
+  const existing = new Set(store.listSessions().map(row => row.descriptor.id));
+  expect(existing).toEqual(new Set([...sessionIds, nextTask]));
+  const freshSessions = () => store.listSessions().filter(row => !existing.has(row.descriptor.id));
   const prompt = "Create from the other window with its confirmed preferences.";
   await second.locator(".new-task-page [data-composer-editor='true'] .composer-rich-editor__content").fill(prompt);
   await second.getByRole("button", { name: "Send", exact: true }).click();
@@ -2113,8 +2131,7 @@ windowsPackagedIt("converges conversation settings across real application windo
     await waitFor(async () => activeFixture.adapter().sendCalls, (calls) => calls.length === 1,
       "packaged fresh creation dispatched", 30_000);
   } catch (cause) {
-    const store = activeFixture.application.store;
-    const created = store.listSessions().filter(row => !sessionIds.includes(row.descriptor.id));
+    const created = freshSessions();
     const attempts = created.map(({ descriptor }) => ({
       sessionId: descriptor.id, worktree: descriptor.worktree?.state,
       queue: store.listQueueItems({ sessionId: descriptor.id }).map(item => ({ state: item.state, disposition: item.disposition, error: item.error?.code }))
@@ -2124,7 +2141,9 @@ windowsPackagedIt("converges conversation settings across real application windo
   }
   const sent = activeFixture.adapter().sendCalls[0];
   expect(sent?.text).toBe(prompt);
-  const created = activeFixture.application.store.listSessions().find((session) => !sessionIds.includes(session.descriptor.id));
+  const createdSessions = freshSessions();
+  expect(createdSessions).toHaveLength(1);
+  const [created] = createdSessions;
   if (created === undefined) throw new Error("Packaged fresh creation did not persist its Session.");
   expect(created.descriptor.appendSystemPrompt).toBe(revisedInstructions);
   expect(created.descriptor.worktree?.state).toBe("active");
@@ -2239,7 +2258,7 @@ windowsPackagedIt("converges conversation settings across real application windo
   const directory = projectProbe.repositoryRootDisplay.replace(/\\/gu, "/").replace(/^[A-Z]:/u, drive => drive.toLowerCase());
   const projectKey = createHash("sha256").update(JSON.stringify([ownerPin, directory])).digest("hex");
   expect(persisted["worktreeModeByProject"]).toEqual({ [projectKey]: "main" });
-  expect((await manager.clients.worktree.probeTargetWorktree({ targetId })).checkoutDefault).toEqual(chosen.checkoutDefault);
+  expect((await manager.clients.worktree.probeTargetWorktree({ targetId })).checkoutDefault).toEqual(restored.checkoutDefault);
   expect(activeFixture.adapter().sendCalls).toHaveLength(1);
   expect(pageErrors).toEqual([]);
   console.info("Packaged settings: reload and default restores verified.");

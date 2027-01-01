@@ -113,7 +113,7 @@ import { toPartnerWorkingPhase, workingStatusTurnKey, type SessionWorkingStatus 
 import { createClient, ConnectError, Code, type Client, type Interceptor, type Transport } from "@connectrpc/connect";
 import { databaseWarningPort, taskArchivePort, createTaskShortcutAccess, createExternalSessionImportClient, createProjectCreationClient, newComposerDraftPort, pairedDraftPort, watchPairedDraftPresence, type ExternalSessionImportClient, type PairedDraftPort, type PairedDraftPresenceState } from "@joko/connection-transport";
 import { StateImpact } from "@joko/contracts";
-import { watchWorktreePreferences, readCheckoutDefault, writeCheckoutDefault, readWorktreeSourcePreference, writeWorktreeSourcePreference, projectCheckout, readProjectDirectoryReview, readReviewedSshDirectoryPage, reviewedProjectDirectories, type ProjectDirectoryReview, type ProjectDirectoryChange } from "@joko/connection-transport";
+import { worktreePreferenceUpdates, readCheckoutDefault, writeCheckoutDefault, readWorktreeSourcePreference, writeWorktreeSourcePreference, projectCheckout, readProjectDirectoryReview, readReviewedSshDirectoryPage, reviewedProjectDirectories, type ProjectDirectoryReview, type ProjectDirectoryChange } from "@joko/connection-transport";
 import { createConnectTransport, createConnectionFetch, endpointIdentityTimeoutMs, endpointTransportForNewDevice, rememberEndpointTrust, trustedEndpointPublicKey, trustedEndpointTransport, trustedEndpointTransportKind, type EndpointTrust } from "@joko/connection-transport";
 import { assertTrustedEndpointServerId, EndpointTrustError, formatTrustedNodeInvitation, irohTransportForRecipient, isEndpointTrustError, isLoopbackEndpoint, normalizeEndpointPublicKey, observeEndpointTrustFailure, pairingVerificationOrigin, requireIrohRelayInvitationRequest, type NewDeviceAuthorizationOptions, type NodePairingInvitation } from "@joko/connection-transport/trust";
 import { createWebTaskSharingApi } from "./task-sharing-api.js";
@@ -1485,6 +1485,8 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     transport: Transport; signal: AbortSignal; targetId: string; revision: bigint
   }>();
   #abort: AbortController | undefined;
+  #worktreePreferencesRevision?: bigint;
+  readonly #worktreePreferenceReaders = new Set<() => void>();
   #memoryDrafts?: MemoryDrafts;
   #snapshot: AppSnapshot | undefined;
   #rawSnapshot: Snapshot | undefined;
@@ -1804,6 +1806,11 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
   taskActivity(): import('@joko/connection-transport').TaskActivityPort {
     if (this.#taskSharing !== undefined) throw new GatewayError("Task activity requires a node owner connection.");
     const scope = this.captureActionScope();
+    const preferencesChanged = (state: import("@joko/contracts").TaskActivityState): void => {
+      if (state.generation !== this.#snapshot?.generation || state.worktreePreferencesRevision === this.#worktreePreferencesRevision) return;
+      this.#worktreePreferencesRevision = state.worktreePreferencesRevision;
+      for (const read of this.#worktreePreferenceReaders) read();
+    };
     const current = () => { scope.signal.throwIfAborted(); if (this.#transport !== scope.transport) throw new GatewayError("The task activity connection changed."); };
     return {
       archive: taskArchivePort(scope.transport, scope.signal, current),
@@ -1812,7 +1819,11 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
         current();
         const { streamTaskActivity } = await import('@joko/connection-transport');
         const combined = AbortSignal.any([scope.signal, signal]);
-        for await (const state of streamTaskActivity(scope.transport, ids, combined, protection)) { current(); yield state; }
+        for await (const state of streamTaskActivity(scope.transport, ids, combined, protection)) {
+          current();
+          preferencesChanged(state);
+          yield state;
+        }
       },
       revoke: async deviceId => { current(); await this.revokeDevice(deviceId); current(); }
     };
@@ -1882,6 +1893,7 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     this.#sharingApi = undefined;
     this.#abort?.abort();
     this.#abort = undefined;
+    this.#worktreePreferencesRevision = undefined;
     this.#memoryDrafts = undefined;
     if (this.#eventRefreshTimer !== undefined) {
       clearTimeout(this.#eventRefreshTimer);
@@ -4879,7 +4891,38 @@ class ConnectOrchestratorGateway implements OrchestratorGateway {
     signal: AbortSignal): AsyncIterable<import("@joko/connection-transport").WorktreePreferenceUpdate> {
     if (this.#taskSharing || !this.#profile) throw new GatewayError("A normal node connection is required.");
     const scope = this.captureActionScope(signal);
-    return watchWorktreePreferences(scope.transport, targetId, initial, scope.signal, checkoutDefault);
+    return worktreePreferenceUpdates(this.readWorktreePreferences(scope.transport, targetId, scope.signal),
+      targetId, initial, scope.signal, checkoutDefault);
+  }
+
+  // HTTP/1 windows share a connection pool. A permanent stream per creation
+  // form can block both first input and the snapshot after a task is deleted.
+  // Activity only invalidates a read. Resolve the original project's grants
+  // and repository on every read, including the first one after subscribing.
+  private async *readWorktreePreferences(transport: Transport, targetId: string, signal: AbortSignal) {
+    const client = createClient(WorktreeService, transport);
+    let dirty = true;
+    let wake: (() => void) | undefined;
+    const invalidate = (): void => { dirty = true; wake?.(); };
+    this.#worktreePreferenceReaders.add(invalidate);
+    signal.addEventListener("abort", invalidate, { once: true });
+    try {
+      while (!signal.aborted) {
+        if (!dirty) await new Promise<void>(resolve => { wake = resolve; });
+        if (signal.aborted) return;
+        wake = undefined;
+        dirty = false;
+        const result = await client.probeTargetWorktree({ targetId }, { signal });
+        if (signal.aborted) return;
+        if (result.targetId !== targetId || result.eligibility !== WorktreeEligibility.ELIGIBLE) {
+          throw new GatewayError("The original worktree project is unavailable.");
+        }
+        yield result;
+      }
+    } finally {
+      this.#worktreePreferenceReaders.delete(invalidate);
+      signal.removeEventListener("abort", invalidate);
+    }
   }
 
   async setNewTaskCheckoutDefault(targetId: string, previous: import("@joko/connection-transport").CheckoutDefault,
