@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 
 import { Code } from "@connectrpc/connect";
-import { capabilityNames, decodeModelSpeed, DeviceKind, OperationState, partnerGroupMessages, RunState, sessionHandoffDetails } from "@joko/contracts";
+import { capabilityNames, decodeModelSpeed, DeviceKind, MobilePushProvider, OperationState, partnerGroupMessages, RunState, sessionHandoffDetails } from "@joko/contracts";
 import { formatTrustedNodeInvitation } from "@joko/connection-transport/trust";
 import type { AdapterContext, PromptInput, SessionTree, SessionTreeNode } from "@joko/core";
 import { AdbCliAdapter, BoundedAndroidCommandRunner, parseAndroidUiNodes, type AndroidUiNode } from "@joko/tool-android";
@@ -415,7 +415,7 @@ async function runNativeScenario(): Promise<void> {
   const terminalRequests: NonNullable<AndroidEvidence["deviceTerminal"]> = evidence!.deviceTerminal = [];
   const login = await mobileLoginQrWindow();
   fixture = await OrchestratorE2eFixture.start({ ...externalImport.fixtureOptions, profiles: nativeHandoffProfiles(profile),
-    distinctBackendWorkspaceIds: true, partnerGroups: true, taskSharing: true, deviceTerminals: true, inputHandoff: login.source,
+    distinctBackendWorkspaceIds: true, partnerGroups: true, taskSharing: true, deviceTerminals: true, mobilePush: true, inputHandoff: login.source,
     observeDeviceTerminal(method, status) {
       if (terminalRequests.length < 128) terminalRequests.push({ method, afterMs: elapsed(), ...(status === undefined ? {} : { status }) });
     },
@@ -437,6 +437,8 @@ async function runNativeScenario(): Promise<void> {
   await writeFile(join(current.workspaceDirectory, "html-guide", "details.html"),
     '<meta name="viewport" content="width=device-width"><h1 id="chapter">Workspace guide chapter</h1>');
   const manager = await current.pair("Android fixture manager", DeviceKind.WEB);
+  const provider = MobilePushProvider.ANDROID_DIRECT;
+  expect((await current.anonymous.connection.getMobilePushCapability({ provider })).capability).toMatchObject({ provider, supported: true });
   const sessionId = sessionIdFrom(await submit(manager.clients.operation, manager.connectionId,
     createSessionMutation({ backendId: profile.id, targetId: current.targetId(profile.id), displayName: taskName })));
   await provisionMobileModelFavorites(manager, profile.id);

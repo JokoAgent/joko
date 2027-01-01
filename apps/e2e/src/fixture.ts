@@ -67,7 +67,7 @@ import {
 } from "@joko/orchestrator";
 import { DEVICE_TERMINAL_LIMITS, DeviceTerminalOwner, InputHandoffCoordinator, NativeInputHandoffHost,
   PartnerGroupAttachments, PartnerGroupManager, PartnerGroupSessionRuntime, PartnerGroupWorkspaces,
-  PartnerNetworkHome, PartnerNetworkHost, PartnerNetworkRuntime, TaskArchiveManager } from "@joko/orchestrator/testing";
+  MobilePushCoordinator, networkPushSource, PartnerNetworkHome, PartnerNetworkHost, PartnerNetworkRuntime, TaskArchiveManager } from "@joko/orchestrator/testing";
 import { TerminalProvider } from "@joko/tool-terminal";
 import { ContactStore, OperationalStore, PartnerGroupStore, PartnerNetworkStore, PartnerStore, VoiceDictionaryPeerStore } from "@joko/store";
 import {
@@ -121,6 +121,7 @@ export interface FixtureOptions {
   readonly terminals?: OrchestratorApplication["terminals"];
   readonly idleTaskArchive?: boolean;
   readonly deviceTerminals?: boolean;
+  readonly mobilePush?: boolean;
   readonly inputHandoff?: true | { readonly driver: HandoffDriver; readonly hostPid: number };
   readonly observeDeviceTerminal?: (method: string, status?: number) => void;
   readonly codeHostProviders?: OrchestratorApplication["codeHostProviders"];
@@ -655,7 +656,13 @@ export class OrchestratorE2eFixture {
       hasTerminal: id => options.terminals?.hasActiveTerminals(id) ?? false,
       activePartner: id => partnerStore.getPartner(id).lifecycle === "active"
     }) : undefined;
+    const mobilePush = options.mobilePush ? new MobilePushCoordinator({
+      serverId, store, vault: await CredentialVault.open(join(dataDirectory, "credentials", "master.key")),
+      network: networkPushSource(() => partnerNetwork?.options)
+    }) : undefined;
+    mobilePush?.start();
     const application: OrchestratorApplication = {
+      ...(mobilePush && { mobilePush }),
       taskArchive,
       codeHostProviders: options.codeHostProviders,
       config,
@@ -731,6 +738,7 @@ export class OrchestratorE2eFixture {
           try { await cleanup(); } catch (error) { failures.push(error); }
         };
         await attempt(() => auxiliaryServices?.computerAutomation?.stopMaintenance());
+        await attempt(() => mobilePush?.close());
         await attempt(() => taskArchive?.close());
         for (const cleanup of serviceCleanups) await attempt(cleanup);
         await attempt(() => inputHandoff?.close());
