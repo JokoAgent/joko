@@ -31,6 +31,7 @@ type ViewItem = Pick<contract.PartnerNetworkMessage, "id" | "sequence"> & { fail
 type Viewable = (input: { viewableItems: { item: ViewItem; isViewable: boolean }[] }) => void;
 const hardware = vi.hoisted(() => ({ back: undefined as (() => boolean) | undefined, keyboardVisible: false }));
 const native = vi.hoisted(() => ({ composer: undefined as MobileComposerRichInputProps | undefined, id: 0,
+  measuredId: undefined as string | undefined,
   openURL: vi.fn<(url: string) => Promise<void>>().mockResolvedValue(undefined), alert: vi.fn(),
   cellLayout: undefined as MeasureCell | undefined, scrollToOffset: vi.fn(), scrollToIndex: vi.fn(), scrollToEnd: vi.fn(), geometry: {} as ListMeasurements, viewable: undefined as Viewable | undefined, timeline: [] as ViewItem[] }));
 vi.mock("expo-crypto", () => ({ randomUUID: () => `operation-${++native.id}` }));
@@ -108,7 +109,8 @@ vi.mock("react-native", async () => {
       if (onViewableItemsChanged) { native.timeline = (data ?? []) as ViewItem[]; native.geometry = geometry; }
       React.useImperativeHandle(ref, () => ({ scrollToEnd: native.scrollToEnd, scrollToOffset: native.scrollToOffset, scrollToIndex: native.scrollToIndex }));
       const Cell = geometry.CellRendererComponent;
-      return createElement("div", {}, ListHeaderComponent, data?.length ? data.map((item, index) => Cell && (item as { unreadMention?: boolean }).unreadMention
+      return createElement("div", {}, ListHeaderComponent, data?.length ? data.map((item, index) => Cell &&
+        ((item as { unreadMention?: boolean }).unreadMention || native.measuredId && (item as ViewItem).id === native.measuredId)
         ? createElement(Cell, { key: index, item, style: { measure: true }, children: renderItem({ item, index }) })
         : createElement(React.Fragment, { key: index }, renderItem({ item, index }))) : ListEmptyComponent, ListFooterComponent); }) };
 });
@@ -117,7 +119,9 @@ import { MobileNetworkViewport, readThreadEntry } from "./mobile-network-reading
 vi.mock("lucide-react-native", () => ({ BellOff: () => null }));
 import { MobilePartnerNetworkScreen } from "./MobilePartnerNetworkScreen";
 const roots: Root[] = [];
-beforeEach(() => { Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true }); native.openURL.mockClear(); native.alert.mockClear(); });
+beforeEach(() => { Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true }); native.openURL.mockClear(); native.alert.mockClear();
+  native.measuredId = undefined; native.cellLayout = undefined;
+});
 afterEach(async () => { await act(async () => { for (const root of roots.splice(0)) root.unmount(); }); document.body.replaceChildren(); });
 const colors = { background: "#fff", surface: "#fff", ink: "#111", muted: "#777", border: "#ccc", accent: "#f90", negative: "#c00", brandBackground: "#fff" };
 function fixture() {
@@ -1775,6 +1779,10 @@ it("keeps the unread network group behind settings until the current message is 
   const { container } = await mount(f);
   await click("Shared room");
   const report = native.viewable!;
+  await act(async () => {
+    native.geometry.onLayout!({ nativeEvent: { layout: { height: 500 } } });
+    native.geometry.onContentSizeChange!(360, 240);
+  });
   await click(m.settings);
   await act(async () => report({ viewableItems: [{ item: source, isViewable: true }] }));
   expect(f.manage).not.toHaveBeenCalled();
@@ -1816,6 +1824,85 @@ async function exposeTimelineRows(...indices: number[]) {
   await act(async () => native.viewable!({ viewableItems }));
   await act(async () => { await new Promise(resolve => setTimeout(resolve, 290)); });
 }
+
+it("waits for the measured end of the actual main group before accepting a visible last message", async () => {
+  const f = fixture();
+  for (const sequence of [7n, 8n]) f.rows.push(create(contract.PartnerNetworkMessageSchema,
+    { id: String(sequence), text: "Long reply", authorId: "partner", sequence }));
+  await mount(f); await click("Shared room");
+  await exposeTimelineRows(1);
+  expect(f.manage).not.toHaveBeenCalled();
+  const events = native.geometry;
+  const scroll = (y: number) => events.onScroll!({ nativeEvent: {
+    contentOffset: { y }, contentSize: { height: 900 }, layoutMeasurement: { height: 400 }
+  } });
+  await act(async () => { events.onContentSizeChange!(360, 900); scroll(452); });
+  expect(f.manage).not.toHaveBeenCalled();
+  await exposeTimelineRows(0);
+  await act(async () => scroll(453));
+  expect(f.manage).not.toHaveBeenCalled();
+  await exposeTimelineRows(1);
+  expect(f.manage).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    action: "mark-read", threadRootId: "", throughSequence: 8n
+  }), expect.anything());
+});
+
+it.each(["main", "thread", "late cell", "earlier", "mention", "clipped", "more", "covered", "drag"] as const)(
+  "confirms only the measured ordinary notification at the mobile group tail (%s)", async mode => {
+    const f = fixture();
+    f.room.availability = "available";
+    const thread = ["thread", "mention", "earlier"].includes(mode) ? "root" : "";
+    const position = { messageId: "notice", sequence: 17n, threadRootId: thread };
+    const message = { id: position.messageId, text: "Original notification", sequence: 17n,
+      authorId: "partner", threadRootId: thread, unreadMention: mode === "mention" };
+    native.measuredId = message.id;
+    const getPartnerNetwork = vi.fn(async (request: MessageInitShape<typeof contract.GetPartnerNetworkRequestSchema>) =>
+      create(contract.GetPartnerNetworkResponseSchema, { snapshot: {
+        room: f.room, readingAfterSequence: request.afterSequence, nextAfterSequence: mode === "more" ? 17n : undefined,
+        messages: [...thread ? [{ id: thread, sequence: 3n, text: "Root" }] : [], message,
+          ...mode === "earlier" ? [{ ...message, id: "newer", sequence: 18n, text: "Next" }] : []]
+      } }));
+    const { container } = await mount(f, { ...f.api, getPartnerNetwork }, colors,
+      { notification: { room: f.room, position, ownerKey: f.api.ownerKey } });
+    expect(getPartnerNetwork).toHaveBeenCalledWith(expect.objectContaining({ threadRootId: thread, afterSequence: 16n }), expect.anything());
+    const events = native.geometry;
+    const measure = () => native.cellLayout!({ nativeEvent: { layout: { y: mode === "clipped" ? 360 : 100, height: 80 } } });
+    if (mode === "covered") await click(contract.partnerGroupMessages("en").settings);
+    await act(async () => {
+      events.onLayout!({ nativeEvent: { layout: { height: 400 } } });
+      events.onContentSizeChange!(360, mode === "clipped" ? 440 : mode === "drag" ? 800 : 240);
+      if (mode !== "late cell") measure();
+    });
+    expect(f.manage).not.toHaveBeenCalled();
+    await exposeTimelineRows(native.timeline.length - 1);
+    if (mode === "late cell") {
+      expect(f.manage).not.toHaveBeenCalled();
+      await act(async () => measure());
+    }
+    if (mode === "covered") {
+      expect(f.manage).not.toHaveBeenCalled();
+      await click(contract.partnerGroupMessages("en").back, container.querySelector('[role="dialog"]')!);
+      await vi.waitFor(() => expect(f.manage).toHaveBeenCalledTimes(1));
+    }
+    if (mode === "drag") {
+      expect(f.manage).not.toHaveBeenCalled();
+      await act(async () => {
+        events.onScrollBeginDrag!();
+        events.onScroll!({ nativeEvent: {
+          contentOffset: { y: 400 }, contentSize: { height: 800 }, layoutMeasurement: { height: 400 }
+        } });
+      });
+      expect(f.manage).toHaveBeenCalledTimes(1);
+    }
+    if (["earlier", "mention", "clipped", "more"].includes(mode)) {
+      expect(f.manage).not.toHaveBeenCalledWith(expect.objectContaining({ action: "mark-read" }), expect.anything());
+      return;
+    }
+    await act(async () => events.onContentSizeChange!(360, 240));
+    expect(f.manage).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      action: "mark-read", threadRootId: thread, throughSequence: 17n
+    }), expect.anything());
+  });
 
 it("keeps group history failures inline while scrolling and retries only the owner's original decision", async () => {
   const f = fixture();

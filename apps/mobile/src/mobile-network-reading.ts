@@ -21,12 +21,23 @@ export class MobileNetworkViewport {
   offset = 0;
   content = 0;
   height = 0;
-  held = false;
+  // An entry page can fit without scrolling. An explicit locate stays put
+  // until a drag, except for a notification of the measured last message.
+  held: false | "entry" | "locate" | { id: string; sequence: bigint } = false;
   through?: bigint;
   firstVisible?: string;
 
   get atEnd() {
     return this.height > 0 && this.content > 0 && this.content - this.offset - this.height < 48;
+  }
+
+  canFollow(tail: PartnerNetworkMessage) {
+    if (!this.atEnd || this.through !== tail.sequence || this.held === "locate") return false;
+    if (!this.held) return true;
+    if (this.held === "entry") return this.content <= this.height;
+    if (tail.id !== this.held.id || tail.sequence !== this.held.sequence || tail.unreadMention) return false;
+    const cell = this.cells.get(tail.id);
+    return !!cell && cell.height > 0 && cell.y >= this.offset && cell.y + cell.height <= this.offset + this.height;
   }
 
   anchor(fallback: string) {

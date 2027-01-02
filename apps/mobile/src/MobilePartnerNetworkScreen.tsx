@@ -187,7 +187,7 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
   const [thread, setThread] = useState(""), [threadList, setThreadList] = useState(false);
   const [tasksOpen, setTasksOpen] = useState(false);
   const unreadEntry = useRef<string | undefined>(undefined);
-  const entryTarget = useRef<{ id: string; attempts: number; offset?: number; mentionSequence?: bigint; local?: boolean; edge?: number } | undefined>(undefined);
+  const entryTarget = useRef<{ id: string; attempts: number; offset?: number; mentionSequence?: bigint; fromNotification?: boolean; local?: boolean; edge?: number } | undefined>(undefined);
   const returnToMain = useRef<MobileRoomPosition | undefined>(undefined);
   const openedRead = useRef<bigint | undefined>(undefined);
   const reading = useRef<contract.PartnerNetworkReadingWindow | undefined>(undefined);
@@ -212,6 +212,7 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
   const viewport = useMemo(() => new MobileNetworkViewport(), [roomSignal]);
   const mentionSample = useRef<() => void>(() => {});
   const revealMeasured = useRef<() => boolean>(() => false);
+  const confirmMeasuredTail = useRef<() => void>(() => {});
   const [mentionJump, setMentionJump] = useState(0);
   const [highlight, setHighlight] = useState<{ id: string; signal: AbortSignal }>();
   useEffect(() => {
@@ -225,10 +226,15 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
       // VirtualizedList passes its native focus handler through the cell wrapper.
       const cellProps = { style, onFocusCapture };
       return <View {...cellProps} onLayout={event => {
-        if (!("failure" in item)) { viewport.cells.set(item.id, event.nativeEvent.layout); revealMeasured.current(); mentionSample.current(); }
+        if (!roomSignal.aborted && !("failure" in item)) {
+          viewport.cells.set(item.id, event.nativeEvent.layout);
+          revealMeasured.current();
+          mentionSample.current();
+          if (typeof viewport.held === "object" && viewport.held.id === item.id) confirmMeasuredTail.current();
+        }
         onLayout?.(event);
       }}>{children}</View>;
-    }, [viewport]);
+    }, [viewport, roomSignal]);
   useLayoutEffect(() => {
     setBusy(false);
     return () => lifetime.abort();
@@ -383,7 +389,7 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
     if (next) applyMention(next);
   };
   const failure = (reason: unknown) => reason instanceof ConnectError && [Code.PermissionDenied, Code.Unauthenticated].includes(reason.code) ? m.denied : m.unavailable;
-  const selectRoom = (next?: contract.PartnerNetworkRoom, rootId = "", replyId?: string, mentionSequence?: bigint) => {
+  const selectRoom = (next?: contract.PartnerNetworkRoom, rootId = "", replyId?: string, mentionSequence?: bigint, fromNotification = false) => {
     if (roomSignal.aborted) return;
     const owner = api && next ? roomPositionOwner(api.ownerKey, next) : undefined;
     const restore = thread && !rootId && owner && owner === returnToMain.current?.owner && !replyId
@@ -399,7 +405,7 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
     openedRead.current = undefined; followAttempt.current = undefined; setThread(rootId); setThreadList(false);
     lastRead.current.clear();
     following.current = !replyId;
-    if (replyId) entryTarget.current = { id: replyId, attempts: 0, mentionSequence };
+    if (replyId) entryTarget.current = { id: replyId, attempts: 0, mentionSequence, fromNotification };
     if (mentionSequence) reading.current = { after: [mentionSequence - 1n] };
     if (restore) {
       reading.current = restore.reading; pages.current = restore.pages;
@@ -490,8 +496,8 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
         }
       }
       if (entryTarget.current && !entryTarget.current.attempts) {
-        viewport.held = true;
         const anchor = entryTarget.current;
+        viewport.held = anchor.mentionSequence || anchor.offset !== undefined ? "locate" : "entry";
         if (!thread && anchor.offset !== undefined && !rows.some(row => row.id === anchor.id)) entryTarget.current = undefined;
       }
       const plans = contract.mergePartnerNetworkPlans([
@@ -625,7 +631,7 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
     onNotificationOpened?.();
     if (notification.ownerKey !== api?.ownerKey) { setError(m.unavailable); return; }
     const { position, room: original } = notification;
-    selectRoom(original, position.threadRootId, position.messageId, position.sequence);
+    selectRoom(original, position.threadRootId, position.messageId, position.sequence, true);
   }, [notification, foreground, api?.ownerKey]);
   useEffect(() => {
     if (!initialShareId || !picker || !rooms || !foreground) return;
@@ -922,21 +928,21 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
   useLayoutEffect(() => {
     if (!exposed) viewport.through = undefined;
   }, [viewport, exposed]);
-  const confirmThreadTail = () => {
-    if (!thread || roomSignal.aborted || !exposed || AppState.currentState !== "active" || !viewport.atEnd
-      || !viewport.through || !snapshot || viewport.held && viewport.content > viewport.height) return;
+  const confirmTail = () => {
+    if (roomSignal.aborted || !exposed || AppState.currentState !== "active" || !viewport.atEnd
+      || !viewport.through || !snapshot || reading.current?.next !== undefined) return;
     const tail = messages.findLast(row => row.threadRootId === thread && !row.deleted);
-    if (tail?.sequence !== viewport.through) return;
-    if (viewport.content <= viewport.height) { following.current = true; viewport.held = false; }
+    if (!tail || !viewport.canFollow(tail)) return;
+    if (viewport.held) { following.current = true; viewport.held = false; }
     markVisible(viewport.through);
   };
+  confirmMeasuredTail.current = confirmTail;
   const viewable = useMobileGroupVisibility(roomSignal, room?.id, exposed, timeline, rows => {
     if (roomSignal.aborted) return;
     viewport.firstVisible = rows.find(row => !("failure" in row))?.id;
     viewport.through = rows.reduce((latest, row) => !("failure" in row) && !row.deleted && row.threadRootId === thread
       && row.sequence > latest ? row.sequence : latest, 0n);
-    if (thread) confirmThreadTail();
-    else markVisible(viewport.through);
+    confirmTail();
   });
   const viewability = useRef({ itemVisiblePercentThreshold: 65, minimumViewTime: 250 }).current;
   const locateMention = (item: contract.PartnerNetworkMention) => {
@@ -954,17 +960,18 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
   revealMeasured.current = () => {
     const target = entryTarget.current;
     if (!target?.mentionSequence || roomSignal.aborted || !foreground || !list.current
-      || (!target.local && snapshot?.readingAfterSequence !== target.mentionSequence - 1n)
-      || !messages.some(row => row.id === target.id && row.sequence === target.mentionSequence
-        && row.threadRootId === thread && !row.deleted)) return false;
+      || (!target.local && snapshot?.readingAfterSequence !== target.mentionSequence - 1n)) return false;
+    const row = messages.find(row => row.id === target.id && row.sequence === target.mentionSequence
+      && row.threadRootId === thread && !row.deleted);
+    if (!row) return false;
     const cell = viewport.cells.get(target.id);
     if (!cell) return false;
     const delta = contract.partnerMentionRevealDelta(cell.y - viewport.offset, cell.height, viewport.height);
     if (delta === undefined) return false;
     entryTarget.current = undefined;
+    following.current = false;
+    viewport.held = target.fromNotification && !row.unreadMention ? { id: row.id, sequence: row.sequence } : "locate";
     if (delta) {
-      following.current = false;
-      viewport.held = true;
       list.current.scrollToOffset({ offset: Math.max(0, viewport.offset + delta), animated: false });
     }
     setHighlight({ id: target.id, signal: roomSignal });
@@ -978,7 +985,8 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
       || !messages.some(row => row.id === target.id && row.threadRootId === thread && !row.deleted && row.sequence === target.mentionSequence))) {
       entryTarget.current = undefined; setError(m.sourceUnavailable); return;
     }
-    if (target.attempts || revealMeasured.current()) return;
+    if (target.attempts) return;
+    if (revealMeasured.current()) { confirmTail(); return; }
     if (index < 0 && thread && snapshot) {
       const before = messages.find(row => row.threadRootId === thread)?.sequence;
       if (!snapshot.hasMore || !before || pages.current.includes(before)) { entryTarget.current = undefined; setError(m.sourceUnavailable); }
@@ -987,7 +995,7 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
     }
     if (index < 0 || !list.current) return;
     target.attempts++;
-    if (target.mentionSequence) { following.current = false; viewport.held = true; }
+    if (target.mentionSequence) { following.current = false; viewport.held = "locate"; }
     list.current.scrollToIndex({ index, animated: false, viewPosition: target.edge ?? 0, viewOffset: target.offset });
   }, [roomSignal, foreground, timeline, thread, snapshot, mentionJump]);
   const readingSurface = colors.canvas ? { backgroundColor: colors.surface } : undefined;
@@ -1169,7 +1177,7 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
         CellRendererComponent={Cell}
         onLayout={({ nativeEvent }) => {
           viewport.height = nativeEvent.layout.height;
-          revealMeasured.current(); mentionSample.current(); confirmThreadTail();
+          revealMeasured.current(); mentionSample.current(); confirmTail();
         }}
         onScrollBeginDrag={() => {
           if (roomSignal.aborted) return;
@@ -1181,9 +1189,9 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
           const { contentOffset, contentSize, layoutMeasurement } = event.nativeEvent;
           viewport.offset = contentOffset.y; viewport.content = contentSize.height; viewport.height = layoutMeasurement.height;
           mentionSample.current();
-          if (viewport.held) return;
+          if (viewport.held) { confirmTail(); return; }
           following.current = viewport.atEnd;
-          confirmThreadTail();
+          confirmTail();
           if (following.current && contentOffset.y > 0 && reading.current?.next !== undefined && !activeRead.current) void load(false, roomSignal, "next");
         }}
         onScrollToIndexFailed={({ index, averageItemLength }) => {
@@ -1204,7 +1212,7 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
           if (roomSignal.aborted) return;
           viewport.content = height;
           if (following.current && !viewport.held) list.current?.scrollToEnd({ animated: false });
-          confirmThreadTail();
+          confirmTail();
         }} onViewableItemsChanged={viewable} viewabilityConfig={viewability}
         ListHeaderComponent={snapshot?.hasMore ? button(m.older, () => { following.current = false; void load(true); }) : undefined}
         ListFooterComponent={<>{reading.current?.next !== undefined && <>
