@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createConnection, createServer as createPortProbe } from "node:net";
+import { createConnection, createServer as createPortProbe, type Socket } from "node:net";
 import { createServer as createHttpServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { Duplex } from "node:stream";
 import type { BrowserContext, Page } from "playwright-core";
@@ -911,6 +911,19 @@ export class OrchestratorE2eFixture {
 
   dropPublicConnections(): void {
     this.#server.server.closeAllConnections();
+  }
+
+  // Only for a stopped client. A live WebRTC data channel can outlast its
+  // signaling socket. Block fresh dials at the fixture's original public port.
+  interruptPublicListener() {
+    const server = this.#server.server;
+    let attempts = 0;
+    const interrupt = (socket: Socket) => { attempts++; socket.destroy(); };
+    server.prependListener("connection", interrupt);
+    return {
+      get attempts() { return attempts; },
+      restore() { server.removeListener("connection", interrupt); }
+    };
   }
 
   observePublicRequests(listener: (request: IncomingMessage, response: ServerResponse) => void): () => void {

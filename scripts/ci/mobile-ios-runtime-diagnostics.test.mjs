@@ -7,7 +7,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { assertNoNativeModuleError, isSimulatorStartupTimeout, isUiRunnerAccessibilityStartupFailure, locateInstalledSimulatorApplication, locateSimulatorApplicationProcess, parseCrashReport,
-  computerPhases, computerScreenshots, computerVerified,
+  computerPhases, computerScreenshots, computerVerified, offlineCreationScenarios, offlineCreationVerified,
   privateInputPhases, privateInputReceipt, privateInputScreenshots, privateInputVerified, readSharedLoginQr,
   partnerWallpaperScreenshots, partnerWallpaperVerified,
   groupPhotoScreenshots, groupPhotoVerified, pairedDraftScreenshots, pairedDraftVerified, terminalScreenshots, terminalVerified,
@@ -15,6 +15,26 @@ import { assertNoNativeModuleError, isSimulatorStartupTimeout, isUiRunnerAccessi
   workspaceHtmlPhases, workspaceHtmlScreenshots, workspaceHtmlVerified,
   parseVirtualMemory, prepareSimulatorService, projectIconChanges, projectOwnedCrash, projectOwnedStartupLogs, readUiTestSummary,
   recoverSimulatorApplicationLaunch, requireSimulatorApplicationContainer, stopOwnedMetroGroup, stopOwnedPdfFixtureProcess, summarizeProcesses } from "./mobile-ios-runtime-diagnostics.mjs";
+
+test("requires both cold starts, blocked dials, actual queued rows and the same pairing's sole first message", () => {
+  const expected = [
+    ["testQueueOfflineTask", ["offline-queue", "offline-queued"], ["offline-creation-queued"]],
+    ["testResumeOfflineTask", ["offline-reopen", "offline-reopened", "offline-sent", "offline-read"],
+      ["offline-creation-reopened", "offline-creation-original-input"]]
+  ];
+  assert.deepEqual(offlineCreationScenarios, expected.map(([test, phases, frames]) => ({ test, phases, frames })));
+  for (const [test, verified, frames] of expected) {
+    const steps = frames.map(name => ({ name, screenshotExported: true, sha256: "1".repeat(64) }));
+    const summary = { result: "Passed", passedTests: 1, failedTests: 0, skippedTests: 0 };
+    const receipt = { test, verified, steps, previousPid: 121, pid: 137, blockedAttempts: 1, summary, testExitSucceeded: true };
+    assert.equal(offlineCreationVerified(receipt), true);
+    for (const change of [{ pid: 121 }, { test: "testConnectionPageInteractions" }, { blockedAttempts: 0 },
+      { summary: { ...summary, skippedTests: 1 } }, { testExitSucceeded: false }, { verified: verified.slice(0, -1) },
+      { steps: steps.slice(1) }, { steps: steps.map(step => ({ ...step, screenshotExported: false })) }]) {
+      assert.equal(offlineCreationVerified({ ...receipt, ...change }), false);
+    }
+  }
+});
 
 test("keeps only controlled icon request and readback values from this installation during GUI execution", () => {
   const start = Date.now(), end = start + 10_000;

@@ -805,6 +805,10 @@ jobs:
           "$ripgrep_root/$ripgrep_release/rg" --version
           printf '%s\n' "$ripgrep_root/$ripgrep_release" >> "$GITHUB_PATH"
 
+      - name: Check the paired iOS offline observer against cold Mobile clients
+        if: ${{ (inputs.sdk_runtime || 'relay') == 'relay' }}
+        run: pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/mobile-session.e2e.test.ts -t 'checks the iOS offline creation observer'
+
       - name: Download this run's compiled Simulator app
         uses: actions/download-artifact@v4
         with:
@@ -858,6 +862,7 @@ jobs:
             ${{ runner.temp }}/joko-ios-runtime-evidence/gui-build.log
             ${{ runner.temp }}/joko-ios-runtime-evidence/gui-test.log
             ${{ runner.temp }}/joko-ios-runtime-evidence/gui-test-retry.log
+            ${{ runner.temp }}/joko-ios-runtime-evidence/gui-offline-*.log
             ${{ runner.temp }}/joko-ios-runtime-evidence/gui-initial-summary.json
             ${{ runner.temp }}/joko-ios-runtime-evidence/gui-*-receipt.json
             ${{ runner.temp }}/joko-ios-runtime-evidence/gui-summary.json

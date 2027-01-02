@@ -7,6 +7,23 @@ import { promisify } from "node:util";
 
 const exec = promisify(execFile);
 
+export const offlineCreationScenarios = [
+  { test: "testQueueOfflineTask", phases: ["offline-queue", "offline-queued"], frames: ["offline-creation-queued"] },
+  { test: "testResumeOfflineTask", phases: ["offline-reopen", "offline-reopened", "offline-sent", "offline-read"],
+    frames: ["offline-creation-reopened", "offline-creation-original-input"] }
+];
+
+export function offlineCreationVerified({ test, previousPid, pid, summary, testExitSucceeded, blockedAttempts, verified, steps }) {
+  const expected = offlineCreationScenarios.find(scenario => scenario.test === test);
+  return !!expected && testExitSucceeded === true && summary.result === "Passed" && summary.passedTests === 1
+    && summary.failedTests === 0 && summary.skippedTests === 0
+    && [pid, previousPid].every(value => Number.isSafeInteger(value) && value > 1) && pid !== previousPid
+    && Number.isSafeInteger(blockedAttempts) && blockedAttempts > 0
+    && verified.length === expected.phases.length && expected.phases.every((phase, index) => verified[index] === phase)
+    && steps.length === expected.frames.length && expected.frames.every((name, index) => steps[index].name === name
+      && steps[index].screenshotExported === true && /^[a-f0-9]{64}$/u.test(steps[index].sha256));
+}
+
 export const computerPhases = ["prepare", "pair", "catalog-interrupt", "catalog-restore", "catalog-recovered", "catalog-browsed", "view", "prompt", "request", "record", "share",
   "screen-occupied", "screen-released", "shortcut-ready", "shortcut-closed",
   "favorite-prepare", "favorite-cancelled", "favorite-saved", "favorite-removed", "worker-configured", "worker-remembered",

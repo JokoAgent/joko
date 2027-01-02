@@ -27,8 +27,8 @@ final class JokoConnectionUITests: XCTestCase {
         app = XCUIApplication(bundleIdentifier: "app.joko.mobile")
         let launchArguments = ["-RCT_jsLocation", metro, "-RCT_packager_scheme", "http", "-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
         ownedLaunchArguments = launchArguments
-        // The native owner has already launched, terminated, reopened and
-        // observed this exact application. Do not create a third occurrence.
+        // The runner owns each launch and checks the exact PID before and
+        // after each test. XCTest must never start a replacement process.
         app.launchArguments = launchArguments
         let priorState = app.state
         let running = priorState == .runningForeground || priorState == .runningBackground || priorState == .runningBackgroundSuspended
@@ -3637,6 +3637,119 @@ final class JokoConnectionUITests: XCTestCase {
             XCTFail("The real \(label) switch must become selected.")
             return
         }
+    }
+
+    private func offlineReceipt(_ phase: String, timeout: TimeInterval = 20) throws -> [String: String] {
+        let receipt = try XCTUnwrap(pdfFixtureInput("ci-computer/" + phase, method: "POST", timeout: timeout))
+        XCTAssertEqual(receipt["verified"], "true", "The original pairing did not confirm " + phase)
+        return receipt
+    }
+
+    private func openOfflineForm(_ phase: String) throws -> (String, String, String) {
+        let inputs = try offlineReceipt(phase)
+        let origin = try XCTUnwrap(inputs["origin"])
+        let other = try XCTUnwrap(inputs["other"])
+        XCTAssertNotEqual(origin, other)
+        tap(tab("Saved nodes"), atCenter: true)
+        wait(button("Recheck"), "exists == true")
+        // Both profiles are real and their order changes after connecting.
+        // Each profile article renders one address and one Connect button.
+        let addresses = connectionPage.staticTexts.matching(NSPredicate(format: "label IN %@", [origin, other]))
+        let actions = connectionPage.buttons.matching(NSPredicate(format: "label == %@", "Connect"))
+        wait(connectionPage.staticTexts[origin].firstMatch, "exists == true")
+        wait(connectionPage.staticTexts[other].firstMatch, "exists == true")
+        let labels = addresses.allElementsBoundByIndex.map { $0.label }
+        XCTAssertEqual(Set(labels), Set([origin, other]))
+        XCTAssertEqual(labels.count, 2)
+        XCTAssertEqual(actions.count, 2)
+        let connect = actions.element(boundBy: try XCTUnwrap(labels.firstIndex(of: origin)))
+        wait(connect, "exists == true AND enabled == true", timeout: 25)
+        XCTAssertEqual(addresses.allElementsBoundByIndex.map { $0.label }, labels)
+        tap(connect, atCenter: true)
+        wait(app.staticTexts["This Joko node is offline"].firstMatch, "exists == true", timeout: 40)
+        tapPresentedButton(app.buttons.matching(NSPredicate(format: "label == %@ OR label == %@", "New task", "New")).firstMatch)
+        wait(app.scrollViews["newTask.form"].firstMatch, "exists == true")
+        return (try XCTUnwrap(inputs["project"]), try XCTUnwrap(inputs["title"]), try XCTUnwrap(inputs["text"]))
+    }
+
+    private func exposeOfflineControl(_ element: XCUIElement) {
+        let form = app.scrollViews["newTask.form"].firstMatch
+        let keyboard = app.keyboards.firstMatch
+        for _ in 0..<12 {
+            let top = max(form.frame.minY, app.frame.minY) + 10
+            let bottom = min(form.frame.maxY, keyboard.exists ? keyboard.frame.minY : app.frame.maxY) - 10
+            let exists = element.exists
+            if exists && element.isHittable && element.frame.minY >= top && element.frame.maxY <= bottom { break }
+            let upward = !exists || element.frame.midY > (top + bottom) / 2
+            let x = app.frame.width * 0.1
+            func point(_ amount: CGFloat) -> XCUICoordinate {
+                app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: x, dy: top + (bottom - top) * amount))
+            }
+            point(upward ? 0.8 : 0.2).press(forDuration: 0.08, thenDragTo: point(upward ? 0.2 : 0.8),
+                                           withVelocity: .slow, thenHoldForDuration: 0.2)
+        }
+        waitForStableLayout(element)
+        XCTAssertTrue(element.isHittable)
+        if keyboard.exists { XCTAssertLessThanOrEqual(element.frame.maxY, keyboard.frame.minY) }
+    }
+
+    private func verifyOfflineQueue(_ title: String, phase: String, frame: String) throws {
+        let form = app.scrollViews["newTask.form"].firstMatch
+        let row = form.staticTexts.matching(NSPredicate(format: "label == %@", title))
+        wait(row.firstMatch, "exists == true", timeout: 20)
+        XCTAssertEqual(row.count, 1)
+        exposeOfflineControl(row.firstMatch)
+        let waiting = form.staticTexts["Waiting for the original node"].firstMatch
+        wait(waiting, "exists == true AND hittable == true")
+        XCTAssertTrue(form.staticTexts["Queued new tasks"].firstMatch.exists)
+        screenshot(frame, reportProgress: false)
+        _ = try offlineReceipt(phase)
+    }
+
+    func testQueueOfflineTask() throws {
+        let (project, title, text) = try openOfflineForm("offline-queue")
+        let choice = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", project)).firstMatch
+        wait(choice, "exists == true AND enabled == true", timeout: 25)
+        exposeOfflineControl(choice)
+        if !choice.isSelected { tapPresentedButton(choice) }
+        wait(choice, "selected == true")
+        let name = app.textFields["Task name"].firstMatch
+        exposeOfflineControl(name)
+        tapPresentedButton(name)
+        wait(app.keyboards.firstMatch, "exists == true")
+        name.typeText(title)
+        wait(name, "value == '\(title)'")
+        let editor = app.webViews.descendants(matching: .any).matching(NSPredicate(
+            format: "label == %@ AND (elementType == %d OR elementType == %d)", "First message",
+            XCUIElement.ElementType.textView.rawValue, XCUIElement.ElementType.textField.rawValue)).firstMatch
+        exposeOfflineControl(editor)
+        tapPresentedButton(editor)
+        wait(app.keyboards.firstMatch, "exists == true")
+        editor.typeText(text)
+        wait(editor, "value == '\(text)'")
+        let submit = app.buttons["newTask.submit"].firstMatch
+        wait(submit, "exists == true AND enabled == true AND label == 'Queue new task'")
+        exposeOfflineControl(submit)
+        tapPresentedButton(submit)
+        try verifyOfflineQueue(title, phase: "offline-queued", frame: "offline-creation-queued")
+    }
+
+    func testResumeOfflineTask() throws {
+        let (_, title, text) = try openOfflineForm("offline-reopen")
+        try verifyOfflineQueue(title, phase: "offline-reopened", frame: "offline-creation-reopened")
+        tapPresentedButton(app.buttons["Back to Tasks"].firstMatch)
+        let retry = app.buttons["Retry"].firstMatch
+        if retry.exists && retry.isEnabled && retry.isHittable { tapPresentedButton(retry) }
+        _ = try offlineReceipt("offline-sent", timeout: 50)
+        let task = app.buttons.matching(NSPredicate(format: "label == %@", "Open task " + title))
+        wait(task.firstMatch, "exists == true AND hittable == true", timeout: 25)
+        XCTAssertEqual(task.count, 1)
+        tapPresentedButton(task.firstMatch)
+        let timeline = activeTaskTimeline(title)
+        let input = timeline.staticTexts[text].firstMatch
+        wait(input, "exists == true AND hittable == true", timeout: 20)
+        screenshot("offline-creation-original-input", reportProgress: false)
+        _ = try offlineReceipt("offline-read")
     }
 
     func testConnectionPageInteractions() throws {

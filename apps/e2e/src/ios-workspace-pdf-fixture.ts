@@ -21,6 +21,7 @@ import { mobileFavoriteModel, nativeMobileModelProfile, provisionMobileModelFavo
 import { nativeWorkspacePdf } from "./native-mobile-pdf-fixture.js";
 import { provisionWorkspaceGuide } from "./native-mobile-workspace-html-fixture.js";
 import { nativeWallpaperPrompt } from "./native-mobile-wallpaper-fixture.js";
+import { iosOfflineCreation } from "./ios-offline-creation-fixture.js";
 import { PdfTaskAdapter } from "./ios-workspace-pdf-adapter.js";
 import { createSessionMutation, sendInputMutation, sessionIdFrom, submit } from "./operations.js";
 
@@ -70,6 +71,7 @@ async function observePdfTask(): Promise<void> {
   let checkOriginalUsage: (() => Promise<void>) | undefined;
   let computer: ReturnType<typeof provisionMobileComputer> | undefined;
   let catalogOutage: ReturnType<typeof interruptMobileCatalog> | undefined;
+  let offline: ReturnType<typeof iosOfflineCreation> | undefined;
   const observeComputer = (message: unknown) => {
     if (!openedForSimulator || !process.connected || !message || typeof message !== "object"
       || !("kind" in message) || message.kind !== "computer-read" || !("phase" in message)) return;
@@ -87,6 +89,10 @@ async function observePdfTask(): Promise<void> {
       }
       if (!computer) throw new Error("Missing the additional computer.");
       const current = await computer;
+      if (typeof phase === "string" && phase.startsWith("offline-")) {
+        if (!offline) throw new Error("Missing the paired offline phone.");
+        return { ...await offline.observe(phase), other: current.inputs.origin };
+      }
       if (phase === "pair") return { code: await current.pairingCode() };
       if (phase === "catalog-interrupt") {
         if (catalogOutage) throw new Error("The catalog interruption is already active.");
@@ -521,8 +527,10 @@ async function observePdfTask(): Promise<void> {
     observePairing = setInterval(() => {
       const ios = application.store.listDevices().filter((device) => device.kind === "mobile" && device.platform.toLowerCase() === "ios");
       if (ios.length !== 1 || !process.connected) return;
-      if (application.store.listConnections().filter((connection) => connection.deviceId === ios[0]!.id
-        && connection.state === "active").length !== 1) return;
+      const pairings = application.store.listConnections().filter(connection => connection.deviceId === ios[0]!.id
+        && connection.state === "active");
+      if (pairings.length !== 1) return;
+      offline = iosOfflineCreation(fixture, profile, pairings[0]!.id);
       clearInterval(observePairing);
       process.send?.({ kind: "paired" });
     }, 150);
@@ -558,6 +566,7 @@ async function observePdfTask(): Promise<void> {
     removePairingListener?.();
     externalImport.release();
     catalogOutage?.close();
+    offline?.close();
     fixture.dropPublicConnections();
     await Promise.all([fixture.close(), computer?.then(value => value.close())]);
   }

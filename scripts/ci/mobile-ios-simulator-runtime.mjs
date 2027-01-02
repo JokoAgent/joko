@@ -9,7 +9,7 @@ import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
 import { checkoutWallpaperWords, observeWallpaperFrame, observeWallpaperMotion, writeWallpaperTestImage } from "./native-wallpaper-observation.mjs";
 import { assertNoNativeModuleError, collectHostResources, collectRuntimeFailureDiagnostics, isSimulatorStartupTimeout, isUiRunnerAccessibilityStartupFailure,
-  computerPhases, computerScreenshots, computerVerified,
+  computerPhases, computerScreenshots, computerVerified, offlineCreationScenarios, offlineCreationVerified,
   partnerWallpaperScreenshots, partnerWallpaperVerified,
   groupPhotoPhases, groupPhotoScreenshots, groupPhotoVerified, locateInstalledSimulatorApplication, locateSimulatorApplicationProcess,
   groupHtmlPhases, groupHtmlScreenshots, groupHtmlVerified,
@@ -593,7 +593,10 @@ function startWorkspacePdfFixture() {
         : phase === "pair" ? { code } : phase === "share" ? { digest }
         : phase === "automation-prepare" ? { original: message.original, paired: message.paired }
         : phase === "invitations" ? { selected: message.selected, retained: message.retained }
-        : phase === "member-note" ? { memberLabel: message.memberLabel } : {}) });
+        : phase === "member-note" ? { memberLabel: message.memberLabel }
+        : phase === "offline-queue" || phase === "offline-reopen"
+          ? { origin, other: message.other, project: message.project, title, text: message.text }
+        : phase === "offline-queued" || phase === "offline-reopened" ? { attempts: message.attempts } : {}) });
     }
   });
   return {
@@ -618,6 +621,7 @@ function startWorkspacePdfFixture() {
       }
       return computerReceipts.get(phase);
     },
+    recordedComputerPhase: phase => computerReceipts.get(phase),
     computerObservations() {
       return { verified: computerPhases.filter(phase => computerReceipts.get(phase)?.verified === "true"),
         sha256: computerReceipts.get("share")?.digest };
@@ -746,11 +750,36 @@ async function prepareWallpaperPhoto(simulatorUdid) {
   return { result: "passed", sha256 };
 }
 
-async function runConnectionUiTests(app, metroLocation, expectedSha, expectedHash, reopenedPid, minimumOsVersion, workspacePdf, photoImport) {
+async function exportUiSteps(xcresult, screenshots, test, names) {
+  await command("xcrun", ["xcresulttool", "export", "attachments", "--path", xcresult, "--output-path", screenshots], { timeout: 60_000 });
+  const files = readdirSync(screenshots, { recursive: true });
+  const attachments = files.filter(name => name.endsWith(".json")).flatMap((name) => {
+    const manifest = JSON.parse(readFileSync(join(screenshots, name), "utf8"));
+    return Array.isArray(manifest) ? manifest : [];
+  }).filter((entry) => entry.testIdentifier === "JokoConnectionUITests/" + test + "()")
+    .flatMap((entry) => entry.attachments ?? []).filter((attachment) => attachment.deviceId === udid);
+  const selectedScreenshots = join(evidence, "gui-screenshots");
+  mkdirSync(selectedScreenshots, { recursive: true });
+  const steps = names.map((name) => {
+    const matches = attachments.filter((attachment) => new RegExp(`^${name}(?:_[0-9]+_[A-Fa-f0-9-]{36})?(?:\\.png)?$`, "u")
+      .test(attachment.suggestedHumanReadableName ?? "")
+      && /^[a-f0-9-]{36}\.png$/iu.test(attachment.exportedFileName ?? ""));
+    if (matches.length !== 1) return { name, screenshotExported: false };
+    const path = join(screenshots, matches[0].exportedFileName);
+    if (!lstatSync(path).isFile()) return { name, screenshotExported: false };
+    const bytes = readFileSync(path);
+    if (!bytes.subarray(0, 8).equals(Buffer.from("89504e470d0a1a0a", "hex"))) return { name, screenshotExported: false };
+    writeFileSync(join(selectedScreenshots, `${name}.png`), bytes);
+    return { name, screenshotExported: true, sha256: createHash("sha256").update(bytes).digest("hex") };
+  });
+  return { attachments, steps, selectedScreenshots };
+}
+
+async function runConnectionUiTests(app, metroLocation, expectedSha, expectedHash, reopenedPid, minimumOsVersion, workspacePdf, photoImport, ocr) {
   const owner = { simulatorUdid: udid, deviceName, bundleId, installedExecutable };
   const isCurrent = () => udid === owner.simulatorUdid && deviceName === owner.deviceName
     && bundleId === owner.bundleId && installedExecutable === owner.installedExecutable && !metroClosed;
-  const assertIdentity = async (phase) => {
+  const assertIdentity = async (phase, expectedPid = reopenedPid) => {
     abort.signal.throwIfAborted();
     if (!isCurrent()) {
       throw new Error("The owned Simulator application identity changed during UI testing.");
@@ -767,7 +796,7 @@ async function runConnectionUiTests(app, metroLocation, expectedSha, expectedHas
     if (installed !== owner.installedExecutable || await hashFile(installed) !== expectedHash) throw new Error("The installed application changed during UI testing.");
     installedExecutable = installed;
     if (metroClosed) throw new Error("The owned same-checkout Metro exited during UI testing.");
-    return assertReopenedApplicationProcess(reopenedPid, phase);
+    return assertReopenedApplicationProcess(expectedPid, phase);
   };
   stage = "UI-test reopened application identity verification";
   await assertIdentity("pre-ui-build");
@@ -827,6 +856,7 @@ async function runConnectionUiTests(app, metroLocation, expectedSha, expectedHas
     return isCurrent() ? file : undefined;
   }
   let widgetUsage, widgetRead;
+  let offlinePhases = [];
   const progress = [];
   const probe = createHttpServer((request, response) => {
     const computerPhase = request.url?.startsWith("/ci-computer/") ? request.url.slice("/ci-computer/".length) : undefined;
@@ -862,7 +892,7 @@ async function runConnectionUiTests(app, metroLocation, expectedSha, expectedHas
       response.end(JSON.stringify({ verified: String(widgetUsage.verified) }));
       return;
     }
-    if (request.method === "POST" && computerPhases.includes(computerPhase) && testStartedAt !== undefined) {
+    if (request.method === "POST" && (computerPhases.includes(computerPhase) || offlinePhases.includes(computerPhase)) && testStartedAt !== undefined) {
       request.resume();
       const receipt = workspacePdf?.computerReceipt(computerPhase);
       if (!receipt) { response.writeHead(workspacePdf === undefined ? 204 : 202); response.end(); return; }
@@ -1021,7 +1051,7 @@ async function runConnectionUiTests(app, metroLocation, expectedSha, expectedHas
     "-parallel-testing-enabled", "NO", "-maximum-concurrent-test-simulator-destinations", "1"];
   let xcresult = join(evidence, "gui.xcresult");
   const screenshots = join(evidence, "ui-test-attachments");
-  const testAndReadSummary = async (logName) => {
+  const testAndReadSummary = async (logName, test = "testConnectionPageInteractions") => {
     testAttempt += 1;
     testStartedAt = Date.now();
     let executionError;
@@ -1030,7 +1060,8 @@ async function runConnectionUiTests(app, metroLocation, expectedSha, expectedHas
       // change. It must still visit import, handoff, seven wallpaper frames,
       // protected PDF, both group pickers, a second pairing, and live Pi consent.
       await guiCommand([...common, "test-without-building", "-resultBundlePath", xcresult,
-        "-only-testing:JokoCIUITests/JokoConnectionUITests/testConnectionPageInteractions"], logName, (verifyWorkspacePdf ? 30 : 5) * 60_000);
+        "-only-testing:JokoCIUITests/JokoConnectionUITests/" + test], logName,
+        (verifyWorkspacePdf && test === "testConnectionPageInteractions" ? 30 : 5) * 60_000);
     } catch (error) { executionError = error; }
     if (abort.signal.aborted) throw executionError ?? abort.signal.reason;
     const summary = await readUiTestSummary(() => {
@@ -1038,6 +1069,37 @@ async function runConnectionUiTests(app, metroLocation, expectedSha, expectedHas
       return command("xcrun", ["xcresulttool", "get", "test-results", "summary", "--path", xcresult]);
     }, executionError);
     return { summary, executionError };
+  };
+  const verifyOfflineRestart = async (previousPid, { test, phases, frames }) => {
+    const name = phases[0];
+    stage = "offline task creation " + name;
+    // The full connection test and the post-test framebuffer are already
+    // complete. Re-check ownership immediately before each intentional stop.
+    await assertIdentity("post-ui-test", previousPid);
+    await sim("terminate", udid, bundleId);
+    for (let count = 0; count < 20 && await alive(previousPid); count++) await delay(250, undefined, { signal: abort.signal });
+    if (await alive(previousPid)) throw new Error("The paired process did not exit before the offline launch.");
+    const until = Date.now() + 10_000;
+    while (!workspacePdf.computerReceipt(phases[0]) && Date.now() < until) await delay(100, undefined, { signal: abort.signal });
+    if (workspacePdf.recordedComputerPhase(phases[0])?.verified !== "true") throw new Error("The original node is not isolated.");
+    const pid = await launch(metroLocation, expectedHash);
+    if (pid === previousPid || pid === reopenedPid) throw new Error("Offline creation requires a fresh process.");
+    await assertIdentity("pre-ui-build", pid);
+    offlinePhases = phases;
+    xcresult = join(evidence, "gui-" + name + ".xcresult");
+    const { summary, executionError } = await testAndReadSummary("gui-" + name + ".log", test);
+    offlinePhases = [];
+    const { steps } = await exportUiSteps(xcresult, join(evidence, "attachments-" + name), test, frames);
+    const receipt = { sourceCommit: expectedSha, executableSha256: expectedHash, simulatorUdid: udid, bundleId,
+      test, previousPid, pid, summary, steps, verified: phases.filter(phase => workspacePdf.recordedComputerPhase(phase)?.verified === "true"),
+      blockedAttempts: Number(workspacePdf.recordedComputerPhase(phases[1])?.attempts), testExitSucceeded: !executionError };
+    save("gui-" + name + "-receipt.json", receipt);
+    if (executionError) throw executionError;
+    await assertIdentity("post-ui-test", pid);
+    if (requests !== 2 || unexpectedRequests !== 0 || !offlineCreationVerified(receipt)) {
+      throw new Error("Incomplete same-pairing offline creation proof for " + name + ".");
+    }
+    return receipt;
   };
   let uiFailed = false;
   try {
@@ -1073,27 +1135,7 @@ async function runConnectionUiTests(app, metroLocation, expectedSha, expectedHas
     if (verifyWorkspacePdf && progress.some(item => item.attempt === testAttempt && item.checkpoint === "11-pdf-task-read-retried")) {
       names.push("11-pdf-task-read-retried");
     }
-    await command("xcrun", ["xcresulttool", "export", "attachments", "--path", xcresult, "--output-path", screenshots], { timeout: 60_000 });
-    const files = readdirSync(screenshots, { recursive: true });
-    const attachments = files.filter(name => name.endsWith(".json")).flatMap((name) => {
-      const manifest = JSON.parse(readFileSync(join(screenshots, name), "utf8"));
-      return Array.isArray(manifest) ? manifest : [];
-    }).filter((entry) => entry.testIdentifier === "JokoConnectionUITests/testConnectionPageInteractions()")
-      .flatMap((entry) => entry.attachments ?? []).filter((attachment) => attachment.deviceId === udid);
-    const selectedScreenshots = join(evidence, "gui-screenshots");
-    mkdirSync(selectedScreenshots, { recursive: true });
-    const steps = names.map((name) => {
-      const matches = attachments.filter((attachment) => new RegExp(`^${name}(?:_[0-9]+_[A-Fa-f0-9-]{36})?(?:\\.png)?$`, "u")
-        .test(attachment.suggestedHumanReadableName ?? "")
-        && /^[a-f0-9-]{36}\.png$/iu.test(attachment.exportedFileName ?? ""));
-      if (matches.length !== 1) return { name, screenshotExported: false };
-      const path = join(screenshots, matches[0].exportedFileName);
-      if (!lstatSync(path).isFile()) return { name, screenshotExported: false };
-      const bytes = readFileSync(path);
-      if (!bytes.subarray(0, 8).equals(Buffer.from("89504e470d0a1a0a", "hex"))) return { name, screenshotExported: false };
-      writeFileSync(join(selectedScreenshots, `${name}.png`), bytes);
-      return { name, screenshotExported: true, sha256: createHash("sha256").update(bytes).digest("hex") };
-    });
+    const { attachments, steps, selectedScreenshots } = await exportUiSteps(xcresult, screenshots, "testConnectionPageInteractions", names);
     screenshotCount = steps.filter(step => step.screenshotExported).length;
     const terminalCalls = workspacePdf?.terminalObservations();
     const terminal = terminalCalls && { calls: terminalCalls.length,
@@ -1208,11 +1250,19 @@ async function runConnectionUiTests(app, metroLocation, expectedSha, expectedHas
     // with the same executable bytes still fails this exact process fence.
     stage = "UI-tested application process identity lookup";
     const pid = await assertIdentity("post-ui-test");
-    return { passed: true, test: "JokoConnectionUITests/testConnectionPageInteractions", sourceCommit: expectedSha, sdkRuntime,
+    const postGuiFrame = await capturePostUiFrame(ocr, { sourceCommit: expectedSha, executableSha256: expectedHash }, reopenedPid);
+    let offlineCreation;
+    if (verifyWorkspacePdf) {
+      const queued = await verifyOfflineRestart(pid, offlineCreationScenarios[0]);
+      const reopened = await verifyOfflineRestart(queued.pid, offlineCreationScenarios[1]);
+      offlineCreation = { queued, reopened };
+    }
+    return { postGuiFrame, gui: { passed: true, test: "JokoConnectionUITests/testConnectionPageInteractions", sourceCommit: expectedSha, sdkRuntime,
+      offlineCreation,
       executableSha256: expectedHash, simulatorUdid: udid, bundleId, pid, screenshotCount, pdfTask, modelPicker, externalImport, pairedDraft, wallpaper, runtimeHandoff,
       terminal, groupPhoto, groupHtml, protectedPdf, diagram, workspaceHtml, computers, privateInput,
       scope: pdfTask ? "Connection-page checks, native terminal output and closure, PDF copy and protected sharing, native diagram pinch and source return, large workspace HTML and isolated website visits, private account verification, paired draft revisions, model favorites, cross-project history import, wallpaper reading appearance, group photos and isolated HTML attachments, the original runtime handoff, two paired computers and phone diagnostic consent."
-        : "Connection-page modes, address typing and validation, the local error and cancellation, retained draft, theme changes and selected CONNECT invitation configuration." };
+        : "Connection-page modes, address typing and validation, the local error and cancellation, retained draft, theme changes and selected CONNECT invitation configuration." } };
   } catch (error) {
     uiFailed = true;
     throw error;
@@ -1470,9 +1520,8 @@ async function main() {
       await workspacePdf.ready();
     }
     const identity = JSON.parse(readFileSync(join(evidence, "identity.json"), "utf8"));
-    const gui = await runConnectionUiTests(app, metroLocation, identity.sourceCommit, identity.executableSha256, reopenedPid, info.MinimumOSVersion,
-      workspacePdf, photoImport);
-    const postGuiFrame = await capturePostUiFrame(ocr, identity, reopenedPid);
+    const { postGuiFrame, gui } = await runConnectionUiTests(app, metroLocation, identity.sourceCommit, identity.executableSha256, reopenedPid, info.MinimumOSVersion,
+      workspacePdf, photoImport, ocr);
     assertNoNativeModuleError(readFileSync(join(evidence, "metro.log"), "utf8"));
     result = { passed: true, sourceCommit: await command("git", ["rev-parse", "HEAD"]), bundleId, simulatorUdid: udid,
       observations: [first, reopened], firstProcessTerminated: true, gui, postGuiFrame,

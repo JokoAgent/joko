@@ -32,6 +32,7 @@ import { InstrumentedFakeAdapter, OrchestratorE2eFixture, waitFor } from "./fixt
 import { privateVerificationFailure, provisionMobileVerification } from "./native-mobile-input-handoff-fixture.js";
 import { nativeHandoffPriorInput, nativeHandoffProfiles, nativeHandoffReceiverId, nativeHandoffReply, NativeMobileHandoffReceiver, provisionNativeHandoff } from "./native-mobile-handoff-fixture.js";
 import { PdfTaskAdapter } from "./ios-workspace-pdf-adapter.js";
+import { iosOfflineCreation } from "./ios-offline-creation-fixture.js";
 import { NativeMobileModelAdapter, nativeMobileModelProfile } from "./native-mobile-model-fixture.js";
 import {
   archiveMutation, cancelQueuedInputMutation, createSessionMutation, deleteMutation, deleteSessionMessageMutation,
@@ -110,7 +111,7 @@ async function mobileDiskStorage(directory: string) {
   };
 }
 
-async function pairedMobilePhoneFactory(root: string) {
+async function pairedMobilePhoneFactory(root: string, platform: "android" | "ios" = "android") {
   type Driver = Awaited<ReturnType<typeof mobileDiskStorage>>;
   type DraftStore = { queuedCreations(profileId: string): Promise<readonly {
     draft: { targetId: string; name: string; input: { text: string } }
@@ -129,7 +130,7 @@ async function pairedMobilePhoneFactory(root: string) {
   return { plainTextMobileComposerDraft, queuedCreations: (profileId: string) => new MobileNewTaskDraftStore(plain).queuedCreations(profileId),
     phone: () => new MobileClient(mobileNetwork,
     createMobileStorage(plain, { ...secure, isAvailable: async () => true }), { scan: async () => [] }, randomUUID,
-    "android", Date.now, undefined, new MobileNewTaskDraftStore(plain), new MobileComposerDraftStore(plain), undefined, undefined,
+    platform, Date.now, undefined, new MobileNewTaskDraftStore(plain), new MobileComposerDraftStore(plain), undefined, undefined,
     undefined, undefined, undefined, new MobileOfflineCache(plain, Date.now, randomUUID)) };
 }
 
@@ -442,6 +443,63 @@ describe("native mobile device through the durable product chain", () => {
       expect(active.adapter().sendCalls.filter(input => input.text === text)).toHaveLength(1);
     } finally { original.dispose(); cold?.dispose(); }
   }, 45_000);
+
+  it("checks the iOS offline creation observer across two cold clients and two interrupted listener dials", async () => {
+    const profile = nativeMobileModelProfile([{ key: capabilityNames.workspaceFiles, supported: true }]);
+    fixture = await OrchestratorE2eFixture.start({ profiles: [profile], webRtc: true, createAdapter: entry => new PdfTaskAdapter(entry) });
+    const active = fixture, store = active.application.store;
+    const { phone, plainTextMobileComposerDraft, queuedCreations } = await pairedMobilePhoneFactory(active.rootDirectory, "ios");
+    const original = phone(), name = "Offline iOS pair";
+    let profileId: string;
+    try {
+      await original.start();
+      const challenge = await original.requestPairing(active.baseUrl, name);
+      await original.pair(active.baseUrl, active.pairingCode(challenge), name);
+      profileId = original.state.activeProfileId!;
+      expect(profileId).toBeTruthy();
+    } finally { original.dispose(); }
+    const device = store.listDevices().find(row => row.name === name)!;
+    const connection = store.listConnections().find(row => row.deviceId === device.id && row.state === "active")!;
+    const observer = iosOfflineCreation(active, profile, connection.id);
+    const target = active.targetId(profile.id);
+    let client = phone();
+    try {
+      await expect(observer.observe("offline-read")).rejects.toThrow("out-of-order");
+      await observer.observe("offline-queue");
+      await client.start();
+      await client.connectSaved(profileId);
+      expect(client.state.status).toBe("offline");
+      expect(await client.create(target, observer.title, plainTextMobileComposerDraft(observer.text)))
+        .toMatchObject({ queued: true, created: false, sent: false });
+      const pending = client.state.newTaskOutbox!;
+      expect(pending).toHaveLength(1);
+      await observer.observe("offline-queued");
+      client.dispose();
+      client = phone();
+      await observer.observe("offline-reopen");
+      await client.start();
+      await client.connectSaved(profileId);
+      expect(client.state.status).toBe("offline");
+      await client.refreshQueuedNewTasks();
+      expect(client.state.newTaskOutbox).toEqual(pending);
+      expect((await queuedCreations(profileId)).map(row => row.draft.targetId)).toEqual([target]);
+      await observer.observe("offline-reopened");
+      await client.connectSaved(profileId);
+      expect(client.state.status).toBe("connected");
+      await observer.observe("offline-sent");
+      await waitFor(async () => client.state.newTaskOutbox, rows => rows?.length === 0, "offline iOS record to settle");
+      await client.refresh();
+      expect(store.getOperation(pending[0]!.operationId)).toMatchObject({ status: "completed", connectionId: connection.id });
+      // Check that the observer rejects an extra adapter dispatch even if
+      // the original operation, queue item and run still agree.
+      const calls = active.adapter(profile.id).sendCalls;
+      expect(calls).toHaveLength(1);
+      calls.push(calls[0]!);
+      await expect(observer.observe("offline-read")).rejects.toThrow("changed the first input or run");
+      calls.pop();
+      await observer.observe("offline-read");
+    } finally { observer.close(); client.dispose(); }
+  }, 90_000);
 
   it("creates each original offline mobile task and first input once after a disk reopen", async () => {
     fixture = await OrchestratorE2eFixture.start({ createAdapter: profile => new MobileMessageFixtureAdapter(profile) });
