@@ -928,7 +928,13 @@ final class JokoConnectionUITests: XCTestCase {
         XCTAssertFalse(reader.staticTexts["Quartz"].firstMatch.exists)
         XCTAssertTrue(app.staticTexts["manual.pdf"].firstMatch.exists)
         screenshot("reopened-workspace-pdf")
-        tapPresentedButton(app.buttons["Back to Files"].firstMatch)
+        // The text layer is available before the revised preview finishes
+        // mounting its toolbar. Leave only the window presenting this PDF.
+        XCTAssertEqual(pdfWindows.count, 1)
+        let closeRevised = pdfWindow.buttons.matching(identifier: "Back to Files").element
+        waitForStableLayout(revised, in: pdfWindow)
+        tapPresentedButton(closeRevised, in: pdfWindow)
+        wait(pdfWindows.firstMatch, "exists == false", timeout: 15)
         tapPresentedButton(app.buttons["Back to Task"].firstMatch)
         _ = activeTaskTimeline("Original workspace PDF task")
         let reopened = try XCTUnwrap(pdfFixtureInput("ci-protected-pdf/reopened", method: "POST"))
@@ -2658,14 +2664,17 @@ final class JokoConnectionUITests: XCTestCase {
         tapModelControl(app.buttons["Files"].firstMatch, "Files in the original Workspace task")
         tapModelControl(app.buttons["Preview file \(name)"].firstMatch, "the original encrypted Workspace file")
 
-        let viewer = app.webViews
+        let preview = app.windows.containing(.button, identifier: "Back to Files").element
+        let viewer = preview.webViews
         let field = viewer.secureTextFields["PDF password"].firstMatch
         let open = viewer.buttons["Open"].firstMatch
         func submitPassword(_ value: String) {
             wait(field, "exists == true AND hittable == true AND enabled == true", timeout: 25)
+            waitForStableLayout(field, in: preview, requireButton: true)
             field.tap()
+            wait(app.keyboards.firstMatch, "exists == true")
             field.typeText(value)
-            tapModelControl(open, "Open for the secure PDF password")
+            tapPresentedButton(open, in: preview)
         }
         submitPassword("incorrect-reader-code")
         let rejected = viewer.staticTexts["Incorrect password. Try again."].firstMatch
