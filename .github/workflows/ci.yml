@@ -1325,42 +1325,7 @@ jobs:
         env: *mounted_env
         shell: bash
         run: |
-          if [ ! -x /usr/sbin/sshd ]; then
-            apt_sources=(-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=-)
-            sudo apt-get "${apt_sources[@]}" update --error-on=any
-            sudo apt-get "${apt_sources[@]}" install --no-install-recommends --yes openssh-server
-          fi
-          export JOKO_E2E_SSH_DIRECTORY="$(mktemp -d "$HOME/.joko-openssh-workspace.XXXXXX")"
-          export JOKO_E2E_SSH_PORT="$(node -e 'const server = require("node:net").createServer().listen(0, "127.0.0.1", () => { process.stdout.write(String(server.address().port)); server.close(); });')"
-          root="$JOKO_E2E_SSH_DIRECTORY"
-          cleanup() {
-            if [ -s "$root/sshd.pid" ]; then sudo kill -- "$(cat "$root/sshd.pid")"; fi
-            rm -f -- "$root/client" "$root/host"
-          }
-          trap cleanup EXIT
-          mkdir -m 700 "$root/workspace"
-          ssh-keygen -q -t ed25519 -N '' -f "$root/host"
-          ssh-keygen -q -t ed25519 -N '' -f "$root/client"
-          sudo install -d -m 0755 /run/sshd
-          cat > "$root/sshd_config" <<EOF
-          ListenAddress 127.0.0.1
-          Port $JOKO_E2E_SSH_PORT
-          PidFile "$root/sshd.pid"
-          HostKey "$root/host"
-          AllowUsers $(id -un)
-          AuthorizedKeysFile "$root/client.pub"
-          AuthenticationMethods publickey
-          PasswordAuthentication no
-          KbdInteractiveAuthentication no
-          PermitRootLogin no
-          StrictModes no
-          UsePAM yes
-          DisableForwarding yes
-          Subsystem sftp internal-sftp
-          ForceCommand internal-sftp
-          EOF
-          sudo /usr/sbin/sshd -t -f "$root/sshd_config"
-          sudo /usr/sbin/sshd -f "$root/sshd_config"
+          source scripts/ci/start-owned-openssh.sh workspace
           test -s "$JOKO_MOUNTED_WEB_DIR/index.html"
           test -x "$JOKO_BROWSER_EXECUTABLE"
           pnpm --filter @joko/e2e exec vitest run --reporter=verbose src/workspace-file-tree-mounted-browser.e2e.test.ts -t 'browses and edits SVGs through the owned OpenSSH workspace|reviews and retires Pi project grants through the owned OpenSSH workspace' 2>&1 | tee "$RUNNER_TEMP/orchestrator-regressions/openssh-workspace-files.log"
@@ -1656,6 +1621,13 @@ jobs:
           mkdir -p "$RUNNER_TEMP/device-authorization"
           pnpm install --frozen-lockfile
           pnpm --filter '@joko/orchestrator^...' --filter '@joko/web^...' --filter '@joko/mobile^...' -r --if-present build
+      - name: Verify revocation against two live loopback OpenSSH sessions
+        if: ${{ !cancelled() && steps.authorization_inputs.outcome == 'success' }}
+        timeout-minutes: 5
+        shell: bash
+        run: |
+          source scripts/ci/start-owned-openssh.sh revocation
+          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/device-ssh-connect-service.test.ts -t 'ends only the revoked live OpenSSH session' 2>&1 | tee "$RUNNER_TEMP/device-authorization/openssh-revocation.log"
       - name: Check authorization storage and client recovery
         if: ${{ !cancelled() && steps.authorization_inputs.outcome == 'success' }}
         shell: bash

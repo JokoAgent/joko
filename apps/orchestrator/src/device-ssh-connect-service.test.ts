@@ -3,16 +3,16 @@ import { promisify } from "node:util";
 import { createServer, type Socket } from "node:net";
 import { once } from "node:events";
 import { generateKeyPairSync } from "node:crypto";
-import { readFile, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { tmpdir, userInfo } from "node:os";
+import { isAbsolute, join } from "node:path";
 import { Code, createClient, createRouterTransport } from "@connectrpc/connect";
 import { create, fromBinary, toBinary } from "@bufbuild/protobuf";
 import { ConnectionService, DeviceSshService, DeviceSshAccessSchema, ReadDeviceSshAccessResponseSchema, ChangeDeviceSshAccessResponseSchema } from "@joko/contracts";
 import { DESKTOP_HOST_AUTHORIZATION_HEADER } from "@joko/contracts/desktop-bootstrap";
 import { createInProcessDevicePeerHarness } from "@joko/device-peer";
 import { SshKeyManager, Ssh2ResolvedAgentAuthConnector, sshHostKeyFingerprint } from "@joko/remote-ssh";
-import ssh2, { type Connection } from "ssh2";
+import ssh2, { type Client, type Connection, type SFTPWrapper } from "ssh2";
 import { OperationalStore } from "@joko/store";
 import { describe, expect, it, onTestFinished, vi } from "vitest";
 import { ConnectionManager } from "./connection-manager.js";
@@ -32,8 +32,8 @@ function generatePublicKey(): string {
     generateKeyPairSync("ed25519").publicKey.export({ type: "spki", format: "der" }).subarray(-32)]).toString("base64");
 }
 
-async function fixture(platform: NodeJS.Platform = "linux") {
-  const home = await makeTestDirectory(join(tmpdir(), "joko-ssh-target-"));
+async function fixture(platform: NodeJS.Platform = "linux", liveHome?: string) {
+  const home = liveHome ?? await makeTestDirectory(join(tmpdir(), "joko-ssh-target-"));
   const file = join(home, ".ssh", "authorized_keys");
   const store = new OperationalStore(":memory:");
   const connections = new ConnectionManager(store);
@@ -56,7 +56,7 @@ async function fixture(platform: NodeJS.Platform = "linux") {
   onTestFinished(() => identities.close());
   let routes = new DeviceSshTunnelRoutes();
   const start = () => new DeviceSshOwner({ home, store, connections, peers, platform, endpoint, identities, routes,
-    sessions: { supported: platform !== "win32", byKey: platform === "linux", end } });
+    ...(liveHome ? {} : { sessions: { supported: platform !== "win32", byKey: platform === "linux", end } }) });
   let owner = start();
   onTestFinished(async () => { await owner.dispose(); peers.shutdown(); store.close(); });
   const regular = { headers: { authorization: "Bearer " + desktop.authKey } };
@@ -112,6 +112,59 @@ async function fixture(platform: NodeJS.Platform = "linux") {
 }
 
 describe("desktop SSH access", () => {
+  const directory = process.env.JOKO_E2E_SSH_DIRECTORY;
+  const port = Number(process.env.JOKO_E2E_SSH_PORT);
+  it.skipIf(directory === undefined && process.env.JOKO_E2E_SSH_PORT === undefined)(
+    "ends only the revoked live OpenSSH session and denies its next login", { timeout: 45_000 }, async () => {
+      if (process.platform !== "linux" || !directory || !isAbsolute(directory) || !Number.isInteger(port) || port < 1024 || port > 65535) {
+        throw new Error("Missing owned OpenSSH listener.");
+      }
+      const home = join(directory, "owner");
+      await mkdir(home, { mode: 0o700 });
+      const f = await fixture("linux", home);
+      const host = ssh2.utils.parseKey(await readFile(join(directory, "host.pub")));
+      if (host instanceof Error) throw host;
+      const pinned = host.getPublicSSH();
+      const probe = join(directory, "workspace", "probe");
+      const clients = new Set<Client>();
+      onTestFinished(() => { for (const client of clients) client.destroy(); });
+      const login = async (identity: "managed" | "client") => {
+        const client = new ssh2.Client();
+        clients.add(client);
+        const closed = new Promise<void>(resolve => client.once("close", () => { clients.delete(client); resolve(); }));
+        // The revoked connection may report a transport error before close.
+        client.on("error", () => {});
+        const privateKey = await readFile(join(directory, identity));
+        const ready = once(client, "ready");
+        client.connect({ host: "127.0.0.1", port, username: userInfo().username, privateKey,
+          readyTimeout: 5000, hostVerifier: (key: Buffer) => pinned.equals(key) });
+        await ready;
+        const sftp = await new Promise<SFTPWrapper>((resolve, reject) =>
+          client.sftp((error, channel) => error ? reject(error) : resolve(channel)));
+        const read = () => new Promise<string>((resolve, reject) =>
+          sftp.readFile(probe, (error, bytes) => error ? reject(error) : resolve(bytes.toString("utf8"))));
+        return { closed, read };
+      };
+      f.remote(true);
+      const enabled = await f.change(0n, true);
+      const added = await f.add(enabled.revision, await readFile(join(directory, "managed.pub"), "utf8"));
+      expect(added.keys).toHaveLength(1);
+      await writeFile(probe, "both connected");
+      const managed = await login("managed"), independent = await login("client");
+      expect(await managed.read()).toBe("both connected");
+      expect(await independent.read()).toBe("both connected");
+      const removed = await f.client().changeDeviceSshAccess({ targetDeviceId: f.targetDeviceId, expectedRevision: added.revision,
+        change: { case: "removeFingerprint", value: added.keys[0]!.fingerprint } }, f.host);
+      expect(removed.keys).toEqual([]);
+      expect(removed.pendingReconciliation).toBe(false);
+      expect(removed.lastCleanup).toMatchObject({ ended: 1, remaining: 0, unmapped: 0, unavailable: false, allSessions: false });
+      expect(await readFile(f.file, "utf8")).toBe("");
+      await managed.closed;
+      await expect(login("managed")).rejects.toMatchObject({ level: "client-authentication" });
+      await writeFile(probe, "survived revocation");
+      expect(await independent.read()).toBe("survived revocation");
+    });
+
   it("preserves the original Desktop settings wire fields in both v1 replies", () => {
     const original = create(DeviceSshAccessSchema, { targetDeviceId: "desktop", revision: 92n, remoteControlEnabled: true,
       supported: true, enabled: true, pendingReconciliation: true, keys: [{ label: "owner", fingerprint: "key" }],
