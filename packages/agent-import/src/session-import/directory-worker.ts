@@ -54,6 +54,13 @@ function inspect(request: DirectoryRequest): DirectoryResult {
   } catch (error) {
     const code = (error as NodeJS.ErrnoException).code;
     exists = code === "ENOENT" || code === "ENOTDIR" ? false : null;
+    // On Windows a disconnected share can report the same error as a
+    // missing child. Only classify the child when its volume is reachable.
+    if (exists === false && process.platform === "win32") {
+      try {
+        if (!statSync(path.parse(value).root).isDirectory()) exists = null;
+      } catch { exists = null; }
+    }
   }
   if (request.kind === "resolve") {
     if (!exists) return { exists };

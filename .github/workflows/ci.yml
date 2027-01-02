@@ -1849,6 +1849,15 @@ jobs:
           source scripts/ci/start-owned-openssh.sh revocation
           pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/device-ssh-connect-service.test.ts -t 'checks live OpenSSH revocation' 2>&1 | tee "$RUNNER_TEMP/joko-ci-logs/openssh-revocation.log"
 
+      - name: Verify import and recovery on a disconnected Windows mapped drive
+        if: ${{ !cancelled() && runner.os == 'Windows' && steps.source_check.outcome == 'success' && (matrix.workload == 'product' || matrix.workload == 'device-authorization') }}
+        timeout-minutes: 5
+        shell: bash
+        env:
+          JOKO_TEST_MAPPED_IMPORT: "1"
+        run: |
+          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/external-session-import.test.ts -t 'disconnected SMB drive|keeps an unconfirmed folder|scans, falls back on unverified native imports' 2>&1 | tee "$RUNNER_TEMP/joko-ci-logs/mapped-import.log"
+
       - name: Prepare the pinned complete Codex package for native integration tests
         id: codex_native
         if: ${{ matrix.workload == 'product' && !cancelled() && steps.source_check.outcome == 'success' && (github.event_name != 'workflow_dispatch' || inputs.scope == 'full' || (inputs.scope == 'desktop-product' && runner.os == 'Linux')) }}

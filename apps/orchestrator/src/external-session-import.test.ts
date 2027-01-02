@@ -1,7 +1,10 @@
+import { execFile } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { lstat, mkdtemp, mkdir, readdir, readFile, realpath, rename, rm, symlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 
 import { create, fromBinary, toBinary } from "@bufbuild/protobuf";
 import { Code, createClient, createContextValues, createHandlerContext, createRouterTransport } from "@connectrpc/connect";
@@ -928,6 +931,80 @@ describe("ExternalSessionImportManager and ConnectRPC service", () => {
       } finally { manager.close(); store.close(); }
     }
   );
+
+  it.runIf(process.env.JOKO_TEST_MAPPED_IMPORT === "1")(
+    "keeps a disconnected SMB drive unconfirmed and rebinds the original import after the share recovers",
+    { timeout: 120_000 }, async () => {
+      expect(process.platform).toBe("win32");
+      const id = randomUUID(), root = await makeTempDir();
+      const shared = join(tmpdir(), id);
+      await mkdir(shared);
+      tempDirs.push(shared);
+      await mkdir(join(shared, "project"));
+      await writeFile(join(shared, "project", "marker"), id);
+      const script = fileURLToPath(new URL("../../../scripts/ci/windows-import-drive.ps1", import.meta.url));
+      let drive = "";
+      const changeShare = async (action: "connect" | "interrupt" | "restore" | "cleanup") => {
+        const { stdout } = await promisify(execFile)("pwsh.exe", [
+          "-NoProfile", "-NonInteractive", "-File", script, "-Action", action, "-Id", id, "-Directory", shared,
+          ...(drive ? ["-Drive", drive] : [])
+        ], { windowsHide: true, timeout: 20_000 });
+        return stdout.trim();
+      };
+      const store = new OperationalStore(":memory:");
+      registerLocalBackends(store);
+      const connections = new ConnectionManager(store);
+      const device = { kind: "web" as const, defaultName: "Web" };
+      const challenge = connections.issuePairing("web", device);
+      const owner = connections.completePairing({ challengeId: challenge.id, code: challenge.code, device, connectionName: "web" });
+      const auth = { headers: { authorization: `Bearer ${owner.authKey}` } };
+      let manager: ExternalSessionImportManager | undefined;
+      try {
+        drive = await changeShare("connect");
+        expect(drive).toMatch(/^[D-Z]:$/u);
+        const project = join(drive + "\\", "project"), marker = join(project, "marker");
+        expect(await readFile(marker, "utf8")).toBe(id);
+        manager = new ExternalSessionImportManager({
+          store, destinations: destinationServices(join(root, "data")), dataDirectory: join(root, "data"),
+          homeDir: root, adapters: syntheticAdapters(root, project)
+        });
+        const service = createExternalSessionImportService({ manager, connections, store });
+        const client = createClient(ExternalSessionImportService, createRouterTransport(router =>
+          router.service(ExternalSessionImportService, service)));
+        const key = "cursor:cur-missing";
+        const scan = async () => (await client.scanExternalSessions({ force: true }, auth)).candidates.find(row => row.key === key);
+        const reachable = await scan();
+        expect(reachable).toMatchObject({ missingDir: false });
+        expect(reachable!.directoryUnconfirmed).toBeUndefined();
+        await changeShare("interrupt");
+        await expect(readFile(marker, "utf8")).rejects.toThrow();
+        expect(await scan()).toMatchObject({ missingDir: false, directoryUnconfirmed: true });
+        const { job } = await client.startExternalSessionImport({ requestId: randomUUID(), keys: [key] }, auth);
+        const item = (await manager.waitForJob(job!.requestId))!.items[0]!;
+        expect(item).toMatchObject({ status: "action", mode: "handoff", issue: "directory-unconfirmed", messagesWritten: 4 });
+        const sessionId = item.sessionId!;
+        await expect(client.relocateExternalImportedSession({
+          sessionId, requestId: randomUUID(), workingDir: project, trustNewProject: true
+        }, auth)).rejects.toMatchObject({ code: Code.InvalidArgument });
+        expect(store.getSession(sessionId).descriptor.binding.generation).toBe(1);
+        expect(await changeShare("restore")).toBe(drive);
+        expect(await readFile(marker, "utf8")).toBe(id);
+        const workingDir = await realpath(project);
+        const request = { sessionId, requestId: randomUUID(), workingDir, trustNewProject: true };
+        const result = await client.relocateExternalImportedSession(request, auth);
+        expect(await client.relocateExternalImportedSession(request, auth)).toEqual(result);
+        expect(result.sessionId).toBe(sessionId);
+        expect(store.getTarget(result.targetId).descriptor).toMatchObject({ workspaceRoot: workingDir, trusted: true });
+        expect(store.getSession(sessionId).descriptor.binding.generation).toBe(2);
+        const refreshed = await client.getExternalSessionImportJob({ requestId: job!.requestId }, auth);
+        expect(refreshed.job?.items[0]).toMatchObject({ status: "ready", sessionId, messagesWritten: 4 });
+        expect(refreshed.job?.items[0]?.issue).toBeUndefined();
+      } finally {
+        manager?.close();
+        store.close();
+        await changeShare("cleanup");
+      }
+    });
 
   it("keeps an unconfirmed folder distinct over RPC and rechecks the owner before rebinding its handoff", async () => {
     const root = await makeTempDir();
