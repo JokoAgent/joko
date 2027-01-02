@@ -3270,10 +3270,18 @@ final class JokoConnectionUITests: XCTestCase {
             } else if viewport.intersection(frame).isEmpty { return false }
             return element.isHittable
         }
-        func reveal(_ element: XCUIElement, earlier: Bool, button: Bool = true, attempts: Int = 4) throws {
-            for _ in 0..<attempts {
+        func reveal(_ element: XCUIElement, earlier: Bool, button: Bool = true, scroll: Bool = true) throws {
+            // A long handoff can span more than four drags. Once mounted,
+            // navigate by the measured distance during the observation window.
+            var searches = 0
+            let deadline = ProcessInfo.processInfo.systemUptime + 15
+            repeat {
                 if visible(element, button: button) { return }
                 guard header.exists, header.label == "Original mobile handoff task" else { break }
+                guard scroll else {
+                    Thread.sleep(forTimeInterval: 0.2)
+                    continue
+                }
                 let viewport = timeline.frame.intersection(app.frame)
                 if !viewport.isEmpty, !viewport.isInfinite, element.exists,
                    let frame = try? element.snapshot().frame, !frame.isEmpty, !frame.isInfinite {
@@ -3288,17 +3296,13 @@ final class JokoConnectionUITests: XCTestCase {
                     let start = timeline.coordinate(withNormalizedOffset: CGVector(dx: 0.06, dy: delta > 0 ? 0.2 : 0.8))
                     start.press(forDuration: 0.1, thenDragTo: start.withOffset(CGVector(dx: 0, dy: delta)),
                                 withVelocity: .slow, thenHoldForDuration: 0.2)
-                } else if earlier {
-                    timeline.swipeDown()
+                } else if searches < 4 {
+                    searches += 1
+                    if earlier { timeline.swipeDown() } else { timeline.swipeUp() }
                 } else {
-                    timeline.swipeUp()
+                    Thread.sleep(forTimeInterval: 0.2)
                 }
-            }
-            let deadline = Date().addingTimeInterval(15)
-            repeat {
-                if visible(element, button: button) { return }
-                Thread.sleep(forTimeInterval: 0.2)
-            } while Date() < deadline
+            } while ProcessInfo.processInfo.systemUptime < deadline
             let frame = try? element.snapshot().frame
             throw NSError(domain: "JokoHandoff", code: 1, userInfo: [NSLocalizedDescriptionKey:
                 "Original handoff never became hittable. element=\(String(describing: frame)), timeline=\(timeline.frame), earlier=\(earlier)."])
@@ -3325,7 +3329,7 @@ final class JokoConnectionUITests: XCTestCase {
         screenshot("original-runtime-handoff")
         try reveal(hide, earlier: true)
         tapPresentedButton(hide)
-        try reveal(view, earlier: true, attempts: 0)
+        try reveal(view, earlier: true, scroll: false)
         XCTAssertFalse(previewText.exists)
         screenshot("original-runtime-handoff-closed")
     }
