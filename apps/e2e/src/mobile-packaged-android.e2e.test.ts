@@ -30,7 +30,7 @@ import { nativeWallpaperPrompt, nativeWallpaperReply } from "./native-mobile-wal
 import { assertMobileUsageComparison, diagnosticsPrompt, diagnosticsPurpose, interruptMobileCatalog, provisionMobileComputer } from "./native-mobile-computer-fixture.js";
 import { provisionNativeMobileDeviceTerminal } from "./native-mobile-device-terminal-fixture.js";
 import { confirmDeviceTerminal, protectedPdfControl, readDeviceTerminal } from "./android-terminal-reader.js";
-import { checkMobileHome, groupChoiceFrame, normalizeNativeXmlAttributes, parseAndroidHierarchy, readMobileWindow, visibleGroupChoice, visiblePairingRequest, visibleWorktreeText } from "./android-window.js";
+import { checkMobileHome, groupChoiceFrame, normalizeNativeXmlAttributes, notificationListenerControl, parseAndroidHierarchy, readMobileWindow, visibleGroupChoice, visiblePairingRequest, visibleWorktreeText } from "./android-window.js";
 import { qrChooserAction } from "./android-qr-chooser.js";
 import { createSessionMutation, pauseQueueMutation, queueRunIdFrom, resumeQueueMutation, sendInputMutation, sessionIdFrom, submit } from "./operations.js";
 
@@ -41,7 +41,8 @@ const evidenceSteps = {
   "prepare-fixture": { action: "fixture-setup", assertions: ["local-orchestrator-ready", "fixture-task-created", "port-reverse-ready"] },
   "pair-application": { action: "pairing", assertions: ["application-started", "trusted-endpoint-public-key-entered", "pairing-request-issued"] },
   "android-background-notification": { action: "notification", assertions: ["fresh-opt-in", "ongoing-service", "background-task-receipt",
-    "exact-notification-id", "original-task-click", "connection-stopped-and-unregistered"] },
+    "exact-notification-id", "original-task-click", "notification-shade-stop", "off-after-process-restart",
+    "new-listener-on-explicit-enable", "connection-stopped-and-unregistered"] },
   "open-device-terminal": { action: "device-terminal", assertions: ["original-desktop-device", "native-input", "exact-native-pty-output", "close-returns-to-original-device"] },
   "open-task-header": { action: "navigation", assertions: ["task-title-visible", "title-between-header-controls", "header-actions-within-viewport", "file-attachment-control-enabled", "adb-window-and-activity-focus"] },
   "task-actions-menu": { action: "menu", assertions: ["complete-task-actions", "actions-within-viewport"] },
@@ -141,7 +142,7 @@ type EvidenceScreenshot = "header" | "device-terminal" | "actions" | "timeline" 
   | "html-large-link" | "html-large-chapter" | "html-large-back"
   | "cross-project-import-progress" | "cross-project-import-result" | "cross-project-import-error" | "recovery-anchor-error" | "persisted-accepted-input" | "recovered-accepted-input" | "recovered-canonical-input"
   | "persisted-accepted-input-error" | "recovered-accepted-input-error" | "original-runtime-handoff"
-  | "android-background-notification" | "android-background-error"
+  | "android-background-notification" | "android-background-stop" | "android-background-reopened" | "android-background-error"
   | "settled-input-error" | "group-settings-error" | "pdf-task-list-error" | "device-terminal-error" | "saved-node-error"
   | "automation-keep" | "automation-discard" | "leave-automation-draft-error"
   | "handoff-surface-error" | "handoff-expanded-error" | "wallpaper-surface-error" | "wallpaper-ember" | "wallpaper-animated" | "offline-creation-error"
@@ -2455,11 +2456,12 @@ async function verifyAndroidDirectDelivery(current: OrchestratorE2eFixture, mana
   // Two overlapping short gestures cover approximately one viewport.
   const reveal = (match: (node: AndroidUiNode) => boolean, description: string, direction: "earlier" | "later") =>
     scrollToNode(match, description, direction, "settings.main", true, true, 14);
-  const choose = async (label: "on" | "off") => {
-    const option = (item: AndroidUiNode) => item.enabled && item.clickable && item.resourceId?.endsWith("settings.notifications." + label) === true;
-    const mode = await reveal(option, "the Android background mode " + label, "later");
+  const option = (label: "on" | "off") => (item: AndroidUiNode) =>
+    item.enabled && item.clickable && item.resourceId?.endsWith("settings.notifications." + label) === true;
+  const choose = async (label: "on" | "off", direction: "earlier" | "later" = "later") => {
+    const mode = await reveal(option(label), "the Android background mode " + label, direction);
     await interaction("tap", () => tapNode(mode));
-    await waitNode(item => option(item) && item.selected === true, "the selected Android background mode " + label);
+    await waitNode(item => option(label)(item) && item.selected === true, "the selected Android background mode " + label);
     console.info(JSON.stringify({ phase: "android-background-mode", mode: label, selected: true }));
   };
   await settings();
@@ -2522,6 +2524,36 @@ async function verifyAndroidDirectDelivery(current: OrchestratorE2eFixture, mana
   expect(receipts()).toHaveLength(1);
   await tap("Back to Tasks");
   await settings();
+  await reveal(item => option("on")(item) && item.selected === true, "the current listener before stopping it", "later");
+  await interaction("system-home", () => adb("shell", "input", "keyevent", "KEYCODE_HOME"));
+  await waitFor(nativeHierarchy, items => items.some(item => item.packageName?.includes("launcher"))
+    && !items.some(item => item.packageName === packageName), "the launcher before using Stop listening", 15_000);
+  expect(service(await keys())).toBe(true);
+  await adb("shell", "cmd", "statusbar", "expand-notifications");
+  const control = async () => notificationListenerControl(await nativeHierarchy());
+  const first = await waitFor(control, item => !!item, "the ongoing Joko listener in the system shade", 15_000);
+  if (first?.action === "expand") await interaction("tap", () => tapNode(first.button));
+  const stop = await waitFor(control, item => item?.action === "stop", "the Joko Stop listening action", 15_000);
+  await screenshot("android-background-stop");
+  await interaction("tap", () => tapNode(stop!.button));
+  await waitFor(keys, ids => !service(ids), "the listener stopped from the notification shade", 15_000);
+  await adb("shell", "cmd", "statusbar", "collapse");
+  await launch();
+  await waitFor(async () => registration(), row => row === undefined, "retirement of the original direct registration on resume", 25_000);
+  const stopped = (item: AndroidUiNode) => option("off")(item) && item.selected === true;
+  await reveal(stopped, "Off after the notification shade stop", "later");
+  await stopAndroidApplication();
+  await connectSavedAndroidNode();
+  await settings();
+  await reveal(stopped, "the persisted Off choice on the original node", "later");
+  expect(service(await keys())).toBe(false);
+  expect(registration()).toBeUndefined();
+  await screenshot("android-background-reopened");
+  await choose("on", "earlier");
+  const next = await waitFor(async () => registration(), row => row?.provider === "android_direct",
+    "a new listener on explicit opt-in", 25_000);
+  expect(next!.id).not.toBe(registered!.id);
+  await waitFor(keys, service, "the explicitly restarted Android connection", 15_000);
   await choose("off");
   await waitFor(keys, ids => !service(ids), "the stopped Android foreground service", 15_000);
   const disable = await reveal(item => item.enabled && shows(item, toggle) && item.clickable,

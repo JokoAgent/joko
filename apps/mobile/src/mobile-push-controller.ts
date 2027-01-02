@@ -354,13 +354,26 @@ export class MobilePushController {
     if (this.#started && this.#foreground && this.#hydrated) void this.reconcile();
   }
 
+  async #publishWithoutAuthority(): Promise<void> {
+    // Stop listening is persisted by Android even while the paired node is
+    // offline. The local radio must reflect it before a connection is restored.
+    if (this.#enabled && this.#receiver) {
+      const generation = this.#generation;
+      const settings = await this.#receiver.service.settings().catch(() => undefined);
+      if (!this.#started || !this.#foreground || generation !== this.#generation) return;
+      if (!settings) {
+        this.#publish({ enabled: true, saving: this.#state.saving, status: "error", error: "sync" });
+        return;
+      }
+      this.#backgroundMode = settings.mode;
+    }
+    this.#publish({ enabled: this.#enabled, saving: this.#state.saving, status: this.#enabled ? "waiting" : "disabled" });
+  }
+
   async #reconcileNow(): Promise<void> {
     if (!this.#started || !this.#foreground || !this.#hydrated || !this.#supported) return;
     const scope = this.#client.mobilePushLifecycleScope();
-    if (!scope.ready) {
-      this.#publish({ enabled: this.#enabled, saving: this.#state.saving, status: this.#enabled ? "waiting" : "disabled" });
-      return;
-    }
+    if (!scope.ready) return this.#publishWithoutAuthority();
     const authority = this.#client.mobilePushAuthority();
     const records = [...this.#deviceStore.snapshot.registrations];
     const retired = records.filter((record) => {
@@ -385,10 +398,7 @@ export class MobilePushController {
       this.#publish({ enabled: true, saving: this.#state.saving, status: "error", error: "retirement" });
       return;
     }
-    if (!authority) {
-      this.#publish({ enabled: true, saving: this.#state.saving, status: "waiting" });
-      return;
-    }
+    if (!authority) return this.#publishWithoutAuthority();
 
     const generation = ++this.#generation;
     const controller = new AbortController();

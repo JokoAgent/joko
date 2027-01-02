@@ -1,10 +1,24 @@
 import { expect, it } from "vitest";
-import { checkMobileHome, groupChoiceFrame, parseAndroidHierarchy, readMobileWindow, visibleGroupChoice, visiblePairingRequest, visibleWorktreeText } from "./android-window.js";
+import { checkMobileHome, groupChoiceFrame, notificationListenerControl, parseAndroidHierarchy, readMobileWindow, visibleGroupChoice, visiblePairingRequest, visibleWorktreeText } from "./android-window.js";
 
 const start = '<hierarchy><node package="app.joko.mobile" bounds="[5,8][123,92]" clickable="true" ';
 const first = 'content-desc="Open menu" resource-id="open" class="android.widget.Button"/>';
 const second = '<node package="app.joko.mobile" bounds="[560,8][662,92]" clickable="true" content-desc="Create Partner or group"/>';
 const home = start + first + second + "</hierarchy>";
+
+it("selects only the Joko listener in the system notification shade and rejects ambiguous stop actions", () => {
+  const system = '<node package="com.android.systemui" enabled="true" ';
+  const title = system + 'text="Joko is listening for notifications" bounds="[179,1028][715,1094]"/>';
+  const expand = system + 'clickable="true" resource-id="android:id/expand_button" bounds="[918,1010][1010,1106]"/>';
+  const other = system + 'clickable="true" content-desc="Expand" bounds="[918,1152][1010,1280]"/>';
+  const stop = system + 'clickable="true" text="STOP LISTENING" bounds="[82,1190][518,1310]"/>';
+  const control = (xml: string) => notificationListenerControl(parseAndroidHierarchy("<hierarchy>" + xml + "</hierarchy>"));
+  expect(control(other + title + expand)).toMatchObject({ action: "expand", button: { bounds: { y1: 1010 } } });
+  expect(control(title + stop + other)).toMatchObject({ action: "stop", button: { bounds: { y1: 1190 } } });
+  for (const xml of [title + other, title + expand + expand, title + title + stop, stop, title + stop + stop,
+    title + stop.replace("com.android.systemui", "app.joko.mobile"), title + stop.replace("1190", "950"),
+    title + stop.replace('clickable="true"', 'clickable="false"')]) expect(control(xml)).toBeUndefined();
+});
 
 it("targets only a single enabled pairing button inside the node form after identity inspection", () => {
   const form = '<node package="app.joko.mobile" class="android.webkit.WebView" scrollable="true" bounds="[0,68][1080,1800]"/>';

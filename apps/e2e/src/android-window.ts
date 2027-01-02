@@ -12,6 +12,27 @@ export function parseAndroidHierarchy(xml: string): readonly AndroidUiNode[] {
   return parsed.nodes;
 }
 
+// Only expand the control aligned with the ongoing Joko notification. The
+// task receipt and the Android system group can have their own expanders.
+export function notificationListenerControl(nodes: readonly AndroidUiNode[]) {
+  const system = nodes.filter(node => node.packageName === "com.android.systemui" && node.enabled
+    && node.bounds.x2 > node.bounds.x1 && node.bounds.y2 > node.bounds.y1);
+  const labeled = (node: AndroidUiNode, label: string) =>
+    [node.text, node.contentDescription].some(value => value?.toLowerCase() === label);
+  const [title, duplicate] = system.filter(node => labeled(node, "joko is listening for notifications"));
+  if (!title || duplicate) return;
+  const [stop, second] = system.filter(node => labeled(node, "stop listening"));
+  if (stop) {
+    if (!second && stop.clickable && stop.bounds.y1 >= title.bounds.y2) return { action: "stop", button: stop } as const;
+    return;
+  }
+  const middle = (title.bounds.y1 + title.bounds.y2) / 2;
+  const [expand, other] = system.filter(node => node.clickable && node.bounds.x1 >= title.bounds.x2
+    && node.bounds.y1 <= middle && middle < node.bounds.y2
+    && (node.resourceId?.endsWith("/expand_button") || labeled(node, "expand")));
+  if (expand && !other) return { action: "expand", button: expand } as const;
+}
+
 export function readMobileWindow(report: string): readonly AndroidUiNode[] {
   const summary = [...report.matchAll(/^INSTRUMENTATION_RESULT: windowBytes=(\d+),(\d+)\r?$/gmu)];
   const chunks = [...report.matchAll(/^INSTRUMENTATION_STATUS: mobileWindow=(\d+),([A-Za-z0-9+/]+=*)\r?$/gmu)];

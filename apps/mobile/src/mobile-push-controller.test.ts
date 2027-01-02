@@ -411,6 +411,41 @@ describe("MobilePushController", () => {
     expect(fixture.client.getMobilePushCapability).not.toHaveBeenCalled();
   });
 
+  it.each([true, false])("reads the notification shade stop while offline and keeps it across reconnection (scope ready %s)", async ready => {
+    let mode: "auto" | "off" = "auto";
+    let pause!: () => void;
+    const start = vi.fn(async (_session: string, _locale: string, _tick: () => Promise<void>, paused: () => void) => { pause = paused; });
+    const stop = vi.fn();
+    const f = controllerFixture({ platform: "android", enabled: true, prepareAndroidChannel: async () => {}, androidNotifications: {
+      settings: async () => ({ mode, automatic: true, fcm: false }), setMode: vi.fn(), start, stop,
+      permitted: async () => true, show: async () => {}, dismiss: async () => {}
+    } });
+    f.client.client.openAndroidNotificationInbox = owner => ({
+      serverId: owner.serverId, current: () => true, prepare: async () => {}, read: async () => undefined
+    });
+    await f.controller.start(() => true);
+    expect(f.controller.snapshot).toMatchObject({ status: "registered", direct: true, backgroundMode: "auto" });
+    f.controller.handleAppStateChange("background");
+    mode = "off";
+    pause();
+    expect(stop).toHaveBeenCalledExactlyOnceWith(start.mock.calls[0]![0]);
+    const scope = vi.spyOn(f.client.client, "mobilePushLifecycleScope").mockReturnValue({ ready, activeProfileId: authority().profileId });
+    f.client.setAuthority(undefined, authority().profileId);
+    f.controller.handleAppStateChange("active");
+    await f.controller.reconcile();
+    expect(f.controller.snapshot).toMatchObject({ enabled: true, status: "waiting", backgroundMode: "off" });
+    expect(f.controller.snapshot.direct).toBeUndefined();
+    expect(f.client.unregisterMobilePush).not.toHaveBeenCalled();
+    scope.mockRestore();
+    f.client.setAuthority(authority());
+    await f.controller.reconcile();
+    expect(f.controller.snapshot).toMatchObject({ enabled: true, backgroundMode: "off", status: "unsupported-node" });
+    expect(f.client.unregisterMobilePush).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ environment: "android_direct" }), expect.anything());
+    expect(f.client.registerMobilePush).toHaveBeenCalledTimes(1);
+    expect(start).toHaveBeenCalledTimes(1);
+    f.controller.stop();
+  });
+
   it.each(["auto", "on"] as const)("uses the %s Android connection without Google push and retires it before FCM takes over", async initial => {
     let mode: import("./android-notification-receiver").AndroidBackgroundMode = initial;
     let google = false;
