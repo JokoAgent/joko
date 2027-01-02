@@ -379,21 +379,25 @@ export function PartnerNetworkPage({ controller, route, t, onOpenNavigation, onP
   return <NetworkWorkspace key={`${route}:${controller.state.activeProfile?.id}:${controller.state.connectionGeneration}`} api={api} target={target} controller={controller} onPaneTitle={onPaneTitle} m={m} t={t} onOpenNavigation={onOpenNavigation} />;
 }
 interface NetworkConversationProps { onPaneTitle?(name: string): void; api: PartnerNetworkApi; target: { roomId: string; joinId: string }; controller: AppController; m: Copy; t: Translator; onOpenNavigation(): void; }
+type NetworkFocus = wire.NetworkMessagePosition & { readonly fromNotification?: boolean };
 function NetworkWorkspace(props: NetworkConversationProps): JSX.Element {
   const [accessDenied, setAccessDenied] = useState(false);
   const state = props.controller.state;
   const destination = state.route?.kind === "partners" ? state.route.groupMessage : undefined;
   const position = useMemo(() => destination && networkNoticeMatches(state, destination)
     && wire.networkGroupRoute({ id: props.target.roomId, joinId: props.target.joinId }) === destination.groupId
-    ? { messageId: destination.messageId, threadRootId: destination.threadRootId, sequence: BigInt(destination.sequence) }
+    ? { messageId: destination.messageId, threadRootId: destination.threadRootId, sequence: BigInt(destination.sequence), fromNotification: true }
     : undefined, [destination, state.connectionGeneration, state.activeProfile?.id, state.activeProfile?.deviceId, state.activeProfile?.serverId, state.connectionState, state.machineRouteHandoffPending, state.sessionAccess, state.taskSource?.kind]);
   const [thread, setThread] = useState(position?.threadRootId ?? ""), [focusId, setFocusId] = useState<string>(), [width, setWidth] = useState(50), layout = useRef<HTMLDivElement>(null), drag = useRef<{ start: number; width: number } | undefined>(undefined);
-  const [mention, setMention] = useState<wire.NetworkMessagePosition | undefined>(position);
+  const [mention, setMention] = useState<NetworkFocus | undefined>(position);
   const open = (id: string, messageId?: string, focus?: wire.NetworkMessagePosition) => {
     setMention(focus && { ...focus });
     setThread(id); setFocusId(messageId);
   };
-  useEffect(() => { if (position) open(position.threadRootId, undefined, position); }, [position]);
+  useEffect(() => {
+    if (!position) return;
+    setMention(position); setThread(position.threadRootId); setFocusId(undefined);
+  }, [position]);
   useEffect(() => {
     const move = (event: PointerEvent) => { if (drag.current && layout.current) setWidth(Math.max(25, Math.min(75, drag.current.width + (drag.current.start - event.clientX) / layout.current.clientWidth * 100))); };
     const end = () => { drag.current = undefined; };
@@ -429,7 +433,7 @@ interface Pending extends wire.PartnerNetworkOutboxEntry { readonly status: "que
 function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, onPaneTitle, thread, openThread, focusId, focusMention, setThread, denyAccess }: NetworkConversationProps & {
   denyAccess(): void;
   thread: string; openThread: string; focusId?: string;
-  focusMention?: wire.NetworkMessagePosition;
+  focusMention?: NetworkFocus;
   setThread(id: string, messageId?: string, focus?: wire.NetworkMessagePosition): void;
 }) {
   const draftScope = networkDraftScope(controller.state.activeProfile, target.roomId, target.joinId), initialDraft = useMemo(() => readNetworkDraft(draftScope, thread), []);
@@ -696,10 +700,10 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
       ?? api.managePartnerNetwork({ ...target, operationId, action: "mark-read", threadRootId: thread, throughSequence: through }, { signal });
     void saved.catch(() => { if (!signal.aborted && lastRead.current.get(thread) === through) lastRead.current.delete(thread); });
   };
-  const [mentionTarget, setMentionTarget] = useState<wire.NetworkMessagePosition>();
+  const [mentionTarget, setMentionTarget] = useState<NetworkFocus>();
   const clearHighlight = useRef<() => void>(() => {});
   useEffect(() => () => clearHighlight.current(), [thread, draftScope]);
-  const revealMention = (target: wire.NetworkMessagePosition) => {
+  const revealMention = (target: NetworkFocus) => {
     const timeline = list.current;
     const element = [...timeline?.querySelectorAll<HTMLElement>("[data-rendered-share-message-id]") ?? []]
       .find(node => node.dataset.renderedShareMessageId === target.messageId);
@@ -709,6 +713,15 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
     const top = Math.max(0, viewport.top), bottom = Math.min(timeline.ownerDocument.documentElement.clientHeight, viewport.bottom);
     const delta = wire.partnerMentionRevealDelta(rect.top - top, rect.height, bottom - top);
     if (delta) { following.current = false; timeline.scrollTop += delta; }
+    // A short final page has no scroll event to resume following. Only the
+    // actual last ordinary message can establish that position on arrival.
+    const tail = messages.findLast(row => row.threadRootId === thread && !row.deleted);
+    if (target.fromNotification && tail?.id === target.messageId && tail.sequence === target.sequence && !tail.unreadMention
+      && reading.current?.after.length && reading.current.next === undefined && hasTimelineViewport(timeline)
+      && timeline.scrollHeight <= timeline.clientHeight && rect.width > 0 && rect.height > 0 && rect.top >= top && rect.bottom <= bottom) {
+      following.current = true;
+      markVisible();
+    }
     clearHighlight.current();
     element.classList.add("partner-network-thread-target", "partner-network-mention-target");
     const clear = () => element.classList.remove("partner-network-thread-target", "partner-network-mention-target");

@@ -1322,6 +1322,46 @@ describe("Shared conversation UI receipts", () => {
     expect(view.element.querySelector(".partner-network-thread")).toBeNull();
   });
 
+  it.each(["main", "reply", "blurred", "covered", "mention", "clipped", "earlier", "next", "missing"])(
+    "acknowledges an ordinary notification at a fully visible, non-scrolling tail only (%s)", async mode => {
+      mockConversationViewport();
+      const focused = vi.spyOn(document, "hasFocus").mockReturnValue(mode !== "blurred");
+      vi.spyOn(Element.prototype, "scrollHeight", "get").mockReturnValue(240);
+      vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function(this: Element) {
+        return this.hasAttribute("data-rendered-share-message-id")
+          ? new DOMRect(0, mode === "clipped" ? 236 : 110, 340, 52) : new DOMRect(0, 0, 360, 240);
+      });
+      if (mode === "covered") document.body.appendChild(document.createElement("dialog")).setAttribute("aria-modal", "true");
+      const f = setup(), state = f.controller.state, groupId = "network:host:room", profileId = state.activeProfile!.id;
+      const threadRootId = mode === "reply" ? "parent" : "";
+      const groupMessage = { kind: "groupMessage", groupId, profileId, deviceId: "browser", serverId: "authority", connectionGeneration: 1,
+        messageId: "notice", sequence: "5", threadRootId } as const;
+      const controller: AppController = { ...f.controller, state: { ...state, connectionState: "connected",
+        route: { kind: "partners", groupId, profileId, groupMessage } } };
+      f.api.getPartnerNetwork.mockImplementation(async request => create(wire.GetPartnerNetworkResponseSchema, { snapshot: {
+        room: { ...room, unreadCount: 1n, readSequence: 4n }, readingAfterSequence: request.afterSequence,
+        nextAfterSequence: mode === "next" ? 5n : undefined,
+        messages: request.afterSequence === undefined ? [] : [
+          ...(threadRootId ? [{ id: threadRootId, text: "Parent", sequence: 1n }] : []),
+          { id: mode === "missing" ? "other" : "notice", sequence: 5n, text: "Notice", authorId: "partner", threadRootId, unreadMention: mode === "mention" },
+          ...(mode === "earlier" ? [{ id: "later", text: "Later", sequence: 6n }] : [])
+        ]
+      } }));
+      const view = await mount(<PartnerNetworkPage controller={controller} route={groupId} t={t} onOpenNavigation={() => {}} />);
+      expect(f.api.getPartnerNetwork.mock.calls.filter(([query]) => query.afterSequence === 4n)).toHaveLength(1);
+      expect(!!view.element.querySelector(".partner-network-thread-target")).toBe(mode !== "missing");
+      const reads = () => f.api.managePartnerNetwork.mock.calls.filter(([query]) => query.action === "mark-read")
+        .map(([query]) => [query.threadRootId, query.throughSequence]);
+      expect(reads()).toEqual(mode === "main" || mode === "reply" ? [[threadRootId, 5n]] : []);
+      if (mode === "covered" || mode === "blurred") {
+        document.querySelector("dialog")?.remove();
+        focused.mockReturnValue(true);
+        await act(async () => { window.dispatchEvent(new Event("focus")); window.dispatchEvent(new Event("focus")); });
+        expect(reads()).toEqual([["", 5n]]);
+      }
+    }
+  );
+
   it.each([[70, 50, 110], [-100, 440, 110], [-20, 50, 90], [210, 80, 160], [35, 360, 145]])(
     "moves only to the nearest edge for a loaded personal mention at %i of height %i", async (top, height, expected) => {
       const f = setup();

@@ -1453,6 +1453,32 @@ macPackagedIt("opens the selected unread group reply from the packaged native st
     expect(application.windows()).toHaveLength(count);
     await expect.poll(async () => (await current()).notifications?.attention, { timeout: 20_000 }).toBeUndefined();
     await panel.locator(".compact-row--idle").waitFor({ timeout: 20_000 });
+
+    // A final ordinary message occupies less than a viewport. Open its
+    // exact notification in a fresh pane, without a scroll or a second tap.
+    await separate.close();
+    await page.bringToFront();
+    await enabled.waitFor();
+    const last = await send("The date is confirmed.");
+    expect((await current()).notifications?.attention).toMatchObject({
+      messageId: last.id, sequence: last.sequence, threadRootId: "", mentioned: false
+    });
+    const alert = panel.locator(".task-row").filter({ hasText: last.text }).getByRole("link", { name: "Open", exact: true });
+    await alert.or(compact).click({ timeout: 20_000, noWaitAfter: true });
+    const selected = page.locator(".partner-network-main .partner-network-mention-target");
+    await selected.waitFor({ timeout: 20_000 });
+    expect(await selected.getAttribute("data-rendered-share-message-id")).toBe(last.id);
+    expect(await selected.evaluate(node => {
+      const timeline = node.closest(".partner-group-timeline");
+      if (!timeline || !node.ownerDocument.hasFocus()) return false;
+      const bounds = timeline.getBoundingClientRect(), row = node.getBoundingClientRect();
+      return timeline.scrollHeight === timeline.clientHeight && row.height > 0 && row.top >= bounds.top && row.bottom <= bounds.bottom;
+    })).toBe(true);
+    await expect.poll(async () => {
+      const observed = await current();
+      return [observed.readSequence, observed.notifications?.attention];
+    }, { timeout: 20_000 }).toEqual([last.sequence, undefined]);
+    await panel.locator(".compact-row--idle").waitFor({ timeout: 20_000 });
     expect(host.providerRequests).toHaveLength(0);
     expect(guest.providerRequests).toHaveLength(0);
   } finally { await guest?.close(); await host.close(); }
