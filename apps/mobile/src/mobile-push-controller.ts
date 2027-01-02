@@ -17,9 +17,26 @@ import {
 
 const RETIRE_TIMEOUT_MS = 5_000;
 const REGISTER_TIMEOUT_MS = 10_000;
+const ANDROID_TOKEN_TIMEOUT_MS = 8_000;
 const RENEWAL_WINDOW_MS = 7 * 24 * 60 * 60 * 1_000;
 const CONSUMED_RESPONSE_LIMIT = 256;
 const consumedResponseKeys = new Set<string>();
+
+// Expo's device token request has no cancellation parameter. Release this
+// registration on owner loss or timeout, ignoring any later native result.
+async function androidDeviceToken(api: NativeNotificationsApi, signal: AbortSignal) {
+  signal.throwIfAborted();
+  let release!: () => void;
+  const unavailable = new Promise<undefined>(resolve => { release = () => resolve(undefined); });
+  const timer = setTimeout(release, ANDROID_TOKEN_TIMEOUT_MS);
+  signal.addEventListener("abort", release, { once: true });
+  try {
+    return await Promise.race([api.getDevicePushTokenAsync(), unavailable]);
+  } finally {
+    clearTimeout(timer);
+    signal.removeEventListener("abort", release);
+  }
+}
 
 export type MobilePushControllerStatus =
   | "loading"
@@ -404,10 +421,13 @@ export class MobilePushController {
     const controller = new AbortController();
     this.#activeController?.abort();
     this.#activeController = controller;
-    const timer = setTimeout(() => controller.abort(), REGISTER_TIMEOUT_MS);
     const current = (): boolean => this.#started && this.#foreground && this.#enabled
       && generation === this.#generation && !controller.signal.aborted
       && this.#client.mobilePushAuthority()?.key === authority.key;
+    const timer = setTimeout(() => {
+      if (current()) this.#publish({ enabled: true, saving: this.#state.saving, status: "error", error: "sync" });
+      controller.abort();
+    }, REGISTER_TIMEOUT_MS);
     this.#publish({ enabled: true, saving: this.#state.saving, status: "syncing" });
     try {
       const settings = await this.#receiver?.service.settings();
@@ -415,16 +435,27 @@ export class MobilePushController {
       this.#backgroundMode = settings?.mode;
       const auto = settings?.mode === "auto";
       let direct = settings?.mode === "on" || auto && (settings.automatic || !settings.fcm);
+      // An explicit stop retires the direct channel even if Google never
+      // returns a token or the replacement provider is unavailable.
+      if (this.#platform === "android" && !direct && !auto) {
+        this.#receiver?.stop();
+        this.#channelToken = undefined;
+        const previous = records.find(item => recordMatchesAuthority(item, authority));
+        if (previous?.environment === "android_direct") {
+          const retired = await this.#retire(previous);
+          if (!current()) return;
+          if (!retired) {
+            this.#publish({ enabled: true, saving: this.#state.saving, status: "error", error: "retirement" });
+            return;
+          }
+        }
+      }
       const canPush = !direct && settings?.fcm !== false
         && (await this.#client.getMobilePushCapability(authority, controller.signal)).supported;
       if (!current()) return;
       if (!canPush && auto) direct = true;
       if (!canPush && !direct) {
-        this.#receiver?.stop();
-        const previous = records.find(item => recordMatchesAuthority(item, authority));
-        const failed = previous?.environment === "android_direct" && !await this.#retire(previous);
-        this.#publish({ enabled: true, saving: this.#state.saving, status: failed ? "error" : "unsupported-node",
-          ...(failed ? { error: "retirement" as const } : {}) });
+        this.#publish({ enabled: true, saving: this.#state.saving, status: "unsupported-node" });
         return;
       }
       await this.#prepareAndroidChannel?.(this.#locale);
@@ -439,15 +470,18 @@ export class MobilePushController {
       let token: string | undefined;
       if (!direct) {
         try {
-          const nativeToken = await this.#notifications.getDevicePushTokenAsync();
-          if (nativeToken.type === this.#platform) token = normalizedToken(nativeToken.data);
+          const nativeToken = this.#platform === "android" ? await androidDeviceToken(this.#notifications, controller.signal)
+            : await this.#notifications.getDevicePushTokenAsync();
+          if (nativeToken?.type === this.#platform) token = normalizedToken(nativeToken.data);
         } catch (error) { if (!auto) throw error; }
         if (!token && auto) direct = true;
       }
       if (!current()) return;
       if (direct) {
-        if (!this.#receiver || !this.#client.openAndroidNotificationInbox
-          || !(await this.#client.getMobilePushCapability(authority, controller.signal, true)).supported) {
+        const supported = this.#receiver && this.#client.openAndroidNotificationInbox
+          && (await this.#client.getMobilePushCapability(authority, controller.signal, true)).supported;
+        if (!current()) return;
+        if (!supported) {
           this.#publish({ enabled: true, saving: this.#state.saving, status: "unsupported-node" });
           return;
         }

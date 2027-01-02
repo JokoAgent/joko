@@ -42,7 +42,7 @@ const evidenceSteps = {
   "pair-application": { action: "pairing", assertions: ["application-started", "trusted-endpoint-public-key-entered", "pairing-request-issued"] },
   "android-background-notification": { action: "notification", assertions: ["fresh-opt-in", "ongoing-service", "background-task-receipt",
     "exact-notification-id", "original-task-click", "notification-shade-stop", "off-after-process-restart",
-    "new-listener-on-explicit-enable", "connection-stopped-and-unregistered"] },
+    "new-listener-on-explicit-auto-without-fcm", "connection-stopped-and-unregistered"] },
   "open-device-terminal": { action: "device-terminal", assertions: ["original-desktop-device", "native-input", "exact-native-pty-output", "close-returns-to-original-device"] },
   "open-task-header": { action: "navigation", assertions: ["task-title-visible", "title-between-header-controls", "header-actions-within-viewport", "file-attachment-control-enabled", "adb-window-and-activity-focus"] },
   "task-actions-menu": { action: "menu", assertions: ["complete-task-actions", "actions-within-viewport"] },
@@ -2456,9 +2456,9 @@ async function verifyAndroidDirectDelivery(current: OrchestratorE2eFixture, mana
   // Two overlapping short gestures cover approximately one viewport.
   const reveal = (match: (node: AndroidUiNode) => boolean, description: string, direction: "earlier" | "later") =>
     scrollToNode(match, description, direction, "settings.main", true, true, 14);
-  const option = (label: "on" | "off") => (item: AndroidUiNode) =>
+  const option = (label: "auto" | "on" | "off") => (item: AndroidUiNode) =>
     item.enabled && item.clickable && item.resourceId?.endsWith("settings.notifications." + label) === true;
-  const choose = async (label: "on" | "off", direction: "earlier" | "later" = "later") => {
+  const choose = async (label: "auto" | "on" | "off", direction: "earlier" | "later" = "later") => {
     const mode = await reveal(option(label), "the Android background mode " + label, direction);
     await interaction("tap", () => tapNode(mode));
     await waitNode(item => option(label)(item) && item.selected === true, "the selected Android background mode " + label);
@@ -2549,7 +2549,7 @@ async function verifyAndroidDirectDelivery(current: OrchestratorE2eFixture, mana
   expect(service(await keys())).toBe(false);
   expect(registration()).toBeUndefined();
   await screenshot("android-background-reopened");
-  await choose("on", "earlier");
+  await choose("auto", "earlier");
   const next = await waitFor(async () => registration(), row => row?.provider === "android_direct",
     "a new listener on explicit opt-in", 25_000);
   expect(next!.id).not.toBe(registered!.id);

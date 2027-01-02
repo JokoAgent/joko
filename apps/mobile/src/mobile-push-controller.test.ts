@@ -411,6 +411,75 @@ describe("MobilePushController", () => {
     expect(fixture.client.getMobilePushCapability).not.toHaveBeenCalled();
   });
 
+  it.each(["auto", "off"] as const)("bounds an unreachable Google token in %s mode and ignores its late completion", async choice => {
+    let mode: import("./android-notification-receiver").AndroidBackgroundMode = choice === "off" ? "on" : "auto";
+    const start = vi.fn(async () => {});
+    const f = controllerFixture({ platform: "android", prepareAndroidChannel: async () => {}, androidNotifications: {
+      settings: async () => ({ mode, automatic: false, fcm: true }), setMode: async next => { mode = next; },
+      start, stop: vi.fn(), permitted: async () => true, show: async () => {}, dismiss: async () => {}
+    } });
+    f.client.client.openAndroidNotificationInbox = owner => ({
+      serverId: owner.serverId, current: () => true, prepare: async () => {}, read: async () => undefined
+    });
+    await f.controller.start(() => true);
+    if (choice === "off") await f.controller.setEnabled(true);
+    const stale = Promise.withResolvers<{ type: string; data: string }>();
+    f.notifications.getDevicePushTokenAsync.mockReturnValueOnce(stale.promise);
+    vi.useFakeTimers();
+    try {
+      const request = choice === "off" ? f.controller.setBackgroundMode("off") : f.controller.setEnabled(true);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(f.notifications.getDevicePushTokenAsync).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(7_999);
+      expect(f.controller.snapshot).toMatchObject({ status: "syncing", saving: true });
+      expect(start).toHaveBeenCalledTimes(choice === "off" ? 1 : 0);
+      expect(f.client.unregisterMobilePush).toHaveBeenCalledTimes(choice === "off" ? 1 : 0);
+      await vi.advanceTimersByTimeAsync(1);
+      await request;
+      expect(f.controller.snapshot).toMatchObject(choice === "auto"
+        ? { status: "registered", direct: true, saving: false, backgroundMode: "auto" }
+        : { status: "error", error: "token", saving: false, backgroundMode: "off" });
+      expect(start).toHaveBeenCalledTimes(1);
+      expect(f.client.registerMobilePush).toHaveBeenCalledTimes(1);
+      expect(f.client.registerMobilePush.mock.calls[0]![1]).toMatchObject({ environment: "android_direct" });
+      await f.controller.reconcile();
+      expect(f.controller.snapshot).toMatchObject({ status: "registered", backgroundMode: choice });
+      expect(f.controller.snapshot.direct).toBeUndefined();
+      expect(f.notifications.getDevicePushTokenAsync).toHaveBeenCalledTimes(2);
+      expect(f.client.unregisterMobilePush).toHaveBeenCalledTimes(1);
+      expect(f.client.registerMobilePush.mock.calls[1]![1]).toMatchObject({ environment: "fcm", deviceToken: "private-native-token" });
+      stale.resolve({ type: "android", data: "late-native-token" });
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(f.client.registerMobilePush).toHaveBeenCalledTimes(2);
+      expect(f.controller.snapshot.status).toBe("registered");
+      expect(vi.getTimerCount()).toBe(0);
+    } finally { f.controller.stop(); vi.useRealTimers(); }
+  });
+
+  it("releases the Android token wait on background without starting a direct listener for the retired request", async () => {
+    const start = vi.fn(async () => {});
+    const f = controllerFixture({ platform: "android", prepareAndroidChannel: async () => {}, androidNotifications: {
+      settings: async () => ({ mode: "auto", automatic: false, fcm: true }), setMode: vi.fn(),
+      start, stop: vi.fn(), permitted: async () => true, show: async () => {}, dismiss: async () => {}
+    } });
+    const stale = Promise.withResolvers<{ type: string; data: string }>();
+    f.notifications.getDevicePushTokenAsync.mockReturnValueOnce(stale.promise);
+    await f.controller.start(() => true);
+    const enable = f.controller.setEnabled(true);
+    await vi.waitFor(() => expect(f.notifications.getDevicePushTokenAsync).toHaveBeenCalledTimes(1));
+    f.controller.handleAppStateChange("background");
+    await enable;
+    expect(f.client.registerMobilePush).not.toHaveBeenCalled();
+    f.controller.handleAppStateChange("active");
+    await vi.waitFor(() => expect(f.controller.snapshot.status).toBe("registered"));
+    stale.resolve({ type: "android", data: "late-native-token" });
+    await Promise.resolve();
+    expect(start).not.toHaveBeenCalled();
+    expect(f.client.registerMobilePush).toHaveBeenCalledTimes(1);
+    expect(f.client.registerMobilePush.mock.calls[0]![1]).toMatchObject({ environment: "fcm", deviceToken: "private-native-token" });
+    f.controller.stop();
+  });
+
   it.each([true, false])("reads the notification shade stop while offline and keeps it across reconnection (scope ready %s)", async ready => {
     let mode: "auto" | "off" = "auto";
     let pause!: () => void;
