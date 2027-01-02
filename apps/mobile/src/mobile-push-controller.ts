@@ -128,6 +128,7 @@ export class MobilePushController {
   #foreground = true;
   #interactive = true;
   #generation = 0;
+  #androidSelection = 0;
   #hydrated = false;
   #serverConfirmationRequired = true;
   #lastAuthorityObservation = "";
@@ -273,6 +274,7 @@ export class MobilePushController {
   }
 
   setEnabled(enabled: boolean): Promise<void> {
+    if (!enabled && this.#platform === "android") this.#cancelAndroidRefresh();
     return this.#enqueue(async () => {
       if (!this.#supported || !this.#hydrated) {
         if (!this.#supported) {
@@ -316,10 +318,21 @@ export class MobilePushController {
   }
 
   reconcile(): Promise<void> {
-    return this.#enqueue(() => this.#reconcileNow());
+    const selection = this.#androidSelection;
+    return this.#enqueue(async () => {
+      if (selection === this.#androidSelection) await this.#reconcileNow();
+    });
+  }
+
+  // A passive refresh leaves the settings controls usable. Cancel both its
+  // token wait and any queued refreshes before serializing the user's write.
+  #cancelAndroidRefresh(): void {
+    this.#androidSelection++;
+    this.#activeController?.abort();
   }
 
   setBackgroundMode(mode: AndroidBackgroundMode) {
+    if (this.#receiver && mode !== this.#backgroundMode) this.#cancelAndroidRefresh();
     return this.#enqueue(async () => {
       if (!this.#receiver || !this.#hydrated) throw new Error("Android notification connection is unavailable.");
       this.#publish({ ...this.#state, saving: true, error: undefined });
@@ -389,6 +402,7 @@ export class MobilePushController {
 
   async #reconcileNow(): Promise<void> {
     if (!this.#started || !this.#foreground || !this.#hydrated || !this.#supported) return;
+    const selection = this.#androidSelection;
     const scope = this.#client.mobilePushLifecycleScope();
     if (!scope.ready) return this.#publishWithoutAuthority();
     const authority = this.#client.mobilePushAuthority();
@@ -402,6 +416,7 @@ export class MobilePushController {
     for (const record of retired) {
       if (!await this.#retire(record)) retirementFailed = true;
     }
+    if (selection !== this.#androidSelection) return;
     if (!this.#enabled) {
       this.#publish({
         enabled: false,

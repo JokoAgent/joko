@@ -456,6 +456,41 @@ describe("MobilePushController", () => {
     } finally { f.controller.stop(); vi.useRealTimers(); }
   });
 
+  it.each(["on", "off", "disabled"] as const)("applies %s during an Android token refresh before the stale request can start a listener", async choice => {
+    let mode: import("./android-notification-receiver").AndroidBackgroundMode = "auto";
+    const start = vi.fn(async () => {});
+    const f = controllerFixture({ enabled: true, platform: "android", prepareAndroidChannel: async () => {}, androidNotifications: {
+      settings: async () => ({ mode, automatic: false, fcm: true }), setMode: async next => { mode = next; },
+      start, stop: vi.fn(), permitted: async () => true, show: async () => {}, dismiss: async () => {}
+    } });
+    f.client.client.openAndroidNotificationInbox = owner => ({
+      serverId: owner.serverId, current: () => true, prepare: async () => {}, read: async () => undefined
+    });
+    const stale = Promise.withResolvers<{ type: string; data: string }>();
+    f.notifications.getDevicePushTokenAsync.mockReturnValueOnce(stale.promise);
+    vi.useFakeTimers();
+    try {
+      const refreshing = f.controller.start(() => true);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(f.controller.snapshot).toMatchObject({ saving: false, status: "syncing", backgroundMode: "auto" });
+      expect(f.notifications.getDevicePushTokenAsync).toHaveBeenCalledTimes(1);
+      const queued = f.controller.reconcile();
+      const changed = choice === "disabled" ? f.controller.setEnabled(false) : f.controller.setBackgroundMode(choice);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(f.controller.snapshot).toMatchObject(choice === "disabled"
+        ? { enabled: false, status: "disabled" } : { enabled: true, backgroundMode: choice, status: "registered" });
+      await Promise.all([refreshing, queued, changed]);
+      stale.resolve({ type: "android", data: "late-native-token" });
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(f.notifications.getDevicePushTokenAsync).toHaveBeenCalledTimes(choice === "off" ? 2 : 1);
+      expect(start).toHaveBeenCalledTimes(choice === "on" ? 1 : 0);
+      expect(f.client.registerMobilePush.mock.calls.map(call => call[1].environment))
+        .toEqual(choice === "disabled" ? [] : [choice === "on" ? "android_direct" : "fcm"]);
+      if (choice === "off") expect(f.client.registerMobilePush.mock.calls[0]![1].deviceToken).toBe("private-native-token");
+      expect(vi.getTimerCount()).toBe(0);
+    } finally { f.controller.stop(); vi.useRealTimers(); }
+  });
+
   it("releases the Android token wait on background without starting a direct listener for the retired request", async () => {
     const start = vi.fn(async () => {});
     const f = controllerFixture({ platform: "android", prepareAndroidChannel: async () => {}, androidNotifications: {
