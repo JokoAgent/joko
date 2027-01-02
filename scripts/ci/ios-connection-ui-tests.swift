@@ -651,6 +651,8 @@ final class JokoConnectionUITests: XCTestCase {
         XCTAssertTrue(task.waitForExistence(timeout: 35), "The paired home must show the original PDF task.")
         reportCheckpoint("11-pdf-paired-task-visible")
         try verifyOriginalDeviceTerminal(inputs)
+        checkAppIconSelection()
+        wait(task, "exists == true AND hittable == true")
         if inputs["narrowPartnerDirectory"] == "1" {
             checkNarrowPartnerDirectory(returningTo: task)
         }
@@ -2173,39 +2175,13 @@ final class JokoConnectionUITests: XCTestCase {
         screenshot("17-cross-project-original-task-opened")
     }
 
-    private func checkImportedWallpaper() throws {
-        let photoImport = try XCTUnwrap(pdfFixtureInput("ci-wallpaper-photo", method: "POST", timeout: 165))
-        XCTAssertEqual(photoImport["result"], "passed", "The original photo must reach the owned Simulator library.")
-        let task = app.buttons["Open task Original workspace PDF task"].firstMatch
-        returnToPairedHome(from: "Original mobile handoff task")
-        tapModelControl(task, "the already paired workspace task")
-        let composer = taskMessageEditors.firstMatch
-        waitForTaskRead("Original workspace PDF task", composer: composer, timeout: 25)
-        wait(composer, "value == 'Quartz'", timeout: 20)
-        let reset = try XCTUnwrap(pdfFixtureInput("ci-paired-draft/clear-reply", method: "POST"))
-        XCTAssertEqual(reset["verified"], "true", "The paired node must clear only the original Quartz reply without starting a Run.")
-        waitForPairedDraftClear("reply")
-        try focusTaskEditor(title: "Original workspace PDF task", checkpoint: "wallpaper")
-        composer.typeText("Show the wallpaper reading sample")
-        wait(composer, "value == 'Show the wallpaper reading sample'")
-        tapModelControl(app.buttons["Send"].firstMatch, "Send the wallpaper reading sample")
-        reportCheckpoint("wallpaper-sent")
-        let reply = try XCTUnwrap(pdfFixtureInput("ci-wallpaper-sample", method: "POST", timeout: 60))
-        XCTAssertEqual(reply["verified"], "true", "The original phone must send the sample exactly once and receive a completed turn.")
-        reportCheckpoint("wallpaper-reply")
-        // Selectable code can be exposed by UIKit as a text view whose exact
-        // contents live in its accessibility value.
-        let code = app.descendants(matching: .any).matching(NSPredicate(
-            format: "label MATCHES %@ OR value MATCHES %@", "\\s*CEDAR\\s*", "\\s*CEDAR\\s*")).firstMatch
-        positionWallpaperSample(code, centerForReading: false)
-        reportCheckpoint("wallpaper-code-visible")
-        returnToPairedHome(from: "Original workspace PDF task")
+    private func openPairedSettings() {
+        tapModelControl(app.buttons["Open menu"].firstMatch, "Open menu")
+        tapModelControl(app.buttons["Settings"].firstMatch, "Settings")
+    }
 
-        func openSettings() {
-            tapModelControl(app.buttons["Open menu"].firstMatch, "Open menu")
-            tapModelControl(app.buttons["Settings"].firstMatch, "Settings")
-        }
-        openSettings()
+    private func checkAppIconSelection() {
+        openPairedSettings()
         let iconMenu = app.buttons.matching(identifier: "settings.appIcon.open").firstMatch
         for (key, title) in [("portrait", "Portrait"), ("default", "Default")] {
             tapModelControl(iconMenu, "the iOS app icon picker")
@@ -2236,10 +2212,42 @@ final class JokoConnectionUITests: XCTestCase {
                 "Joko reported an icon change error for \(title), current value \(String(describing: iconMenu.value)).")
             XCTAssertEqual(result, .completed, "iOS did not apply \(title), current value \(String(describing: iconMenu.value)).")
             tapModelControl(app.buttons["Back to Joko"].firstMatch, "Back to Joko after changing the icon")
-            openSettings()
+            openPairedSettings()
             wait(iconMenu, "exists == true AND value == '\(title)'")
             screenshot("ios-app-icon-\(key)")
         }
+        tapModelControl(app.buttons["Back to Joko"].firstMatch, "Back to the paired Home after checking Default")
+    }
+
+    private func checkImportedWallpaper() throws {
+        let photoImport = try XCTUnwrap(pdfFixtureInput("ci-wallpaper-photo", method: "POST", timeout: 165))
+        XCTAssertEqual(photoImport["result"], "passed", "The original photo must reach the owned Simulator library.")
+        let task = app.buttons["Open task Original workspace PDF task"].firstMatch
+        returnToPairedHome(from: "Original mobile handoff task")
+        tapModelControl(task, "the already paired workspace task")
+        let composer = taskMessageEditors.firstMatch
+        waitForTaskRead("Original workspace PDF task", composer: composer, timeout: 25)
+        wait(composer, "value == 'Quartz'", timeout: 20)
+        let reset = try XCTUnwrap(pdfFixtureInput("ci-paired-draft/clear-reply", method: "POST"))
+        XCTAssertEqual(reset["verified"], "true", "The paired node must clear only the original Quartz reply without starting a Run.")
+        waitForPairedDraftClear("reply")
+        try focusTaskEditor(title: "Original workspace PDF task", checkpoint: "wallpaper")
+        composer.typeText("Show the wallpaper reading sample")
+        wait(composer, "value == 'Show the wallpaper reading sample'")
+        tapModelControl(app.buttons["Send"].firstMatch, "Send the wallpaper reading sample")
+        reportCheckpoint("wallpaper-sent")
+        let reply = try XCTUnwrap(pdfFixtureInput("ci-wallpaper-sample", method: "POST", timeout: 60))
+        XCTAssertEqual(reply["verified"], "true", "The original phone must send the sample exactly once and receive a completed turn.")
+        reportCheckpoint("wallpaper-reply")
+        // Selectable code can be exposed by UIKit as a text view whose exact
+        // contents live in its accessibility value.
+        let code = app.descendants(matching: .any).matching(NSPredicate(
+            format: "label MATCHES %@ OR value MATCHES %@", "\\s*CEDAR\\s*", "\\s*CEDAR\\s*")).firstMatch
+        positionWallpaperSample(code, centerForReading: false)
+        reportCheckpoint("wallpaper-code-visible")
+        returnToPairedHome(from: "Original workspace PDF task")
+
+        openPairedSettings()
         func scene(_ key: String) -> XCUIElement {
             app.descendants(matching: .any).matching(identifier: "settings.wallpaper.\(key)").firstMatch
         }
@@ -2315,7 +2323,7 @@ final class JokoConnectionUITests: XCTestCase {
             try captureWallpaperFrame("wallpaper-\(theme)-\(suffix)", checkReading: value == 90)
             if theme == "dark" && value == 90 { break }
             returnToPairedHome(from: "Original workspace PDF task")
-            openSettings()
+            openPairedSettings()
         }
     }
 
