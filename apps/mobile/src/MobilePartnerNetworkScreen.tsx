@@ -5,9 +5,9 @@ import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context"
 import { MobileKeyboardAvoidingView, useMobileKeyboardState } from "./MobileKeyboardAvoidingView";
 import { MobileGroupCount, groupCountLabel } from "./MobileGroupCount";
 import { AppState } from "./mobile-app-state";
-import { firstUnreadReply, MobileNetworkViewport, readThreadEntry, roomPositionOwner, type MobileRoomPosition } from "./mobile-network-reading";
+import { firstUnreadReply, mobileGroupViewability, MobileNetworkViewport, readThreadEntry, roomPositionOwner, type MobileRoomPosition } from "./mobile-network-reading";
 import { mobileNetworkMentionLayout } from "./mobile-network-mentions";
-import { useMobileGroupVisibility } from "./use-mobile-group-visibility";
+import { useMobileGroupTail, useMobileGroupVisibility } from "./use-mobile-group-visibility";
 import { randomUUID } from "expo-crypto";
 import { Code, ConnectError } from "@connectrpc/connect";
 import { create } from "@bufbuild/protobuf";
@@ -222,7 +222,11 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
   }, [highlight]);
   const Cell = useMemo<FlatListProps<TimelineRow>["CellRendererComponent"]>(() =>
     function RoomCell({ item, style, onLayout, onFocusCapture, children }) {
-      useLayoutEffect(() => () => { viewport.cells.delete(item.id); mentionSample.current(); }, [item.id]);
+      useLayoutEffect(() => () => {
+        if (viewport.through === item.sequence) viewport.through = undefined;
+        viewport.cells.delete(item.id); mentionSample.current();
+        if (!roomSignal.aborted) confirmMeasuredTail.current();
+      }, [item.id]);
       // VirtualizedList passes its native focus handler through the cell wrapper.
       const cellProps = { style, onFocusCapture };
       return <View {...cellProps} onLayout={event => {
@@ -230,7 +234,7 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
           viewport.cells.set(item.id, event.nativeEvent.layout);
           revealMeasured.current();
           mentionSample.current();
-          if (typeof viewport.held === "object" && viewport.held.id === item.id) confirmMeasuredTail.current();
+          confirmMeasuredTail.current();
         }
         onLayout?.(event);
       }}>{children}</View>;
@@ -928,14 +932,12 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
   useLayoutEffect(() => {
     if (!exposed) viewport.through = undefined;
   }, [viewport, exposed]);
-  const confirmTail = () => {
-    if (roomSignal.aborted || !exposed || AppState.currentState !== "active" || !viewport.atEnd
-      || !viewport.through || !snapshot || reading.current?.next !== undefined) return;
-    const tail = messages.findLast(row => row.threadRootId === thread && !row.deleted);
-    if (!tail || !viewport.canFollow(tail)) return;
+  const lastMessage = messages.findLast(row => row.threadRootId === thread && !row.deleted);
+  const confirmTail = useMobileGroupTail(viewport, lastMessage, exposed, tail => {
+    if (roomSignal.aborted || !snapshot || reading.current?.next !== undefined || !viewport.canFollow(tail)) return;
     if (viewport.held) { following.current = true; viewport.held = false; }
-    markVisible(viewport.through);
-  };
+    markVisible(tail.sequence);
+  });
   confirmMeasuredTail.current = confirmTail;
   const viewable = useMobileGroupVisibility(roomSignal, room?.id, exposed, timeline, rows => {
     if (roomSignal.aborted) return;
@@ -944,7 +946,6 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
       && row.sequence > latest ? row.sequence : latest, 0n);
     confirmTail();
   });
-  const viewability = useRef({ itemVisiblePercentThreshold: 65, minimumViewTime: 250 }).current;
   const locateMention = (item: contract.PartnerNetworkMention) => {
     if (!room || roomSignal.aborted) return;
     if (item.threadRootId !== thread || !messages.some(row => row.id === item.messageId && row.threadRootId === thread
@@ -1213,7 +1214,7 @@ export function MobilePartnerNetworkScreen({ api, directory, colors, locale, for
           viewport.content = height;
           if (following.current && !viewport.held) list.current?.scrollToEnd({ animated: false });
           confirmTail();
-        }} onViewableItemsChanged={viewable} viewabilityConfig={viewability}
+        }} onViewableItemsChanged={viewable} viewabilityConfig={mobileGroupViewability}
         ListHeaderComponent={snapshot?.hasMore ? button(m.older, () => { following.current = false; void load(true); }) : undefined}
         ListFooterComponent={<>{reading.current?.next !== undefined && <>
           {button(m.newer, () => { void load(false, roomSignal, "next"); })}

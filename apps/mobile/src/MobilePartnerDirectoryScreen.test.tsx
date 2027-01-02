@@ -36,6 +36,7 @@ import { mobileMessage } from "./mobile-messages";
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
 type GroupScrollEvent = { nativeEvent: { contentOffset: { y: number }; contentSize: { height: number }; layoutMeasurement: { height: number } } };
+type GroupCellLayout = (event: { nativeEvent: { layout: { y: number; height: number } } }) => void;
 type GroupListEvents = {
   onScroll?: (event: GroupScrollEvent) => void;
   onScrollBeginDrag?: () => void;
@@ -48,6 +49,7 @@ type GroupListEvents = {
 const native = vi.hoisted(() => ({
   platform: "ios", back: undefined as undefined | (() => boolean), dismiss: undefined as undefined | (() => void),
   viewable: undefined as undefined | ((items: unknown) => void), composer: undefined as MobileComposerRichInputProps | undefined,
+  groupCell: undefined as GroupCellLayout | undefined,
   groupList: undefined as GroupListEvents | undefined, scrollToEnd: vi.fn()
 }));
 vi.mock("react-native-svg", () => import("./test/mobile-partner-svg"));
@@ -114,6 +116,9 @@ vi.mock("react-native", async () => {
       testID?: string;
     }) => React.createElement(tag, {
       ...props,
+      ...((props.style as { measureGroup?: boolean })?.measureGroup ? {
+        ref: (node: HTMLElement | null) => { if (node) native.groupCell = props.onLayout as GroupCellLayout; }
+      } : {}),
       ...(accessibilityLabel ? { "aria-label": accessibilityLabel } : {}),
       ...(accessibilityRole ? { role: accessibilityRole } : {}),
       ...(accessibilityState?.checked === undefined ? {} : { "aria-checked": accessibilityState.checked }),
@@ -134,10 +139,11 @@ vi.mock("react-native", async () => {
       native.back = handler;
       return { remove: () => { if (native.back === handler) native.back = undefined; } };
     } },
-    FlatList: React.forwardRef(({ data, renderItem, ListEmptyComponent, ListHeaderComponent, ListFooterComponent, onViewableItemsChanged,
+    FlatList: React.forwardRef(({ data, renderItem, ListEmptyComponent, ListHeaderComponent, ListFooterComponent, onViewableItemsChanged, CellRendererComponent: Cell,
       onScroll, onContentSizeChange, onLayout, onScrollBeginDrag, onScrollEndDrag, onMomentumScrollBegin, onMomentumScrollEnd, testID }: GroupListEvents & {
       testID?: string;
       data: readonly unknown[];
+      CellRendererComponent?: React.ComponentType<{ item: unknown; style: { measureGroup: boolean }; children: React.ReactNode }>;
       renderItem: (value: { item: unknown; index: number }) => React.ReactNode;
       ListEmptyComponent?: React.ReactNode;
       ListHeaderComponent?: React.ReactNode;
@@ -150,7 +156,9 @@ vi.mock("react-native", async () => {
       };
       if (onViewableItemsChanged) native.viewable = onViewableItemsChanged;
       return React.createElement("div", {}, ListHeaderComponent, data.length === 0 ? ListEmptyComponent
-        : data.map((item, index) => React.createElement(React.Fragment, { key: index }, renderItem({ item, index }))), ListFooterComponent);
+        : data.map((item, index) => Cell && testID === "partnerGroups.messages"
+          ? React.createElement(Cell, { key: index, item, style: { measureGroup: true }, children: renderItem({ item, index }) })
+          : React.createElement(React.Fragment, { key: index }, renderItem({ item, index }))), ListFooterComponent);
     }),
     Alert: { alert: vi.fn() },
     Pressable: element("button"),
@@ -276,6 +284,7 @@ afterEach(() => {
   native.back = undefined;
   native.dismiss = undefined;
   native.viewable = undefined;
+  native.groupCell = undefined;
   native.groupList = undefined;
   native.scrollToEnd.mockClear();
   native.composer = undefined;
@@ -1108,6 +1117,36 @@ it("keeps an unread group behind settings until its own message is visible again
   await vi.waitFor(() => expect(f.api.markRead).toHaveBeenCalledWith(f.group.id, 5n, expect.any(AbortSignal)));
   await act(async () => report({ viewableItems: [{ item: f.message, isViewable: true }] }));
   expect(f.api.markRead).toHaveBeenCalledTimes(1);
+});
+
+it("discards a pending oversized group exposure on pairing change and requires a newly measured last cell", async () => {
+  const f = groupFixture(), active = transport(), m = groupWire.partnerGroupMessages("en");
+  const mount = (groupApi: groupWire.PartnerGroupApi) =>
+    render(active, undefined, undefined, undefined, undefined, undefined, undefined, undefined, { ...f.props, groupApi });
+  await mount(f.api);
+  await press(`${f.group.name} · ${m.groups} · ${m.unread}`);
+  const geometry = () => native.groupList!.onScroll!({ nativeEvent: {
+    contentOffset: { y: 640 }, contentSize: { height: 1040 }, layoutMeasurement: { height: 400 }
+  } });
+  const measure = () => native.groupCell!({ nativeEvent: { layout: { y: 100, height: 920 } } });
+  const next = { ...f.api, ownerKey: "group-owner-two", markRead: vi.fn(async () => undefined) };
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const advance = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+  try {
+    act(() => { measure(); geometry(); });
+    await advance(249);
+    await mount(next);
+    act(geometry);
+    await advance(300);
+    expect(f.api.markRead).not.toHaveBeenCalled();
+    expect(next.markRead).not.toHaveBeenCalled();
+    act(measure);
+    await advance(249);
+    expect(next.markRead).not.toHaveBeenCalled();
+    await advance(1);
+    expect(next.markRead).toHaveBeenCalledExactlyOnceWith(f.group.id, 5n, expect.any(AbortSignal));
+    expect(f.api.markRead).not.toHaveBeenCalled();
+  } finally { vi.useRealTimers(); }
 });
 
 it("rejects a retired group viewport even if the new connection has the same message and sequence", async () => {

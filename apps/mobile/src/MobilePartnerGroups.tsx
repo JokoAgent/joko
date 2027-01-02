@@ -1,8 +1,8 @@
 import { createContext, useContext, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type Dispatch, type Ref, type SetStateAction } from "react";
-import { ActivityIndicator, Alert, FlatList, Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View, type NativeScrollEvent, type NativeSyntheticEvent } from "react-native";
+import { ActivityIndicator, Alert, FlatList, Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View, type FlatListProps, type NativeScrollEvent, type NativeSyntheticEvent } from "react-native";
 import { AppState } from "./mobile-app-state";
-import { useMobileGroupVisibility } from "./use-mobile-group-visibility";
-import { MobileGroupViewport } from "./mobile-network-reading";
+import { useMobileGroupTail, useMobileGroupVisibility } from "./use-mobile-group-visibility";
+import { MobileGroupViewport, mobileGroupViewability } from "./mobile-network-reading";
 import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
 import * as wire from "@joko/contracts";
 import { MobileGroupCount, groupCountLabel, ordinaryGroupCount } from "./MobileGroupCount";
@@ -161,11 +161,24 @@ export function MobilePartnerGroupChat({ view, partners, colors, locale, attachm
   const deciding = !!decision && interactions.length > 0;
   const exposed = state.status === "ready" && !settings && !deciding && !overlays;
   useLayoutEffect(() => () => { viewport.through = undefined; }, [viewport, exposed, latestSequence]);
-  const confirmTail = () => {
-    if (!exposed || AppState.currentState !== "active" || !viewport.atEnd || !viewport.through
-      || viewport.through !== latestSequence || !following.current || returning.current) return;
-    view.markVisible(viewport.through);
-  };
+  const confirmTail = useMobileGroupTail(viewport, detail?.messages.at(-1), exposed, tail => {
+    if (following.current && !returning.current) view.markVisible(tail.sequence);
+  });
+  const sample = useRef(confirmTail);
+  sample.current = confirmTail;
+  const Cell = useMemo<FlatListProps<wire.PartnerGroupMessage>["CellRendererComponent"]>(() =>
+    function GroupCell({ item, style, onLayout, onFocusCapture, children }) {
+      useLayoutEffect(() => () => {
+        if (viewport.through === item.sequence) viewport.through = undefined;
+        viewport.cells.delete(item.id); sample.current();
+      }, [item.id, item.sequence]);
+      const cellProps = { style, onFocusCapture };
+      return <View {...cellProps} onLayout={event => {
+        viewport.cells.set(item.id, event.nativeEvent.layout);
+        sample.current();
+        onLayout?.(event);
+      }}>{children}</View>;
+    }, [viewport]);
   const observeScroll = ({ nativeEvent: { contentOffset, contentSize, layoutMeasurement } }: NativeSyntheticEvent<NativeScrollEvent>) => {
     viewport.content = contentSize.height;
     viewport.offset = contentOffset.y;
@@ -198,7 +211,7 @@ export function MobilePartnerGroupChat({ view, partners, colors, locale, attachm
     {(state.error || localError) && <View style={[styles.notice, readingSurface]}><Text accessibilityRole="alert" style={{ color: colors.negative }}>{state.unsupported ? m.unsupported : state.error || localError}</Text><MobileGroupAction label={m.refresh} colors={colors} onPress={() => { setLocalError(undefined); view.setActive(true); }} /></View>}
     {!detail ? <View style={styles.center}>{state.status === "loading" && <ActivityIndicator color={colors.accent} />}<Text style={[readingPill, { color: colors.muted }]}>{state.status === "loading" ? m.loading : m.unavailable}</Text></View>
       : <><FlatList ref={list} data={detail.messages} keyExtractor={message => message.id} testID="partnerGroups.messages" keyboardShouldPersistTaps="handled"
-        onViewableItemsChanged={visible} viewabilityConfig={{ itemVisiblePercentThreshold: 65, minimumViewTime: 250 }} maintainVisibleContentPosition={{ minIndexForVisible: 0 }} contentContainerStyle={styles.timeline}
+        CellRendererComponent={Cell} onViewableItemsChanged={visible} viewabilityConfig={mobileGroupViewability} maintainVisibleContentPosition={{ minIndexForVisible: 0 }} contentContainerStyle={styles.timeline}
         onScroll={observeScroll}
         onScrollBeginDrag={() => { userScrolling.current = true; returning.current = false; }} onScrollEndDrag={endScroll}
         onMomentumScrollBegin={() => { userScrolling.current = true; }} onMomentumScrollEnd={endScroll}

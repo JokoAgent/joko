@@ -141,7 +141,16 @@ async function mount(f: ReturnType<typeof fixture>, api = f.api, theme: typeof c
   });
   await setForeground(true); return { root, container, setForeground }; }
 async function pause() { await new Promise(resolve => setTimeout(resolve, 10)); }
-async function click(label: string, parent: ParentNode = document.body) { const target = Array.from(parent.querySelectorAll<HTMLButtonElement>("button")).find(button => button.getAttribute("aria-label") === label || button.textContent === label || button.textContent?.startsWith(label)); expect(target).toBeDefined(); await act(async () => { target!.click(); await pause(); }); }
+function findButton(label: string, parent: ParentNode = document.body) {
+  const target = Array.from(parent.querySelectorAll<HTMLButtonElement>("button"))
+    .find(button => button.getAttribute("aria-label") === label || button.textContent === label || button.textContent?.startsWith(label));
+  expect(target).toBeDefined();
+  return target!;
+}
+async function click(label: string, parent?: ParentNode) {
+  const target = findButton(label, parent);
+  await act(async () => { target.click(); await pause(); });
+}
 async function fill(value: string, label = "Message") { const input = document.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`)!; await act(async () => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, value); input.dispatchEvent(new Event("input", { bubbles: true })); await pause(); }); }
 function networkFiles() {
   const stored = new Map<string, MobileAttachmentFileSnapshot>();
@@ -1845,6 +1854,48 @@ it("waits for the measured end of the actual main group before accepting a visib
   expect(f.manage).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
     action: "mark-read", threadRootId: "", throughSequence: 8n
   }), expect.anything());
+});
+
+it("requires the measured bottom of an oversized last row for a continuous foreground exposure", async () => {
+  const f = fixture(), m = contract.partnerGroupMessages("en");
+  native.measuredId = "oversized";
+  f.rows.push(create(contract.PartnerNetworkMessageSchema,
+    { id: native.measuredId, text: "Long reply", authorId: "partner", sequence: 8n }));
+  const { container } = await mount(f);
+  await click("Shared room");
+  const measure = (height: number) => native.cellLayout!({ nativeEvent: { layout: { y: 1196 - height, height } } });
+  const scroll = (y: number, content = 1200) => native.geometry.onScroll!({ nativeEvent: {
+    contentOffset: { y }, contentSize: { height: content }, layoutMeasurement: { height: 650 }
+  } });
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const advance = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+  try {
+    // Exactly 65% fits. These rows still need the native viewability event.
+    act(() => { measure(1000); scroll(550); });
+    await advance(300);
+    act(() => { scroll(545); measure(1080); });
+    await advance(300); // final pixel clipped, despite reaching the 48px end zone
+    act(() => scroll(780, 1430));
+    await advance(300); // too much footer, only 416 of 650 visible
+    expect(f.manage).not.toHaveBeenCalled();
+    act(() => scroll(550));
+    await advance(249);
+    act(() => scroll(500));
+    await advance(1);
+    expect(f.manage).not.toHaveBeenCalled();
+    act(() => scroll(550));
+    await advance(249);
+    act(() => findButton(m.settings).click());
+    await advance(300);
+    expect(f.manage).not.toHaveBeenCalled();
+    act(() => findButton(m.back, container.querySelector('[role="dialog"]')!).click());
+    await advance(249);
+    expect(f.manage).not.toHaveBeenCalled();
+    await advance(1);
+    expect(f.manage).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      action: "mark-read", threadRootId: "", throughSequence: 8n
+    }), expect.anything());
+  } finally { vi.useRealTimers(); }
 });
 
 it.each(["main", "thread", "late cell", "earlier", "mention", "clipped", "more", "covered", "drag"] as const)(

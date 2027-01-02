@@ -14,9 +14,12 @@ export function roomPositionOwner(owner: string, room: PartnerNetworkRoom): stri
   return JSON.stringify([owner, room.hostServerId, room.id, room.joinId, room.selfId]);
 }
 
+export const mobileGroupViewability = { itemVisiblePercentThreshold: 65, minimumViewTime: 250 } as const;
+
 /** One mounted list only. A viewability callback alone does not establish
  * that the user reached the end of a long final message. */
 export class MobileGroupViewport {
+  readonly cells = new Map<string, { y: number; height: number }>();
   offset = 0;
   content = 0;
   height = 0;
@@ -25,17 +28,31 @@ export class MobileGroupViewport {
   get atEnd() {
     return this.height > 0 && this.content > 0 && this.content - this.offset - this.height < 48;
   }
+
+  // An item taller than 100/65 of the viewport can never satisfy FlatList's
+  // item percentage. Require its actual bottom and 65% of the viewport.
+  oversized(id: string) {
+    const height = this.cells.get(id)?.height;
+    return !!height && this.height > 0 && height * mobileGroupViewability.itemVisiblePercentThreshold > this.height * 100;
+  }
+
+  exposesOversizedEnd(id: string) {
+    const cell = this.cells.get(id);
+    if (!cell || !this.atEnd || !this.oversized(id)) return false;
+    const bottom = cell.y + cell.height;
+    return bottom <= this.content && bottom <= this.offset + this.height
+      && (bottom - this.offset) * 100 >= this.height * mobileGroupViewability.itemVisiblePercentThreshold;
+  }
 }
 
 export class MobileNetworkViewport extends MobileGroupViewport {
-  readonly cells = new Map<string, { y: number; height: number }>();
   // An entry page can fit without scrolling. An explicit locate stays put
   // until a drag, except for a notification of the measured last message.
   held: false | "entry" | "locate" | { id: string; sequence: bigint } = false;
   firstVisible?: string;
 
   canFollow(tail: PartnerNetworkMessage) {
-    if (!this.atEnd || this.through !== tail.sequence || this.held === "locate") return false;
+    if (!this.atEnd || this.held === "locate") return false;
     if (!this.held) return true;
     if (this.held === "entry") return this.content <= this.height;
     if (tail.id !== this.held.id || tail.sequence !== this.held.sequence || tail.unreadMention) return false;
