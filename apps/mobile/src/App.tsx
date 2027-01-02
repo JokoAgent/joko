@@ -3870,7 +3870,7 @@ export function NewTaskScreen({ colors, state, locale, onBack, onCreated, onImpo
       const result = insertMobileSessionMention(draftRef.current.input, selectionRef.current, current, randomUUID());
       replaceInput(result.draft, result.selection);
       setSessionMentionsVisible(false);
-      setTimeout(() => composerInputRef.current?.focus(), 0);
+      composerInputRef.current?.focus("after-edit");
     }).catch((failure) => {
       if (mountedRef.current && sessionMentionOwnerRef.current === ownerKey) {
         setSessionMentionError(errorText(failure));
@@ -3911,7 +3911,7 @@ export function NewTaskScreen({ colors, state, locale, onBack, onCreated, onImpo
     }, randomUUID());
     replaceInput(result.draft, result.selection);
     setWorkspaceMentionsVisible(false);
-    setTimeout(() => composerInputRef.current?.focus(), 0);
+    composerInputRef.current?.focus("after-edit");
   };
   const removeMention = (mentionId: string): void => {
     try {
@@ -3985,7 +3985,7 @@ export function NewTaskScreen({ colors, state, locale, onBack, onCreated, onImpo
         }
       );
       replaceInput(result.draft, result.selection);
-      setTimeout(() => composerInputRef.current?.focus(), 0);
+      composerInputRef.current?.focus("after-edit");
       if (result.insertedAtomIds.length > 0) {
         void enrichMobileComposerRouteReferences(
           result.draft,
@@ -5782,7 +5782,7 @@ export function TaskScreen({ colors, state, locale, onBack, onTaskLinkBack, onHo
     composerDraftRef.current = nextDraft;
     setDraft(nextDraft);
     setComposerNotice(mobileMessage(locale, "task.imageAdded"));
-    setTimeout(() => composerInputRef.current?.focus(), 0);
+    composerInputRef.current?.focus("after-edit");
   });
   const galleryOwnerRef = useRef(draftIdentityKey);
   const composerBounds = computeComposerResizeBounds({
@@ -7991,7 +7991,7 @@ export function TaskScreen({ colors, state, locale, onBack, onTaskLinkBack, onHo
       if (draftIdentityRef.current) saveEditedTaskDraft(draftIdentityRef.current, result.draft);
       setSessionMentionsVisible(false);
       setSessionMentionError("");
-      setTimeout(() => composerInputRef.current?.focus(), 0);
+      composerInputRef.current?.focus("after-edit");
     } catch (error) {
       setSessionMentionError(errorText(error));
     }
@@ -8043,7 +8043,7 @@ export function TaskScreen({ colors, state, locale, onBack, onTaskLinkBack, onHo
     setComposerSelection(result.selection);
     if (queueOwner === undefined) saveEditedTaskDraft(identity, result.draft);
     setWorkspaceMentionsVisible(false);
-    setTimeout(() => composerInputRef.current?.focus(), 0);
+    composerInputRef.current?.focus("after-edit");
   };
   const insertCatalogMention = async (
     surfaceOwnerKey: string,
@@ -8072,7 +8072,7 @@ export function TaskScreen({ colors, state, locale, onBack, onTaskLinkBack, onHo
     setComposerSelection(result.selection);
     saveEditedTaskDraft(identity, result.draft);
     setCatalogMentionsVisible(false);
-    setTimeout(() => composerInputRef.current?.focus(), 0);
+    composerInputRef.current?.focus("after-edit");
   };
   const removeComposerMention = (mentionId: string): void => {
     try {
@@ -8163,7 +8163,7 @@ export function TaskScreen({ colors, state, locale, onBack, onTaskLinkBack, onHo
       setDraft(result.draft);
       setComposerSelection(result.selection);
       saveEditedTaskDraft(identity, result.draft);
-      setTimeout(() => composerInputRef.current?.focus(), 0);
+      composerInputRef.current?.focus("after-edit");
       if (result.insertedAtomIds.length > 0) {
         void enrichMobileComposerRouteReferences(
           result.draft,

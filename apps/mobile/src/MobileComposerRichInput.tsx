@@ -3,6 +3,7 @@ import {
   useCallback,
   useEffect,
   useImperativeHandle,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -44,7 +45,7 @@ import { emptyHoldToTalkDraft, type MobileHoldToTalkProps } from "./mobile-hold-
 
 export interface MobileComposerRichInputHandle {
   blur(): void;
-  focus(): void;
+  focus(timing?: "after-edit"): void;
 }
 
 export interface MobileComposerRichPasteRequest {
@@ -185,6 +186,7 @@ export const MobileComposerRichInput = forwardRef<MobileComposerRichInputHandle,
     const recoveringRef = useRef(false);
     const deferredRecoveryRef = useRef(false);
     const pendingFocusRef = useRef(false);
+    const focusTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
     const ownerKeyRef = useRef(ownerKey);
     const editableRef = useRef(editable);
     const selectionRef = useRef(selection);
@@ -259,6 +261,13 @@ export const MobileComposerRichInput = forwardRef<MobileComposerRichInputHandle,
       }
     }, []);
 
+    const cancelFocus = useCallback(() => {
+      clearTimeout(focusTimerRef.current);
+      focusTimerRef.current = undefined;
+      pendingFocusRef.current = false;
+    }, []);
+    useLayoutEffect(() => cancelFocus, [cancelFocus, editable, ownerKey, surface.instanceId]);
+
     const applyAcceptedDocument = useCallback((
       nextDraft: MobileComposerDraft,
       nextSelection: MobileComposerSelection,
@@ -275,7 +284,6 @@ export const MobileComposerRichInput = forwardRef<MobileComposerRichInputHandle,
         selection: normalizedSelection,
         focus
       }));
-      else if (focus) pendingFocusRef.current = true;
     }, [inject, locale]);
 
     const rebuildSurface = useCallback(() => {
@@ -294,6 +302,7 @@ export const MobileComposerRichInput = forwardRef<MobileComposerRichInputHandle,
       readyRef.current = false;
       recoveringRef.current = true;
       activeInstanceIdRef.current = "";
+      cancelFocus();
       clearHeartbeat();
       cancelPendingImagePaste();
       setEditorFocused(false);
@@ -305,7 +314,7 @@ export const MobileComposerRichInput = forwardRef<MobileComposerRichInputHandle,
         return;
       }
       rebuildSurface();
-    }, [cancelPendingImagePaste, clearHeartbeat, rebuildSurface]);
+    }, [cancelFocus, cancelPendingImagePaste, clearHeartbeat, rebuildSurface]);
 
     const sendHeartbeat = useCallback(() => {
       if (!readyRef.current || AppState.currentState !== "active" || pendingHeartbeatRef.current) return;
@@ -327,16 +336,31 @@ export const MobileComposerRichInput = forwardRef<MobileComposerRichInputHandle,
       heartbeatIntervalRef.current = setInterval(sendHeartbeat, heartbeatIntervalMilliseconds);
     }, [clearHeartbeat, sendHeartbeat]);
 
-    useImperativeHandle(forwardedRef, () => ({
-      blur: () => {
-        pendingFocusRef.current = false;
-        if (readyRef.current) inject("window.jokoComposer.blur();");
-      },
-      focus: () => {
+    useImperativeHandle(forwardedRef, (): MobileComposerRichInputHandle => {
+      const current = () => mountedRef.current && ownerKeyRef.current === ownerKey
+        && activeInstanceIdRef.current === surface.instanceId;
+      const focus = () => {
+        focusTimerRef.current = undefined;
+        if (!current() || !editableRef.current || AppState.currentState !== "active") return;
         if (readyRef.current) inject("window.jokoComposer.focus();");
         else pendingFocusRef.current = true;
-      }
-    }), [inject]);
+      };
+      return {
+        blur() {
+          if (!current()) return;
+          cancelFocus();
+          if (readyRef.current) inject("window.jokoComposer.blur();");
+        },
+        focus(timing) {
+          if (!current() || !editableRef.current || AppState.currentState !== "active") return;
+          cancelFocus();
+          // Give React the edit first, but never dereference a replacement
+          // task's input after its predecessor requested focus.
+          if (timing === "after-edit") focusTimerRef.current = setTimeout(focus, 0);
+          else focus();
+        }
+      };
+    }, [cancelFocus, inject, ownerKey, surface.instanceId]);
 
     useEffect(() => {
       const current = acceptedRef.current;
@@ -385,6 +409,7 @@ export const MobileComposerRichInput = forwardRef<MobileComposerRichInputHandle,
     useEffect(() => {
       const subscription = AppState.addEventListener("change", (nextState) => {
         if (nextState !== "active") {
+          cancelFocus();
           if (Platform.OS === "ios" && readyRef.current) inject("window.jokoComposer.resetKeyboard();");
           clearHeartbeat();
           cancelPendingImagePaste();
@@ -397,7 +422,7 @@ export const MobileComposerRichInput = forwardRef<MobileComposerRichInputHandle,
         if (readyRef.current) startHeartbeat();
       });
       return () => subscription.remove();
-    }, [cancelPendingImagePaste, clearHeartbeat, inject, rebuildSurface, startHeartbeat]);
+    }, [cancelFocus, cancelPendingImagePaste, clearHeartbeat, inject, rebuildSurface, startHeartbeat]);
 
     const handleMessage = useCallback((event: WebViewMessageEvent) => {
       const message = parseMobileComposerRichWebMessage(event.nativeEvent.data);
@@ -407,7 +432,8 @@ export const MobileComposerRichInput = forwardRef<MobileComposerRichInputHandle,
         readyRef.current = true;
         recoveringRef.current = false;
         inject(buildMobileComposerRichConfigScript(runtimeConfig));
-        applyAcceptedDocument(acceptedRef.current.draft, selectionRef.current, pendingFocusRef.current);
+        applyAcceptedDocument(acceptedRef.current.draft, selectionRef.current,
+          pendingFocusRef.current && editableRef.current && AppState.currentState === "active");
         pendingFocusRef.current = false;
         startHeartbeat();
         return;
@@ -429,6 +455,7 @@ export const MobileComposerRichInput = forwardRef<MobileComposerRichInputHandle,
         return;
       }
       if (message.type === "blur") {
+        cancelFocus();
         setEditorFocused(false);
         callbacksRef.current.onCompositionChange?.(false);
         callbacksRef.current.onBlur?.();
@@ -569,7 +596,7 @@ export const MobileComposerRichInput = forwardRef<MobileComposerRichInputHandle,
         callbacksRef.current.onError(mobileMessage(locale, "composer.rich.invalidUpdate"));
         applyAcceptedDocument(current.draft, selectionRef.current);
       }
-    }, [applyAcceptedDocument, cancelPendingImagePaste, inject, locale, maxHeight, ownerKey, runtimeConfig, startHeartbeat]);
+    }, [applyAcceptedDocument, cancelFocus, cancelPendingImagePaste, inject, locale, maxHeight, ownerKey, runtimeConfig, startHeartbeat]);
 
     return <View collapsable={false} testID={testID} style={[
       styles.frame,

@@ -1,9 +1,9 @@
 // @vitest-environment jsdom
-import { act, createElement } from "react";
+import { act, createElement, createRef } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { runInNewContext } from "node:vm";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { MobileComposerRichInput } from "./MobileComposerRichInput";
+import { MobileComposerRichInput, type MobileComposerRichInputHandle } from "./MobileComposerRichInput";
 import {
   insertMobilePastedText,
   markMobileComposerSlashCommand,
@@ -109,6 +109,7 @@ afterEach(() => {
 });
 
 function mount(initialDraft: MobileComposerDraft) {
+  const ref = createRef<MobileComposerRichInputHandle>();
   const onEdit = vi.fn();
   const onError = vi.fn();
   const onBlur = vi.fn();
@@ -136,11 +137,13 @@ function mount(initialDraft: MobileComposerDraft) {
     window: { jokoComposer: page }
   }));
   root = createRoot(document.createElement("div"));
-  const render = (draft: MobileComposerDraft, locale: MobileSupportedLocale = "en") => act(() => root!.render(createElement(MobileComposerRichInput, {
+  const render = (draft: MobileComposerDraft, locale: MobileSupportedLocale = "en",
+    ownerKey = "profile\u001fsession", editable = true) => act(() => root!.render(createElement(MobileComposerRichInput, {
+    ref,
     accessibilityLabel: "Task message",
     commandPaletteOpen: true,
     draft,
-    editable: true,
+    editable,
     height: 88,
     locale,
     maxHeight: 264,
@@ -154,7 +157,7 @@ function mount(initialDraft: MobileComposerDraft) {
     onPasteImagesStart,
     onPasteText,
     onSelectionChange,
-    ownerKey: "profile\u001fsession",
+    ownerKey,
     placeholder: "Message Joko…",
     selection: { start: draft.text.length, end: draft.text.length },
     theme
@@ -167,11 +170,67 @@ function mount(initialDraft: MobileComposerDraft) {
   return {
     onBlur, onCommandPaletteKey, onCompositionChange, onEdit, onError,
     onPasteImages, onPasteImagesCancel, onPasteImagesStart, onPasteText,
-    onSelectionChange, page, ready, render, send
+    onSelectionChange, page, ready, ref, render, send
   };
 }
 
 describe("mobile composer rich input lifecycle", () => {
+  it.each(["ready", "blur", "background", "changed owner", "read only", "new process"] as const)(
+    "limits pre-load focus to the same active editable document (%s)", mode => {
+      const draft = plainTextMobileComposerDraft("initial");
+      const mounted = mount(draft);
+      const original = mounted.ref.current!;
+      original.focus();
+      if (mode === "blur") original.blur();
+      if (mode === "background") {
+        act(() => { bridge.state = "inactive"; bridge.onAppStateChange("inactive"); });
+        original.focus();
+        act(() => { bridge.state = "active"; bridge.onAppStateChange("active"); });
+      }
+      if (mode === "changed owner") mounted.render(draft, "en", "profile\u001fother");
+      if (mode === "read only") {
+        mounted.render(draft, "en", undefined, false);
+        mounted.ref.current!.focus();
+        mounted.render(draft);
+      }
+      if (mode === "new process") act(() => bridge.onContentProcessDidTerminate());
+      mounted.ready();
+      expect(mounted.page.applyDocument).toHaveBeenLastCalledWith(expect.anything(), expect.any(Number),
+        { start: 7, end: 7 }, mode === "ready");
+      if (mode === "new process" || mode === "changed owner") original.focus();
+      expect(mounted.page.focus).not.toHaveBeenCalled();
+      mounted.ref.current!.focus();
+      expect(mounted.page.focus).toHaveBeenCalledOnce();
+    });
+
+  it("keeps delayed mention and paste focus with the original active editor", () => {
+    vi.useFakeTimers();
+    const draft = plainTextMobileComposerDraft("saved");
+    const mounted = mount(draft);
+    mounted.ready();
+    const original = mounted.ref.current!;
+    const flush = () => act(() => { vi.advanceTimersByTime(0); });
+    original.focus("after-edit");
+    mounted.render(draft, "en", "another");
+    flush();
+    const current = mounted.ref.current!;
+    current.focus("after-edit");
+    current.blur();
+    flush();
+    current.focus("after-edit");
+    act(() => { bridge.state = "background"; bridge.onAppStateChange("background"); });
+    act(() => { bridge.state = "active"; bridge.onAppStateChange("active"); });
+    flush();
+    expect(mounted.page.focus).not.toHaveBeenCalled();
+    current.focus("after-edit");
+    current.focus("after-edit");
+    mounted.render(plainTextMobileComposerDraft("saved edit"), "en", "another");
+    expect(mounted.page.focus).not.toHaveBeenCalled();
+    flush();
+    expect(mounted.page.focus).toHaveBeenCalledOnce();
+    expect(mounted.page.document).toEqual({ version: 1, nodes: [{ type: "text", text: "saved edit" }] });
+  });
+
   it("updates a mounted editor document and runtime labels when the locale changes", () => {
     const draft = insertMobilePastedText(
       plainTextMobileComposerDraft(""),
