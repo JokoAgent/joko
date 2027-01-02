@@ -1627,7 +1627,7 @@ jobs:
         shell: bash
         run: |
           source scripts/ci/start-owned-openssh.sh revocation
-          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/device-ssh-connect-service.test.ts -t 'ends only the revoked live OpenSSH session' 2>&1 | tee "$RUNNER_TEMP/device-authorization/openssh-revocation.log"
+          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/device-ssh-connect-service.test.ts -t 'checks live OpenSSH revocation' 2>&1 | tee "$RUNNER_TEMP/device-authorization/openssh-revocation.log"
       - name: Check authorization storage and client recovery
         if: ${{ !cancelled() && steps.authorization_inputs.outcome == 'success' }}
         shell: bash
@@ -1840,6 +1840,14 @@ jobs:
           path: ${{ runner.temp }}/joko-ci-logs/check.log
           if-no-files-found: error
           retention-days: 3
+
+      - name: Verify that macOS SSH revocation blocks new logins and preserves existing sessions
+        if: ${{ !cancelled() && runner.os == 'macOS' && steps.source_check.outcome == 'success' && (matrix.workload == 'product' || matrix.workload == 'device-authorization') }}
+        timeout-minutes: 5
+        shell: bash
+        run: |
+          source scripts/ci/start-owned-openssh.sh revocation
+          pnpm --filter @joko/orchestrator exec vitest run --reporter=verbose src/device-ssh-connect-service.test.ts -t 'checks live OpenSSH revocation' 2>&1 | tee "$RUNNER_TEMP/joko-ci-logs/openssh-revocation.log"
 
       - name: Prepare the pinned complete Codex package for native integration tests
         id: codex_native

@@ -115,13 +115,14 @@ describe("desktop SSH access", () => {
   const directory = process.env.JOKO_E2E_SSH_DIRECTORY;
   const port = Number(process.env.JOKO_E2E_SSH_PORT);
   it.skipIf(directory === undefined && process.env.JOKO_E2E_SSH_PORT === undefined)(
-    "ends only the revoked live OpenSSH session and denies its next login", { timeout: 45_000 }, async () => {
-      if (process.platform !== "linux" || !directory || !isAbsolute(directory) || !Number.isInteger(port) || port < 1024 || port > 65535) {
+    "checks live OpenSSH revocation, original sessions and the next login", { timeout: 45_000 }, async () => {
+      if ((process.platform !== "linux" && process.platform !== "darwin") || !directory || !isAbsolute(directory)
+          || !Number.isInteger(port) || port < 1024 || port > 65535) {
         throw new Error("Missing owned OpenSSH listener.");
       }
       const home = join(directory, "owner");
       await mkdir(home, { mode: 0o700 });
-      const f = await fixture("linux", home);
+      const f = await fixture(process.platform, home);
       const host = ssh2.utils.parseKey(await readFile(join(directory, "host.pub")));
       if (host instanceof Error) throw host;
       const pinned = host.getPublicSSH();
@@ -148,6 +149,7 @@ describe("desktop SSH access", () => {
       f.remote(true);
       const enabled = await f.change(0n, true);
       const added = await f.add(enabled.revision, await readFile(join(directory, "managed.pub"), "utf8"));
+      expect(added).toMatchObject({ enabled: true, canEndSessions: true, canEndKeySessions: process.platform === "linux" });
       expect(added.keys).toHaveLength(1);
       await writeFile(probe, "both connected");
       const managed = await login("managed"), independent = await login("client");
@@ -157,12 +159,17 @@ describe("desktop SSH access", () => {
         change: { case: "removeFingerprint", value: added.keys[0]!.fingerprint } }, f.host);
       expect(removed.keys).toEqual([]);
       expect(removed.pendingReconciliation).toBe(false);
-      expect(removed.lastCleanup).toMatchObject({ ended: 1, remaining: 0, unmapped: 0, unavailable: false, allSessions: false });
       expect(await readFile(f.file, "utf8")).toBe("");
-      await managed.closed;
+      if (process.platform === "linux") {
+        expect(removed.lastCleanup).toMatchObject({ ended: 1, remaining: 0, unmapped: 0, unavailable: false, allSessions: false });
+        await managed.closed;
+      } else {
+        expect(removed.lastCleanup).toBeUndefined();
+      }
       await expect(login("managed")).rejects.toMatchObject({ level: "client-authentication" });
       await writeFile(probe, "survived revocation");
       expect(await independent.read()).toBe("survived revocation");
+      if (process.platform === "darwin") expect(await managed.read()).toBe("survived revocation");
     });
 
   it("preserves the original Desktop settings wire fields in both v1 replies", () => {
