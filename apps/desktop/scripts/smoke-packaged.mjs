@@ -252,6 +252,7 @@ async function runSmokeJourney() {
     "system_handoff_auxiliary_owner_fenced",
     ...(process.platform === "win32" || process.platform === "linux" ? ["system_handoff_quota_tray_verified"] : []),
     "system_handoff_tray_reopened",
+    ...(taskStatusExpected ? ["task_status_reused_original_task_window"] : []),
     "task_windows_same_session_independent_documents",
     "task_sharing_management_guest_input_and_exit_passed",
     "task_windows_closed_cleanly",
