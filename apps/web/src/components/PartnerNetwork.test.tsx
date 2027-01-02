@@ -1295,19 +1295,28 @@ describe("Shared conversation UI receipts", () => {
     expect(view.element.textContent).toContain("Foreign answer");
   });
 
-  it("opens a group notification on its older original thread with the matching device and generation", async () => {
+  it.each([false, true])("opens a group notification on its older original thread with the matching device and generation (narrow %s)", async narrow => {
+    mockConversationViewport(narrow);
+    vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    vi.spyOn(Element.prototype, "scrollHeight", "get").mockReturnValue(960);
     const f = setup(), state = f.controller.state, groupId = "network:host:room", profileId = state.activeProfile!.id;
     const groupMessage = { kind: "groupMessage", groupId, profileId, deviceId: "browser", serverId: "authority", connectionGeneration: 1,
       messageId: "answer", sequence: "311", threadRootId: "original" } as const;
     const controller: AppController = { ...f.controller, state: { ...state, connectionState: "connected",
       route: { kind: "partners", groupId, profileId, groupMessage } } };
     f.api.getPartnerNetwork.mockImplementation(async request => create(wire.GetPartnerNetworkResponseSchema, {
-      snapshot: { room, readingAfterSequence: request.afterSequence, messages: request.threadRootId ?
-        [{ id: "original", sequence: 5n, text: "Original" }, { id: "answer", sequence: 311n, threadRootId: "original", text: "Earlier reply" }] : [] }
+      snapshot: { room: { ...room, unreadCount: 2n, readSequence: 4n }, readingAfterSequence: request.afterSequence, messages: request.threadRootId ?
+        [{ id: "original", sequence: 5n, text: "Original" }, { id: "answer", sequence: 311n, threadRootId: "original", text: "Earlier reply" }] :
+        [{ id: "own", sequence: 312n, text: "Own post", authorId: "human" },
+          { id: "last", sequence: 313n, text: "Newer ordinary message", authorId: "partner" }] }
     }));
     const view = await mount(<PartnerNetworkPage controller={controller} route={groupId} t={t} onOpenNavigation={() => {}} />);
     expect(view.element.querySelector(".partner-network-thread .partner-network-thread-target")?.textContent).toContain("Earlier reply");
     expect(f.api.getPartnerNetwork).toHaveBeenCalledWith(expect.objectContaining({ threadRootId: "original", afterSequence: 310n }), expect.anything());
+    expect(f.api.getPartnerNetwork.mock.calls.find(([query]) => query.threadRootId === "")?.[0])
+      .toEqual({ roomId: "room", joinId: "", threadRootId: "" });
+    const mainReads = f.api.managePartnerNetwork.mock.calls.filter(([query]) => query.action === "mark-read" && !query.threadRootId);
+    expect(mainReads.map(([query]) => query.throughSequence)).toEqual(narrow ? [] : [313n]);
     await act(async () => { view.root.render(<PartnerNetworkPage controller={{ ...controller, state: { ...controller.state, connectionGeneration: 2 } }}
       route={groupId} t={t} onOpenNavigation={() => {}} />); await settle(); });
     expect(view.element.querySelector(".partner-network-thread")).toBeNull();

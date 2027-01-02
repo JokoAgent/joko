@@ -615,8 +615,11 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
     try {
       const beforeSequence = older ? (thread ? messages.find(message => message.threadRootId === thread)?.sequence : messages[0]?.sequence) : undefined;
       if (older && list.current) { following.current = false; olderAnchor.current = { top: list.current.scrollTop, height: list.current.scrollHeight }; }
+      // On entry from a reply notification only the thread seeks a message.
+      // Keep the adjacent main pane at the tail, even across a long unread gap.
+      const resumeUnread = !thread && !focusId && !openThread;
       const result = await wire.readPartnerNetworkWindow(page => api.getPartnerNetwork({ ...target, threadRootId: thread, ...page }, { signal }),
-        reading.current, move, !thread && !focusId, beforeSequence, thread);
+        reading.current, move, resumeUnread, beforeSequence, thread);
       if (signal.aborted || activeRead.current !== flight || !result.snapshot?.room) return;
       const received = result.snapshot.room, displayed = displayedRoom.current;
       if (received.availability === "denied" || received.id !== target.roomId || received.joinId !== target.joinId
@@ -634,7 +637,7 @@ function NetworkConversation({ api, target, controller, m, t, onOpenNavigation, 
       if (pages.some(page => page.snapshot?.room?.availability === "denied")) return denyAccess();
       if (!reading.current && !thread && !focusId) {
         unreadEntry.current = wire.partnerNetworkUnreadEntry(result.snapshot);
-        positionEntry.current = !!unreadEntry.current;
+        positionEntry.current = resumeUnread && !!unreadEntry.current;
         if (positionEntry.current) following.current = false;
       }
       if (move === "latest") { positionEntry.current = false; loadedBefore.current = []; following.current = true; olderAnchor.current = undefined; }

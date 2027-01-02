@@ -1320,7 +1320,7 @@ macPackagedIt("opens the selected unread group reply from the packaged native st
     expect(panel.url()).toMatch(/^joko-task-status-document:\/\/panel\//u);
     expect(await compact.innerText()).toContain("Group chat");
     const reply = await send("Confirm the second Friday.", root.id);
-    await send("Newer ordinary message.");
+    const ordinary = await send("Newer ordinary message.");
     const current = async () => (await owner.getPartnerNetwork({ roomId: room.id })).snapshot!.room!;
     expect((await current()).notifications?.attention).toMatchObject({
       messageId: reply.id, sequence: reply.sequence, threadRootId: root.id, mentioned: true
@@ -1336,7 +1336,19 @@ macPackagedIt("opens the selected unread group reply from the packaged native st
     expect(await target.innerText()).toContain(reply.text);
     await page.locator(".partner-network-main").getByRole("heading", { name, exact: true }).waitFor();
     expect(new URL(page.url()).hash).toBe("#/partners/groups/" + encodeURIComponent("network:host:" + room.id));
-    await expect.poll(async () => (await current()).notifications?.attention, { timeout: 20_000 }).toBeUndefined();
+    const mainTail = page.locator(".partner-network-main article").filter({ hasText: ordinary.text });
+    await expect.poll(async () => {
+      const observed = await current();
+      return {
+        main: observed.readSequence, attention: observed.notifications?.attention,
+        visible: await mainTail.evaluateAll(rows => rows.some(node => {
+          const timeline = node.closest(".partner-group-timeline");
+          if (!timeline || !node.ownerDocument.hasFocus()) return false;
+          const bounds = timeline.getBoundingClientRect(), row = node.getBoundingClientRect();
+          return row.width > 0 && row.height > 0 && row.bottom > bounds.top && row.top < bounds.bottom;
+        }))
+      };
+    }, { timeout: 20_000 }).toEqual({ main: ordinary.sequence, attention: undefined, visible: true });
     await panel.locator(".compact-row--idle").waitFor({ timeout: 20_000 });
 
     const [separate] = await Promise.all([
