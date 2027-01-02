@@ -16,7 +16,7 @@ import { createConnectTransport } from "@connectrpc/connect-node";
 import { type DesktopLocalAsrApi, VoiceInputState, VoiceInputTerminalOutcome } from "@joko/contracts";
 import { buildMenubarView, capabilityNames, partnerPortraitSvg, portraitLooks, ConnectionService, CreateTargetMutationSchema, DEFAULT_MENUBAR_SETTINGS, MENU_BAR_MESSAGES, ModelInputModality,
   OperationMutationSchema, OperationService, RunState, SetWorkspaceTrustMutationSchema, TargetWorkspaceInputSchema, OperationState, ProviderApiCompatibility, ProviderKind,
-  EntityKind, NewTaskCheckoutMode, TaskSharingService, WorkspaceKind, WorktreeEligibility } from "@joko/contracts";
+  EntityKind, NewTaskCheckoutMode, PartnerDraftSchema, PermissionMode, TaskSharingService, WorkspaceKind, WorktreeEligibility } from "@joko/contracts";
 import { WorkspaceTextFileWriteError } from "@joko/orchestrator";
 import { _electron, type ElectronApplication, type Locator, type Page } from "playwright-core";
 import { afterEach, expect, it, vi } from "vitest";
@@ -1287,6 +1287,75 @@ nativeSystemPackagedIt("opens and retires the original system preview from the p
   await nativeWindow.evaluate(owner => { setTimeout(() => owner.close(), 0); });
   await expectClosed("owner close");
   expect(providerRequests).toHaveLength(0);
+});
+
+macPackagedIt("returns a native completion to the original minimized private partner window", { timeout: 150_000 }, async () => {
+  const host = await RealPiSystemFixture.start({ enableInternalServer: true, holdProviderResponses: true });
+  try {
+    const manager = await host.pair("Partner conversation owner");
+    const partners = manager.clients.partner;
+    const { directory } = await partners.getPartnerDirectory({});
+    const { partner } = await partners.createPartner({
+      requestId: "private-window-reviewer", expectedDirectoryRevision: directory!.revision,
+      draft: create(PartnerDraftSchema, { displayName: "Private reviewer", templateId: "general", usesDirectoryDefaults: false,
+        avatar: { value: { case: "presetId", value: "mint-crane" } }, identitySource: "You review changes in this home.",
+        capabilities: { modelChain: [{ backendId: "pi", providerId: REAL_PI_PROVIDER_ID, modelId: REAL_PI_MODEL_ID, fastMode: false }],
+          permissionMode: PermissionMode.AUTO, planMode: false } })
+    });
+    const sessionId = partner!.canonicalSessionId!;
+    const { application } = await launchSettingsDesktop();
+    const page = await application.firstWindow();
+    await pairSettingsDesktop(page, host);
+    await selectEnglish(page);
+    await page.evaluate(() => { location.hash = "/partners"; });
+    const conversation = page.locator(`.sidebar-partners [data-sidebar-partner-id="${partner!.partnerId}"] .partner-group-directory-row`);
+    await conversation.click({ button: "right" });
+    const [separate] = await Promise.all([
+      application.waitForEvent("window", { timeout: 30_000 }),
+      page.getByRole("menuitem", { name: "Open in new window", exact: true }).click({ noWaitAfter: true })
+    ]);
+    const timeline = separate.locator(`.timeline[data-timeline-session-id="${sessionId}"]`);
+    await timeline.waitFor({ state: "visible", timeout: 30_000 });
+    const address = separate.url(), query = new URL(address).searchParams;
+    expect(query.get("partnerWindow")).toBe("private");
+    expect(query.get("bootPartner")).toBe(partner!.partnerId);
+    expect(query.get("server")).toBe(host.application.serverId);
+    const editor = separate.locator(".composer[aria-busy=false] .composer-rich-editor__content[contenteditable=true]");
+    await editor.fill("Unsent note for the private reviewer");
+    const child = await application.browserWindow(separate);
+    await child.evaluate(window => { window.minimize(); });
+    await expect.poll(() => child.evaluate(window => window.isMinimized())).toBe(true);
+    await page.bringToFront();
+    await page.evaluate(() => { location.hash = "/settings/taskStatus"; });
+    const enabled = page.getByRole("switch", { name: "Show native task status", exact: true });
+    await enabled.waitFor();
+    expect(await enabled.getAttribute("aria-checked")).toBe("false");
+    const [panel] = await Promise.all([application.waitForEvent("window", { timeout: 30_000 }), enabled.click()]);
+    await panel.locator(".compact-row--idle").waitFor();
+    const settings = page.url(), count = application.windows().length;
+    const generation = BigInt(host.application.store.getSession(sessionId).descriptor.binding.generation);
+    const runId = queueRunIdFrom(await submit(manager.clients.operation, manager.connectionId,
+      sendInputMutation(sessionId, generation, "Report the review result.")));
+    await panel.locator(".compact-row .phase-mark--running").waitFor({ timeout: 30_000 });
+    host.releaseProviderResponses();
+    await waitFor(() => manager.clients.run.getRun({ runId }), result => result.run?.state === RunState.SUCCEEDED, "the private reply", 45_000);
+    const open = panel.locator(".task-row--completed").getByRole("link", { name: "Open", exact: true });
+    await open.waitFor({ timeout: 20_000 });
+    const action = new URL((await open.getAttribute("href"))!);
+    expect(action.searchParams.get("token")).toBeTruthy();
+    const key = JSON.parse(action.searchParams.get("sessionId")!);
+    expect([key[0], key[1], key[4]]).toEqual([query.get("profile"), host.application.serverId, sessionId]);
+    expect(await child.evaluate(window => window.isMinimized())).toBe(true);
+    await open.click({ noWaitAfter: true });
+    await expect.poll(() => child.evaluate(window => window.isFocused() && !window.isMinimized())).toBe(true);
+    await timeline.waitFor({ state: "visible" });
+    expect(await editor.innerText()).toContain("Unsent note for the private reviewer");
+    expect(separate.url()).toBe(address);
+    expect(page.url()).toBe(settings);
+    expect(application.windows()).toHaveLength(count);
+    await panel.locator(".compact-row--idle").waitFor({ timeout: 20_000 });
+    expect(host.providerRequests).toHaveLength(1);
+  } finally { await host.close(); }
 });
 
 macPackagedIt("opens the selected unread group reply from the packaged native status window", { timeout: 150_000 }, async () => {
