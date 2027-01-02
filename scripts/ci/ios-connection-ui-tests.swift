@@ -1790,6 +1790,25 @@ final class JokoConnectionUITests: XCTestCase {
         wait(composer, "value == 'Quartz'")
         let reply = try XCTUnwrap(pdfFixtureInput("ci-paired-draft/reply"))
         XCTAssertEqual(reply["verified"], "true", "The real node must read back the iOS draft from this task without a Run.")
+
+        // Leave with an active keyboard. Do not dismiss it or focus a second
+        // control before the native Back action saves this exact revision.
+        let keyboard = app.keyboards.firstMatch
+        XCTAssertTrue(keyboard.exists, "The original draft must still be in text editing before Back.")
+        returnToPairedHome(from: "Original workspace PDF task")
+        wait(keyboard, "exists == false")
+        let task = app.buttons.matching(identifier: "Open task Original workspace PDF task").element
+        wait(task, "exists == true AND enabled == true AND hittable == true")
+        screenshot("13-paired-draft-home")
+        tapModelControl(task, "the original task with a saved draft")
+        let restored = taskMessageEditors.firstMatch
+        waitForTaskRead("Original workspace PDF task", composer: restored, timeout: 25)
+        wait(restored, "value == 'Quartz'", timeout: 20)
+        XCTAssertFalse(keyboard.exists, "Restoring a nonempty draft must not open the keyboard.")
+        screenshot("13-paired-draft-restored")
+        try focusTaskEditor(title: "Original workspace PDF task", checkpoint: "restored-draft", requireClosedKeyboard: true)
+        XCTAssertEqual(restored.value as? String, "Quartz")
+        screenshot("13-paired-draft-first-tap")
     }
 
     private func checkPhoneShortcut(title: String, observe: (String) throws -> Void) throws {
@@ -2231,6 +2250,7 @@ final class JokoConnectionUITests: XCTestCase {
         let reset = try XCTUnwrap(pdfFixtureInput("ci-paired-draft/clear-reply", method: "POST"))
         XCTAssertEqual(reset["verified"], "true", "The paired node must clear only the original Quartz reply without starting a Run.")
         waitForPairedDraftClear("reply")
+        screenshot("13-paired-draft-reply-cleared")
         try focusTaskEditor(title: "Original workspace PDF task", checkpoint: "wallpaper")
         composer.typeText("Show the wallpaper reading sample")
         wait(composer, "value == 'Show the wallpaper reading sample'")
@@ -3356,7 +3376,7 @@ final class JokoConnectionUITests: XCTestCase {
 
     // Applying a paired draft changes the WebView height. Wait for the text
     // field in the original task window to settle before the single focus tap.
-    private func focusTaskEditor(title: String, checkpoint: String) throws {
+    private func focusTaskEditor(title: String, checkpoint: String, requireClosedKeyboard: Bool = false) throws {
         let windows = app.windows.containing(.button, identifier: "task.header.back")
         let owner = windows.firstMatch
         let editors = taskMessageEditors(in: owner)
@@ -3379,6 +3399,9 @@ final class JokoConnectionUITests: XCTestCase {
         guard XCTWaiter.wait(for: [stable], timeout: 10) == .completed else {
             XCTFail("No stable task editor before \(checkpoint). windows=\(windows.count), editors=\(editors.count).")
             return
+        }
+        if requireClosedKeyboard {
+            XCTAssertFalse(app.keyboards.firstMatch.exists, "The keyboard must remain closed until the first tap.")
         }
         field.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
         reportCheckpoint("\(checkpoint)-editor-tapped")

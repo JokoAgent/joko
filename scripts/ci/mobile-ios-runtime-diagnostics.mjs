@@ -131,7 +131,8 @@ export function privateInputVerified(observations, steps) {
 }
 
 export const pairedDraftPhases = ["first", "second", "routes", "clear", "reply", "clear-reply"];
-export const pairedDraftScreenshots = ["13-paired-draft-first", "13-paired-draft-second", "13-paired-draft-routes", "13-paired-draft-cleared"];
+export const pairedDraftScreenshots = ["13-paired-draft-first", "13-paired-draft-second", "13-paired-draft-routes", "13-paired-draft-cleared",
+  "13-paired-draft-home", "13-paired-draft-restored", "13-paired-draft-first-tap", "13-paired-draft-reply-cleared"];
 
 export function pairedDraftVerified(observations, steps) {
   return pairedDraftPhases.every(phase => observations[phase]?.verified === true)

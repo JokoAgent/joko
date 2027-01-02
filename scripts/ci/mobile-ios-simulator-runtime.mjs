@@ -801,7 +801,7 @@ async function runConnectionUiTests(app, metroLocation, expectedSha, expectedHas
     "11-device-terminal-focused", "11-device-terminal-sent", "11-device-terminal-close-tapped", "11-device-terminal-closed",
     "11-home-search-waiting-for-field", "11-home-search-field-tapped", "11-home-search-keyboard-visible", "11-home-search-field-above-keyboard",
     "11-home-search-nonmatching-task-hidden", "11-home-search-matching-query-entered",
-    ...["draft", "wallpaper", "diagnostics"].flatMap(name => [name + "-editor-tapped", name + "-keyboard-visible"]),
+    ...["draft", "restored-draft", "wallpaper", "diagnostics"].flatMap(name => [name + "-editor-tapped", name + "-keyboard-visible"]),
     "wallpaper-sent", "wallpaper-reply", "wallpaper-earlier-prompt-visible", "wallpaper-sample-tail-visible", "wallpaper-code-visible",
     "wallpaper-picker-requested", "wallpaper-thumbnail-found", "wallpaper-thumbnail-tapped", "wallpaper-photo-selected",
     "diagnostics-sent", "diagnostics-purpose", "diagnostics-auto-stop", "diagnostics-range", "diagnostics-size",

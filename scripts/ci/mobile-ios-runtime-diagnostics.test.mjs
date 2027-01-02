@@ -205,8 +205,9 @@ test("requires the original iOS PTY frames and a single ordered create, write an
   assert.equal(terminalVerified([...requests.slice(-2), ...requests.slice(0, -2)], steps), false);
 });
 
-test("requires the iOS draft reference chips frame and the paired node's readback of all revisions", () => {
-  const steps = ["first", "second", "routes", "cleared"].map(phase => ({ name: `13-paired-draft-${phase}`, screenshotExported: true }));
+test("requires both iOS clears, Back, restoration, the first keyboard tap and every paired draft revision", () => {
+  const steps = ["first", "second", "routes", "cleared", "home", "restored", "first-tap", "reply-cleared"]
+    .map(phase => ({ name: `13-paired-draft-${phase}`, screenshotExported: true }));
   const observations = Object.fromEntries(["first", "second", "routes", "clear", "reply", "clear-reply"].map(phase => [phase, { verified: true }]));
   assert.deepEqual(pairedDraftScreenshots, steps.map(step => step.name));
   assert.equal(pairedDraftVerified(observations, steps), true);
