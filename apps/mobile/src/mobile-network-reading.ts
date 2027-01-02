@@ -16,20 +16,23 @@ export function roomPositionOwner(owner: string, room: PartnerNetworkRoom): stri
 
 /** One mounted list only. A viewability callback alone does not establish
  * that the user reached the end of a long final message. */
-export class MobileNetworkViewport {
-  readonly cells = new Map<string, { y: number; height: number }>();
+export class MobileGroupViewport {
   offset = 0;
   content = 0;
   height = 0;
-  // An entry page can fit without scrolling. An explicit locate stays put
-  // until a drag, except for a notification of the measured last message.
-  held: false | "entry" | "locate" | { id: string; sequence: bigint } = false;
   through?: bigint;
-  firstVisible?: string;
 
   get atEnd() {
     return this.height > 0 && this.content > 0 && this.content - this.offset - this.height < 48;
   }
+}
+
+export class MobileNetworkViewport extends MobileGroupViewport {
+  readonly cells = new Map<string, { y: number; height: number }>();
+  // An entry page can fit without scrolling. An explicit locate stays put
+  // until a drag, except for a notification of the measured last message.
+  held: false | "entry" | "locate" | { id: string; sequence: bigint } = false;
+  firstVisible?: string;
 
   canFollow(tail: PartnerNetworkMessage) {
     if (!this.atEnd || this.through !== tail.sequence || this.held === "locate") return false;

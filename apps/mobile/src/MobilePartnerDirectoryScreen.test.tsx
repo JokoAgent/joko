@@ -865,6 +865,25 @@ it("creates a group from the actual mixed directory and recovers its durable unk
   expect(f.api.create).toHaveBeenCalledTimes(1); expect(f.receipts.size).toBe(1); expect(container.textContent).toContain(m.pendingCreate);
   await press(m.checkCreate); expect(f.receipts.size).toBe(0); expect(container.querySelector('[data-testid="partnerGroups.composer"]')).not.toBeNull(); expect(f.api.markRead).not.toHaveBeenCalled();
 });
+function measureShortGroup() {
+  const list = native.groupList!;
+  list.onLayout!({ nativeEvent: { layout: { height: 500 } } });
+  list.onContentSizeChange!(360, 240);
+}
+
+it("requires both positive group measurements even when the last message is already visible", async () => {
+  const f = groupFixture(), m = groupWire.partnerGroupMessages("en");
+  await render(transport(), undefined, undefined, undefined, undefined, undefined, undefined, undefined, f.props);
+  await press(`${f.group.name} · ${m.groups} · ${m.unread}`);
+  const list = native.groupList!;
+  await act(async () => native.viewable!({ viewableItems: [{ item: f.message, isViewable: true }] }));
+  expect(f.api.markRead).not.toHaveBeenCalled();
+  await act(async () => list.onContentSizeChange!(360, 240));
+  expect(f.api.markRead).not.toHaveBeenCalled();
+  await act(async () => list.onLayout!({ nativeEvent: { layout: { height: 500 } } }));
+  expect(f.api.markRead).toHaveBeenCalledExactlyOnceWith(f.group.id, 5n, expect.any(AbortSignal));
+});
+
 it("follows the group tail on explicit return and signals new messages without acknowledging unseen rows", async () => {
   const f = groupFixture(), m = groupWire.partnerGroupMessages("en"), latest = mobileMessage("en", "task.returnLatest");
   await render(transport(), undefined, undefined, undefined, undefined, undefined, undefined, undefined, f.props);
@@ -888,6 +907,16 @@ it("follows the group tail on explicit return and signals new messages without a
     contentOffset: { y: 450 }, contentSize: { height: 1_600 }, layoutMeasurement: { height: 600 }
   } }));
   expect(button()).toBeNull();
+  expect(f.api.markRead).not.toHaveBeenCalled();
+  await act(async () => native.viewable!({ viewableItems: [{ item: next, isViewable: true }] }));
+  expect(f.api.markRead).not.toHaveBeenCalled();
+  const scroll = (y: number) => native.groupList!.onScroll!({ nativeEvent: {
+    contentOffset: { y }, contentSize: { height: 1_600 }, layoutMeasurement: { height: 600 }
+  } });
+  await act(async () => scroll(952));
+  expect(f.api.markRead).not.toHaveBeenCalled();
+  await act(async () => native.viewable!({ viewableItems: [{ item: f.message, isViewable: true }] }));
+  await act(async () => scroll(953));
   expect(f.api.markRead).not.toHaveBeenCalled();
   await act(async () => native.viewable!({ viewableItems: [{ item: next, isViewable: true }] }));
   expect(f.api.markRead).toHaveBeenCalledExactlyOnceWith(f.group.id, 6n, expect.any(AbortSignal));
@@ -996,6 +1025,7 @@ it.each(["picker", "transport"])("rebinds visible group receipts to the same pai
   expect(restored.markRead).not.toHaveBeenCalled();
   const backs = container.querySelectorAll<HTMLButtonElement>(`button[aria-label="${m.back}"]`);
   await act(async () => backs[backs.length - 1]!.click());
+  act(measureShortGroup);
   await act(async () => native.viewable!({ viewableItems: [{ item: f.message, isViewable: true }] }));
   expect(f.api.markRead).not.toHaveBeenCalled();
   expect(restored.get).toHaveBeenCalled();
@@ -1069,6 +1099,7 @@ it("keeps an unread group behind settings until its own message is visible again
   await render(transport(), undefined, undefined, undefined, undefined, undefined, undefined, undefined, f.props);
   await press(`${f.group.name} · ${m.groups} · ${m.unread}`);
   const report = native.viewable!;
+  act(measureShortGroup);
   await press(m.settings);
   await act(async () => report({ viewableItems: [{ item: f.message, isViewable: true }] }));
   expect(f.api.markRead).not.toHaveBeenCalled();
@@ -1086,6 +1117,7 @@ it("rejects a retired group viewport even if the new connection has the same mes
   await mount(f.api);
   await press(`${f.group.name} · ${m.groups} · ${m.unread}`);
   const retired = native.viewable!;
+  act(measureShortGroup);
   const next = { ...f.api, ownerKey: "group-owner-two", markRead: vi.fn(async () => undefined) };
   await mount(next);
   const report = native.viewable!;
@@ -1095,6 +1127,8 @@ it("rejects a retired group viewport even if the new connection has the same mes
   expect(f.api.markRead).not.toHaveBeenCalled();
   expect(next.markRead).not.toHaveBeenCalled();
   await act(async () => report(visible));
+  expect(next.markRead).not.toHaveBeenCalled();
+  act(measureShortGroup);
   expect(next.markRead).toHaveBeenCalledExactlyOnceWith(f.group.id, 5n, expect.any(AbortSignal));
 });
 
@@ -1124,7 +1158,10 @@ it("quotes a local group selection without waking a partner and restores it thro
 it("keeps the group draft through settings and reconnection while binding visible reads and failed-step actions to the current owner", async () => {
   const f = groupFixture(), active = transport(), m = groupWire.partnerGroupMessages("en");
   await render(active, undefined, undefined, undefined, undefined, undefined, undefined, undefined, f.props); await press(`${f.group.name} · ${m.groups} · ${m.unread}`);
-  expect(f.api.markRead).not.toHaveBeenCalled(); await act(async () => native.viewable!({ viewableItems: [{ item: f.message, isViewable: true }] })); expect(f.api.markRead).toHaveBeenCalledWith(f.group.id, 5n, expect.any(AbortSignal));
+  act(measureShortGroup);
+  expect(f.api.markRead).not.toHaveBeenCalled();
+  await act(async () => native.viewable!({ viewableItems: [{ item: f.message, isViewable: true }] }));
+  expect(f.api.markRead).toHaveBeenCalledWith(f.group.id, 5n, expect.any(AbortSignal));
   const input = () => container.querySelector<HTMLInputElement>('[data-testid="partnerGroups.composer"] input')!;
   await act(async () => { input().value = "Keep this draft"; input().dispatchEvent(new Event("input", { bubbles: true })); }); await press(m.settings);
   const backs = container.querySelectorAll<HTMLButtonElement>(`button[aria-label="${m.back}"]`); await act(async () => backs[backs.length - 1]!.click()); expect(input().value).toBe("Keep this draft");

@@ -2,6 +2,7 @@ import { createContext, useContext, useEffect, useImperativeHandle, useLayoutEff
 import { ActivityIndicator, Alert, FlatList, Modal, Pressable, ScrollView, StyleSheet, Text, TextInput, View, type NativeScrollEvent, type NativeSyntheticEvent } from "react-native";
 import { AppState } from "./mobile-app-state";
 import { useMobileGroupVisibility } from "./use-mobile-group-visibility";
+import { MobileGroupViewport } from "./mobile-network-reading";
 import { SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
 import * as wire from "@joko/contracts";
 import { MobileGroupCount, groupCountLabel, ordinaryGroupCount } from "./MobileGroupCount";
@@ -139,7 +140,8 @@ export function MobilePartnerGroupChat({ view, partners, colors, locale, attachm
   const composer = useRef<{ mentionPartner(id: string): void; quote(excerpt: wire.GroupQuote): void }>(null);
   const [settings, setSettings] = useState(false), [decision, setDecision] = useState<string>(), [localError, setLocalError] = useState<string>();
   const keyboard = useMobileKeyboardState(), insets = useSafeAreaInsets(), list = useRef<FlatList<wire.PartnerGroupMessage>>(null), following = useRef(true);
-  const contentHeight = useRef(0), userScrolling = useRef(false), returning = useRef(false);
+  const viewport = useMemo(() => new MobileGroupViewport(), [view, group?.id]);
+  const userScrolling = useRef(false), returning = useRef(false);
   const [awayAt, setAwayAt] = useState<bigint>();
   const latestSequence = detail?.messages.at(-1)?.sequence ?? 0n;
   const setFollowing = (next: boolean) => {
@@ -157,12 +159,21 @@ export function MobilePartnerGroupChat({ view, partners, colors, locale, attachm
   const readingPill = colors.canvas ? { backgroundColor: colors.surface, borderRadius: mobileRadius.control, paddingHorizontal: 8, paddingVertical: 2 } : undefined;
   const interactions = state.detail?.interactions.flatMap(context => context.interactions) ?? [];
   const deciding = !!decision && interactions.length > 0;
+  const exposed = state.status === "ready" && !settings && !deciding && !overlays;
+  useLayoutEffect(() => () => { viewport.through = undefined; }, [viewport, exposed, latestSequence]);
+  const confirmTail = () => {
+    if (!exposed || AppState.currentState !== "active" || !viewport.atEnd || !viewport.through
+      || viewport.through !== latestSequence || !following.current || returning.current) return;
+    view.markVisible(viewport.through);
+  };
   const observeScroll = ({ nativeEvent: { contentOffset, contentSize, layoutMeasurement } }: NativeSyntheticEvent<NativeScrollEvent>) => {
-    contentHeight.current = contentSize.height;
+    viewport.content = contentSize.height;
+    viewport.offset = contentOffset.y;
+    viewport.height = layoutMeasurement.height;
     if (layoutMeasurement.height <= 0) return;
-    const nearEnd = contentSize.height - contentOffset.y - layoutMeasurement.height < 48;
-    if (nearEnd) returning.current = false;
-    if (!returning.current) setFollowing(nearEnd);
+    if (viewport.atEnd) returning.current = false;
+    if (!returning.current) setFollowing(viewport.atEnd);
+    confirmTail();
   };
   const endScroll = (event: NativeSyntheticEvent<NativeScrollEvent>) => {
     returning.current = false;
@@ -174,11 +185,10 @@ export function MobilePartnerGroupChat({ view, partners, colors, locale, attachm
       list.current?.scrollToEnd({ animated: false });
     }
   };
-  const visible = useMobileGroupVisibility(view, group?.id,
-    state.status === "ready" && !settings && !deciding && !overlays, detail?.messages, rows => {
-      const through = rows.reduce((last, row) => row.sequence > last ? row.sequence : last, 0n);
-      if (through) view.markVisible(through);
-    });
+  const visible = useMobileGroupVisibility(view, group?.id, exposed, detail?.messages, rows => {
+    viewport.through = rows.find(row => row.sequence === latestSequence)?.sequence;
+    confirmTail();
+  });
   const act = (label: string, run: (signal: AbortSignal) => Promise<unknown>) => <MobileGroupAction label={label} colors={colors} disabled={state.busy || state.status !== "ready"} onPress={() => void view.action(run)} />;
   return <GroupOverlays.Provider value={setOverlays}><SafeAreaView edges={["bottom"]} style={[styles.screen, { backgroundColor: colors.canvas ?? colors.background }]}><MobileKeyboardAvoidingView style={styles.screen} keyboard={keyboard} consumedBottomInset={insets.bottom} enabled={!settings}>
     <View style={[styles.header, readingSurface, { borderColor: colors.border }]}><GroupIconAction name="back" label={m.back} colors={colors} onPress={onBack} />
@@ -193,9 +203,11 @@ export function MobilePartnerGroupChat({ view, partners, colors, locale, attachm
         onScrollBeginDrag={() => { userScrolling.current = true; returning.current = false; }} onScrollEndDrag={endScroll}
         onMomentumScrollBegin={() => { userScrolling.current = true; }} onMomentumScrollEnd={endScroll}
         onLayout={({ nativeEvent: { layout } }) => {
-          if (layout.height > 0 && contentHeight.current > layout.height) followLatest();
+          viewport.height = layout.height;
+          if (layout.height > 0 && viewport.content > layout.height) followLatest();
+          confirmTail();
         }}
-        onContentSizeChange={(_width, height) => { contentHeight.current = height; followLatest(); }}
+        onContentSizeChange={(_width, height) => { viewport.content = height; followLatest(); confirmTail(); }}
         ListHeaderComponent={detail.hasMoreBefore ? <MobileGroupAction label={m.older} colors={colors} disabled={state.busy || state.status !== "ready"} onPress={() => { setFollowing(false); void view.older(); }} /> : undefined}
         ListEmptyComponent={<Text style={[readingPill, { color: colors.muted }]}>{m.empty}</Text>}
         ListFooterComponent={<View style={styles.timelineFooter}>{group!.speakers.map(speaker => { const partner = partners.find(item => item.partnerId === speaker.partnerId); return <View key={speaker.partnerId} style={styles.partnerMessage}>
