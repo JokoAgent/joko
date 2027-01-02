@@ -1793,6 +1793,7 @@ describe("Connect typed feature boundaries", () => {
       findPendingSessionLifecycleCleanup: () => undefined,
       findSessionRuntimePolicy: () => undefined,
       findCollaborationWorkerBySession: () => undefined,
+      findActiveCollaborationGoalByLeadSession: () => undefined,
       sessionCreationServiceKind: () => undefined,
       taskListCreation: () => undefined,
       acknowledgeSessionAttention
@@ -1866,6 +1867,8 @@ describe("Connect typed feature boundaries", () => {
       findPendingSessionLifecycleCleanup: () => undefined,
       findSessionRuntimePolicy: () => undefined,
       findCollaborationWorkerBySession: () => undefined,
+      findActiveCollaborationGoalByLeadSession: (id: string) => id === "session-clear"
+        ? { leadSessionId: id, status: "active" } : undefined,
       sessionCreationServiceKind: () => undefined,
       taskListCreation: (id: string) => id === "session-clear" ? { groupAssistant: false } : undefined
     };
@@ -1896,7 +1899,10 @@ describe("Connect typed feature boundaries", () => {
     expect(response.operation?.mutation?.payload.case).toBe("resetSession");
     expect(response.operation?.result?.payload).toMatchObject({
       case: "session",
-      value: { sessionId: "session-clear", displayName: "Clear in place", listOrigin: { createdByTask: true, groupAssistant: false } }
+      value: {
+        sessionId: "session-clear", displayName: "Clear in place", activeCollaborationLead: true,
+        listOrigin: { createdByTask: true, groupAssistant: false }
+      }
     });
     const result = response.operation?.result?.payload;
     expect(result?.case === "session" && result.value.inboxCompletion === undefined).toBe(true);
